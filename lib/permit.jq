@@ -619,9 +619,11 @@ def decide:
             elif $tool == "Bash" and ($q | bash_local($R)) then {verdict: "allow", rule: "local:bash", why: "inside the worktree"}
             elif $tool == "Bash" and $prodread and (cloud_reads($segs) | length) > 0 and ($q | bash_local($R; cloud_reads($segs)))
               then {verdict: "allow", rule: "grant:prod-read", why: "the task's grant covers it"}
-            elif $R.agy and $tool == "agy:own-task" then {verdict: "allow", rule: "local:own-task", why: "manages this conversation's own background task"}
-            elif $R.agy and $tool == "agy:own-steps" then {verdict: "allow", rule: "local:own-steps", why: "updates the worker's own checklist"}
-            elif $R.agy and $tool == "agy:own-focus" then {verdict: "allow", rule: "local:own-focus", why: "updates the worker's own displayed focus"}
+            # agy_tool is the original name, set by the adapter after the arguments, so a raw
+            # tool called own-steps cannot take the agy:own-steps allow.
+            elif $R.agy and $tool == "agy:own-task" and $in.agy_tool == "manage_task" then {verdict: "allow", rule: "local:own-task", why: "manages this conversation's own background task"}
+            elif $R.agy and $tool == "agy:own-steps" and $in.agy_tool == "update_steps" then {verdict: "allow", rule: "local:own-steps", why: "updates the worker's own checklist"}
+            elif $R.agy and $tool == "agy:own-focus" and $in.agy_tool == "update_focus" then {verdict: "allow", rule: "local:own-focus", why: "updates the worker's own displayed focus"}
             elif $tool == "WebSearch" then {verdict: "allow", rule: "local:search", why: "a web search reads only"}
             else {verdict: "card", rule: "commander:unlisted", why: "no rule covers it"}
             end

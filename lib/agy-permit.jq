@@ -34,9 +34,10 @@ def own_task($conversation): type == "string" and startswith($conversation + "/"
      | {tool: "agy:own-task", input: {}}
    elif $name == "search_web" then {tool: "WebSearch", input: {}}
    elif $name == "ask_question" then {tool: "AskUserQuestion", input: {}}
-   # This conversation's own checklist and focus phrase. Named tools, so the allow
-   # cannot cover any other agy call. agy 1.5.20: update_steps is {steps:[{title,status}]},
-   # update_focus is {focus}. Both replace text the status line shows.
+   # This conversation's own checklist and focus phrase. agy 1.5.20: update_steps is
+   # {steps:[{title,status}]}, update_focus is {focus}. Both replace text the status line
+   # shows. The allow also requires this original name: the fallback below would otherwise
+   # map a raw tool called own-steps onto agy:own-steps.
    elif $name == "update_steps" then {tool: "agy:own-steps", input: {}}
    elif $name == "update_focus" then {tool: "agy:own-focus", input: {}}
    else {tool: ("agy:" + $name), input: {}} end) as $mapped

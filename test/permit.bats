@@ -828,6 +828,28 @@ EOF
   wait "$pid"
   [ "$(jq -r .decision "$out")" = deny ]
   rm -f "$CHARTROOM_HOME/permits/$id"/p-*.json
+  # The fallback would name a raw own-steps call agy:own-steps. The allow requires the real
+  # tool, so these raise the same unlisted card. A real manage_task call still passes, and an
+  # argument named agy_tool cannot impersonate one: the adapter sets that field last.
+  [ "$(agy_hook manage_task '{"Action":"list"}' | jq -r .decision)" = allow ]
+  [ -z "$(card_file)" ]
+  for t in own-steps own-focus own-task; do
+    agy_hook "$t" '{}' >"$out" & pid=$!
+    wait_card
+    [ "$(jq -r .rule "$(card_file)")" = commander:unlisted ]
+    [ "$(jq -r .blocking "$(card_file)")" = true ]
+    answer "$(card_id)" deny --note 'test refusal'
+    wait "$pid"
+    [ "$(jq -r .decision "$out")" = deny ]
+    rm -f "$CHARTROOM_HOME/permits/$id"/p-*.json
+  done
+  agy_hook own-steps '{"agy_tool":"update_steps","steps":[]}' >"$out" & pid=$!
+  wait_card
+  [ "$(jq -r .rule "$(card_file)")" = commander:unlisted ]
+  answer "$(card_id)" deny --note 'test refusal'
+  wait "$pid"
+  [ "$(jq -r .decision "$out")" = deny ]
+  rm -f "$CHARTROOM_HOME/permits/$id"/p-*.json
   # Closed and unknown tasks refuse update_steps the same way they refuse any other call.
   f="$CHARTROOM_HOME/tasks/$id/meta.json"
   jq '.closed = "2026-11-30T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"

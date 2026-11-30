@@ -424,11 +424,11 @@ Verified on agy 1.5.18 in hc 0.1.21 on macOS and hc 0.1.22 on Linux (November 20
   `multi_replace_file_content` (`TargetFile`). `run_command` uses `CommandLine` and optional `Cwd`.
   Directory/search tools accept `Path` and their legacy `DirectoryPath`, `SearchDirectory`, or
   `SearchPath`; web search maps to the policy's read-only tools. `manage_task` status, list, output
-  and kill manage only this conversation's background tasks and pass without cards. `update_steps`
-  replaces this conversation's live checklist and `update_focus` replaces its displayed focus
-  phrase; both pass without cards (`agy:own-steps`, `agy:own-focus`). Target IDs
+  and kill manage only this conversation's background tasks and pass without cards. Target IDs
   must carry this conversation's prefix (`conversationId/task-N`); foreign IDs refuse. `send_input`
-  sends `Input` through the Bash policy and pattern-kill guard. Web fetches, MCP calls and other
+  sends `Input` through the Bash policy and pattern-kill guard. `update_steps`
+  replaces this conversation's live checklist and `update_focus` replaces its displayed focus
+  phrase; both pass without cards (`agy:own-steps`, `agy:own-focus`). Web fetches, MCP calls and other
   unrecognized tools require a card. `invoke_subagent`, `define_subagent` and `schedule` are
   denied in bypass until hook inheritance is verified.
   Original arguments stay on the card and in its signature. The task's hook directory is guarded.
