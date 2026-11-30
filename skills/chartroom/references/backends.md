@@ -82,9 +82,9 @@ logged.
   re-dispatch of already-dispatched automatic tasks (placed on a node too), `place_remote_lacks`, and `$CR_BACKEND_ORDER`
   fallback all skip out agents; an explicit `--backend` for an exhausted agent prints a warning
   with its reset time. `chartroom doctor` and `chartroom nodes` report exhausted agents with their
-  reset times. Agents whose usage state is `near` stay eligible but rank after agents with room
-  (including `unknown`) during automatic selection, and still rotate if every candidate is near its
-  limit.
+  reset times. Agents whose usage state is `near` stay eligible but rank last at equal live count
+  after agents with room (including `unknown`) during automatic selection, and still rotate if
+  every candidate is near its limit.
 - **Detecting worker limit stops.** `watch_look` (and `guest_usage_look_all` / `node usage-look`
   on enrolled nodes) checks for usage-limit stops only on idle/stopped session workers (never
   while mid-turn) or headless error output. For Claude workers with a readable session transcript,

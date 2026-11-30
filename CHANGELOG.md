@@ -28,7 +28,9 @@ are stable from 0.1.0.
   limit stop, wakes the XO once per stop with the agents that have room, and `chartroom move`
   re-dispatches the task onto one of them, keeping its branch, worktree and edits.
 - Automatic new work balances signed-in Codex, agy, grok and Claude full sessions by live task count,
-  with fixed ties and a local Claude opt-out for MCP/browser needs. Status and dashboards show
+  breaking ties by usage headroom (`ok` and `unknown` ahead of `near`), then rotating by least
+  recently picked automatically in this home (with codex, agy, grok, claude only as the final
+  tie-break), plus a local Claude opt-out for MCP/browser needs. Status and dashboards show
   the spread and task-level review outcomes; doctor reports agent usability locally and on nodes.
 - New non-Claude ship tasks queue cold Opus 5.5 reviews through the watch before acceptance.
   Reviews retry unavailable Git or runners, reuse unchanged diffs, and accept case-insensitive

@@ -125,6 +125,7 @@ checking `chartroom doctor` for what is available and `chartroom usage` for head
 | `subagent` | Read-only scouts and quick questions, only where your harness has subagents | No | host | No |
 
 `<agent>` is `claude`, `codex`, `agy` or `grok` (agy and grok run only as `hc:`, `herdr:`, or on a node;
+agy uses the permission broker's cards and grants, grok has no permission cards or grants, and
 `chartroom doctor` says whether each is signed in). Prefer full sessions (`hc:<agent>` or `herdr:<agent>`):
 the agents do better in their own harness than in headless mode unless the commander asks for headless.
 Check `chartroom usage`, spread work across `codex`, `agy` and `grok` by headroom, and keep new work off

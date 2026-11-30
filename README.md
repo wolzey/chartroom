@@ -738,8 +738,8 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   warning with its reset time. `chartroom doctor`, `chartroom nodes`, and the app's **Usage**
   page (Fleet → Usage, `#/usage`, or ⌘K "Usage"; [docs/app.md](docs/app.md#what-it-does)) all show
   exhausted and near-limit agents with their reset times. Near-limit agents (`near`) stay eligible
-  but rank behind agents with headroom (`ok` or `unknown`) during automatic selection, and still
-  rotate if every candidate is near its limit.
+  but rank last at equal live count behind agents with headroom (`ok` or `unknown`) during
+  automatic selection, and still rotate if every candidate is near its limit.
 - **Detecting stops and moving work.** During `watch` (and on enrolled nodes via guest checks),
   chartroom detects anchored usage-limit stop banners on idle/stopped workers (`claude`, `codex`,
   `agy`, `grok`) — ignoring mid-turn output, prose, and tool output — marks only that machine's
