@@ -1,7 +1,9 @@
 # Backends
 
 Automatic dispatch balances the home's live tasks among signed-in Codex, agy, grok and Claude
-agents available on the selected machine, ties in that order. It uses hc or herdr only.
+agents available on the selected machine. Ties rank agents with usage headroom (including `unknown`
+readings) ahead of agents near their limit, then rotate by least recently picked automatically in
+this home, with codex, agy, grok, claude only as the final tie-break. It uses hc or herdr only.
 `--backend` wins; `--needs mcp|browser` or a brief line `Needs: mcp|browser|claude` selects
 Claude for its tools and keeps the task on this machine. Agent selection waits until dispatch, after the brief has been filled.
 `CHARTROOM_CODEX_MODEL` is unset by default; configure a model per home. A task's `--model` wins.
@@ -29,8 +31,11 @@ cmux is implemented against its documented CLI but **unverified on a real cmux i
 ## Selection and fallback
 
 - `chartroom new` without `--backend` (or `--backend auto`) picks at dispatch time,
-  after placement, by the home's live-task count. Candidates must be signed in and usable
-  on that machine; ties go to codex, agy, grok, claude. Only hc and herdr are selected.
+  after placement, by the home's live-task count. Candidates must be signed in, not out of usage,
+  and usable on that machine. Ties break by: (1) agents not near their usage limit ahead of `near`
+  agents (`unknown` counts as having room), (2) rotation so the agent least recently picked
+  automatically in this home wins, and (3) codex, agy, grok, claude as the final deterministic
+  tie-break. Only hc and herdr are selected.
   `CHARTROOM_BACKEND_ORDER` remains a diagnostic order for explicit-backend alternatives;
   it cannot turn automatic selection into a headless fallback.
 - An explicit `--backend` never downgrades. If it is unavailable, dispatch exits non-zero with
@@ -77,7 +82,9 @@ logged.
   re-dispatch of already-dispatched automatic tasks (placed on a node too), `place_remote_lacks`, and `$CR_BACKEND_ORDER`
   fallback all skip out agents; an explicit `--backend` for an exhausted agent prints a warning
   with its reset time. `chartroom doctor` and `chartroom nodes` report exhausted agents with their
-  reset times.
+  reset times. Agents whose usage state is `near` stay eligible but rank after agents with room
+  (including `unknown`) during automatic selection, and still rotate if every candidate is near its
+  limit.
 - **Detecting worker limit stops.** `watch_look` (and `guest_usage_look_all` / `node usage-look`
   on enrolled nodes) checks for usage-limit stops only on idle/stopped session workers (never
   while mid-turn) or headless error output. For Claude workers with a readable session transcript,

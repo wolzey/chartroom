@@ -681,8 +681,10 @@ sessions only: `hc:grok`, `herdr:grok`, or `node:grok` on a device where grok is
 | `joined:<agent>` | a session you started yourself, that ran `chartroom join` | `peek`; `attach` if it is in tmux/herdr/cmux | mailbox | the `join` skill in that session | verified (Claude Code 2.1.293 in tmux) |
 
 Without `--backend`, dispatch first chooses a machine, then the agent with the fewest live tasks
-in this home among those signed in and usable there. Ties go to **Codex, agy, grok, Claude**, in that
-order. Automatic work uses **hc or herdr full sessions only**; it never falls back to headless,
+in this home among those signed in, not out of usage, and usable there. Ties rank agents with usage
+headroom (`ok` or `unknown`) ahead of agents near their limit, then rotate so the agent least
+recently picked automatically in this home wins, with **Codex, agy, grok, Claude** only as the
+final tie-break. Automatic work uses **hc or herdr full sessions only**; it never falls back to headless,
 tmux, cmux, or command. An explicit `--backend` wins and never silently downgrades.
 Drafts with an assigned backend and unfinished workers count toward the spread; review, done,
 failed and closed tasks do not. Existing workers keep their assignment.
@@ -735,7 +737,9 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   that agent until its `resets_at` passes; an explicit `--backend` for an exhausted agent prints a
   warning with its reset time. `chartroom doctor`, `chartroom nodes`, and the app's **Usage**
   page (Fleet → Usage, `#/usage`, or ⌘K "Usage"; [docs/app.md](docs/app.md#what-it-does)) all show
-  exhausted and near-limit agents with their reset times.
+  exhausted and near-limit agents with their reset times. Near-limit agents (`near`) stay eligible
+  but rank behind agents with headroom (`ok` or `unknown`) during automatic selection, and still
+  rotate if every candidate is near its limit.
 - **Detecting stops and moving work.** During `watch` (and on enrolled nodes via guest checks),
   chartroom detects anchored usage-limit stop banners on idle/stopped workers (`claude`, `codex`,
   `agy`, `grok`) — ignoring mid-turn output, prose, and tool output — marks only that machine's

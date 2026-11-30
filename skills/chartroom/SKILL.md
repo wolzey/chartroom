@@ -111,9 +111,10 @@ plausibly matches, ask one concise question. Check existing reports in
 Independent tasks go out in parallel with no cap. Serialize only on a true dependency, such as
 the same migration or shared external state. Overlapping files alone is not a reason.
 
-**3. Pick a backend.** The commander's explicit choice wins. Otherwise either omit `--backend`
-(chartroom picks the first available one in `CHARTROOM_BACKEND_ORDER` and records any fallback)
-or choose by this rubric, checking `chartroom doctor` for what is available:
+**3. Pick a backend.** The commander's explicit choice wins. Otherwise omit `--backend`
+(automatic dispatch balances live tasks across signed-in full sessions, ranking agents with usage
+headroom ahead of near-limit agents and rotating by least recently picked) or choose by this rubric,
+checking `chartroom doctor` for what is available and `chartroom usage` for headroom:
 
 | Backend | Use for | Watchable | Steering | Survives your restart |
 |---|---|---|---|---|
@@ -124,12 +125,12 @@ or choose by this rubric, checking `chartroom doctor` for what is available:
 | `subagent` | Read-only scouts and quick questions, only where your harness has subagents | No | host | No |
 
 `<agent>` is `claude`, `codex`, `agy` or `grok` (agy and grok run only as `hc:`, `herdr:`, or on a node;
-they have no permission cards or grants, and `chartroom doctor` says whether each is signed in). Prefer full sessions:
-the agents do better in their own harness, so Codex work goes to `hc:codex` unless the commander asks for
-headless. Spread work across vendors when tasks are independent. A
-degraded tool should never stall the fleet. If you named a backend and it is unavailable,
-dispatch fails and names the next viable one. Tell the commander only if it changes what they
-can watch or steer.
+`chartroom doctor` says whether each is signed in). Prefer full sessions (`hc:<agent>` or `herdr:<agent>`):
+the agents do better in their own harness than in headless mode unless the commander asks for headless.
+Check `chartroom usage`, spread work across `codex`, `agy` and `grok` by headroom, and keep new work off
+an agent near its limit (`unknown` usage counts as having room). A degraded or near-limit tool should
+never stall the fleet. If you named a backend and it is unavailable, dispatch fails and names the next
+viable one. Tell the commander only if it changes what they can watch or steer.
 
 **4. Brief.** `chartroom new --project <path> --title "<short>" [--backend <b>] [--kind scout] [--base <ref>]`
 creates a record and a brief scaffold. Then edit the brief:
