@@ -897,6 +897,15 @@ usage_agent_out() { # <agent> [machine]
   return 1
 }
 
+# Returns 0 when <agent> on [machine] is near its usage limit (state == "near"); returns 1 otherwise.
+# Unknown/unrecorded agents are NEVER treated as near.
+usage_agent_near() { # <agent> [machine]
+  local rec
+  rec="$(usage_of "$1" "${2:-}")"
+  [[ -n "$rec" ]] || return 1
+  jq -e '.near == true or .state == "near"' <<<"$rec" >/dev/null 2>&1
+}
+
 # Prints why <agent> on [machine] cannot take new work due to usage, returning 1 when out, 0 when ok.
 # (Matches the `auto_ok` / `agent_login_why` convention: empty + rc 0 = ok; message + rc 1 = unavailable.)
 usage_agent_why() { # <agent> [machine]
@@ -1645,7 +1654,7 @@ cmd_move() {
       local srow
       srow="$(spread_node_agents "[$target_row]" | jq -c '.[0]')"
       avail="$(jq -c --arg old "$old_agent" --argjson same "$same_machine" '(.spread_agents // []) | if $same == 1 then map(select(. != $old)) else . end' <<<"$srow")"
-      pick="$(spread_pick "$(spread_summary "$id")" "$avail" "$only_cl")" || true
+      pick="$(spread_pick "$(spread_summary "$id")" "$avail" "$only_cl" "$(jq -c '.spread_near // []' <<<"$srow")")" || true
       [[ -n "$pick" ]] || die "move: no signed-in agent with remaining usage is available on $target_machine (run chartroom usage and chartroom nodes)"
       new_backend="hc:$pick"
       new_agent="$pick"
@@ -1653,7 +1662,7 @@ cmd_move() {
       local bs
       bs="$(spread_local_backends)"
       avail="$(printf '%s\n' "$bs" | jq -Rsc --arg old "$old_agent" --argjson same "$same_machine" 'split("\n") | map(select(length>0) | split(":")[1]) | if $same == 1 then map(select(. != $old)) else . end')"
-      pick="$(spread_pick "$(spread_summary "$id")" "$avail" "$only_cl")" || true
+      pick="$(spread_pick "$(spread_summary "$id")" "$avail" "$only_cl" "$(spread_local_near)")" || true
       if [[ -n "$pick" ]]; then
         new_backend="$(grep ":$pick$" <<<"$bs" | head -1)"
         new_agent="$pick"

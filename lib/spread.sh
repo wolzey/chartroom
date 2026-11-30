@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# Automatic workers use full sessions only. Compare counts, not rounded percentages: all
-# candidates share the same denominator. The fixed order breaks ties deterministically.
+# Automatic workers use full sessions only. Live count is the first key; ties rank agents with
+# usage headroom (including unknown) ahead of near-limit agents, then rotate by least recently
+# picked automatically in this home, with the fixed order as the final deterministic tie-break.
 spread_auto() {
   [[ "$(meta "$1" backend_source)" == auto && -z "$(meta "$1" dispatched)" ]]
 }
@@ -39,20 +40,46 @@ spread_facts() {
 }
 spread_summary() {
   spread_facts | jq -sc --arg exclude "${1:-}" '["codex","agy","grok","claude"] as $order | [.[] | select(.id != $exclude)] as $tasks |
-    [$order[] as $a | {agent:$a,
-      live: ([$tasks[] | select((.backend // "" | sub("^herdr-"; "herdr:") | split(":") | last) == $a)
-        | select(.spread_state | IN("review","done","closed","failed") | not)] | length),
-      clean: ([$tasks[] | select((.review_of // "") == "" and .review_agent == $a and .review_result == "clean")] | length),
-      rework: ([$tasks[] | select((.review_of // "") == "" and .review_agent == $a and .review_result == "rework")] | length)}]'
+    [$order[] as $a |
+      ([$tasks[]
+        | select((.backend // "" | sub("^herdr-"; "herdr:") | split(":") | last) == $a)
+        | select(.backend_source == "auto" or ((.node_placed // "" | tostring) == "1" and .node_source == "auto"))
+        | select((.dispatched // "") != "")
+        | .dispatched] | sort) as $auto_ts
+      | ($auto_ts | last // "") as $last_auto
+      | {agent:$a,
+        live: ([$tasks[] | select((.backend // "" | sub("^herdr-"; "herdr:") | split(":") | last) == $a)
+          | select(.spread_state | IN("review","done","closed","failed") | not)] | length),
+        last_auto: (if $last_auto == "" then null else $last_auto end),
+        last_auto_n: (if $last_auto == "" then 0 else ([$auto_ts[] | select(. == $last_auto)] | length) end),
+        clean: ([$tasks[] | select((.review_of // "") == "" and .review_agent == $a and .review_result == "clean")] | length),
+        rework: ([$tasks[] | select((.review_of // "") == "" and .review_agent == $a and .review_result == "rework")] | length)}]'
 }
 spread_line() {
   jq -r '"agents: " + (map("\(.agent) \(.live) live, reviews \(.clean) clean / \(.rework) rework") | join("; "))' <<<"$1"
 }
-spread_pick() { # <counts json> <available agents json> <claude-only 0|1>
-  jq -er --argjson available "$2" --arg only "$3" '
+spread_pick() { # <counts json> <available agents json> <claude-only 0|1> [near agents json]
+  jq -er --argjson available "$2" --arg only "$3" --argjson near "${4:-[]}" '
     [to_entries[] | select(.value.agent as $a | $available | index($a))
       | select($only != "1" or .value.agent == "claude")]
-    | sort_by([.value.live,.key]) | .[0].value.agent // empty' <<<"$1"
+    | sort_by([
+        .value.live,
+        (if (.value.agent as $a | $near | index($a)) then 1 else 0 end),
+        (.value.last_auto // ""),
+        (.value.last_auto_n // 0),
+        .key
+      ])
+    | .[0].value.agent // empty' <<<"$1"
+}
+spread_local_near() { # -> JSON array of local agents whose usage state is "near"
+  local a near=()
+  if declare -F usage_agent_near >/dev/null 2>&1; then
+    for a in codex agy grok claude; do
+      if usage_agent_near "$a"; then near+=("$a"); fi
+    done
+  fi
+  if (( ${#near[@]} == 0 )); then echo '[]'
+  else printf '%s\n' "${near[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))'; fi
 }
 spread_local_backends() {
   local a r
@@ -68,7 +95,7 @@ spread_select_local() { # <id>, sets SELECTED; remote placement may replace it
   local bs a only=0
   if place_on "$(fleet_devices_json)"; then SELECTED=hc:claude; return 0; fi
   bs="$(spread_local_backends)"; spread_claude "$1" && only=1
-  if a="$(spread_pick "$(spread_summary "$1")" "$(printf '%s\n' "$bs" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" "$only")"; then
+  if a="$(spread_pick "$(spread_summary "$1")" "$(printf '%s\n' "$bs" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" "$only" "$(spread_local_near)")"; then
     SELECTED="$(grep ":$a$" <<<"$bs" | head -1)"; return 0
   fi
   die 'no backend available: automatic work needs a signed-in agent in hc or herdr. Run chartroom doctor.'
@@ -76,24 +103,43 @@ spread_select_local() { # <id>, sets SELECTED; remote placement may replace it
 
 # Node probes already report tool and login status. Local candidates use the same login
 # checks plus runner probes; a remote candidate needs hc, the supported remote runner.
-# Agents that are out of subscription usage on a node are skipped until reset.
-spread_node_agents() { # <rows json> -> rows with spread_agents
-  local local_bs out_map='{}'
+# Agents that are out of subscription usage on a node are skipped until reset; near-limit
+# agents are carried in spread_near so automatic picks rank them after agents with room.
+spread_node_agents() { # <rows json> -> rows with spread_agents and spread_near
+  local local_bs local_near='[]' out_map='{}' near_map='{}' uall='[]'
   local_bs="$(spread_local_backends)"
+  local_near="$(spread_local_near)"
   if declare -F usage_all_json >/dev/null 2>&1; then
-    out_map="$(usage_all_json | jq -c 'map(select(.out == true) | {key: "\(.machine)|\(.agent)", value: true}) | from_entries')"
+    uall="$(usage_all_json)"
+    out_map="$(jq -c 'map(select(.out == true) | {key: "\(.machine)|\(.agent)", value: true}) | from_entries' <<<"$uall")"
+    near_map="$(jq -c 'map(select(.near == true or .state == "near") | {key: "\(.machine)|\(.agent)", value: true}) | from_entries' <<<"$uall")"
   fi
   jq -c --argjson local_agents "$(printf '%s\n' "$local_bs" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" \
-    --argjson out "$out_map" '
-    map(. as $r | . + {spread_agents: (if .local then $local_agents else
-      ["codex","agy","grok","claude"] | map(. as $a
-        | select($r.device.status == "online" and $r.runner.hc == "up" and $r.tools[$a].status == "ok" and $r.logins[$a].status == "ok"
-          and (($r.usage[$a].out // false) | not) and (($out["\($r.machine)|\($a)"] // false) | not))) end)})' <<<"$1"
+    --argjson local_near "$local_near" \
+    --argjson out "$out_map" \
+    --argjson near "$near_map" '
+    map(. as $r
+      | (if .local then $local_agents else
+          ["codex","agy","grok","claude"] | map(. as $a
+            | select($r.device.status == "online" and $r.runner.hc == "up" and $r.tools[$a].status == "ok" and $r.logins[$a].status == "ok"
+              and (($r.usage[$a].out // false) | not) and (($out["\($r.machine)|\($a)"] // false) | not))) end) as $agents
+      | (if .local then $local_near else
+          [$agents[] | . as $a
+            | select(if ($r.usage[$a] != null) then (($r.usage[$a].near // false) or ($r.usage[$a].state == "near"))
+                     else ($near["\($r.machine)|\($a)"] // false) end)] end) as $nagents
+      | . + {spread_agents: $agents, spread_near: $nagents})' <<<"$1"
 }
 spread_select_row() { # <id> <row>, sets SELECTED
-  local a only=0
+  local a only=0 near_json
   spread_claude "$1" && only=1
-  a="$(spread_pick "$(spread_summary "$1")" "$(jq -c '.spread_agents // []' <<<"$2")" "$only")" || die 'no signed-in full-session agent available on the selected node'
+  if jq -e 'has("spread_near")' <<<"$2" >/dev/null 2>&1; then
+    near_json="$(jq -c '.spread_near // []' <<<"$2")"
+  elif [[ "$(jq -r '.local // false' <<<"$2")" == true ]]; then
+    near_json="$(spread_local_near)"
+  else
+    near_json="$(jq -c '[(.spread_agents // [])[] as $a | select((.usage[$a].near // false) or (.usage[$a].state == "near")) | $a]' <<<"$2")"
+  fi
+  a="$(spread_pick "$(spread_summary "$1")" "$(jq -c '.spread_agents // []' <<<"$2")" "$only" "$near_json")" || die 'no signed-in full-session agent available on the selected node'
   if [[ "$(jq -r '.local // false' <<<"$2")" == true ]]; then
     SELECTED="$(spread_local_backends | grep ":$a$" | head -1)"
     [[ -n "$SELECTED" ]] || die "the selected local agent $a is no longer usable"

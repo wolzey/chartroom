@@ -270,7 +270,7 @@ select_backend() { # <id> -> sets SELECTED
         row="$(nodes_device_row "$(fleet_device_json "$(meta "$id" node)")" "$(date +%s)" 2>/dev/null || true)"
         if [[ -n "$row" ]]; then
           row="$(spread_node_agents "[$row]" | jq -c '.[0]')"
-          next_a="$(spread_pick "$(spread_summary "$id")" "$(jq -c '.spread_agents // []' <<<"$row")" "$only" 2>/dev/null || true)"
+          next_a="$(spread_pick "$(spread_summary "$id")" "$(jq -c '.spread_agents // []' <<<"$row")" "$only" "$(jq -c '.spread_near // []' <<<"$row")" 2>/dev/null || true)"
         fi
         if [[ -n "$next_a" ]]; then
           SELECTED_NODE_BACKEND="hc:$next_a"
@@ -284,7 +284,7 @@ select_backend() { # <id> -> sets SELECTED
       local bs next_a="" only=0
       bs="$(spread_local_backends)"
       spread_claude "$id" && only=1
-      next_a="$(spread_pick "$(spread_summary "$id")" "$(printf '%s\n' "$bs" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" "$only" 2>/dev/null || true)"
+      next_a="$(spread_pick "$(spread_summary "$id")" "$(printf '%s\n' "$bs" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" "$only" "$(spread_local_near)" 2>/dev/null || true)"
       if [[ -n "$next_a" ]]; then
         SELECTED="$(grep ":$next_a$" <<<"$bs" | head -1)"
         warn "re-dispatching $id: $want is unavailable ($uwhy); switching to $SELECTED"
@@ -1977,7 +1977,7 @@ cmd_doctor() {
   done
   local available pick
   available="$(spread_local_backends)"
-  pick="$(spread_pick "$(spread_summary)" "$(printf '%s\n' "$available" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" 0)" || true
+  pick="$(spread_pick "$(spread_summary)" "$(printf '%s\n' "$available" | jq -Rsc 'split("\n") | map(select(length>0) | split(":")[1])')" 0 "$(spread_local_near)")" || true
   first_ok="$(grep ":${pick:-none}$" <<<"$available" | head -1 || true)"
   local jwhy="not dispatched: a running session joins with chartroom join"
   for b in joined:claude joined:codex; do

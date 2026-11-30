@@ -312,3 +312,226 @@ review_runner() {
   run cr status --spread --json
   [ "$(jq -c '.[] | select(.agent=="grok") | [.clean,.rework]' <<<"$output")" = '[1,1]' ]
 }
+
+spread_setup_all_agents() {
+  export CHARTROOM_MACHINE_NAME=desk
+  use_fake hc agy grok
+  export FAKE_HC_DIR="$BATS_TEST_TMPDIR/hc"
+  mkdir -p "$FAKE_HC_DIR"
+  core_up
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/codex"
+  printf '#!/usr/bin/env bash\necho '\''{"loggedIn":true}'\''\n' >"$BIN/claude"
+  chmod +x "$BIN/codex" "$BIN/claude"
+}
+
+write_usage_state() { # <agent> <ok|near|out|unknown> [machine]
+  local agent="$1" kind="$2" mach="${3:-desk}" fut now_iso
+  mkdir -p "$CHARTROOM_HOME/usage"
+  now_iso="$(jq -rn 'now | floor | todate')"
+  fut="$(jq -rn '(now | floor) + 86400 | todate')"
+  case "$kind" in
+    ok)
+      jq -cn --arg a "$agent" --arg m "$mach" --arg s "$now_iso" --arg r "$fut" \
+        '{schema:1,agent:$a,machine:$m,local:true,status:"ok",sampled_at:$s,recorded_at:$s,
+          windows:[{id:"7d",label:"7d",used_pct:10,left_pct:90,resets_at:$r,active:true,scoped:false}]}' \
+        >"$CHARTROOM_HOME/usage/${mach}--${agent}.json" ;;
+    near)
+      jq -cn --arg a "$agent" --arg m "$mach" --arg s "$now_iso" --arg r "$fut" \
+        '{schema:1,agent:$a,machine:$m,local:true,status:"ok",sampled_at:$s,recorded_at:$s,
+          windows:[{id:"7d",label:"7d",used_pct:85,left_pct:15,resets_at:$r,active:true,scoped:false}]}' \
+        >"$CHARTROOM_HOME/usage/${mach}--${agent}.json" ;;
+    out)
+      jq -cn --arg a "$agent" --arg m "$mach" --arg s "$now_iso" --arg r "$fut" \
+        '{schema:1,agent:$a,machine:$m,local:true,status:"ok",sampled_at:$s,recorded_at:$s,
+          windows:[{id:"7d",label:"7d",used_pct:98,left_pct:2,resets_at:$r,active:true,scoped:false}]}' \
+        >"$CHARTROOM_HOME/usage/${mach}--${agent}.json" ;;
+    unknown)
+      jq -cn --arg a "$agent" --arg m "$mach" --arg s "$now_iso" \
+        '{schema:1,agent:$a,machine:$m,local:true,status:"unknown",sampled_at:$s,recorded_at:$s,
+          windows:[],reason:"usage unavailable"}' \
+        >"$CHARTROOM_HOME/usage/${mach}--${agent}.json" ;;
+  esac
+}
+
+record_finished_auto() { # <agent> <dispatched iso> [node_placed 0|1]
+  local agent="$1" ts="$2" np="${3:-0}" tid
+  tid="$(new_task)"
+  if [[ "$np" == 1 ]]; then
+    set_meta "$tid" ".backend=\"node:$agent\" | .backend_source=\"explicit\" | .node_placed=\"1\" | .node_source=\"auto\" | .dispatched=\"$ts\" | .closed=\"$ts\""
+  else
+    set_meta "$tid" ".backend=\"hc:$agent\" | .backend_source=\"auto\" | .dispatched=\"$ts\" | .closed=\"$ts\""
+  fi
+}
+
+@test "spread ranks near-limit codex behind agy with room on local dispatch, doctor, and node rows" {
+  spread_setup_all_agents
+  write_usage_state codex near
+  write_usage_state agy ok
+  write_usage_state grok ok
+  write_usage_state claude ok
+
+  id="$(new_task)"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:agy"* ]]
+
+  run cr doctor --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.auto' <<<"$output")" = hc:agy ]
+
+  # Same ranking applies to remote node rows via spread_node_agents + spread_select_row.
+  rows='[{"machine":"mini","local":false,"device":{"status":"online"},"runner":{"hc":"up"},"tools":{"codex":{"status":"ok"},"agy":{"status":"ok"}},"logins":{"codex":{"status":"ok"},"agy":{"status":"ok"}},"usage":{"codex":{"out":false,"near":true,"state":"near"},"agy":{"out":false,"near":false,"state":"ok"}}}]'
+  run bash -c '
+    export CHARTROOM_HOME="$2"
+    source "$1/lib/core.sh"; source "$1/lib/store.sh"; source "$1/lib/place.sh"; source "$1/lib/spread.sh"
+    load_config
+    state_of() { echo draft; }
+    spread_local_backends() { :; }
+    row="$(spread_node_agents "$3" | jq -c ".[0]")"
+    spread_select_row "$4" "$row"
+    printf "%s\n" "$SELECTED"
+  ' _ "$REPO_ROOT" "$CHARTROOM_HOME" "$rows" "$id"
+  [ "$status" -eq 0 ]
+  [ "$output" = hc:agy ]
+}
+
+@test "spread treats unknown grok usage as having room and does not rank it after ok agents" {
+  spread_setup_all_agents
+  write_usage_state codex near
+  write_usage_state agy near
+  write_usage_state grok unknown
+  write_usage_state claude ok
+
+  id="$(new_task)"
+  # grok (unknown) and claude (ok) tie on live=0 and headroom; fixed order grok before claude picks grok.
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:grok"* ]]
+
+  run cr doctor --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.auto' <<<"$output")" = hc:grok ]
+
+  # When codex, agy, and claude all have ok usage and recent auto picks, unknown grok wins rotation.
+  write_usage_state codex ok
+  write_usage_state agy ok
+  record_finished_auto codex "2026-11-30T10:00:01Z"
+  record_finished_auto agy "2026-11-30T10:00:02Z"
+  record_finished_auto claude "2026-11-30T10:00:03Z"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:grok"* ]]
+}
+
+@test "successive automatic picks with nothing live rotate through agents with room instead of repeating codex" {
+  spread_setup_all_agents
+  write_usage_state codex ok
+  write_usage_state agy ok
+  write_usage_state grok ok
+  write_usage_state claude ok
+
+  id="$(new_task)"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:codex"* ]]
+  record_finished_auto codex "2026-11-30T10:00:01Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:agy"* ]]
+  run cr doctor --json
+  [ "$status" -eq 0 ]; [ "$(jq -r '.auto' <<<"$output")" = hc:agy ]
+  # Node-placed automatic tasks (node_placed=1, node_source=auto) also count in the rotation.
+  record_finished_auto agy "2026-11-30T10:00:02Z" 1
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:grok"* ]]
+  record_finished_auto grok "2026-11-30T10:00:03Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:claude"* ]]
+  record_finished_auto claude "2026-11-30T10:00:04Z"
+
+  # Full cycle completed: least recently picked (codex) wins again.
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:codex"* ]]
+
+  # Rapid picks within the same second still rotate instead of sticking on codex.
+  record_finished_auto codex "2026-11-30T10:05:00Z"
+  record_finished_auto agy "2026-11-30T10:05:00Z"
+  record_finished_auto grok "2026-11-30T10:05:00Z"
+  record_finished_auto claude "2026-11-30T10:05:00Z"
+  record_finished_auto codex "2026-11-30T10:05:00Z"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:agy"* ]]
+}
+
+@test "spread still picks by rotation when every available agent is near its usage limit" {
+  spread_setup_all_agents
+  write_usage_state codex near
+  write_usage_state agy near
+  write_usage_state grok near
+  write_usage_state claude near
+
+  id="$(new_task)"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:codex"* ]]
+  record_finished_auto codex "2026-11-30T10:00:01Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:agy"* ]]
+  run cr doctor --json
+  [ "$status" -eq 0 ]; [ "$(jq -r '.auto' <<<"$output")" = hc:agy ]
+  record_finished_auto agy "2026-11-30T10:00:02Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:grok"* ]]
+  record_finished_auto grok "2026-11-30T10:00:03Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:claude"* ]]
+  record_finished_auto claude "2026-11-30T10:00:04Z"
+
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:codex"* ]]
+}
+
+@test "Claude-only tasks still pick claude even when claude is near its limit and others have room" {
+  spread_setup_all_agents
+  write_usage_state codex ok
+  write_usage_state agy ok
+  write_usage_state grok ok
+  write_usage_state claude near
+
+  mcp="$(new_task --needs mcp)"
+  run cr dispatch "$mcp" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:claude"* ]]
+
+  br="$(new_task)"
+  printf '\nNeeds: browser\n' >>"$CHARTROOM_HOME/tasks/$br/brief.md"
+  run cr dispatch "$br" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:claude"* ]]
+}
+
+@test "fully out agents remain excluded from automatic picks even when least recently used" {
+  spread_setup_all_agents
+  write_usage_state codex out
+  write_usage_state agy near
+  write_usage_state grok near
+  write_usage_state claude near
+  record_finished_auto agy "2026-11-30T10:00:01Z"
+  record_finished_auto grok "2026-11-30T10:00:02Z"
+  record_finished_auto claude "2026-11-30T10:00:03Z"
+
+  id="$(new_task)"
+  run cr dispatch "$id" --dry-run
+  [ "$status" -eq 0 ]; [[ "$output" == *"hc:agy"* ]]
+  run cr doctor --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.agents.codex.usable' <<<"$output")" = false ]
+  [ "$(jq -r '.auto' <<<"$output")" = hc:agy ]
+
+  write_usage_state agy out
+  write_usage_state grok out
+  write_usage_state claude out
+  run cr dispatch "$id" --dry-run
+  [ "$status" -ne 0 ]; [[ "$output" == *"no backend available"* ]]
+  run cr doctor --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.auto' <<<"$output")" = null ]
+}
