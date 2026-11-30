@@ -792,3 +792,46 @@ EOF
   [ "$(agy_hook future_tool '{}' | jq -r .decision)" = deny ]
   [ "$(jq -r .answer "$CHARTROOM_HOME/permits/$id/$(card_id).answer.json")" = expired ]
 }
+
+# update_steps rewrites the checklist on every call, so an "always" signature would ask again
+# each time. It maps to agy:own-steps and passes. A closed or unknown task still denies, and an
+# unmapped name is still a commander:unlisted card. update_focus is the same kind of call.
+@test "agy broker: update_steps and update_focus pass with no card; a closed task and an unmapped tool do not" {
+  task_with_worktree --backend hc:agy
+  local steps focus mapped t out="$BATS_TEST_TMPDIR/agy-steps.out" pid f
+  steps='{"steps":[{"status":"in_progress","title":"Map the checklist tool"},{"status":"pending","title":"Add the permit rule"}]}'
+  mapped="$(agy_payload update_steps "$steps" | jq -r -f "$REPO_ROOT/lib/agy-permit.jq" | jq -r .tool_name)"
+  [ "$mapped" = agy:own-steps ]
+  [ "$(agy_hook update_steps "$steps" | jq -r .decision)" = allow ]
+  # A different list is a different signature. It still allows, and writes no card.
+  steps='{"steps":[{"status":"done","title":"Map the checklist tool"},{"status":"in_progress","title":"Add the permit rule"}]}'
+  [ "$(agy_hook update_steps "$steps" | jq -r .decision)" = allow ]
+  [ -z "$(card_file)" ]
+  events "$id" | grep -q "permit: allowed agy:own-steps by policy (local:own-steps)"
+  focus='{"focus":"Inspecting the permit mapping"}'
+  mapped="$(agy_payload update_focus "$focus" | jq -r -f "$REPO_ROOT/lib/agy-permit.jq" | jq -r .tool_name)"
+  [ "$mapped" = agy:own-focus ]
+  [ "$(agy_hook update_focus "$focus" | jq -r .decision)" = allow ]
+  [ "$(agy_hook update_focus '{"focus":"Writing the permit rule"}' | jq -r .decision)" = allow ]
+  [ -z "$(card_file)" ]
+  events "$id" | grep -q "permit: allowed agy:own-focus by policy (local:own-focus)"
+  # Delegation is unchanged: bypass still refuses these outright.
+  for t in invoke_subagent define_subagent schedule; do
+    [ "$(agy_hook "$t" '{}' | jq -r .decision)" = deny ]
+  done
+  # An unmapped name is still the blocking unlisted card.
+  agy_hook not_a_tool '{}' >"$out" & pid=$!
+  wait_card
+  [ "$(jq -r .rule "$(card_file)")" = commander:unlisted ]
+  [ "$(jq -r .blocking "$(card_file)")" = true ]
+  answer "$(card_id)" deny --note 'test refusal'
+  wait "$pid"
+  [ "$(jq -r .decision "$out")" = deny ]
+  rm -f "$CHARTROOM_HOME/permits/$id"/p-*.json
+  # Closed and unknown tasks refuse update_steps the same way they refuse any other call.
+  f="$CHARTROOM_HOME/tasks/$id/meta.json"
+  jq '.closed = "2026-11-30T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  [ "$(agy_hook update_steps "$steps" | jq -r .decision)" = deny ]
+  [ "$(agy_hook run_command '{"CommandLine":"echo test"}' | jq -r .decision)" = deny ]
+  [ "$(agy_payload update_steps "$steps" | cr hook no-such-task agy-pre-tool | jq -r .decision)" = deny ]
+}

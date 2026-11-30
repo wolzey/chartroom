@@ -25,7 +25,8 @@ native and legacy file-tool arguments, then applies the same policy's guards, gr
 rules and commander classes. The hook holds the call until a card is answered or expires;
 it does not rely on an approval callback. Unknown tools, including MCP and browser calls, require
 cards. `manage_task` status, list,
-output and kill apply only to this conversation’s own background tasks and pass without cards;
+output and kill apply only to this conversation’s own background tasks and pass without cards.
+`update_steps` (the live checklist) and `update_focus` (the displayed focus phrase) do too;
 `send_input` is checked as Bash, including the pattern-kill guard. In bypass, `invoke_subagent`,
 `define_subagent` and `schedule` are denied until hook inheritance is verified. The hook pins the
 permission mode at launch, so changing a setting requires a relaunch to take effect. agy defaults
