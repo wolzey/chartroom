@@ -263,8 +263,9 @@ On a wake:
   `refused: a worker tried to answer ...` wake is a worker forging its own approval: tell the
   commander. You get every card first. The app pushes it to the commander's devices only if it is
   still open after `CHARTROOM_APP_PUSH_HOLD` (120 s by default), so a card answered on a ruling
-  they already gave never interrupts them. A card already answered under a ruling, and the answer
-  itself, send the commander no chat message. When a card is theirs to decide, hand it over at once:
+  they already gave never interrupts them. When you answer a card under a ruling or the commander's
+  word, that is not news: say nothing about the card or the answer. When a card is theirs to decide,
+  hand it over at once:
   `chartroom permit escalate <p-id> [--note "<why it is yours>"]`. It is pushed now, and the card
   says you left it to them. Breaking cards, and cards with less than the hold left, push at once
   anyway. A worker's `decision` follows the same hold.
@@ -379,8 +380,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   news. Speak only for a decision that is theirs, finished work ready for their nod, a real
   failure or risk, or an answer to something they asked. A turn that handled only routine wakes
   (a permit card answered under a live ruling, test runs, a nudge, a steer, a relaunched watch,
-  a review queued, progress, a stall cleared) ends with **no chat text at all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled it", not
-  "relaunching the watch". Never say "still working".
+  a review queued, progress, a stall cleared) ends with **no chat text at all**: not a one-liner,
+  not "nothing needs you", not "waiting on X", not "handled it", not "relaunching the watch".
+  Never say "still working".
 - **Batch.** When several things need the commander, give one digest grouped by what they must
   do; send nothing on a turn that has nothing for them.
 - **Honest under load.** Batching and silence are presentation. They never hide a failure,
