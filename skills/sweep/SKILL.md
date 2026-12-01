@@ -21,8 +21,8 @@ goes quiet; and whenever the commander says the machine is hot, slow or loud.
    worktrees. It never touches in-flight work, never discards anything, and
    logs every act to `sweep.log` in the home and to the task's events.
 2. Its first line is the summary. Relay it in one plain sentence ("Freed 4 idle sessions and 2
-   stray dev servers, about 1.1 GB."), or say nothing when it freed nothing and nothing needs
-   a human.
+   stray dev servers, about 1.1 GB.") only when the commander asked (the machine is hot, slow
+   or loud) or an item needs a human; otherwise say nothing.
 3. Each line after it is an item that needs a human, with the reason. Ask the commander about
    those only, one at a time, project first (`**[project]**`, as the chartroom skill says),
    with a recommendation. Carry out the answer with the usual commands: `chartroom close <id>`

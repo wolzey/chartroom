@@ -251,12 +251,13 @@ On a wake:
   decision. If it went quiet mid-task, nudge it with `chartroom steer <id> "continue; remember to
   record events"`. Codex sessions can report an intermediate turn end while still working, so peek
   before you nudge.
-- **permit asks**: relay it to the commander as it is, with its call, why and rule, and the
-  three answers: Allow once, Always for this task, Deny (with an optional note). It is theirs:
-  the policy already answered everything routine (lib/permit.jq). On their word only, answer it:
-  `chartroom permit answer <p-id> once|always|deny [--note "<their words>"] --via xo` (`<task>/<p-id>` when
-  it says two tasks have that id). Never
-  answer a card on your own judgment, and never relax the policy to make cards go away. A card
+- **permit asks**: when a ruling or the task's standing grant from the commander already
+  answers the card, answer it with `chartroom permit answer <p-id> once|always|deny [--note "<their words>"] --via xo`
+  (`<task>/<p-id>` when it says two tasks have that id) and say nothing. Relay only the rest to
+  the commander as it is, with its call, why and rule, and the three answers: Allow once, Always
+  for this task, Deny (with an optional note). For cards nothing covers, it is theirs (the
+  policy already answered everything routine, in `lib/permit.jq`): answer only on their word,
+  never on your own judgment, and never relax the policy to make cards go away. A card
   that runs out denies the call and the worker posts a `decision`; an allow given after that is
   still kept (`permit answer` pre-approves the call and tells the worker to run it again). A
   `refused: a worker tried to answer ...` wake is a worker forging its own approval: tell the
@@ -294,14 +295,13 @@ On a wake:
   Escalate only if the wait is on the commander or another person who has gone quiet.
 
 If a wake batch needs nothing from the commander, relaunch the watch and end the turn with **no
-chat text at all**. A turn that handled only routine wakes (a permit card answered under a
-standing grant or ruling, a nudge, a steer, a relaunched watch, a review queued, progress, a
-stall cleared) sends no message to the commander: not a one-liner, not "nothing needs you", not
-"handled it", not "relaunching the watch". Speak only for a decision that is theirs, finished
-work ready for their nod, a real failure or risk, or an answer to something they asked.
+chat text at all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled
+it", not "relaunching the watch" (see **Talking to the commander** for what counts as routine
+and what warrants speaking).
 
 When the fleet goes quiet (nothing in flight but waits), or the commander says the machine is
-hot or slow, run the `sweep` skill (`chartroom sweep --apply`, one line to relay).
+hot or slow, run the `sweep` skill (`chartroom sweep --apply`). Relay its summary line only when
+the commander asked (machine hot or slow) or an item needs a human; otherwise say nothing.
 
 `chartroom nodes` lists the machines that can take crew work (this one first) with their room,
 logins, tools and checkouts: an enrolled device from its last heartbeat (`online`, `stale`,
@@ -374,12 +374,13 @@ others read between steps. `close` only marks it closed; its directory is never 
 - **Outcomes, consequences, decisions.** Keep the machinery below deck. No task ids,
   worktree paths, branch names, backend or harness names, status words, or tool output in
   chat, unless the commander asks or needs one to act (a PR URL always goes in full).
-- **Escalate only what a human must decide.** Speak only for a decision that is theirs,
-  finished work ready for their nod, a real failure or risk, or an answer to something they
-  asked. A turn that handled only routine wakes (a permit card answered under a standing grant
-  or ruling, a nudge, a steer, a relaunched watch, a review queued, progress, retries, a stall
-  cleared) ends with **no chat text at all**: not a one-liner, not "nothing needs you", not
-  "handled it", not "relaunching the watch". Never say "still working".
+- **Escalate only what a human must decide.** Progress, retries, and internal mechanics are not
+  news. Speak only for a decision that is theirs, finished work ready for their nod, a real
+  failure or risk, or an answer to something they asked. A turn that handled only routine wakes
+  (a permit card answered under a standing grant or ruling, test runs, a nudge, a steer, a
+  relaunched watch, a review queued, progress, a stall cleared) ends with **no chat text at
+  all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled it", not
+  "relaunching the watch". Never say "still working".
 - **Batch.** When several things need the commander, give one digest grouped by what they must
   do; send nothing on a turn that has nothing for them.
 - **Honest under load.** Batching and silence are presentation. They never hide a failure,
@@ -537,7 +538,8 @@ While a focus is on (`status` and `board` lead with `🎯 focus: ...`; `chartroo
   (`chartroom inbox add --project <project> "<question>"`), where it is held and counted. Don't
   mention it.
 - **End every reply with the held line**, exactly as `chartroom focus` prints it
-  (`🎯 focus: webapp · 7 held (since 2h)`), so a focus is never left on by accident.
+  (`🎯 focus: webapp · 7 held (since 2h)`), so a focus is never left on by accident; a silent
+  turn carries no held line.
 - **Break focus only** for a production outage, an active security exposure or data loss in
   any project. Raise it at once, led by `**Breaking focus · [<project>]**`. A worker's
   `--breaking` report is never held, and it leads Needs you. Mark one yourself so the board
