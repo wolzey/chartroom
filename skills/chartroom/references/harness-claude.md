@@ -15,8 +15,10 @@ Bash  command: chartroom watch --once
 It blocks until something needs you, prints the wake(s), one per line, and exits 0; Claude Code
 wakes you when it exits. Handle the batch, then start the next one the same way. Keep exactly
 one running for the whole session: the same stream carries relays from other homes' XOs
-(`[relay <id>] [from <home>] ...`), so there is no second watcher to run. Starting it again is
-never news: no "restarted the watcher" or "nothing new" lines; a quiet fleet stays silent.
+(`[relay <id>] [from <home>] ...`), so there is no second watcher to run. If nothing in the
+batch needs the commander, end the turn with **no text at all** after relaunching `watch --once`:
+not a one-liner, not "restarted the watcher", not "nothing new", not "handled it". A quiet
+fleet stays silent.
 
 `--once` keeps its own cursor, `$CHARTROOM_HOME/.watch-cursor`, so no logged event or relay is
 missed between calls. The streaming `chartroom watch` never moves it, so in a home that has used

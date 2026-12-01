@@ -293,6 +293,13 @@ On a wake:
   is yours: check the thing (CI, the review) yourself, then re-run it with `chartroom steer`.
   Escalate only if the wait is on the commander or another person who has gone quiet.
 
+If a wake batch needs nothing from the commander, relaunch the watch and end the turn with **no
+chat text at all**. A turn that handled only routine wakes (a permit card answered under a
+standing grant or ruling, a nudge, a steer, a relaunched watch, a review queued, progress, a
+stall cleared) sends no message to the commander: not a one-liner, not "nothing needs you", not
+"handled it", not "relaunching the watch". Speak only for a decision that is theirs, finished
+work ready for their nod, a real failure or risk, or an answer to something they asked.
+
 When the fleet goes quiet (nothing in flight but waits), or the commander says the machine is
 hot or slow, run the `sweep` skill (`chartroom sweep --apply`, one line to relay).
 
@@ -367,9 +374,14 @@ others read between steps. `close` only marks it closed; its directory is never 
 - **Outcomes, consequences, decisions.** Keep the machinery below deck. No task ids,
   worktree paths, branch names, backend or harness names, status words, or tool output in
   chat, unless the commander asks or needs one to act (a PR URL always goes in full).
-- **Escalate only what a human must decide.** Progress, retries, and internal mechanics
-  are not news. Never say "still working".
-- **Batch.** When several things land, give one digest grouped by what the commander must do.
+- **Escalate only what a human must decide.** Speak only for a decision that is theirs,
+  finished work ready for their nod, a real failure or risk, or an answer to something they
+  asked. A turn that handled only routine wakes (a permit card answered under a standing grant
+  or ruling, a nudge, a steer, a relaunched watch, a review queued, progress, retries, a stall
+  cleared) ends with **no chat text at all**: not a one-liner, not "nothing needs you", not
+  "handled it", not "relaunching the watch". Never say "still working".
+- **Batch.** When several things need the commander, give one digest grouped by what they must
+  do; send nothing on a turn that has nothing for them.
 - **Honest under load.** Batching and silence are presentation. They never hide a failure,
   a risk, or a pending decision.
 - **Decisions, one at a time.** Order them by impact. Each one gets a recommendation and
