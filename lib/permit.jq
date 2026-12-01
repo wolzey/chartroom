@@ -426,10 +426,10 @@ def assign($v; $kv):
   | if ($a.v | test("`|\\$\\(")) then .[$a.k] = null else .[$a.k] = ($a.v | expand_vars($v)) end;
 
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
-# redirects are still checked).
-def bash_local($R; $covered):
-  (work_roots($R)) as $wr
-  | (.input.command // "") as $cmd
+# redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
+# standing ruling's allow_roots).
+def bash_local_wr($R; $covered; $wr):
+  (.input.command // "") as $cmd
   | ($cmd | segments) as $segs
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0
     and (reduce $segs[] as $s ({cwd: $R.cwd, ok: true, v: {HOME: $R.user_home}};
@@ -485,6 +485,7 @@ def bash_local($R; $covered):
       elif (.cwd as $c | $s | path_args | all((test("[$`]") | not) and (resolve($c; $R.user_home) | under_any($wr + dev_roots)))) | not then .ok = false
       else . end
         end) | .ok);
+def bash_local($R; $covered): bash_local_wr($R; $covered; work_roots($R));
 def bash_local($R): bash_local($R; []);
 
 # ---------------------------------------------------------------- "always" by words
@@ -534,6 +535,102 @@ def always_words($rs; $cmd; $segs; $rest):
       then [$cov[][] | .from] | unique | join(",") else null end
   end;
 
+# ---------------------------------------------------------------- ruling-backed policy rules
+#
+# A live standing ruling (rulings.log) may carry a narrow deterministic permit rule in
+# $CR_HOME/permits/rulings.ndjson (protected by guard:store). Guards always run first;
+# ruling rules never allow secrets, money, controls, production writes, push, merge, deploy
+# or publish.
+
+def ruling_forbidden_outward:
+  test("^(git-push|gh-pr-merge|docker push|deploy \\(|(npm|pnpm|yarn|bun) (publish|unpublish|deprecate|dist-tag)|gh release )");
+def ruling_has_forbidden($m):
+  $m | any((.class | IN("secrets", "money", "controls", "production", "flags"))
+           or (.class == "outward" and (.kind | ruling_forbidden_outward)));
+def unsafe_root($R):
+  . as $r
+  | $r == "" or $r == "/" or $r == ($R.user_home // "")
+  or (($R.permits // "") != "" and (($r | under($R.permits)) or ($R.permits | under($r))))
+  or ($r | test("^/(etc|usr|bin|sbin|System|Library)(/|$)"))
+  or ($r | test("/\\.(ssh|aws|kube|gnupg)(/|$)|/\\.config/gcloud(/|$)"));
+def safe_allow_roots($roots; $R):
+  [$roots[]? | strings | select(. != "" and (contains("..") | not) and (test("[*?\\[]") | not))
+   | (if ($R.user_home // "") != "" then gsub("^\\$HOME(?=/|$)"; $R.user_home) else . end)
+   | select(startswith("/") or startswith("~/") or . == "~")
+   | expand($R.user_home) | normpath | select(unsafe_root($R) | not)];
+def ruling_for_task($q):
+  (.match // {}) as $mt
+  | (($mt.task_kind // []) | length == 0
+      or any(.[]; . == ($q.task_kind // "") or (. == "review" and ($q.is_review == true))))
+    and (($mt.project // []) | length == 0
+         or (($q.task_project // "" | lc) as $tp | $tp != "" and any($mt.project[]; lc == $tp)));
+def ruling_class_ok($rc; $q; $rest):
+  $rc == null
+  or ($rest.verdict == "card" and $rest.rule == $rc)
+  or ($q.event == "pre-tool" and $rest.verdict == "none" and $rc == "commander:unlisted");
+def script_runners: ["python","python3","node","nodejs","deno","bun","tsx","ts-node","ruby","perl","php","lua","osascript","Rscript","npx","bunx","pnpx"];
+def inline_code_flag: test("^(-c|-e|-E|-p|--eval|--print|-r|--require|-|eval|-pe|-ne|-lne|-le)$") or startswith("<<");
+def ruling_seg_match($p):
+  ($p | type == "array" and length > 0)
+  and (([.path] + .args) as $w
+       | ($p | length) as $n
+       | ($w | length) >= $n
+       and (.head == $p[0] or .path == $p[0])
+       and ($w[1:$n] == $p[1:])
+       and (.head | IN(shells[], "eval", "source", ".") | not)
+       and ($w[$n:] | any(IN(no_widen_verbs[])) | not)
+       and (((.head | IN(script_runners[])) | not) or ($n >= 2 and (.args | any(inline_code_flag) | not))));
+def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
+  . as $rr | (.match // {}) as $mt
+  | if ($mt.tool // null) != null and $mt.tool != $tool then null
+    # 1. ruling-backed read-only/comment grant (prod-read or comment-pr only)
+    elif ($mt.grant // null) | IN("prod-read", "comment-pr") then
+      $mt.grant as $g
+      | if ($m | length) > 0 then
+          [$m[] | if .class == "outward" then {g: grant_for($R; [$g]), segs: [.seg]}
+            elif $tool == "Bash" and $g == "prod-read" and (.class | IN("production", "flags"))
+                 and (match_segs($segs) as $ms | ($ms | length) > 0 and ($ms | all(seg_reads)))
+              then {g: "prod-read", segs: match_segs($segs)}
+            else {g: null} end] as $c
+          | if ($c | all(.g != null)) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $g == "prod-read" then cloud_reads($segs) else [] end))))
+              then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+            else null end
+        elif $g == "prod-read" and $tool == "Bash" and (cloud_reads($segs) | length) > 0 and ($q | bash_local($R; cloud_reads($segs)))
+          then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+        else null end
+    elif ruling_has_forbidden($m) then null
+    elif (ruling_class_ok($mt.rule_class // null; $q; $rest) | not) then null
+    # 2. extra work roots (e.g., review checks in a dedicated temp copy)
+    elif (($mt.allow_roots // []) | length) > 0 then
+      safe_allow_roots($mt.allow_roots; $R) as $er
+      | if ($er | length) == 0 then null
+        elif ($m | all(.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree"))) | not) then null
+        else
+          (work_roots($R) + $er) as $wr_ext
+          | if (write_tools | index($tool)) and (($mt.cmd_words // []) | length) == 0
+               and ($paths | length) > 0 and ($paths | all(under_any($wr_ext))) and ($paths | any(under_any($er)))
+              then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+            elif $tool == "Bash" and ($q | bash_local($R) | not) and ($q | bash_local_wr($R; []; $wr_ext))
+                 and ((($mt.cmd_words // []) | length) == 0
+                      or (plain_line($cmd; $segs) and ($segs | any(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p))))))
+              then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+            else null end
+        end
+    # 3. plain Bash command prefixes
+    elif (($mt.cmd_words // []) | length) > 0 then
+      if $tool != "Bash" or (plain_line($cmd; $segs) | not) then null
+      elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
+           and ($segs | any(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p))))
+        then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+      else null end
+    # 4. explicit non-Bash tool allow (e.g., an approved read-only MCP tool)
+    elif ($mt.tool // null) != null and $mt.tool != "Bash" then
+      {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+    else null end;
+def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
+  first(($q.ruling_rules // [])[] | select(type == "object" and (.ruling | type) == "string" and ruling_for_task($q))
+        | ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) | select(. != null)) // null;
+
 # ---------------------------------------------------------------- the decision
 
 def decide:
@@ -581,23 +678,23 @@ def decide:
     # 2. a one-time pre-approval
     elif $q.pre != null then {verdict: "allow", rule: "preapproved:\($q.pre)", why: "the commander allowed exactly this call"}
     else
-      (
-          # 4. commander classes
-          ( [$segs[] | seg_classes[]]
-            + text_classes($text; $utext)
-            + (if ($tool | startswith("mcp__")) then ($q | mcp_classes) else [] end)
-            + (if (write_tools | index($tool)) and ($paths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
-            + (if ($wpaths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
-            + (if $interp and (control_files($R) | any(. as $f | $cmd | contains($f))) and ($cmd | test(">|write|dump|open\\([^)]*[\"']w")) then [{class: "controls", kind: "a script that may rewrite the task's control files"}] else [] end)
-            # The machine's task store (lib/store.sh), which holds a store task's record.
-            # (Its own path, or that path under ~: never the bare name, which code and tests use.)
-            + (if $tool == "Bash" and ($R.db // "") != "" and (($cmd | contains($R.db))
-                 or (($R.user_home // "") != "" and ($R.db | startswith($R.user_home + "/")) and ($cmd | contains("~" + ($R.db | ltrimstr($R.user_home))))))
-               then [{class: "controls", kind: "chartroom's task store"}] else [] end)
-            + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
-            + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
-          ) as $m
-          | if ($m | length) > 0 then
+      # 4. commander classes
+      ( [$segs[] | seg_classes[]]
+        + text_classes($text; $utext)
+        + (if ($tool | startswith("mcp__")) then ($q | mcp_classes) else [] end)
+        + (if (write_tools | index($tool)) and ($paths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
+        + (if ($wpaths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
+        + (if $interp and (control_files($R) | any(. as $f | $cmd | contains($f))) and ($cmd | test(">|write|dump|open\\([^)]*[\"']w")) then [{class: "controls", kind: "a script that may rewrite the task's control files"}] else [] end)
+        # The machine's task store (lib/store.sh), which holds a store task's record.
+        # (Its own path, or that path under ~: never the bare name, which code and tests use.)
+        + (if $tool == "Bash" and ($R.db // "") != "" and (($cmd | contains($R.db))
+             or (($R.user_home // "") != "" and ($R.db | startswith($R.user_home + "/")) and ($cmd | contains("~" + ($R.db | ltrimstr($R.user_home))))))
+           then [{class: "controls", kind: "chartroom's task store"}] else [] end)
+        + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
+        + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
+      ) as $m
+      | (
+          if ($m | length) > 0 then
               # Each match needs a grant that covers it: an outward one by its own grant, a production
               # or flags one by prod-read when its commands only read. Then the line's other
               # commands must be ones the local rule would pass, so a grant never carries an
@@ -642,7 +739,8 @@ def decide:
       # 3. always for this task
       | if $a != null then {verdict: "allow", rule: "always:\($a.from)", why: "the commander said always for this task"}
         elif $aw != null then {verdict: "allow", rule: "always:\($aw)", why: "the commander said always for this task"}
-        else $rest end
+        elif $rest.verdict == "allow" then $rest
+        else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover.

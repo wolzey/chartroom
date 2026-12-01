@@ -29,6 +29,37 @@ PERMIT_ANSWERS='once|always|deny'
 permit_root() { printf '%s/permits' "$CR_HOME"; }
 permit_wait_text() { if (( CR_PERMIT_WAIT % 60 == 0 )); then printf '%sm' "$((CR_PERMIT_WAIT / 60))"; else printf '%ss' "$CR_PERMIT_WAIT"; fi; }
 permit_tdir() { printf '%s/permits/%s' "$CR_HOME" "$1"; }
+permit_rulings_file() { printf '%s/rulings.ndjson' "$(permit_root)"; }
+permit_rulings_cache() { printf '%s/.live-ruling-rules.json' "$(permit_root)"; }
+permit_rulings_invalidate() { rm -f "$(permit_rulings_cache)" 2>/dev/null || true; }
+
+# Live ruling-backed permit rules (Stage 1): latest non-removed spec per ruling in
+# $CR_HOME/permits/rulings.ndjson whose ruling id is still live in rulings.log.
+# Cached under permits/ (which guard:store protects) and invalidated on any ruling or rule write.
+permit_ruling_rules_json() {
+  local rf cache lf
+  rf="$(permit_rulings_file)"
+  [[ -s "$rf" ]] || { echo '[]'; return 0; }
+  cache="$(permit_rulings_cache)"
+  lf="$(rules_file)"
+  if [[ -f "$cache" && ! "$cache" -ot "$rf" && ( ! -f "$lf" || ! "$cache" -ot "$lf" ) ]]; then
+    cat "$cache" 2>/dev/null && return 0
+  fi
+  local live out
+  live="$(rules_live_json 2>/dev/null || echo '[]')"
+  out="$(jq -R -s -c --argjson live "$live" '
+    ([$live[].id] | map({key: ., value: true}) | from_entries) as $ok
+    | [split("\n")[] | fromjson? | select(type == "object" and (.ruling | type) == "string")]
+    | reduce .[] as $r ({}; .[$r.ruling] = $r)
+    | [.[] | select((.removed != true) and ($ok[.ruling] == true) and (.match | type) == "object")]' "$rf" 2>/dev/null)" || out='[]'
+  mkdir -p "$(permit_root)"
+  if printf '%s\n' "$out" >"$cache.tmp.$$" 2>/dev/null; then
+    mv "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null
+  else
+    rm -f "$cache.tmp.$$" 2>/dev/null
+  fi
+  printf '%s' "$out"
+}
 
 permit_grants_json() { # <id>
   local f; f="$(permit_tdir "$1")/grants.json"
@@ -104,16 +135,19 @@ permit_query() { # <id> <event> <payload>
   [[ -n "$tool" ]] || return 1
   meta_path "$id"; [[ -n "$META_PATH" ]] || return 1
   store_uid_of # STORE_DB: the database the home's records went into (the policy guards it)
-  local base="" project="" bprefix="" repo="" prs=""
-  { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // "")' "$META_PATH") || return 1
-  # The worktree's branch, only when a grant could need it; and what a push's grant measures against.
-  if [[ "$tool" == Bash && -s "$pd/grants.json" && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
+  local base="" project="" bprefix="" repo="" prs="" kind="" review_of="" task_project="" is_review=false rr='[]'
+  { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // "")' "$META_PATH") || return 1
+  task_project="${project%/}"; task_project="${task_project##*/}"
+  [[ -n "$review_of" ]] && is_review=true
+  rr="$(permit_ruling_rules_json)"
+  # The worktree's branch, only when a grant (or a ruling-backed grant) could need it; and what a push's grant measures against.
+  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":'* ) && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
     cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
     base="${base#origin/}"; base="${base#refs/heads/}"; [[ "$base" =~ ^[0-9a-f]{40}$ ]] && base=""
   fi
   # The task's repo and the pull requests its record names, only for a GitHub API write a grant could cover.
-  if [[ "$tool" == Bash && -s "$pd/grants.json" && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
+  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":'* ) && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
     repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
     if [[ "$repo" == github.com/*/* ]]; then
       repo="${repo#github.com/}"
@@ -129,11 +163,13 @@ permit_query() { # <id> <event> <payload>
     --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
     --arg branch "$branch" --arg cur "$cur" --argjson grants "$(permit_grants_json "$id")" \
     --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
-    --argjson always "$(permit_always_json "$id")" --arg pre "$pre" '
+    --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
+    --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
-     branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0)))}' <<<"$payload"
+     branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
+     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}' <<<"$payload"
 }
 
 permit_decide() { jq -c -f "$CR_ROOT/lib/permit.jq" <<<"$1"; } # <query json> -> verdict json
@@ -246,9 +282,13 @@ permit_lapse() { # <id> <p-id> [why]
 # The message a worker reads with a deny.
 permit_deny_message() { # <answer json> <p-id>
   jq -r --arg p "$2" --arg m "$(permit_wait_text)" '
+    def who:
+      if .by == "second-mate" then "The second mate\(if (.ruling // "") != "" then " (under ruling \(.ruling))" else "" end)"
+      elif .by == "xo" then "The XO\(if (.ruling // "") != "" then " (under ruling \(.ruling))" else "" end)"
+      else "The commander" end;
     if .answer == "expired" then "No answer from the commander within \($m) (permission card \($p)), so this did not run. Post a `decision` event naming what you need and why, then carry on with other work or stop."
     elif .by == "chartroom" then "chartroom denied this (permission card \($p)): \(.note // "no answer")."
-    else "The commander denied this (permission card \($p))\(if (.note // "") != "" then ": \(.note)" else "" end). Do not retry it; carry on with other work, or post a `decision` event if you are blocked." end' <<<"$1"
+    else "\(who) denied this (permission card \($p))\(if (.note // "") != "" then ": \(.note)" else "" end). Do not retry it; carry on with other work, or post a `decision` event if you are blocked." end' <<<"$1"
 }
 
 # A hook's whole job for one payload. Never fails the agent: with no verdict it prints nothing,
@@ -418,20 +458,26 @@ cmd_permit() {
     show) permit_cmd_show "$@" ;;
     answer) permit_cmd_answer "$@" ;;
     escalate) permit_cmd_escalate "$@" ;;
+    audit) permit_cmd_audit "$@" ;;
     grant|revoke|grants) permit_cmd_grant "$sub" "$@" ;;
-    *) die "usage: chartroom permit ls [<task>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app] [--via xo|terminal|app] | escalate <card> [--note <text>] (a card: its p-id, or <task>/<p-id>) | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
+    *) die "usage: chartroom permit ls [<task>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>] | escalate <card> [--note <text>] [--by xo|second-mate] | audit [--since <Nd|Nh|YYYY-MM-DD>] [--by commander|app|xo|second-mate|policy] [--ruling <r-id>] [--json] | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
   esac
 }
 
-# The XO hands an open card to the commander: the app pushes it at once (not after its hold) and
-# the card says the XO left it to them, with the XO's note. Only the XO does this, never a worker.
+# The XO (or second mate) hands an open card to the commander: the app pushes it at once (not after
+# its hold) and the card says who left it to them, with their note. Never a worker.
 permit_cmd_escalate() {
-  local pid="${1:-}" note="" id d rec
-  [[ -n "$pid" ]] || die "usage: chartroom permit escalate <p-id or task/p-id> [--note <text>]"
+  local pid="${1:-}" note="" by="xo" id d rec
+  [[ -n "$pid" ]] || die "usage: chartroom permit escalate <p-id or task/p-id> [--note <text>] [--by xo|second-mate]"
   shift
   while [[ $# -gt 0 ]]; do
-    case "$1" in --note) note="${2:-}"; shift 2 ;; *) die "permit escalate: unknown arg $1" ;; esac
+    case "$1" in
+      --note) note="${2:-}"; shift 2 ;;
+      --by) by="${2:-}"; shift 2 ;;
+      *) die "permit escalate: unknown arg $1" ;;
+    esac
   done
+  [[ "$by" =~ ^(xo|second-mate)$ ]] || die "permit escalate: --by is xo or second-mate"
   permit_ref "$pid" || true
   id="$PR_TASK"
   permit_from_worker && permit_refuse_worker "escalate permission card $PR_ID" "$id"
@@ -441,9 +487,10 @@ permit_cmd_escalate() {
     || die "permit escalate: $pid is not open (answered, expired or lapsed): nothing to hand over"
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"
-  rec="$(jq -cn --arg n "$note" '{by: "xo", note: $n, at: (now | todate)}')"
+  rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
   printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
-  permit_log "$id" "escalated $pid to the commander${note:+: \"$note\"}"
+  local by_tag=""; [[ "$by" == xo ]] || by_tag=" (by $by)"
+  permit_log "$id" "escalated $pid to the commander${by_tag}${note:+: \"$note\"}"
   stamp_changed
   echo "escalated $pid: the commander's app pushes it now"
 }
@@ -459,7 +506,7 @@ permit_cmd_ls() {
     "\(.id)  \(.task)  \(.state)\(if .state == "open" then " (\(((.expires_epoch - $now) / 60) | floor)m left)" else "" end)  \(.desc)  [\(.rule)]"
     + (if .why != "" then "\n    why: \(.why)" else "" end)
     + "\n    always would allow: \(.pattern)"
-    + (if .answer != null then "\n    answer: \(.answer.answer) by \(.answer.by)\(if (.answer.via // "") != "" then " via \(.answer.via)" else "" end)\(if (.answer.note // "") != "" then ": \(.answer.note)" else "" end)" else "" end)'
+    + (if .answer != null then "\n    answer: \(.answer.answer) by \(.answer.by)\(if (.answer.via // "") != "" then " via \(.answer.via)" else "" end)\(if (.answer.ruling // "") != "" then " (ruling \(.answer.ruling))" else "" end)\(if (.answer.note // "") != "" then ": \(.answer.note)" else "" end)" else "" end)'
 }
 
 permit_cmd_show() {
@@ -470,15 +517,60 @@ permit_cmd_show() {
   permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)'
 }
 
+# Verify <r-id> exists and is currently live in rulings.log. Dies with a specific message if not.
+permit_require_live_ruling() { # <r-id>
+  local rid="$1" all
+  [[ "$rid" =~ ^r-[0-9a-f]{4,}$ ]] || die "ruling must be an id such as r-1a2b (got '$rid')"
+  rules_live_json | jq -e --arg r "$rid" 'any(.[]; .id == $r)' >/dev/null && return 0
+  all="$(rules_json)"
+  if jq -e --arg r "$rid" 'any(.[]; .id == $r)' <<<"$all" >/dev/null; then
+    die "ruling $rid is no longer live (superseded or retired): cannot cite it"
+  fi
+  die "no such ruling: $rid"
+}
+
+# Mechanical fence for --by second-mate: prints the refusal reason and returns 0 when the card is
+# outside the second mate's authority (must be escalated to the commander instead); returns 1 when
+# eligible under a standing ruling.
+permit_second_mate_forbidden() { # <task id> <card json>
+  local id="$1" card="$2" rule reason
+  IFS=$'\t' read -r rule reason < <(jq -r '[.rule // "", .reason // ""] | @tsv' <<<"$card")
+  case "$rule" in
+    guard:*) echo "guard rule ($rule) cannot be answered by second-mate"; return 0 ;;
+    commander:secrets|commander:money|commander:controls)
+      echo "$rule ($reason) requires the commander; escalate instead"; return 0 ;;
+    commander:outward)
+      if [[ "$reason" =~ ^(git-push|gh-pr-merge|docker\ push|deploy\ \(|(npm|pnpm|yarn|bun)\ (publish|unpublish|deprecate|dist-tag)|gh\ release\ ) ]]; then
+        echo "$rule ($reason) requires the commander; escalate instead"; return 0
+      fi ;;
+    commander:production|commander:flags)
+      # Only read-only calls that lib/permit.jq's prod-read grant accepts are eligible.
+      local wt="" q v
+      meta_path "$id"
+      [[ -n "$META_PATH" && -f "$META_PATH" ]] && wt="$(jq -r '.worktree // ""' "$META_PATH" 2>/dev/null || true)"
+      q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" '
+        {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (.cwd // $wt),
+         roots: {agy: ((.event // "") == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
+         branch: "", current_branch: "", grants: ["prod-read"], always: [], pre: null,
+         branch_prefix: "", base_branch: "", repo: "", prs: [], ruling_rules: []}' <<<"$card")"
+      v="$(permit_decide "$q" 2>/dev/null || echo '{}')"
+      if [[ "$(jq -r '"\(.verdict // "") \(.rule // "")"' <<<"$v")" != "allow grant:prod-read" ]]; then
+        echo "$rule ($reason) is not a verified read-only prod-read call; escalate instead"; return 0
+      fi ;;
+  esac
+  return 1
+}
+
 permit_cmd_answer() {
-  local pid="${1:-}" ans="${2:-}" note="" by=commander via="" id d card rec cur desc msg
-  [[ -n "$pid" && -n "$ans" ]] || die "usage: chartroom permit answer <p-id or task/p-id> once|always|deny [--note <text>] [--by commander|app] [--via xo|terminal|app]"
+  local pid="${1:-}" ans="${2:-}" note="" by=commander via="" ruling="" id d card rec cur desc msg why
+  [[ -n "$pid" && -n "$ans" ]] || die "usage: chartroom permit answer <p-id or task/p-id> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>]"
   shift 2
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --note) note="${2:-}"; shift 2 ;;
       --by) by="${2:-}"; shift 2 ;;
       --via) via="${2:-}"; shift 2 ;;
+      --ruling) ruling="${2:-}"; shift 2 ;;
       *) die "permit answer: unknown arg $1" ;;
     esac
   done
@@ -488,21 +580,36 @@ permit_cmd_answer() {
   [[ -n "$id" ]] || die "$PR_ERR"
   pid="$PR_ID"
   [[ "$ans" =~ ^($PERMIT_ANSWERS)$ ]] || die "an answer is one of: ${PERMIT_ANSWERS//|/, }"
-  [[ "$by" =~ ^(commander|app)$ ]] || die "--by is commander or app"
-  [[ -n "$via" ]] || { if [[ "$by" == app ]]; then via=app; elif [[ -n "${CLAUDECODE:-}${CODEX_SANDBOX:-}${CHARTROOM_HARNESS:-}" ]]; then via=xo; else via=terminal; fi; }
-  [[ "$via" =~ ^(xo|terminal|app)$ ]] || die "--via is xo, terminal or app"
+  [[ "$by" =~ ^(commander|app|xo|second-mate)$ ]] || die "--by is commander, app, xo or second-mate"
+  if [[ -z "$via" ]]; then
+    case "$by" in
+      app) via=app ;;
+      second-mate) via=second-mate ;;
+      xo) via=xo ;;
+      *) if [[ -n "${CLAUDECODE:-}${CODEX_SANDBOX:-}${CHARTROOM_HARNESS:-}" ]]; then via=xo; else via=terminal; fi ;;
+    esac
+  fi
+  [[ "$via" =~ ^(xo|terminal|app|second-mate)$ ]] || die "--via is xo, terminal, app or second-mate"
+  if [[ "$by" == second-mate && -z "$ruling" ]]; then
+    die "permit answer: --by second-mate requires --ruling <r-id> naming a live standing ruling"
+  fi
+  if [[ -n "$ruling" ]]; then permit_require_live_ruling "$ruling"; fi
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"; card="$(cat "$d/$pid.json")"; desc="$(jq -r '.desc' <<<"$card")"
-  rec="$(jq -cn --arg a "$ans" --arg by "$by" --arg via "$via" --arg n "$note" '{answer: $a, by: $by, via: $via, note: $n, at: (now | todate)}')"
+  if [[ "$by" == second-mate ]] && why="$(permit_second_mate_forbidden "$id" "$card")"; then
+    die "permit answer refused (--by second-mate): $why"
+  fi
+  rec="$(jq -cn --arg a "$ans" --arg by "$by" --arg via "$via" --arg n "$note" --arg r "$ruling" \
+    '{answer: $a, by: $by, via: $via, note: $n, at: (now | todate)} + (if $r != "" then {ruling: $r} else {} end)')"
   local word; case "$ans" in once) word="allowed $pid once" ;; always) word="allowed $pid always for this task" ;; deny) word="denied $pid" ;; esac
-  local who="by $by (via $via)${note:+, note: \"$note\"}"
+  local who="by $by (via $via${ruling:+, ruling $ruling})${note:+, note: \"$note\"}"
   if permit_write_once "$d/$pid.answer.json" "$rec"; then
     [[ "$ans" == always ]] && permit_always_add "$id" "$card" "$by"
     permit_log "$id" "$word $who: $desc"
     if [[ "$(jq -r '.blocking' <<<"$card")" != true ]]; then
       # A retry card: the worker moved on, so the answer is a pre-approval and a word to it.
       [[ "$ans" == once ]] && permit_preapprove "$id" "$card"
-      permit_tell_worker "$id" "$ans" "$card" "$note"
+      permit_tell_worker "$id" "$ans" "$card" "$note" "$by" "$ruling"
     fi
     # a worker on a device waits there: the answer goes to it (lib/backends/node.sh)
     if [[ "$(backend_runner "$id")" == node ]]; then node_permit_sync "$id"; fi
@@ -516,12 +623,12 @@ permit_cmd_answer() {
     permit_write_once "$d/$pid.late.json" "$rec" || die "$pid was already answered late: $(jq -r '"\(.answer) by \(.by) at \(.at)"' "$d/$pid.late.json")"
     if [[ "$ans" == always ]]; then permit_always_add "$id" "$card" "$by"; else permit_preapprove "$id" "$card"; fi
     permit_log "$id" "$word (late, after it $(jq -r '.answer' <<<"$cur")) $who: $desc"
-    permit_tell_worker "$id" "$ans" "$card" "$note"
+    permit_tell_worker "$id" "$ans" "$card" "$note" "$by" "$ruling"
     if [[ "$(backend_runner "$id")" == node ]]; then node_permit_sync "$id"; fi
     echo "$word (late): $desc; the worker is told to run it again"
     return 0
   fi
-  msg="$(jq -r '"\(.answer) by \(.by)\(if (.via // "") != "" then " via \(.via)" else "" end) at \(.at)"' <<<"$cur")"
+  msg="$(jq -r '"\(.answer) by \(.by)\(if (.via // "") != "" then " via \(.via)" else "" end)\(if (.ruling // "") != "" then " (ruling \(.ruling))" else "" end) at \(.at)"' <<<"$cur")"
   die "$pid was already answered: $msg (the first answer wins)"
 }
 
@@ -534,17 +641,350 @@ permit_sync_files_json() { # <id>
 }
 
 # Tell the worker the outcome of a card it is no longer waiting on.
-permit_tell_worker() { # <task id> <answer> <card json> <note>
-  local id="$1" ans="$2" card="$3" note="$4" desc pattern msg
+permit_tell_worker() { # <task id> <answer> <card json> <note> [by] [ruling]
+  local id="$1" ans="$2" card="$3" note="$4" by="${5:-commander}" ruling="${6:-}" desc pattern actor msg
   desc="$(jq -r '.desc' <<<"$card")"; pattern="$(jq -r '.pattern' <<<"$card")"
+  case "$by" in
+    second-mate) actor="The second mate${ruling:+ (under ruling $ruling)}" ;;
+    xo) actor="The XO${ruling:+ (under ruling $ruling)}" ;;
+    *) actor="The commander" ;;
+  esac
   case "$ans" in
-    once) msg="The commander allowed $desc (permission card $(jq -r '.id' <<<"$card")). Run it again now; chartroom lets exactly that call through once." ;;
-    always) msg="The commander allowed $desc for the rest of this task (permission card $(jq -r '.id' <<<"$card")): chartroom now allows calls matching \`$pattern\`. Run it again now." ;;
-    deny) msg="The commander said no to $desc (permission card $(jq -r '.id' <<<"$card")). Do not retry it." ;;
+    once) msg="$actor allowed $desc (permission card $(jq -r '.id' <<<"$card")). Run it again now; chartroom lets exactly that call through once." ;;
+    always) msg="$actor allowed $desc for the rest of this task (permission card $(jq -r '.id' <<<"$card")): chartroom now allows calls matching \`$pattern\`. Run it again now." ;;
+    deny) msg="$actor said no to $desc (permission card $(jq -r '.id' <<<"$card")). Do not retry it." ;;
   esac
   [[ -n "$note" ]] && msg+=" Their note: $note"
   [[ -n "$(meta "$id" dispatched)" && -z "$(meta "$id" closed)" ]] || return 0
   ( cmd_steer "$id" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+}
+
+# ---------------------------------------------------------------- audit
+
+# Parse --since (<Nd>, <Nh>, YYYY-MM-DD, or ISO-8601 UTC) into an ISO-8601 UTC string.
+permit_since_iso() { # <spec>
+  local s="$1"
+  if [[ "$s" =~ ^([0-9]+)([dh])$ && "${BASH_REMATCH[1]}" -gt 0 ]]; then
+    local mult=3600; [[ "${BASH_REMATCH[2]}" == d ]] && mult=86400
+    jq -rn --argjson off "$((BASH_REMATCH[1] * mult))" 'now - $off | floor | todate'
+  elif [[ "$s" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    printf '%sT00:00:00Z' "$s"
+  elif [[ "$s" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z$ ]]; then
+    jq -rn --arg s "$s" '$s | sub("T(?<hm>[0-9]{2}:[0-9]{2})Z$"; "T\(.hm):00Z")'
+  else
+    die "permit audit: --since takes <N>d, <N>h, YYYY-MM-DD or an ISO UTC timestamp (got '$s')"
+  fi
+}
+
+# Audit every answered permission card (open + archived tasks) and policy ruling:<r-id> allow.
+permit_cmd_audit() {
+  local since="" since_iso="" by_filter="" ruling_filter="" json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --since) [[ $# -ge 2 ]] || die "permit audit: --since needs a value"; since="$2"; shift 2 ;;
+      --by) [[ $# -ge 2 ]] || die "permit audit: --by needs a value"; by_filter="$2"; shift 2 ;;
+      --ruling) [[ $# -ge 2 ]] || die "permit audit: --ruling needs a ruling id"; ruling_filter="$2"; shift 2 ;;
+      --json) json=1; shift ;;
+      *) die "permit audit: unknown arg $1 (usage: chartroom permit audit [--since 7d|24h|YYYY-MM-DD] [--by commander|app|xo|second-mate|policy] [--ruling r-xxxx] [--json])" ;;
+    esac
+  done
+  [[ -z "$since" ]] || since_iso="$(permit_since_iso "$since")"
+  [[ -z "$by_filter" || "$by_filter" =~ ^(commander|app|xo|second-mate|policy)$ ]] || die "permit audit: --by is commander, app, xo, second-mate or policy"
+  [[ -z "$ruling_filter" || "$ruling_filter" =~ ^r-[0-9a-f]{4,}$ ]] || die "permit audit: --ruling takes a ruling id (r-xxxx)"
+
+  local entries
+  entries="$({
+    shopt -s nullglob
+    local f d
+    # 1. Answered cards (open tasks under permits/<id>/ and closed tasks under tasks/<id>/permits/).
+    for f in "$(permit_root)"/*/p-*.json "$CR_HOME"/tasks/*/permits/p-*.json; do
+      [[ -f "$f" ]] || continue
+      [[ "$f" == *.answer.json || "$f" == *.late.json || "$f" == *.escalated.json ]] && continue
+      d="${f%.json}"
+      [[ -f "$d.answer.json" || -f "$d.late.json" ]] || continue
+      jq -c --slurpfile a <(cat "$d.answer.json" 2>/dev/null || true) --slurpfile l <(cat "$d.late.json" 2>/dev/null || true) '
+        ($a[0] // null) as $ans | ($l[0] // null) as $late
+        | (if $ans != null and ($ans.answer | IN("once", "always", "deny")) then $ans
+           elif $late != null and ($late.answer | IN("once", "always", "deny")) then $late
+           else null end) as $use
+        | select($use != null)
+        | {at: ($use.at // .created), task: .task, card: .id, answer: $use.answer,
+           by: ($use.by // "commander"), via: ($use.via // null), ruling: ($use.ruling // null),
+           desc: (.desc // .tool), rule: (.rule // null), note: (if ($use.note // "") == "" then null else $use.note end)}' "$f" 2>/dev/null || true
+    done
+    # 2. Policy ruling:<r-id> allows from task events (both file tasks and SQLite store tasks).
+    task_meta_files
+    store_render_events all
+    local m tid ef
+    for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
+      tid="${m%/meta.json}"; tid="${tid##*/}"
+      events_path "$tid"; ef="$EVENTS_PATH"
+      [[ -f "$ef" ]] || continue
+      grep -F ' permit: allowed ' "$ef" 2>/dev/null | grep -F ' by policy (ruling:' 2>/dev/null |
+        jq -R -c --arg t "$tid" '
+          capture("^(?<at>[^ ]+) permit: allowed (?<desc>.+) by policy \\(ruling:(?<r>r-[0-9a-f]{4,})\\)$")?
+          | select(. != null)
+          | {at, task: $t, card: null, answer: "policy", by: "policy", via: "policy", ruling: .r,
+             desc, rule: ("ruling:" + .r), note: null}' || true
+    done
+  } | jq -s -c --arg since "$since_iso" --arg by "$by_filter" --arg r "$ruling_filter" '
+    [.[]
+     | select(($since == "" or (.at // "") >= $since)
+              and ($by == "" or .by == $by)
+              and ($r == "" or .ruling == $r))]
+    | sort_by(.at) | reverse
+    | {since: (if $since == "" then null else $since end),
+       total: length,
+       by_actor: (reduce .[] as $e ({commander: 0, app: 0, xo: 0, "second-mate": 0, policy: 0}; .[$e.by] = ((.[$e.by] // 0) + 1))),
+       by_ruling: ([.[] | select(.ruling != null)] | group_by(.ruling)
+         | map({ruling: .[0].ruling, total: length,
+                policy: ([.[] | select(.by == "policy")] | length),
+                "second-mate": ([.[] | select(.by == "second-mate")] | length),
+                xo: ([.[] | select(.by == "xo")] | length),
+                commander: ([.[] | select(.by == "commander" or .by == "app")] | length)})
+         | sort_by(-.total)),
+       entries: .}')"
+
+  if [[ $json -eq 1 ]]; then jq . <<<"$entries"; return 0; fi
+  jq -r '
+    if .total == 0 then "permit audit: no matching entries"
+    else
+      "permit audit: \(.total) total" + (if .since then " (since \(.since))" else "" end),
+      "  by actor: commander=\(.by_actor.commander) app=\(.by_actor.app) xo=\(.by_actor.xo) second-mate=\(.by_actor["second-mate"]) policy=\(.by_actor.policy)",
+      (if (.by_ruling | length) > 0 then
+        "  by ruling:",
+        (.by_ruling[] | "    \(.ruling): \(.total) (policy=\(.policy) second-mate=\(.["second-mate"]) xo=\(.xo) commander=\(.commander))")
+       else empty end),
+      "  entries:",
+      (.entries[] | "    \(.at)  \(.by)\(if .ruling then " [\(.ruling)]" else "" end)  \(.answer)  \(.task)\(if .card then "/\(.card)" else "" end)  \(.desc)\(if .note then " — \(.note)" else "" end)")
+    end' <<<"$entries"
+}
+
+# ---------------------------------------------------------------- ruling-backed permit rules CLI
+
+permit_ruling_usage() {
+  echo "usage: chartroom rule permit <r-id> [--tool <T>] [--cmd \"<words>\"]... [--root <dir>]... [--class commander:elsewhere|commander:unlisted|commander:outward] [--kind ship|scout|review]... [--project <name>]... [--grant prod-read|comment-pr]"
+  echo "       chartroom rule permit rm <r-id>  |  ls [--json]  |  test <r-id> <tool> <cmd-or-path> [--event pre-tool|permission] [--task <id>] [--kind ship|scout|review] [--project <name>]"
+}
+
+# Validate one --root path for a ruling permit rule (rejects /, ~, system dirs, permits/, secret dirs).
+permit_ruling_validate_root() { # <raw path>
+  local p="$1" norm
+  [[ -n "$p" ]] || die "rule permit: --root cannot be empty"
+  [[ "$p" != *".."* && "$p" != *"*"* && "$p" != *"?"* && "$p" != *"["* ]] || die "rule permit: --root '$p' must be a plain directory path (no .. or globs)"
+  if [[ "$p" =~ ^\$HOME/(.+)$ ]]; then
+    [[ "${BASH_REMATCH[1]}" != *'$'* ]] || die "rule permit: --root '$p' may not contain variables after \$HOME/"
+    norm="$HOME/${BASH_REMATCH[1]}"
+  elif [[ "$p" =~ ^~/(.+)$ ]]; then
+    [[ "$p" != *'$'* ]] || die "rule permit: --root '$p' may not contain variables"
+    norm="$HOME/${BASH_REMATCH[1]}"
+  elif [[ "$p" == /* ]]; then
+    [[ "$p" != *'$'* ]] || die "rule permit: --root '$p' may not contain variables"
+    norm="$p"
+  else
+    die "rule permit: --root '$p' must start with /, ~/ or \$HOME/"
+  fi
+  norm="$(jq -rn --arg p "$norm" '$p | split("/") | reduce .[] as $s ([]; if $s == "" or $s == "." then . else . + [$s] end) | "/" + join("/")')"
+  local proot; proot="$(permit_root)"
+  if [[ "$norm" == "/" || "$norm" == "$HOME" || "$norm" =~ ^/(etc|usr|bin|sbin|System|Library)(/|$) ]]; then
+    die "rule permit: --root '$p' is too broad or a system directory"
+  fi
+  if [[ "$norm" == "$proot" || "$norm" == "$proot"/* || "$proot" == "$norm"/* ]]; then
+    die "rule permit: --root '$p' cannot overlap chartroom's permit store ($proot)"
+  fi
+  if [[ "$norm" =~ /\.(ssh|aws|kube|gnupg)(/|$)|/\.config/gcloud(/|$) ]]; then
+    die "rule permit: --root '$p' cannot target a secrets directory"
+  fi
+}
+
+# Validate one --cmd prefix and print it as a JSON array of words.
+permit_ruling_validate_cmd() { # <cmd string>
+  local raw="$1" w
+  [[ -n "${raw//[[:space:]]/}" ]] || die "rule permit: --cmd cannot be empty"
+  if [[ "$raw" =~ [\;\&\|\(\)\{\}\`\$\<\>] || "$raw" == *$'\n'* ]]; then
+    die "rule permit: --cmd '$raw' must be plain command words (no shell operators, variables or redirects)"
+  fi
+  local -a words=()
+  read -ra words <<<"$raw"
+  [[ ${#words[@]} -ge 1 ]] || die "rule permit: --cmd cannot be empty"
+  local head="${words[0]##*/}"
+  if [[ "$head" =~ ^(bash|sh|zsh|dash|ksh|eval|source|\.|sudo|doas|ssh|scp|sftp|mosh|xargs|env|op|vault|bw|lpass|pass|security|printenv|stripe|ldcli)$ ]]; then
+    die "rule permit: --cmd cannot start with '$head' (shells, wrappers, remote hosts and secret/money/flag CLIs are forbidden)"
+  fi
+  if [[ "$head" =~ ^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$ ]]; then
+    die "rule permit: --cmd cannot allow deploy CLI '$head'"
+  fi
+  for w in "${words[@]}"; do
+    [[ "$w" =~ ^[A-Za-z0-9._/@:+-]+$ ]] || die "rule permit: --cmd word '$w' contains unsupported characters"
+    if [[ "$w" =~ ^(push|delete|destroy|drop|rm|remove|merge|publish|unpublish|deploy|apply|release|secret|auth|reset|purge|terminate|revoke|rotate|force)$ ]]; then
+      die "rule permit: --cmd cannot include forbidden verb '$w'"
+    fi
+  done
+  if [[ "$head" =~ ^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|npx|bunx|pnpx)$ ]]; then
+    (( ${#words[@]} >= 2 )) || die "rule permit: --cmd '$head' needs a fixed subcommand/module (e.g. 'python3 -m pytest'), not the bare interpreter"
+    for w in "${words[@]:1}"; do
+      if [[ "$w" =~ ^(-c|-e|-E|-p|--eval|--print|-r|--require|-|eval|-pe|-ne|-lne|-le)$ ]]; then
+        die "rule permit: --cmd cannot allow inline code execution ('$w')"
+      fi
+    done
+  fi
+  printf '%s\n' "${words[@]}" | jq -R . | jq -s -c .
+}
+
+permit_ruling_cmd() { # called from cmd_rule permit ...
+  local sub="${1:-}"
+  case "$sub" in
+    ""|-h|--help) permit_ruling_usage; [[ -n "$sub" ]]; return ;;
+    ls|list)
+      shift
+      local json=0 a
+      for a in "$@"; do case "$a" in --json) json=1 ;; *) die "rule permit ls: unknown arg $a" ;; esac; done
+      local rules live
+      rules="$(permit_ruling_rules_json)"; live="$(rules_live_json)"
+      if [[ $json -eq 1 ]]; then
+        jq -n --argjson rules "$rules" --argjson live "$live" '
+          ($live | map({key: .id, value: .}) | from_entries) as $m
+          | [$rules[] | . + {topic: $m[.ruling].topic, text: $m[.ruling].text}]'
+        return 0
+      fi
+      jq -rn --argjson rules "$rules" --argjson live "$live" '
+        ($live | map({key: .id, value: .}) | from_entries) as $m
+        | if ($rules | length) == 0 then "no ruling permit rules"
+          else $rules[] | "\(.ruling)  \($m[.ruling].topic // "-")  match=\(.match | tojson)  :: \($m[.ruling].text // "")" end'
+      return 0 ;;
+    rm|remove)
+      shift
+      local rid="${1:-}"
+      [[ -n "$rid" && $# -eq 1 ]] || die "usage: chartroom rule permit rm <r-id>"
+      permit_from_worker && permit_refuse_worker "remove a ruling permit rule" "${CHARTROOM_TASK:-}"
+      [[ "$rid" =~ ^r-[0-9a-f]{4,}$ ]] || die "rule permit rm: '$rid' is not a ruling id (r-xxxx)"
+      mkdir -p "$(permit_root)"
+      jq -cn --arg r "$rid" '{schema: 1, ruling: $r, removed: true, at: (now | todate)}' >>"$(permit_rulings_file)"
+      permit_rulings_invalidate
+      rules_render
+      echo "removed permit rule from $rid"
+      return 0 ;;
+    test)
+      shift
+      local rid="${1:-}" tool="${2:-}" arg="${3:-}" ev=permission task="" tkind="" tproj="" is_review=false
+      [[ -n "$rid" && -n "$tool" && -n "$arg" ]] || die "usage: chartroom rule permit test <r-id> <tool> <cmd-or-path> [--event pre-tool|permission] [--task <id>] [--kind ship|scout|review] [--project <name>]"
+      shift 3
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --event) ev="${2:-}"; shift 2 ;;
+          --task) task="${2:-}"; shift 2 ;;
+          --kind) tkind="${2:-}"; shift 2 ;;
+          --project) tproj="${2:-}"; shift 2 ;;
+          *) die "rule permit test: unknown arg $1" ;;
+        esac
+      done
+      [[ "$ev" =~ ^(pre-tool|permission|agy-pre-tool)$ ]] || die "rule permit test: --event is pre-tool, permission or agy-pre-tool"
+      local rule_arr wt="/tmp/chartroom-test-wt" td="/tmp/chartroom-test-task"
+      rule_arr="$(permit_ruling_rules_json | jq -c --arg r "$rid" '[.[] | select(.ruling == $r)]')"
+      [[ "$(jq length <<<"$rule_arr")" -gt 0 ]] || die "rule permit test: no live permit rule attached to $rid"
+      if [[ -n "$task" ]]; then
+        task="$(cmd_resolve "$task")" || exit 1; need_task "$task"
+        meta_path "$task"
+        wt="$(jq -r '.worktree // ""' "$META_PATH")"; td="$(tdir "$task")"
+        [[ -n "$tkind" ]] || tkind="$(jq -r '.kind // ""' "$META_PATH")"
+        [[ -n "$(jq -r '.review_of // ""' "$META_PATH")" ]] && is_review=true
+        if [[ -z "$tproj" ]]; then tproj="$(jq -r '.project // ""' "$META_PATH")"; tproj="${tproj%/}"; tproj="${tproj##*/}"; fi
+      elif [[ "$tkind" == review ]]; then
+        tkind="scout"; is_review=true
+      fi
+      local input q v
+      if [[ "$tool" == Bash ]]; then input="$(jq -cn --arg c "$arg" '{command: $c}')"
+      elif [[ "$tool" =~ ^(Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS)$ ]]; then input="$(jq -cn --arg p "$arg" '{file_path: $p}')"
+      else input="$(jq -cn --arg a "$arg" 'try ($a | fromjson) catch {arg: $a}')"; fi
+      q="$(jq -cn --arg ev "$ev" --arg t "$tool" --argjson in "$input" --arg wt "$wt" --arg td "$td" \
+        --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
+        --arg tkind "$tkind" --argjson is_review "$is_review" --arg tproj "$tproj" --argjson rrules "$rule_arr" '
+        {event: $ev, tool: $t, input: $in, sig: "test", cwd: $wt,
+         roots: {agy: ($ev == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
+         branch: "", current_branch: "", grants: [], always: [], pre: null,
+         branch_prefix: "", base_branch: "", repo: "", prs: [],
+         task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}')"
+      v="$(permit_decide "$q")"
+      jq -r '"\(.verdict) \(.rule)\(if (.why // "") != "" then " — \(.why)" else "" end)"' <<<"$v"
+      return 0 ;;
+  esac
+
+  local rid="$1"; shift
+  permit_from_worker && permit_refuse_worker "attach a permit rule to ruling $rid" "${CHARTROOM_TASK:-}"
+  permit_require_live_ruling "$rid"
+  local tool="" rclass="" grant="" k p
+  local -a cmds=() roots=() kinds=() projects=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --tool) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; tool="$2"; shift 2 ;;
+      --cmd) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; cmds+=("$(permit_ruling_validate_cmd "$2")"); shift 2 ;;
+      --root) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; permit_ruling_validate_root "$2"; roots+=("$2"); shift 2 ;;
+      --class) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; rclass="$2"; shift 2 ;;
+      --kind)
+        [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"
+        for k in ${2//,/ }; do
+          [[ "$k" =~ ^(ship|scout|review)$ ]] || die "rule permit: --kind must be ship, scout or review (got '$k')"
+          kinds+=("$k")
+        done; shift 2 ;;
+      --project)
+        [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"
+        for p in ${2//,/ }; do
+          [[ "$p" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "rule permit: --project '$p' is not a valid project name"
+          projects+=("$p")
+        done; shift 2 ;;
+      --grant) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; grant="$2"; shift 2 ;;
+      *) die "rule permit: unknown flag $1"$'\n'"$(permit_ruling_usage)" ;;
+    esac
+  done
+  if [[ -n "$rclass" && ! "$rclass" =~ ^commander:(elsewhere|unlisted|outward)$ ]]; then
+    die "rule permit: --class may only be commander:elsewhere, commander:unlisted or commander:outward (got '$rclass')"
+  fi
+  if [[ -n "$grant" && ! "$grant" =~ ^(prod-read|comment-pr)$ ]]; then
+    die "rule permit: --grant may only be prod-read or comment-pr (push-branch, open-pr and merge-auto cannot be set via a standing ruling)"
+  fi
+  if [[ -n "$tool" ]]; then
+    if [[ "$tool" =~ ^(Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS|WebFetch|WebSearch)$ ]]; then :
+    elif [[ "$tool" =~ ^mcp__[A-Za-z0-9_.-]+$ ]]; then
+      if [[ "${tool,,}" =~ (launch[-_]?darkly|stripe|billing|payment|invoice|charge|refund|secret|token|password|deploy|publish|delete|merge|destroy|drop|revoke|rotate) ]]; then
+        die "rule permit: MCP tool '$tool' falls under a forbidden category (secrets, money, flags, deploy, publish, delete or merge)"
+      fi
+    else
+      die "rule permit: unsupported --tool '$tool'"
+    fi
+  fi
+  if (( ${#cmds[@]} > 0 )); then
+    [[ -z "$tool" ]] && tool="Bash"
+    [[ "$tool" == Bash ]] || die "rule permit: --cmd only applies to --tool Bash"
+  fi
+  if (( ${#cmds[@]} == 0 && ${#roots[@]} == 0 )) && [[ -z "$grant" ]]; then
+    if [[ -z "$tool" || "$tool" == Bash ]]; then
+      die "rule permit: specify at least one of --cmd, --root, --grant, or a non-Bash --tool"
+    fi
+  fi
+
+  local cmds_json='[]' roots_json='[]' kinds_json='[]' projects_json='[]' rec
+  (( ${#cmds[@]} == 0 )) || cmds_json="$(printf '%s\n' "${cmds[@]}" | jq -s -c .)"
+  (( ${#roots[@]} == 0 )) || roots_json="$(printf '%s\n' "${roots[@]}" | jq -R . | jq -s -c 'unique')"
+  (( ${#kinds[@]} == 0 )) || kinds_json="$(printf '%s\n' "${kinds[@]}" | jq -R . | jq -s -c 'unique')"
+  (( ${#projects[@]} == 0 )) || projects_json="$(printf '%s\n' "${projects[@]}" | jq -R . | jq -s -c 'unique')"
+
+  rec="$(jq -cn --arg r "$rid" --arg tool "$tool" --arg rclass "$rclass" --arg grant "$grant" \
+    --argjson cmds "$cmds_json" --argjson roots "$roots_json" --argjson kinds "$kinds_json" --argjson projs "$projects_json" '
+    {schema: 1, ruling: $r, at: (now | todate),
+     match: {
+       tool: (if $tool == "" then null else $tool end),
+       task_kind: $kinds,
+       project: $projs,
+       rule_class: (if $rclass == "" then null else $rclass end),
+       allow_roots: $roots,
+       cmd_words: $cmds,
+       grant: (if $grant == "" then null else $grant end)
+     }}')"
+  mkdir -p "$(permit_root)"
+  printf '%s\n' "$rec" >>"$(permit_rulings_file)"
+  permit_rulings_invalidate
+  rules_render
+  echo "attached permit rule to $rid: $(jq -c '.match' <<<"$rec")"
 }
 
 permit_cmd_grant() { # grant|revoke|grants <task> [<name>...]

@@ -64,16 +64,27 @@ rules_append() {
   fi
   id="$(rules_newid)"
   printf '%s [%s] topic=%s supersedes=%s src=%s :: %s\n' "$ts" "$id" "$topic" "$sup" "$src" "$text" >>"$(rules_file)"
+  if declare -F permit_rulings_invalidate >/dev/null 2>&1; then permit_rulings_invalidate; fi
   printf '%s' "$id"
+}
+
+# Active ruling permit rules indexed by ruling id (empty object if none or permit.sh not loaded).
+rules_permit_map_json() {
+  if declare -F permit_ruling_rules_json >/dev/null 2>&1; then
+    permit_ruling_rules_json | jq -c 'map({key: .ruling, value: .match}) | from_entries'
+  else
+    echo '{}'
+  fi
 }
 
 # Rewrite the generated block in the preferences file (append it if missing). Idempotent.
 rules_render() {
-  local f body; f="$(prefs_file)"
+  local f body pmap; f="$(prefs_file)"
   [[ -f "$f" ]] || cp "$CR_ROOT/templates/commander.md" "$f"
-  body="$(rules_live_json | jq -r '
+  pmap="$(rules_permit_map_json)"
+  body="$(rules_live_json | jq -r --argjson pmap "$pmap" '
     if length == 0 then "- (none yet)"
-    else .[] | "- \(.text) (\(.topic); \(.id), \(.ts[0:10]))" end')"
+    else .[] | "- \(.text) (\(.topic); \(.id), \(.ts[0:10]))\(if $pmap[.id] != null then " [policy]" else "" end)" end')"
   RULES_BODY="$body" awk -v b="$RULES_BEGIN" -v e="$RULES_END" '
     function block() { print b; print ENVIRON["RULES_BODY"]; print e; done = 1 }
     index($0, "<!-- chartroom:rulings") == 1 { if (!done) block(); skip = 1; next }
@@ -214,21 +225,24 @@ cmd_rule() {
       echo "$id"
       ;;
     list) # list [--all] [--json]
-      local all=0 json=0 a
+      local all=0 json=0 a pmap
       for a in "$@"; do case "$a" in --all) all=1 ;; --json) json=1 ;; *) die "rule list: unknown arg $a" ;; esac; done
       local data; if [[ $all -eq 1 ]]; then data="$(rules_json)"; else data="$(rules_live_json)"; fi
-      if [[ $json -eq 1 ]]; then jq . <<<"$data"; return 0; fi
+      pmap="$(rules_permit_map_json)"
+      if [[ $json -eq 1 ]]; then jq --argjson pmap "$pmap" '[.[] | . + {permit: ($pmap[.id] // null)}]' <<<"$data"; return 0; fi
       if [[ $all -eq 1 ]]; then
-        jq -r '
+        jq -r --argjson pmap "$pmap" '
           ([.[].supersedes | select(. != "-")]) as $gone
           | (group_by(.topic) | map(max_by(.line) | .id)) as $latest
           | .[] | (if (.id as $i | ($gone | index($i)) or ($latest | index($i) | not) or .retired) then "  " else "* " end)
             + "\(.id) \(.ts[0:10]) \(.topic)" + (if .supersedes != "-" then " (supersedes \(.supersedes))" else "" end)
+            + (if $pmap[.id] != null then " [policy]" else "" end)
             + " :: \(.text)"' <<<"$data"
       else
-        jq -r 'if length == 0 then "no rulings" else .[] | "\(.id) \(.ts[0:10]) \(.topic) :: \(.text)" end' <<<"$data"
+        jq -r --argjson pmap "$pmap" 'if length == 0 then "no rulings" else .[] | "\(.id) \(.ts[0:10]) \(.topic)\(if $pmap[.id] != null then " [policy]" else "" end) :: \(.text)" end' <<<"$data"
       fi
       ;;
+    permit) permit_ruling_cmd "$@" ;;
     render) rules_render; echo "rendered the live rulings into $(prefs_file)" ;;
     draft) rules_draft ;;
     import) # import <map> [--apply]
@@ -237,6 +251,6 @@ cmd_rule() {
       [[ -n "$map" ]] || die "usage: chartroom rule import <map.tsv> [--apply]"
       rules_import "$map" "$apply"
       ;;
-    *) die "usage: chartroom rule add|retire|list|render|draft|import (chartroom help)" ;;
+    *) die "usage: chartroom rule add|retire|list|permit|render|draft|import (chartroom help)" ;;
   esac
 }

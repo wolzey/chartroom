@@ -526,7 +526,7 @@ def first_word(text):
 
 
 PERMIT_RETRY = re.compile(r" asks p-[0-9a-f]+: allow a retry of ")
-PERMIT_ANSWERED = re.compile(r" by (commander|app) | \(expired\)")
+PERMIT_ANSWERED = re.compile(r" by (commander|app|xo|second-mate) | \(expired\)")
 
 
 def state_of(lines):

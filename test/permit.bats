@@ -857,3 +857,196 @@ EOF
   [ "$(agy_hook run_command '{"CommandLine":"echo test"}' | jq -r .decision)" = deny ]
   [ "$(agy_payload update_steps "$steps" | cr hook no-such-task agy-pre-tool | jq -r .decision)" = deny ]
 }
+
+@test "ruling policy: allow_roots lets review checks run outside worktree with no card while guards and forbidden classes still hold" {
+  local r1 rev_id ship_id rev_wt ship_wt extra="/var/tmp/chartroom-review-checks"
+  cr init >/dev/null
+  r1="$(as_commander rule add --topic review-temp "reviews may run checks in $extra")"
+  as_commander rule permit "$r1" --kind review --root "$extra" --class commander:elsewhere >/dev/null
+
+  task_with_worktree --kind scout
+  rev_id="$id"; rev_wt="$WT"
+  jq '.review_of = "parent-1234"' "$CHARTROOM_HOME/tasks/$rev_id/meta.json" >"$CHARTROOM_HOME/tasks/$rev_id/meta.json.tmp" &&
+    mv "$CHARTROOM_HOME/tasks/$rev_id/meta.json.tmp" "$CHARTROOM_HOME/tasks/$rev_id/meta.json"
+
+  # Review task writing inside extra root passes PreToolUse directly under ruling:<r1> (no card!)
+  id="$rev_id"; WT="$rev_wt"
+  [ "$(hook pre-tool Write "$(jq -cn --arg p "$extra/out.txt" '{file_path: $p, content: "ok"}')" | decision)" = allow ]
+  [ -z "$(card_file)" ]
+  events "$rev_id" | grep -q "permit: allowed Write $extra/out.txt by policy (ruling:$r1)"
+
+  # Review task running Bash redirect inside extra root passes too
+  [ "$(hook pre-tool Bash "$(bash_in "echo hi > $extra/log.txt")" | decision)" = allow ]
+  [ -z "$(card_file)" ]
+
+  # Normal in-worktree commands are NOT falsely stamped with ruling:<r1>
+  [ "$(hook pre-tool Bash "$(bash_in "npm test")" | decision)" = "" ]
+  [ "$(hook permission Bash "$(bash_in "npm test")" | decision)" = allow ]
+  events "$rev_id" | grep -q 'permit: allowed Bash "npm test" by policy (local:bash)'
+
+  # Secrets, git push, and guards remain protected even inside the extra root
+  [ "$(hook pre-tool Write "$(jq -cn --arg p "$extra/.env" '{file_path: $p, content: "SECRET=1"}')" | decision)" = ask ]
+  [ "$(hook pre-tool Bash "$(bash_in "cd $extra && git push origin main")" | decision)" = ask ]
+  [ "$(hook pre-tool Bash "$(bash_in "ls $CHARTROOM_HOME/permits")" | decision)" = deny ]
+
+  # A regular ship task (not a review) does NOT get the review-only ruling
+  task_with_worktree --kind ship
+  ship_id="$id"; ship_wt="$WT"
+  [ "$(hook pre-tool Write "$(jq -cn --arg p "$extra/out.txt" '{file_path: $p, content: "no"}')" | decision)" = ask ]
+}
+
+@test "ruling policy: cmd_words and grant rules allow matching calls and block unsafe injections" {
+  local r_cmd r_pr
+  cr init >/dev/null
+  r_cmd="$(as_commander rule add --topic custom-check "allow custom check command")"
+  as_commander rule permit "$r_cmd" --cmd "python3 -m pytest" >/dev/null
+  r_pr="$(as_commander rule add --topic scout-prod-read "scouts may read prod")"
+  as_commander rule permit "$r_pr" --kind scout --grant prod-read >/dev/null
+
+  task_with_worktree --kind scout
+  # Matching cmd_words passes pre-tool under ruling:<r_cmd>
+  [ "$(hook pre-tool Bash "$(bash_in "python3 -m pytest tests/ -q")" | decision)" = allow ]
+  events "$id" | grep -q "by policy (ruling:$r_cmd)"
+  # Inline code or chained push is NOT covered
+  [ "$(hook permission Bash "$(bash_in "python3 -c 'print(1)'")" | decision)" != allow ] || false
+  [ "$(hook pre-tool Bash "$(bash_in "python3 -m pytest && git push origin main")" | decision)" = ask ]
+
+  # Ruling-backed prod-read grant lets scout read production, still cards writes
+  [ "$(hook pre-tool Bash "$(bash_in "kubectl -n production get pods")" | decision)" = allow ]
+  events "$id" | grep -q "by policy (ruling:$r_pr)"
+  [ "$(hook pre-tool Bash "$(bash_in "kubectl -n production delete pod web-1")" | decision)" = ask ]
+}
+
+@test "audit stamp & mechanical fence: --by second-mate requires live --ruling and refuses forbidden classes" {
+  local r_live r_dead out pid card_id_ok
+  cr init >/dev/null
+  r_live="$(as_commander rule add --topic standing-ok "allow temp external write")"
+  r_dead="$(as_commander rule add --topic old-rule "old")"
+  as_commander rule retire "$r_dead" "retired" >/dev/null
+
+  task_with_worktree --kind scout
+  # 1. Eligible card (commander:elsewhere)
+  out="$BATS_TEST_TMPDIR/hook-sm.out"
+  payload Write '{"file_path": "/var/tmp/chartroom-outside.txt", "content": "hi"}' | cr hook "$id" permission >"$out" &
+  pid=$!
+  wait_card
+  card_id_ok="$(card_id)"
+
+  # Missing --ruling fails
+  run answer "$card_id_ok" once --by second-mate
+  [ "$status" -ne 0 ]; [[ "$output" == *"requires --ruling"* ]]
+  # Retired ruling fails
+  run answer "$card_id_ok" once --by second-mate --ruling "$r_dead"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no longer live"* ]]
+  # Nonexistent ruling fails
+  run answer "$card_id_ok" once --by second-mate --ruling r-9999
+  [ "$status" -ne 0 ]; [[ "$output" == *"no such ruling"* ]]
+
+  # Valid --by second-mate --ruling <live> succeeds, stamps answer JSON & event log, clears decision state
+  run answer "$card_id_ok" once --by second-mate --ruling "$r_live" --note "covered by standing ruling"
+  [ "$status" -eq 0 ]
+  wait "$pid"
+  [ "$(decision <"$out")" = allow ]
+  [ "$(jq -r '[.by, .via, .ruling] | @tsv' "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json")" = $'second-mate\tsecond-mate\t'"$r_live" ]
+  events "$id" | grep -q "permit: allowed $card_id_ok once by second-mate (via second-mate, ruling $r_live)"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
+
+  # 2. Forbidden cards (git push, secrets, production write) MUST be refused for --by second-mate
+  for pair in \
+    "commander:outward|git-push|git push origin main" \
+    "commander:secrets|a secret's path|cat ~/.ssh/id_rsa" \
+    "commander:production|kubectl delete|kubectl -n production delete pod api-0" \
+    "commander:controls|git config|git config core.hooksPath /tmp/h"; do
+    IFS='|' read -r rule reason cmd <<<"$pair"
+    local cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg rule "$rule" --arg reason "$reason" --arg cmd "$cmd" \
+      --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: "/tmp", why: "", rule: $rule, reason: $reason, pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # 3. Read-only prod-read card IS eligible for --by second-mate when citing a live ruling
+  local pr_cid="p-$(printf '%08x' "$RANDOM")"
+  jq -n --arg id "$pr_cid" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: "kubectl -n production get pods"}, sig: "s",
+      desc: "Bash \"kubectl -n production get pods\"", cwd: $wt, why: "", rule: "commander:production", reason: "kubectl against production", pattern: "kubectl:*"}' \
+    >"$CHARTROOM_HOME/permits/$id/$pr_cid.json"
+  run answer "$id/$pr_cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -eq 0 ]
+
+  # 4. permit escalate --by second-mate records second-mate attribution
+  local esc_cid="p-$(printf '%08x' "$RANDOM")"
+  jq -n --arg id "$esc_cid" --arg task "$id" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: "git push origin main"}, sig: "s",
+      desc: "Bash \"git push origin main\"", cwd: "/tmp", why: "", rule: "commander:outward", reason: "git-push", pattern: "git push origin main"}' \
+    >"$CHARTROOM_HOME/permits/$id/$esc_cid.json"
+  run as_commander permit escalate "$id/$esc_cid" --by second-mate --note "push needs commander"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.by' "$CHARTROOM_HOME/permits/$id/$esc_cid.escalated.json")" = second-mate ]
+  events "$id" | grep -q "escalated $esc_cid to the commander (by second-mate)"
+}
+
+@test "permit audit aggregates open cards, archived cards and policy ruling allows by actor and ruling" {
+  local r1 extra="/var/tmp/chartroom-audit-root" t1 t2 c1 c2 c3
+  cr init >/dev/null
+  r1="$(as_commander rule add --topic audit-ruling "allow $extra")"
+  as_commander rule permit "$r1" --root "$extra" --class commander:elsewhere >/dev/null
+
+  # Task 1: policy allow + second-mate answer, then closed (archived permits/)
+  task_with_worktree --kind scout
+  t1="$id"
+  [ "$(hook pre-tool Write "$(jq -cn --arg p "$extra/a.txt" '{file_path: $p, content: "1"}')" | decision)" = allow ]
+  c1="p-aa110001"
+  mkdir -p "$CHARTROOM_HOME/permits/$t1"
+  jq -n --arg id "$c1" --arg task "$t1" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: "custom-cmd"}, sig: "s1",
+      desc: "Bash \"custom-cmd\"", cwd: "/tmp", why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: "custom-cmd"}' \
+    >"$CHARTROOM_HOME/permits/$t1/$c1.json"
+  as_commander permit answer "$t1/$c1" once --by second-mate --ruling "$r1" >/dev/null
+  cr close "$t1" --discard >/dev/null
+
+  # Task 2 (open): commander answer + xo answer
+  task_with_worktree --kind scout
+  t2="$id"
+  mkdir -p "$CHARTROOM_HOME/permits/$t2"
+  c2="p-aa110002"; c3="p-aa110003"
+  for c in "$c2" "$c3"; do
+    jq -n --arg id "$c" --arg task "$t2" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: "other-cmd"}, sig: "s2",
+        desc: "Bash \"other-cmd\"", cwd: "/tmp", why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: "other-cmd"}' \
+      >"$CHARTROOM_HOME/permits/$t2/$c.json"
+  done
+  as_commander permit answer "$t2/$c2" once --by commander --via terminal >/dev/null
+  as_commander permit answer "$t2/$c3" deny --by xo --ruling "$r1" --note "not allowed" >/dev/null
+
+  # Full JSON audit sees all 4 entries (1 policy, 1 archived second-mate, 1 commander, 1 xo)
+  local audit
+  audit="$(cr permit audit --json)"
+  [ "$(jq -r '.total' <<<"$audit")" = 4 ]
+  [ "$(jq -r '[.by_actor.commander, .by_actor.xo, .by_actor["second-mate"], .by_actor.policy] | @tsv' <<<"$audit")" = $'1\t1\t1\t1' ]
+  [ "$(jq -r --arg r "$r1" '.by_ruling[] | select(.ruling == $r) | [.total, .policy, .["second-mate"], .xo] | @tsv' <<<"$audit")" = $'3\t1\t1\t1' ]
+
+  # Filters work
+  [ "$(cr permit audit --by second-mate --json | jq -r '.total')" = 1 ]
+  [ "$(cr permit audit --by policy --json | jq -r '.total')" = 1 ]
+  [ "$(cr permit audit --ruling "$r1" --json | jq -r '.total')" = 3 ]
+  [ "$(cr permit audit --since 1d --json | jq -r '.total')" = 4 ]
+  [ "$(cr permit audit --since 2099-01-01 --json | jq -r '.total')" = 0 ]
+
+  # Human output includes actor summary and ruling breakdown
+  run cr permit audit
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"permit audit: 4 total"* ]]
+  [[ "$output" == *"second-mate=1"* ]]
+  [[ "$output" == *"$r1: 3"* ]]
+}

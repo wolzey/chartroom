@@ -222,3 +222,84 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(cr rule list --json | jq -r '[.[] | select(.topic == "merge-bar") | .text] | join("|")')" = "copied, then replaced here" ]
 }
+
+@test "rule permit attaches a policy rule, renders [policy], tests it, and deactivates on supersede or retire" {
+  local r1 r2
+  r1="$(cr rule add --topic review-checks "reviews may run checks in their own temp copy")"
+  run cr rule permit "$r1" --kind review --root /var/tmp/review-copy --class commander:elsewhere
+  [ "$status" -eq 0 ]
+  block | grep -qF -- "[policy]"
+  cr rule list | grep -qF -- "$r1"
+  cr rule list | grep -qF -- "[policy]"
+  [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r1" ]
+
+  run cr rule permit test "$r1" Write /var/tmp/review-copy/out.txt --kind review
+  [ "$status" -eq 0 ]
+  [[ "$output" == "allow ruling:$r1"* ]]
+  run cr rule permit test "$r1" Write /var/tmp/review-copy/out.txt --kind ship
+  [ "$status" -eq 0 ]
+  [[ "$output" == "card commander:elsewhere"* ]]
+
+  # Superseding the topic immediately deactivates the old ruling's permit rule (even within the same second).
+  r2="$(cr rule add --topic review-checks "reviews stay inside the worktree")"
+  [ "$r2" != "$r1" ]
+  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
+  ! block | grep -qF -- "[policy]"
+
+  # Attaching to the new live ruling, then retiring it, also deactivates the rule.
+  cr rule permit "$r2" --cmd "python3 -m pytest" >/dev/null
+  [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r2" ]
+  cr rule retire "$r2" "no longer needed" >/dev/null
+  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
+}
+
+@test "rule permit rm detaches a rule while keeping the prose ruling" {
+  local r1
+  r1="$(cr rule add --topic test-runner "allow pytest module")"
+  cr rule permit "$r1" --cmd "python3 -m pytest" >/dev/null
+  [ "$(cr rule permit ls --json | jq length)" -eq 1 ]
+  run cr rule permit rm "$r1"
+  [ "$status" -eq 0 ]
+  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
+  cr rule list | grep -qF -- "$r1"
+  ! cr rule list | grep -qF -- "[policy]"
+}
+
+@test "rule permit refuses forbidden classes, grants, roots, commands, retired rulings and workers" {
+  local r1 r2
+  r1="$(cr rule add --topic fence-test "test ruling")"
+  # Forbidden classes and grants
+  for c in commander:secrets commander:money commander:controls commander:production guard:store; do
+    run cr rule permit "$r1" --cmd "pytest" --class "$c"
+    [ "$status" -ne 0 ]
+  done
+  for g in push-branch open-pr merge-auto; do
+    run cr rule permit "$r1" --grant "$g"
+    [ "$status" -ne 0 ]
+  done
+  # Dangerous or relative roots
+  for root in "/" "~" '$HOME' "/etc" "/etc/ssl" "$HOME/.ssh" "$CHARTROOM_HOME/permits" "/tmp/../etc" "/tmp/a*" "relative/dir"; do
+    run cr rule permit "$r1" --root "$root"
+    [ "$status" -ne 0 ]
+  done
+  # Dangerous commands: shells, risky verbs, bare interpreters, inline code, operators
+  for cmd in "bash -c ls" "sudo pytest" "git push" "gh pr merge" "kubectl apply" "npm publish" "python3" "python3 -c foo" "node -e bar" "pytest && rm -rf /" 'pytest $(id)'; do
+    run cr rule permit "$r1" --cmd "$cmd"
+    [ "$status" -ne 0 ]
+  done
+  # Bare --tool Bash without --cmd or --root
+  run cr rule permit "$r1" --tool Bash
+  [ "$status" -ne 0 ]
+  # Forbidden MCP tools
+  run cr rule permit "$r1" --tool mcp__stripe__charge_card
+  [ "$status" -ne 0 ]
+  # Superseded/retired ruling cannot receive a rule
+  r2="$(cr rule add --topic fence-test "replacement")"
+  run cr rule permit "$r1" --cmd "pytest"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no longer live"* ]]
+  # Worker context is refused
+  run env CHARTROOM_TASK=fake-task "$CHARTROOM" rule permit "$r2" --cmd "pytest"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"worker may not"* ]]
+}

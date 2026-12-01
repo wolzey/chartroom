@@ -79,9 +79,47 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   tool it is the path; for any other tool, the exact call. The rule ends when the task closes.
   `close` moves the task's `permits/` record into `tasks/<id>/permits/`, where nothing reads it as
   policy.
-- **`--by` and `--via`.** `--by app` is the app's answer; `--by commander` (the default) is an
-  answer given in a terminal. `--via xo` marks an answer the XO typed on the commander's relayed
-  words, and is filled in for an XO session. The XO never answers a card on its own judgment.
+- **`--by`, `--via` and `--ruling`.** `--by app` is the app's answer; `--by commander` (the
+  default) is an answer given on the commander's own word; `--by xo` marks an answer the XO gave
+  directly under a standing ruling; `--by second-mate` marks an automated answer under a standing
+  ruling. `--via` records the channel (`xo`, `terminal`, `app`, `second-mate`). `--ruling <r-id>`
+  cites a **live** ruling in `rulings.log` (required for `--by second-mate`; superseded or retired
+  rulings are refused). `--by second-mate` is also mechanically fenced off from `guard:*`,
+  `commander:secrets`, `commander:money`, `commander:controls`, production writes (calls not
+  accepted by `prod-read`), `git push`, `gh pr merge`, `docker push`, deploys and publishes: those
+  must be escalated (`permit escalate --by second-mate`).
+- **`chartroom permit audit`.** Aggregates answered cards (across open tasks in `permits/` and
+  closed tasks in `tasks/*/permits/`) alongside `by policy (ruling:r-xxxx)` allows from task
+  events, grouped by actor (`commander`, `app`, `xo`, `second-mate`, `policy`) and by ruling id.
+  Supports `--since <Nd|Nh|YYYY-MM-DD>`, `--by <actor>`, `--ruling <r-id>` and `--json`.
+
+### Ruling-backed policy rules (`chartroom rule permit`)
+
+A live standing ruling in `rulings.log` can carry a narrow, machine-readable permit rule so
+rule-shaped work never becomes a card:
+
+```
+chartroom rule permit r-1ad7 --kind review --root /var/tmp --class commander:elsewhere
+chartroom rule permit r-2b4e --tool Bash --cmd "python3 -m pytest"
+chartroom rule permit r-3c5f --kind scout --grant prod-read
+chartroom rule permit test r-1ad7 Write /var/tmp/check/out.txt --kind review
+chartroom rule permit ls [--json]
+chartroom rule permit rm r-1ad7
+```
+
+- **Storage and lifecycle.** Specs live in `$CR_HOME/permits/rulings.ndjson` (already protected by
+  `guard:store`), compiled into `$CR_HOME/permits/.live-ruling-rules.json` and invalidated on any
+  ruling or rule change. Only specs whose `r-id` is currently **live** in `rulings.log` apply:
+  superseding or retiring a ruling immediately deactivates its permit rule.
+- **Safety fence (enforced at registration and in `lib/permit.jq`).** `guard:*` always wins first.
+  Ruling rules can never allow `commander:secrets`, `commander:money`, `commander:controls`,
+  production writes, `git push`, `gh pr merge`, deploys or publishes. `--grant` accepts only
+  `prod-read` or `comment-pr` (never `push-branch`, `open-pr` or `merge-auto`). `--root` rejects
+  `/`, `~`, system directories, secret directories and `$CR_HOME/permits`. `--cmd` requires plain
+  words (checked under `plain_line`, no shells/wrappers, no risky verbs, no inline-code flags).
+- **Audit trail.** A match returns `allow` with rule `ruling:<r-id>` and logs
+  `permit: allowed <desc> by policy (ruling:<r-id>)`. `rules_render` and `rule list` mark rulings
+  with an active policy rule as `[policy]`.
 
 ### Grants
 

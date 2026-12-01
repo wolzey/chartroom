@@ -1000,7 +1000,7 @@ CR_STATE_AWK='
     # A permission card waits on the commander (lib/permit.sh); its answer, or its expiry, ends it.
     # (A retry card, "asks p-xxxx: allow a retry of ...", holds no call: the worker carries on.)
     $2=="permit:" && $3=="asks" && $0 !~ / asks p-[0-9a-f]+: allow a retry of / { if (s != "decision" || pa) { s="decision"; pa=1 } }
-    $2=="permit:" && pa && ((($3=="allowed" || $3=="denied") && ($0 ~ / by (commander|app) | \(expired\)/)) || $3=="closed") { s="working"; pa=0 }
+    $2=="permit:" && pa && ((($3=="allowed" || $3=="denied") && ($0 ~ / by (commander|app|xo|second-mate) | \(expired\)/)) || $3=="closed") { s="working"; pa=0 }
     $2=="done:" { s="review" }
     $2=="note:" && $3=="accepted" && s=="review" { s="done" }
     END { print (s=="" ? "working" : s) }'
@@ -2327,6 +2327,9 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom rule retire <r-id> [reason]   end a ruling's topic (appends; nothing is deleted)
   chartroom rule list [--all] [--json]    live rulings, newest first (--all: every ruling,
                                           live ones starred, with supersede links)
+  chartroom rule permit <r-id> [--tool T] [--cmd W]... [--root DIR]... [--class C] [--kind K]... [--project P]... [--grant prod-read|comment-pr]
+                                          attach a deterministic permit rule to a live ruling
+                                          (rm <r-id>, ls [--json], test <r-id> <tool> <arg>)
   chartroom rule render                   rewrite the generated block from rulings.log
   chartroom rule draft                    print an import map (TSV) of the hand-written
                                           bullets in the preferences file, to edit
@@ -2346,14 +2349,19 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           ones; --all: answered, expired and lapsed too)
   chartroom permit show <p-id>            one card as JSON: the call, why, the rule, the answer
                                           (here and below, <task>/<p-id> names a task's card)
-  chartroom permit answer <p-id> once|always|deny [--note T] [--by commander|app] [--via xo|terminal|app]
-                                          answer a card on the commander's word: once allows
-                                          that call, always allows its pattern until the task
-                                          closes, deny refuses it (the note reaches the worker).
-  chartroom permit escalate <p-id> [--note T]
+  chartroom permit answer <p-id> once|always|deny [--note T] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling r-xxxx]
+                                          answer a card: once allows that call, always allows
+                                          its pattern until the task closes, deny refuses it
+                                          (--by second-mate requires a live --ruling and is
+                                          fenced off from push, merge, prod-write, secrets,
+                                          money and controls).
+  chartroom permit escalate <p-id> [--note T] [--by xo|second-mate]
                                           hand an open card to the commander: the app pushes it
                                           to their devices now (else only once it has waited
-                                          CHARTROOM_APP_PUSH_HOLD unanswered), marked as the XO's
+                                          CHARTROOM_APP_PUSH_HOLD unanswered).
+  chartroom permit audit [--since 7d|24h|YYYY-MM-DD] [--by commander|app|xo|second-mate|policy] [--ruling r-xxxx] [--json]
+                                          audit answered cards (open + archived) and policy
+                                          ruling allows, grouped by actor and ruling.
                                           The first answer wins; a late allow (after the card's
                                           wait ran out) pre-approves the call and tells the
                                           worker to run it again. A worker may not answer
