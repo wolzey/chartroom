@@ -37,7 +37,7 @@ brain_class() { # <command>
   case "$1" in
     version|help|-h|--help|-v|--version|homes|node|fleet|device|install-skills|brain|env) echo local ;;
     join|hook) echo refuse ;;
-    watch|attach|dashboard|doctor|artifact|init|sweep|rule|new|project) echo hybrid ;;
+    watch|attach|dashboard|doctor|artifact|init|sweep|rule|new|project|second-mate) echo hybrid ;;
     worktree|dispatch|git|event|listen|status|ls|board|resolve|show|todo|inbox|relay|focus|peek|steer|stop|recall|park|accept|close|radar|nodes|tell|ask|snooze|link|brief|set|request|initiative|store|remove|restore|done|removed|permit|usage|move) echo forward ;;
     app|attachment) echo local ;; # each refuses in a client home itself: the app runs on the brain; a file to attach must be there
     *) echo local ;; # an unknown command dies here as anywhere
@@ -72,6 +72,11 @@ brain_route() { # <command> [args...]
     init) brain_push || exit $?; brain_exec -- init "$@"; brain_pull --full || true; exit "$BRAIN_RC" ;;
     sweep) brain_exec -- sweep "$@"; brain_tunnel_note; exit "$BRAIN_RC" ;;
     rule) brain_rule "$@" ;;
+    second-mate)
+      case "${1:-}" in
+        status|log|escalations|ack) brain_forward_plain second-mate "$@" ;;
+        *) die "this home is a client of the brain ($(brain_target)): the second mate service runs on the brain itself (client supports: status, log, escalations, ack)" ;;
+      esac ;;
     new|project) local args=(); mapfile -d '' -t args < <(brain_abs_args "$cmd" "$@"); brain_forward_plain "$cmd" "${args[@]+"${args[@]}"}" ;;
     *) brain_forward_plain "$cmd" "$@" ;;
   esac
@@ -300,6 +305,8 @@ brain_filter() {
 - claude-settings.json
 - .stall
 - .park-check
+- .sm-lock
+- .review-lock
 - .DS_Store
 - *.lock
 - *.tmp*
@@ -317,7 +324,7 @@ EOF
 BRAIN_WALK_PL='
 use strict; use File::Find;
 my $root = shift; chdir $root or exit 0;
-my %xn = map { $_ => 1 } qw(pane.log hooks.log launch.sh claude-settings.json .stall .park-check .DS_Store);
+my %xn = map { $_ => 1 } qw(pane.log hooks.log launch.sh claude-settings.json .stall .park-check .sm-lock .review-lock .DS_Store);
 find({ no_chdir => 1, wanted => sub {
   my $p = $File::Find::name; $p =~ s{^\./}{}; return if $p eq ".";
   my @c = split m{/}, $p; my $n = $c[-1];
@@ -420,10 +427,10 @@ brain_put_refusal() { # <relative path>
   [[ -n "$p" && "$p" != /* && "$p" != */ ]] || { echo "not a path inside the home"; return; }
   local IFS=/; for c in $p; do [[ -n "$c" && "$c" != .* ]] || { echo "no dot or empty path parts"; return; }; done
   case "$p" in
-    config|rulings.log|focus.json|worktrees/*|relays/*|tasks/*/meta.json|tasks/*/events.log|tasks/*/events.spool|tasks/*/artifacts/*|tasks/*/messages/*|inbox/*/artifacts/*)
+    config|rulings.log|focus.json|worktrees/*|relays/*|permits/*|second-mate/*|tasks/*/meta.json|tasks/*/events.log|tasks/*/events.spool|tasks/*/artifacts/*|tasks/*/messages/*|inbox/*/artifacts/*)
       echo "a record chartroom owns (change it with its command)"; return ;;
   esac
-  case "$n" in pane.log|hooks.log|launch.sh|claude-settings.json|*.lock) echo "a file chartroom owns"; return ;; esac
+  case "$n" in pane.log|hooks.log|launch.sh|claude-settings.json|*.lock|.sm-lock|.review-lock) echo "a file chartroom owns"; return ;; esac
   [[ "$p" == tasks/*/*/* ]] && { echo "outside the task's record"; return; }
   return 0
 }
@@ -520,6 +527,7 @@ gate_allows() { # <argv...>
     init) [[ $# -eq 1 ]] || { echo "init takes no arguments from a client (homes are made on the brain itself)"; return; } ;;
     attach) [[ " $* " == *" --prepare "* ]] || echo "attach from a client is attach <id> --prepare (the client shows the terminal)" ;;
     dashboard) [[ "${2:-}" =~ ^(open|url|status|--json)$ ]] || echo "dashboard from a client is open, url, status or --json" ;;
+    second-mate) [[ "${2:-}" =~ ^(status|log|escalations|ack)$ ]] || echo "second-mate from a client supports status, log, escalations and ack only" ;;
     watch) echo "watch from a client goes through the gate's acked rounds" ;;
     *) case "$(brain_class "$c")" in forward|hybrid) ;; *) echo "$c is not run for a client" ;; esac ;;
   esac
@@ -852,8 +860,18 @@ brain_watch1() { # <cursor> <timeout or ""> <reset true|false>
         endrc="${l##* }"
         if [[ "$endrc" == 0 ]]; then
           for l in "${lines[@]+"${lines[@]}"}"; do
-            if [[ "$l" =~ ^\[relay\  ]]; then home=1
-            elif [[ "$l" =~ ^\[([A-Za-z0-9][A-Za-z0-9_.-]*)\] ]]; then ids+=("${BASH_REMATCH[1]}"); fi
+            if [[ "$l" =~ ^\[relay\  || "$l" =~ ^\[commander\  ]]; then home=1
+            elif [[ "$l" =~ ^\[second-mate\  ]]; then
+              home=1
+              local sm_rest="${l#*] }" sm_tok
+              while [[ "$sm_rest" =~ ^\[([A-Za-z0-9][A-Za-z0-9_.-]*)\]\ (.*)$ ]]; do
+                sm_tok="${BASH_REMATCH[1]}"; sm_rest="${BASH_REMATCH[2]}"
+                [[ "$sm_tok" == held ]] && continue
+                ids+=("$sm_tok")
+              done
+            elif [[ "$l" =~ ^\[([A-Za-z0-9][A-Za-z0-9_.-]*)\] ]]; then
+              [[ "${BASH_REMATCH[1]}" == xo ]] || ids+=("${BASH_REMATCH[1]}")
+            fi
           done
           if [[ ${#ids[@]} -gt 0 || $home -eq 1 ]]; then brain_pull "${ids[@]+"${ids[@]}"}" || true; fi
           for l in "${lines[@]+"${lines[@]}"}"; do printf '%s\n' "$l"; done

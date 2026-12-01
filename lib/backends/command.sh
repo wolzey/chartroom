@@ -49,12 +49,12 @@ command_steer() { # <id> <msg> [--inbox]
   if pid_alive "$(meta "$id" pid)"; then
     if [[ "$inbox" == --inbox ]]; then
       printf -- '- %s %s\n' "$(now)" "$msg" >>"$(tdir "$id")/inbox.md"
-      log_event "$id" steered "(inbox) $msg"
+      log_steer_event "$id" "(inbox) $msg"
       echo "appended to inbox.md (best effort: the worker must read it)"; return 0
     fi
     die "command worker is mid-run; it takes input between runs. Wait for its stop, 'chartroom stop $id', or 'chartroom steer $id --inbox <msg>'."
   fi
-  log_event "$id" steered "$msg"
+  log_steer_event "$id" "$msg"
   command_run "$id" "$(meta "$id" worktree)" "$msg" "$msg"
 }
 command_stop() { headless_stop "$1"; }

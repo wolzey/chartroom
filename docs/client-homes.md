@@ -63,9 +63,9 @@ chartroom brain unlink        # local again (the copy stays, as a snapshot)
 | Class | Commands |
 |---|---|
 | on the brain | `new`, `dispatch`, `worktree`, `steer`, `stop`, `park`, `accept`, `close`, `peek`, `show`, `resolve`, `status`/`ls`, `board`, `todo`, `inbox`, `relay`, `rule`, `focus`, `event`, `listen`, `project`, `init`, `sweep`, `radar`, `nodes`; `--all-homes` (the brain's homes) |
-| on the brain, with a part here | `watch`, `attach`, `dashboard`, `artifact open/copy/export/pdf/add <file>`, `rule import <map>`, `doctor` |
+| on the brain, with a part here | `watch`, `attach`, `dashboard`, `artifact open/copy/export/pdf/add <file>`, `rule import <map>`, `doctor`, `second-mate status/log/escalations/ack` |
 | here | `version`, `help`, `homes`, `node probe/init`, `install-skills`, `brain …` |
-| refused | `join`, `hook`: a session joined from this machine would be a worker here, with liveness and hooks read on the brain. Join it on the brain until remote dispatch exists |
+| refused | `join`, `hook` (a session joined from this machine would be a worker here, with liveness and hooks read on the brain); `second-mate run/start/stop/service` (the second mate daemon runs on the brain itself, see `docs/second-mate.md`) |
 
 A command from a client runs in an ssh session on the brain, outside its login session, where a
 Mac's keychain is locked. So the gate marks every runner that would start a worker in that
@@ -165,7 +165,7 @@ to the brain as a `put` with the version it pulled (mtime and size, or "new"):
   and the command does not run.
 - The brain never takes a put of a record chartroom owns:
   - `config`, `rulings.log`, `focus.json`;
-  - `relays/`, `worktrees/`;
+  - `relays/`, `permits/`, `second-mate/`, `worktrees/`;
   - a task's `meta.json`, `events.log`, `artifacts/` or `messages/`;
   - logs and launchers;
   - a dotfile, a symlink, anything outside the home, or a file over 4 MB.
@@ -189,7 +189,10 @@ need: a queued put is the same verb, replayed only if its target is unchanged.
 The home's cursor is shared with an XO at the brain, so two live XOs of one home split its
 wakes, as two `--once` loops on one machine already do. Step 3's conn lease settles who handles
 them. A streaming `watch` is the same in a loop, against a cursor of the client's own that starts
-at the end of each log.
+at the end of each log. When the brain has the **Second Mate** enabled (`CHARTROOM_SECOND_MATE=on`,
+`docs/second-mate.md`), `watch1` automatically runs the filtered First Mate stream (and falls back
+with cursor rewind if the second mate stops); `[second-mate es-xxxx]` escalations pull the
+referenced task before printing.
 
 **When the brain is away** (the lid closes, Wi-Fi drops):
 

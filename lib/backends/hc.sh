@@ -346,7 +346,7 @@ hc_steer() {
   # (hc refuses a blocked agent itself, below, but does not know of one it reads from a title.)
   [[ "$HC_TITLE_BLOCKED" != 1 ]] || die "the agent is blocked at a dialog (a permission or a question); answer it first (chartroom attach $id), then steer again"
   steer_guard hc "$id"
-  log_event "$id" steered "$msg"
+  log_steer_event "$id" "$msg"
   text="$(steer_text "$id" "$msg")"
   hc_deliver "$id" "$text" || rc=$?
   steer_result "$id" "$msg" "$text" "$rc"

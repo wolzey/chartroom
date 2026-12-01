@@ -156,7 +156,7 @@ session_steer() { # <runner> <id> <msg>
   agent="$(backend_agent "$id")"
   "${r}_alive" "$id" || die "the $r session for $id is gone; re-dispatch it"
   steer_guard "$r" "$id"
-  log_event "$id" steered "$msg"
+  log_steer_event "$id" "$msg"
   local text rc=0; text="$(steer_text "$id" "$msg")"
   session_deliver "$r" "$id" "$agent" "$text" || rc=$?
   steer_result "$id" "$msg" "$text" "$rc"

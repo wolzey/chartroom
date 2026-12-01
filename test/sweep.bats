@@ -371,3 +371,25 @@ closed_record() { # <id> [extra-json]
   [ "$status" -eq 0 ]
   [ -n "$(meta_of "$id" closed)" ]
 }
+
+@test "sweep keeps watch --role second-mate under a live second-mate run, and reaps it when orphaned" {
+  local h; h="$(cd "$CHARTROOM_HOME" && pwd -P)"
+  # Synthetic process table: pid 200 is `chartroom second-mate run` (parent launchd/1),
+  # pid 201 is its child `chartroom watch --role second-mate`,
+  # pid 301 is an orphaned `chartroom watch --role second-mate` whose parent is pid 1.
+  local out
+  out="$(jq -n -f "$REPO_ROOT/lib/sweep.jq" \
+    --argjson procs "$(jq -cn --arg h "$h" '[
+      {pid:1, ppid:0, age:10000, cpu:0, pcpu:0, rss:100, tty:"", cwd:"/", args:"/sbin/launchd", root:"", root_gone:false},
+      {pid:200, ppid:1, age:500, cpu:1, pcpu:0, rss:1000, tty:"", cwd:$h, args:"/usr/local/bin/chartroom second-mate run", root:"", root_gone:false},
+      {pid:201, ppid:200, age:500, cpu:1, pcpu:0, rss:1000, tty:"", cwd:$h, args:"/usr/local/bin/chartroom watch --role second-mate", root:"", root_gone:false},
+      {pid:301, ppid:1, age:500, cpu:1, pcpu:0, rss:1000, tty:"", cwd:$h, args:"/usr/local/bin/chartroom watch --role second-mate", root:"", root_gone:false}
+    ]')" \
+    --argjson tasks '[]' --argjson panes '[]' --argjson homes "$(jq -cn --arg h "$h" '[$h]')" \
+    --argjson self 99999 --argjson idle 60 --argjson failed '[]' --argjson parkable '[]' \
+    --argjson others '{"homes":[],"ids":[],"wts":[]}')"
+  # pid 201 (child of live second-mate run) must NOT be in items
+  [ "$(jq '[.items[] | select(.pids | index(201))] | length' <<<"$out")" -eq 0 ]
+  # pid 301 (orphaned watch) MUST be flagged action=apply
+  [ "$(jq -r '[.items[] | select(.pids | index(301))][0].action' <<<"$out")" = "apply" ]
+}

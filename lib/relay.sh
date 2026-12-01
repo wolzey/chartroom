@@ -23,6 +23,7 @@
 CR_RELAY_MAX=2000        # bytes of text: one short message
 CR_RELAY_RECORD_MAX=4000 # bytes of the record as written: one append, one write()
 CR_RELAY_ID_RE='^rl-[0-9a-f]{4,}$'
+CR_ESCALATION_ID_RE='^es-[0-9a-f]{4,}$'
 
 relay_dir() { printf '%s/relays' "${1:-$CR_HOME}"; }
 mailbox_file() { printf '%s/inbox.ndjson' "$(relay_dir "${1:-}")"; } # [home]: the file from before the store
@@ -307,22 +308,34 @@ watch_mailbox() { # <file> <cursor key>
   chunk="$(head -c "$((off + upto))" "$f" | tail -c +"$((off + 1))" | LC_ALL=C tr -d '\000')"
   # (acks from both halves of the mailbox: one written after the switch may ack a file's record)
   acks="$(mailbox_lines | LC_ALL=C tr -d '\000' | jq -R -s -c '[split("\n")[] | fromjson? | select(type == "object" and .kind == "ack") | .id] | map({key: tostring, value: true}) | from_entries')" || exit 1
-  out="$(jq -n -r --arg new "$chunk" --arg re "$CR_RELAY_ID_RE" --arg cm "$CR_TELL_ID_RE" --argjson acked "$acks" '
+  out="$(jq -n -r --arg new "$chunk" --arg re "$CR_RELAY_ID_RE" --arg cm "$CR_TELL_ID_RE" --arg es "$CR_ESCALATION_ID_RE" \
+    --argjson acked "$acks" --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def recs: split("\n")[] | fromjson? | select(type == "object");
     def one: gsub("[[:cntrl:]]+"; " ");
     $new | recs
-    | select((.id | type) == "string" and ($acked[.id] | not) and (.text | type) == "string")
-    | if .kind == "relay" and (.id | test($re)) and (.from | type) == "string" then
+    | select((.id | type) == "string" and ($acked[.id] | not))
+    | if .kind == "relay" and (.id | test($re)) and (.from | type) == "string" and (.text | type) == "string" then
         "[relay \(.id)] [from \(.from | one)]"
         + (if (.project | type) == "string" then " [\(.project | one)]" else "" end)
         + (if (.re | type) == "string" then " [re \(.re | one)]" else "" end)
         + " " + (.text | one)
       # the commander speaking from the app (lib/tell.sh)
-      elif .kind == "commander" and (.id | test($cm)) then
+      elif .kind == "commander" and (.id | test($cm)) and (.text | type) == "string" then
         "[commander \(.id)] [via \((.via // "app") | tostring | one)]"
         + (if (.project | type) == "string" then " [\(.project | one)]" else "" end)
         + (if (.re | type) == "string" then " [re \(.re | one)]" else "" end)
         + " " + (.text | one)
+      # escalations from the second mate (lib/second-mate.sh)
+      elif .kind == "escalation" and (.id | test($es)) and (.summary | type) == "string" then
+        (($focus != null) and (.breaking != true)
+          and ({project: (.project // ""), id: (.task // ""), text: (.summary // "")} | focus_item($focus) | not)) as $held
+        | "[second-mate \(.id)]"
+        + (if (.project | type) == "string" and .project != "" then " [\(.project | one)]" else "" end)
+        + (if (.task | type) == "string" and .task != "" then " [\(.task | one)]" else "" end)
+        + (if $held then " [held]" else "" end)
+        + " (\((.reason // "decision") | tostring | one)) "
+        + (.summary | one)
+        + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)
       else empty end')"
   OFF[$key]=$((off + upto))
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi

@@ -176,7 +176,7 @@ herdr_live() {
 }
 herdr_steer() {
   steer_guard herdr "$1"
-  log_event "$1" steered "$2"
+  log_steer_event "$1" "$2"
   local text rc=0; text="$(steer_text "$1" "$2")"
   herdr_deliver "$1" "$text" || rc=$?
   steer_result "$1" "$2" "$text" "$rc"

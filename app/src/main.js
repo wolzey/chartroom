@@ -13,6 +13,7 @@ import { Composer } from "./composer.js";
 import { InitiativesList, InitiativePage, NewInitiative } from "./initiatives.js";
 import { FleetPage, MachineDetail } from "./fleet.js";
 import { UsagePage } from "./usage.js";
+import { SecondMatePage } from "./second-mate.js";
 import { PageViewer, pageHash } from "./pages.js";
 import * as N from "./notify.js";
 
@@ -30,6 +31,7 @@ function parseRoute() {
   if (p[0] === "i" && p.length >= 3) return { name: "initiative", home: p[1], id: p[2] };
   if (p[0] === "i") return { name: "initiatives" };
   if (p[0] === "usage") return { name: "usage" };
+  if (p[0] === "second-mate") return { name: "second-mate" };
   if (p[0] === "p" && p.length >= 5 && ["task", "inbox"].includes(p[2])) return { name: "page", home: p[1], type: p[2], owner: p[3], slug: p[4] };
   if (p[0] === "fleet") return { name: "fleet", machine: p[1] || null };
   if (p[0] === "n" && p[1]) return { name: "needs", select: p[1] }; // a notification's link: Needs me on that item
@@ -78,6 +80,7 @@ function Sidebar({ homes, filters, setFilters, counts, onPalette, link, updated,
         ${fleetBad ? html`<span class="home-err" title=${fleetBad + (fleetBad === 1 ? " machine needs" : " machines need") + " a look"} aria-label="a machine needs a look"></span>` : null}</a>
       <a class=${"nav-i" + (route.name === "usage" ? " on" : "")} href="#/usage"><span class="nav-ic usage" aria-hidden="true"></span><span class="grow">Usage</span>
         ${usageOut ? html`<span class="home-err" title=${usageOut} aria-label=${usageOut}></span>` : null}</a>
+      <a class=${"nav-i" + (route.name === "second-mate" ? " on" : "")} href="#/second-mate"><span class="nav-ic fleet" aria-hidden="true"></span><span class="grow">Second Mate</span></a>
     </nav>
     ${inits.length ? html`<div class="a-sec row-flex"><span class="grow">Initiatives</span><button class="a-sec-add" title="New initiative" aria-label="New initiative" onClick=${onNewInit}>+</button></div>
       <div class="a-nav">${inits.map((i) => html`<a key=${i.key} class=${"nav-i" + (route.name === "initiative" && route.id === i.id ? " on" : "")}
@@ -487,6 +490,7 @@ function App() {
       { id: "c-fleet", group: "Go to", label: "Fleet", sub: "machines, sign-ins, workers", run: () => go("#/fleet") },
       ...M.openPages(data).map((p) => ({ id: "p-" + p.home + "-" + p.owner + "-" + p.slug, group: "Pages", label: p.title, sub: p.home + " · " + p.owner, run: () => go(pageHash(p.home, p)) })),
       { id: "c-usage", group: "Go to", label: "Usage", sub: "what each subscription has left, and when it resets", run: () => go("#/usage") },
+      { id: "c-second-mate", group: "Go to", label: "Second Mate", sub: "automated decisions, cited rulings, and escalations", run: () => go("#/second-mate") },
       { id: "c-notify", group: "Commands", label: "Turn on notifications", sub: "this device", run: () => onNotify() },
       { id: "c-theme", group: "Commands", label: "Switch to " + (theme === "dark" ? "light" : "dark") + " mode", run: toggleTheme },
       { id: "c-clear", group: "Commands", label: "Clear filters", run: () => setFilters({}) },
@@ -593,6 +597,8 @@ function App() {
     aside = fleetTask && (wide() || qvOpen) ? quickOf(fleetTask, clear) : html`<${MachineDetail} m=${m} workers=${workers} names=${ms.map((x) => x.name)} />`;
   } else if (route.name === "usage") {
     main = html`<${UsagePage} data=${data} />`;
+  } else if (route.name === "second-mate") {
+    main = html`<${SecondMatePage} data=${data} />`;
   } else if (route.name === "page") {
     // a page a worker wrote (pages.js): what the snapshot knows of it, else its name alone
     const a = M.artifactOf(data, route.home, route.type, route.owner, route.slug) || { owner_type: route.type, owner: route.owner, slug: route.slug, title: route.slug, kind: "page" };

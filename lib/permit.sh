@@ -483,7 +483,8 @@ cmd_permit() {
 # The XO (or second mate) hands an open card to the commander: the app pushes it at once (not after
 # its hold) and the card says who left it to them, with their note. Never a worker.
 permit_cmd_escalate() {
-  local pid="${1:-}" note="" by="xo" id d rec
+  local pid="${1:-}" note="" by="xo" id d rec desc
+  [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
   [[ -n "$pid" ]] || die "usage: chartroom permit escalate <p-id or task/p-id> [--note <text>] [--by xo|second-mate]"
   shift
   while [[ $# -gt 0 ]]; do
@@ -503,10 +504,18 @@ permit_cmd_escalate() {
     || die "permit escalate: $pid is not open (answered, expired or lapsed): nothing to hand over"
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"
+  desc="$(jq -r '.desc // .tool // ""' "$d/$pid.json" 2>/dev/null || true)"
   rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
   printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
   local by_tag=""; [[ "$by" == xo ]] || by_tag=" (by $by)"
   permit_log "$id" "escalated $pid to the commander${by_tag}${note:+: \"$note\"}"
+  if [[ "$by" == second-mate ]] && declare -F second_mate_emit_escalation >/dev/null 2>&1; then
+    second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
+      --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null || true
+  fi
+  if declare -F second_mate_record_action >/dev/null 2>&1; then
+    second_mate_record_action permit_escalate "$pid" "" "$note"
+  fi
   stamp_changed
   echo "escalated $pid: the commander's app pushes it now"
 }
@@ -654,6 +663,8 @@ permit_cmd_answer() {
   if permit_write_once "$d/$pid.answer.json" "$rec"; then
     [[ "$ans" == always ]] && permit_always_add "$id" "$card" "$by"
     permit_log "$id" "$word $who: $desc"
+    if declare -F second_mate_auto_ack_ref >/dev/null 2>&1; then second_mate_auto_ack_ref "$pid" || true; fi
+    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note"; fi
     if [[ "$(jq -r '.blocking' <<<"$card")" != true ]]; then
       # A retry card: the worker moved on, so the answer is a pre-approval and a word to it.
       [[ "$ans" == once ]] && permit_preapprove "$id" "$card"
@@ -671,6 +682,8 @@ permit_cmd_answer() {
     permit_write_once "$d/$pid.late.json" "$rec" || die "$pid was already answered late: $(jq -r '"\(.answer) by \(.by) at \(.at)"' "$d/$pid.late.json")"
     if [[ "$ans" == always ]]; then permit_always_add "$id" "$card" "$by"; else permit_preapprove "$id" "$card"; fi
     permit_log "$id" "$word (late, after it $(jq -r '.answer' <<<"$cur")) $who: $desc"
+    if declare -F second_mate_auto_ack_ref >/dev/null 2>&1; then second_mate_auto_ack_ref "$pid" || true; fi
+    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note"; fi
     permit_tell_worker "$id" "$ans" "$card" "$note" "$by" "$ruling"
     if [[ "$(backend_runner "$id")" == node ]]; then node_permit_sync "$id"; fi
     echo "$word (late): $desc; the worker is told to run it again"

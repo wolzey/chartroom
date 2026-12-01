@@ -21,7 +21,7 @@ Steer it later with SendMessage to "$id". It dies with this session; if the sess
 EOF
 }
 subagent_live() { [[ -n "$(meta "$1" dispatched)" ]] && echo in-session || echo not-started; }
-subagent_steer() { log_event "$1" steered "$2"; echo "use SendMessage to \"$1\" with the message"; }
+subagent_steer() { log_steer_event "$1" "$2"; echo "use SendMessage to \"$1\" with the message"; }
 subagent_stop() { echo "stop the subagent with TaskStop"; }
 subagent_peek() { return 0; }
 subagent_close() { return 0; }

@@ -481,3 +481,41 @@ new_remote() { # a task made through the client; prints its id
   run cr version
   [ "$status" -eq 0 ]
 }
+
+@test "second-mate in a client home: forwards status/log/escalations/ack, refuses service/run, refuses puts, watch1 pulls escalation task" {
+  local id es
+  id="$(new_remote)"
+  # Service management refused on client
+  for sub in run start stop "service on"; do
+    # shellcheck disable=SC2086
+    run cr second-mate $sub
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"runs on the brain"* ]]
+  done
+  # Forwarded status / log / escalations / ack work cleanly
+  run cr second-mate status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .mode <<<"$output")" = "off" ]
+  run cr second-mate log --json
+  [ "$status" -eq 0 ]
+  [ "$output" = "[]" ]
+  # Client put to second-mate/ is refused
+  mkdir -p "$CHARTROOM_HOME/second-mate"
+  echo '{}' >"$CHARTROOM_HOME/second-mate/heartbeat.json"
+  run cr status
+  [ "$status" -eq 0 ]
+  [ ! -f "$BRAIN/second-mate/heartbeat.json" ]
+  # Escalation on the brain wakes the client watch and pulls the referenced task (never a task named second-mate)
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  es="$(brain_cr second-mate escalate --task "$id" --reason verified-done --summary "Ready to review")"
+  run cr watch --once --timeout 5
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate $es]"*"[$id]"*"(verified-done) Ready to review"* ]]
+  run cr second-mate escalations --json
+  [ "$status" -eq 0 ]
+  [ "$(jq length <<<"$output")" -eq 1 ]
+  run cr second-mate ack "$es"
+  [ "$status" -eq 0 ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+}

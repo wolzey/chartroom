@@ -115,10 +115,11 @@ app_snapshot_json() {
       machine: $machine, version: $version, rows: ., inbox: $inbox, artifacts: $artifacts, cards: $cards,
       answers: $answers, tells: $tells, snoozes: $snoozes, focus: $focus, requests: $requests, initiatives: $initiatives,
       permits: $permits}' >"$f"
-  local _agents _usage
+  local _agents _usage _sm
   _agents="$(spread_summary)"
   _usage="$(usage_rows_json "$(jq -c '.rows // []' "$f")")"
-  jq -c -f "$CR_ROOT/lib/app/snapshot.jq" "$f" | jq -c --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}'
+  _sm="$(second_mate_snapshot_json)"
+  jq -c -f "$CR_ROOT/lib/app/snapshot.jq" "$f" | jq -c --argjson agents "$_agents" --argjson usage "$_usage" --argjson second_mate "$_sm" '. + {agents:$agents, usage:$usage, second_mate:$second_mate}'
   rm -f "$f"
 }
 

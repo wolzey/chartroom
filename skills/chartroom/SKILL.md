@@ -84,6 +84,10 @@ Run this once at the start of every session, before taking new work:
    - `told: N unread from the commander`: the commander said something in the app while no
      XO watched. `chartroom tell list` shows it; your watch also wakes with each one. Act on it
      as their own words, then `chartroom tell ack <cm-id>`.
+   - `second-mate: ...` and `escalations: N from second-mate`: when the Second Mate service is
+     enabled for this home (`docs/second-mate.md`), it handles routine wakes and escalates items
+     that need you or the commander (`chartroom second-mate escalations`). Act on open escalations
+     and ack them with `chartroom second-mate ack <es-id>`.
 3. Run `chartroom sweep --apply` (the `sweep` skill): it frees what finished work left running.
    Queue its "needs a human" lines with the other decisions; relay its summary line only if an
    item needs a human (or the commander asked), otherwise say nothing.
@@ -237,6 +241,23 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
   task (relay a worker's answer with `chartroom steer <id>`, in their words), a card (`q-xxxx`),
   or an inbox item (`i-xxxx`: record the answer, then `chartroom todo done <i-id>`). Focus mode
   never holds one.
+- `[second-mate <es-id>] [<project>] [<task>] (<reason>) <summary>`: the Second Mate service
+  escalated an item that needs you or the commander (`permit`, `decision`, `verified-done`,
+  `blocked`, `review`, `stuck`, `schedule`; `[held]` if out of focus unless breaking). Handle it
+  (relay `verified-done` outcomes, put `permit`/`decision` calls to the commander), then
+  `chartroom second-mate ack <es-id>` (permit answers, `accept`, and `close` also auto-ack).
+- `[second-mate down]` / `[second-mate back]`: the Second Mate service stopped (or went stale)
+  and your watch automatically rewound and fell back to the full unfiltered stream until it comes
+  back. Mention a down second mate briefly to the commander if it stays down, and handle full-stream
+  wakes normally in the meantime.
+
+**With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
+routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
+and your `chartroom watch --once` automatically runs filtered. Steer workers yourself only to
+relay the commander's words or resolve an escalation (commander steers always preempt in-flight
+second-mate nudges). Periodically check `chartroom permit audit`: when a standing ruling is
+repeatedly cited by the second mate, offer the commander to attach a deterministic
+`chartroom rule permit <r-id> ...` policy rule so those cards resolve at 0 ms / $0.
 
 On a wake:
 

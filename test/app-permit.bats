@@ -160,3 +160,31 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   events "$t" | grep -qF "allowed p-3c4d once (late, after it expired) by app"
   [ "$(cr app snapshot --json | jq '[.needs[] | select(.permit == "p-3c4d")] | length')" -eq 0 ]
 }
+
+@test "snapshot carries second_mate summary and escalated.by=second-mate for app rendering and Web Push" {
+  has_broker || skip "needs the permission broker (chartroom permit)"
+  app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
+  export CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/acme"
+  export CHARTROOM_SECOND_MATE=on
+  t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge")) | .id')"
+  write_card "$CHARTROOM_HOME" "$t" p-9e8d true 600
+  cr permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
+  mkdir -p "$CHARTROOM_HOME/second-mate"
+  jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$t" \
+    '{ts:$ts, task:$t, wake_kind:"permit", mode:"on", tier:"fast-escalate", model:null, action:"escalate", ruling:null, ref:"p-9e8d", duration_ms:12, outcome:"ok", note:"push needs commander"}' \
+    >>"$CHARTROOM_HOME/second-mate/audit.ndjson"
+  local snap; snap="$(cr app snapshot --json)"
+  [ "$(jq -r '.needs[] | select(.permit == "p-9e8d") | "\(.escalated.by) \(.escalated.note)"' <<<"$snap")" = "second-mate push needs commander" ]
+  [ "$(jq -r '.second_mate | "\(.mode) \(.counts_24h.fast_escalated) \(.recent | length)"' <<<"$snap")" = "on 1 1" ]
+  # Verify server.py push payload wording distinguishes second-mate from XO
+  local body
+  body="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1])
+import server
+p = server.Pusher.__new__(server.Pusher)
+it = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "escalated": {"by": "second-mate", "note": "push needs commander"}}
+print(p.payload("acme:p-9e8d", "acme", it)["body"])
+PY
+)"
+  [[ "$body" == *"the second mate left this one to you: push needs commander"* ]]
+}

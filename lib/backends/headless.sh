@@ -117,10 +117,10 @@ headless_steer() { # <id> <msg>
     codex)
       pid_alive "$(meta "$id" pid)" && die "codex worker is mid-run; headless codex takes input only between runs. Wait for its stop, or 'chartroom stop $id' first."
       [[ -n "$(meta "$id" thread_id)" ]] || die "no codex thread recorded for $id"
-      log_event "$id" steered "$msg"
+      log_steer_event "$id" "$msg"
       launch_codex "$id" "$wt" "$msg" "$(meta "$id" thread_id)" ;;
     claude)
-      log_event "$id" steered "$msg"
+      log_steer_event "$id" "$msg"
       if pid_alive "$(meta "$id" pid)" && [[ -p "$d/stdin.fifo" ]]; then
         local before i; before="$(wc -c <"$d/claude.jsonl" 2>/dev/null || echo 0)"
         # Write in the background: opening a FIFO blocks if the reader just went away.

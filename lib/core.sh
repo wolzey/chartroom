@@ -261,6 +261,22 @@ load_config() {
   [[ "$CR_USAGE_WARN_PCT" =~ ^[0-9]+$ ]] && (( 10#$CR_USAGE_WARN_PCT >= 1 && 10#$CR_USAGE_WARN_PCT <= 100 )) || die "CHARTROOM_USAGE_WARN_PCT must be 1-100 (got $CR_USAGE_WARN_PCT)"
   (( 10#$CR_USAGE_WARN_PCT <= 10#$CR_USAGE_LIMIT_PCT )) || die "CHARTROOM_USAGE_WARN_PCT ($CR_USAGE_WARN_PCT) must be <= CHARTROOM_USAGE_LIMIT_PCT ($CR_USAGE_LIMIT_PCT)"
   [[ "$CR_USAGE_STALE_MIN" =~ ^[0-9]+$ && "$CR_USAGE_REFRESH_MIN" =~ ^[0-9]+$ && "$CR_USAGE_COOLDOWN_MIN" =~ ^[0-9]+$ ]] || die "CHARTROOM_USAGE_STALE_MINUTES, CHARTROOM_USAGE_REFRESH_MINUTES and CHARTROOM_USAGE_COOLDOWN_MINUTES must be whole minutes"
+  # Second mate service (lib/second-mate.sh): per-home daemon that handles routine wakes so the
+  # First Mate (XO) stays focused on the commander. Opt-in via CHARTROOM_SECOND_MATE=on|shadow.
+  cfg_set CR_SECOND_MATE SECOND_MATE '' off
+  [[ "$CR_SECOND_MATE" =~ ^(off|shadow|on)$ ]] || die "CHARTROOM_SECOND_MATE must be off, shadow or on (got $CR_SECOND_MATE)"
+  cfg_set CR_SECOND_MATE_MODEL SECOND_MATE_MODEL '' opus
+  cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
+  cfg_set CR_SECOND_MATE_HEARTBEAT SECOND_MATE_HEARTBEAT '' 15
+  cfg_set CR_SECOND_MATE_STALE SECOND_MATE_STALE_SECONDS '' 45
+  cfg_set CR_SECOND_MATE_TIMEOUT SECOND_MATE_TIMEOUT '' 90
+  cfg_set CR_SECOND_MATE_MAX_CONCURRENT SECOND_MATE_MAX_CONCURRENT '' 3
+  cfg_set CR_SECOND_MATE_MAX_RETRIES SECOND_MATE_MAX_RETRIES '' 2
+  [[ "$CR_SECOND_MATE_HEARTBEAT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_HEARTBEAT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_HEARTBEAT must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ && "$CR_SECOND_MATE_STALE" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_TIMEOUT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_TIMEOUT" -ge 5 ]] || die "CHARTROOM_SECOND_MATE_TIMEOUT must be whole seconds >= 5"
+  [[ "$CR_SECOND_MATE_MAX_CONCURRENT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_MAX_CONCURRENT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_MAX_CONCURRENT must be a whole number >= 1"
+  [[ "$CR_SECOND_MATE_MAX_RETRIES" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_MAX_RETRIES must be a whole number >= 0"
 }
 
 # Stop a process and its children.
@@ -324,6 +340,9 @@ log_event() {
   stamp_changed; bell_ring "" watch
   if [[ "$2" == "done" ]]; then review_mark "$1"; fi
 }
+# Steer attribution prefix (set to "[second-mate] " by cmd_steer --by second-mate).
+STEER_LOG_PREFIX=""
+log_steer_event() { log_event "$1" steered "${STEER_LOG_PREFIX}${2}"; }
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
 # task's device: lib/backends/node.sh). A store task takes its kind and text (the store stamps it).
 log_event_line() { # <id> <line>

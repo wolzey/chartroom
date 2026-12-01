@@ -31,6 +31,14 @@ wakes once with `[brain] <machine> unreachable since …` when the brain has bee
 and once with `[brain] <machine> back after …`. Both are lines for the commander, then start
 the next `--once` as usual.
 
+When the home has the **Second Mate** enabled (`CHARTROOM_SECOND_MATE=on`) and healthy, the exact
+same `chartroom watch --once` call automatically filters out routine worker wakes and wakes you
+only for `[commander ...]`, `[relay ...]`, `[second-mate es-xxxx]` escalations/verified-done,
+`--breaking` events, `guard:self-answer`, and `[xo] context`. If the second mate stops or goes
+stale, it emits `[second-mate down]`, rewinds to the second mate's committed watermark, and falls
+back to the full stream automatically (and emits `[second-mate back]` on recovery) — no change to
+your background Bash invocation is needed.
+
 ## In-session workers (`subagent` backend)
 
 `chartroom dispatch` prints the call. Make it with the Agent tool: `name: <id>`,

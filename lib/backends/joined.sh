@@ -140,7 +140,7 @@ joined_live() { # listening (its listener is armed) | working | idle | blocked |
 joined_steer() { # <id> <msg>
   local id="$1" msg="$2" n i
   # steered first: the listener may read the message (and log its read) at once.
-  log_event "$id" steered "$msg"
+  log_steer_event "$id" "$msg"
   n="$(mail_post "$id" "$msg")"
   for ((i = 0; i < CR_JOIN_ACK_WAIT; i++)); do
     (( $(mail_read_upto "$id") >= n )) && { echo "delivered (message #$n read by the agent)"; return 0; }

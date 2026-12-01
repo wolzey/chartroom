@@ -1,0 +1,128 @@
+# Second Mate
+
+The **Second Mate** is an opt-in, per-home background service that handles routine crew wakes so the **First Mate (XO)** stays focused on talking with the commander and handling genuine decisions.
+
+It is the second layer of a three-stage supervision stack:
+
+- **Stage 1 (deterministic policy-from-rulings + audit attribution):** `chartroom rule permit` attaches narrow deterministic rules to live rulings in `rulings.log` (eliminating rule-shaped permission cards at 0 ms / $0), and `permit answer` / `permit audit` track attribution across `commander`, `app`, `xo`, `second-mate`, and `policy` (see `docs/permits.md`).
+- **Stage 2 (this service):** Per-home daemon on the brain, filtered XO wake stream, fail-open liveness fallback with cursor rewind, worker ownership locks + optimistic preemption, mechanical authority fence, short fresh `claude -p` judgment runs, audit log, and app visibility.
+- **Stage 3 (planned):** Declarative home-level scheduled checks (`$CR_HOME/schedules.json`) executed by the second mate daemon with a read-only probe + hash gate.
+
+## Enabling and Rollout
+
+The second mate is opt-in per home via `$CR_HOME/config`:
+
+```bash
+# $CR_HOME/config
+CHARTROOM_SECOND_MATE=shadow   # observe only: logs would_* to audit.ndjson, zero writes, XO stays on full stream
+# or
+CHARTROOM_SECOND_MATE=on       # active: handles routine wakes, XO receives filtered stream
+```
+
+Recommended rollout sequence:
+
+1. Attach deterministic `chartroom rule permit` rules to high-frequency rulings first (`chartroom permit audit` highlights top candidates).
+2. Enable `CHARTROOM_SECOND_MATE=on` on a low-volume home and run `chartroom second-mate service on` (or `chartroom second-mate start`).
+3. On high-volume homes, run `CHARTROOM_SECOND_MATE=shadow` for 24–48 hours and compare `chartroom second-mate log` against what the XO did before flipping to `on`.
+
+### Configuration Keys
+
+| Key (`$CR_HOME/config` or env) | Default | Meaning |
+|---|---|---|
+| `CHARTROOM_SECOND_MATE` | `off` | `off`, `shadow` (observe + audit only), or `on` (active + filtered XO stream) |
+| `CHARTROOM_SECOND_MATE_MODEL` | `opus` | Model for judgment runs |
+| `CHARTROOM_SECOND_MATE_ROUTINE_MODEL` | same as `_MODEL` (`opus`) | Model for routine stall/nudge runs |
+| `CHARTROOM_SECOND_MATE_HEARTBEAT` | `15` | Heartbeat interval in seconds |
+| `CHARTROOM_SECOND_MATE_STALE_SECONDS` | `45` | Heartbeat staleness threshold before XO falls back to full stream |
+| `CHARTROOM_SECOND_MATE_TIMEOUT` | `90` | Wall-clock cap in seconds for judgment runs (120 s for `done`/review; `min(90, seconds_left - 30)` for blocking permit cards) |
+| `CHARTROOM_SECOND_MATE_MAX_CONCURRENT` | `3` | Maximum concurrent per-task judgment runs |
+| `CHARTROOM_SECOND_MATE_MAX_RETRIES` | `2` | Cap for stall nudges, thin-`done` bounces, and cold-review rework rounds before mandatory escalation |
+
+## Wake Routing
+
+When `CHARTROOM_SECOND_MATE=on` and the daemon heartbeat is live (`second_mate_alive`), `chartroom watch` defaults to `--role first-mate` (filtered) while the daemon runs `chartroom watch --role second-mate --cursor "$CR_HOME/.watch-cursor.second-mate"`.
+
+| Wake / Event | Second Mate | First Mate (XO) | Handling |
+|---|---|---|---|
+| `[commander cm-xxxx]` (app tells) | No | **Always** | Commander's words go straight to XO. |
+| `[relay rl-xxxx]` (other homes) | No | **Always** | Inter-XO coordination stays with XO. |
+| `[xo] context: ...` | No | **Always** | XO's own context-handoff threshold. |
+| `--breaking` events & `guard:self-answer` | No | **Always** | Never filtered or delayed. |
+| `[second-mate es-xxxx]` & `[second-mate down/back]` | No | **Always** | Escalations, verified `done`, and service health transitions. |
+| `permit: asks` — forbidden class (secrets, money, controls, prod-write, push/merge/deploy) | Fast-escalate (0 LLM) | Via `es-xxxx` (immediate) | Daemon runs `permit escalate --by second-mate` in <50 ms. |
+| `permit: asks` — remaining cards | **Judgment** | Only if escalated | Answers with `--by second-mate --ruling <r-id>` if a live ruling clearly covers it; otherwise escalates. |
+| `decision` — plan approval (`plan ready for approval`) | Fast-escalate (0 LLM) | Via `es-xxxx` (immediate) | Plan gates always go to the commander. |
+| `decision` — other non-breaking | **Judgment** | Only if escalated | Steers technical within-spec / ruling-covered choices; escalates product/scope/risk/authority calls. |
+| `done` (regular task) | **Judgment** | Only after verified | Verifies `report.md`, `git log`/`diff --stat`, validation evidence, and cold-review state; bounces thin reports (max 2x); else logs `note: verified by second-mate` and escalates `verified-done`. |
+| Cold review task (`review_of` set) | **Judgment** | Only on escalation | On `Clean`, escalates parent as `verified-done`; on `Rework`, steers original worker with findings (max 2 rounds), then escalates. |
+| `stalled`, `turn-ended`, `exited`, `lost`, `revive failed`, `waiting overdue` | **Judgment** | If cap hit / unrecoverable | Peeks and nudges up to retry cap (2), then escalates. |
+| `blocked`, `failed` (non-breaking), `awaiting-input`, `out-of-usage` | **Judgment** | Only if escalated | Fixes routine issues; escalates credentials, dialogs, usage exhaustion, or human blockers. |
+
+Use `chartroom watch --role full` to override filtering for debugging.
+
+## Escalation Channel (`es-xxxx`)
+
+Escalations are written via `mailbox_put` as `kind: "escalation"` records (`es-<hex4>`), so they work identically on file homes, SQLite store homes (`CHARTROOM_STORE=sqlite`), and laptop client homes (`brain_watch1`).
+
+- Wake line format: `[second-mate es-xxxx] [<project>] [<task>] ([held] )?(<reason>) <summary>` (respects `focus` mode unless `breaking: true`).
+- Unacked escalations replay on a fresh XO watch start and appear in `chartroom status`.
+- Ack explicitly with `chartroom second-mate ack <es-id>...`. Escalations are also auto-acked when their referenced permit card is answered or when the task is accepted or closed.
+- Calling `chartroom permit escalate <p-id> --by second-mate` writes `p-xxxx.escalated.json` (releasing the app's Web Push hold immediately) and emits an `es-xxxx` escalation to the XO mailbox.
+
+## Liveness & Fail-Open Fallback (Zero Silent Drops)
+
+- The supervisor loop atomically writes `$CR_HOME/second-mate/heartbeat.json` every 15 s (`{pid, started, at, epoch, version, mode, in_flight, last_wake_at}`).
+- `second_mate_alive()` checks `CHARTROOM_SECOND_MATE=on`, valid `heartbeat.json`, live PID with `second-mate run` argv, and heartbeat age `<= 45 s`.
+- On clean stop (`SIGTERM`), the daemon removes `heartbeat.json` and rings `bell_ring "" watch` so the XO's watch detects the transition within ~1 s.
+- On `up -> down`:
+  1. XO's watch emits `[second-mate down] service stopped or stale (last heartbeat <age> ago); watch fell back to the full stream`.
+  2. **Cursor rewind:** XO's watch rewinds each open task's offset to `min(xo_off, sm_committed_off)` from `$CR_HOME/.watch-cursor.second-mate.committed` (which the daemon updates only **after** a wake batch is handled or escalated), replaying any event consumed right before a crash.
+  3. **Open-permit rescan:** Any currently open, unescalated blocking permission card not already emitted in the rewind is emitted immediately.
+  4. The app's `Pusher` hold (120 s) remains an independent backstop.
+- On `down -> up`: XO's watch emits `[second-mate back] service running (pid <pid>); watch returned to filtered stream`.
+
+## Worker Ownership, Locking & Mechanical Authority Fence
+
+- **Ownership:** While the second mate is live, it owns routine worker steers (nudges, thin-report bounces, cold-review rework, technical clarifications). The First Mate steers workers only to relay the commander's words or resolve an escalation.
+- **Per-task locks:**
+  - `tasks/<id>/.sm-lock` serializes second-mate runs per task while allowing up to `MAX_CONCURRENT` (default 3) distinct tasks in parallel.
+  - `cmd_steer` holds `task_lock` on **all** backends during delivery.
+  - **Optimistic preemption (`--if-unchanged <bytes>`):** Before spawning a judgment run, the daemon snapshots `events.log`'s byte size `N`. If the task closes, is accepted, or receives a commander/XO steer or new worker event before `steer --by second-mate --if-unchanged N` runs, `cmd_steer` aborts with exit 78 (`note: aborted stale steer`) so the commander always preempts an in-flight second-mate judgment.
+  - Permission cards remain atomic first-answer-wins via `noclobber`.
+- **Mechanical fence (`CHARTROOM_SECOND_MATE_RUN=1`):**
+  - `bin/chartroom` refuses `accept`, `close`, `remove`, `new`, `dispatch`, `tell`, `relay`, `focus`, `permit grant|revoke`, `rule add|retire|permit`, `node`, `migrate-home`, and any attempt to impersonate `--by commander|xo|app`.
+  - `permit answer --by second-mate` requires a currently live `--ruling <r-id>` and hard-refuses `guard:*`, `commander:secrets`, `commander:money`, `commander:controls`, production writes, `git push`, `gh pr merge`, deploys, and publishes.
+  - In `shadow` mode (`CHARTROOM_SECOND_MATE_SHADOW=1`), **all** CLI write commands are refused.
+  - Judgment runs use a `PreToolUse` sandbox (`second-mate/sm-settings.json` -> `chartroom second-mate hook`) allowing only read-only `Read`/`Glob`/`Grep` under the task dir/worktree (never `permits/` or `.env`) and plain `$CR_BIN` invocations (no shell chaining, pipes, or redirects).
+  - If a judgment run errors, times out, hits Claude usage limits, or records no action on an actionable wake, the daemon **auto-escalates** so no wake is ever silently dropped.
+
+## Service Lifecycle (Brain Placement)
+
+The second mate always runs **on the brain** where the home lives (never on a client home).
+
+```bash
+# macOS LaunchAgent (dev.chartroom.second-mate.<home-name>) or Linux systemd user unit
+chartroom second-mate service on
+chartroom second-mate service status
+chartroom second-mate service off
+
+# Manual background start/stop fallback (nohup + service.pid)
+chartroom second-mate start
+chartroom second-mate stop
+
+# Status, audit log, and escalations (also forwarded cleanly from client homes)
+chartroom second-mate status [--json]
+chartroom second-mate log [--since 24h] [--task <id>] [--kind <wake_kind>] [--json]
+chartroom second-mate escalations [--all] [--json]
+chartroom second-mate ack <es-id>...
+```
+
+- **macOS:** Writes `~/Library/LaunchAgents/dev.chartroom.second-mate.<home-name>.plist` with `RunAtLoad=true`, `KeepAlive={SuccessfulExit: false}`, `ThrottleInterval=10`, login `PATH`, and `CHARTROOM_HOME`, logging to `$CR_HOME/second-mate/service.log` (rotated at 5 MB on start).
+- **Linux:** Writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/chartroom-second-mate-<home-name>.service` with `Restart=on-failure`, `RestartSec=10`.
+- **Sweep:** `chartroom sweep --apply` recognizes a live `second-mate run` as a valid parent daemon so its `watch --role second-mate` child is never reaped as an orphan, while still reaping an orphaned watch if `second-mate run` died.
+
+## Audit & App Visibility
+
+- Every processed wake writes a JSON record to `$CR_HOME/second-mate/audit.ndjson` (timestamp, task, wake kind, mode, tier, model, action, cited ruling, ref, duration, token usage, cost, outcome, note).
+- Per-task memory lives in `tasks/<id>/second-mate.md` and retry counters in `tasks/<id>/second-mate-state.json`.
+- The chartroom app shows a **Second Mate** view (`#/second-mate`) with per-home live status, 24h counts, and recent decisions/rulings; tickets distinguish `The second mate` steers and `second-mate · ruling r-xxxx` permit answers from commander approvals; and escalated permission cards state `"The second mate left this one to you."`

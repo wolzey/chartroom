@@ -89,13 +89,26 @@ def wrapper: (.args | words) as $w | (($w[0] // "") | base) as $b
 | (now) as $now
 
 # Is p's session gone? Its nearest real parent (shell -c wrappers skipped) is init: pid 1, or
-# a launchd / init / systemd (a subreaper) of this user.
-| def orphaned: . as $p
+# a launchd / init / systemd (a subreaper) of this user. A live `chartroom second-mate run`
+# ancestor is a valid daemon parent (so `watch --role second-mate` under it is never an orphan).
+| def is_second_mate_run:
+    (.args | words) as $w
+    | any(range(0; ($w | length) - 2); ($w[.] | base) == "chartroom" and $w[. + 1] == "second-mate" and $w[. + 2] == "run");
+  def has_second_mate_parent:
+    . as $p
+    | (reduce range(0; 32) as $_ ({at: $p.ppid, hit: false};
+        if .hit or .at <= 1 then .
+        else ($by[.at | tostring] // null) as $q
+          | if $q == null then .at = 0
+            elif ($q | is_second_mate_run) then .hit = true
+            else .at = $q.ppid end end) | .hit);
+  def orphaned: . as $p
     | (reduce range(0; 32) as $_ ({at: $p.ppid, done: false};
         if .done then . else ($by[.at | tostring]) as $q
           | if $q != null and ($q | wrapper) then .at = $q.ppid else .done = true end end) | .at) as $a
-    | $a <= 1 or (($by[$a | tostring] // null) as $q | $q != null
-        and (($q.args | words | .[0] // "" | base | ltrimstr("-")) | IN("launchd", "init", "systemd")));
+    | ($p | has_second_mate_parent | not)
+      and ($a <= 1 or (($by[$a | tostring] // null) as $q | $q != null
+          and (($q.args | words | .[0] // "" | base | ltrimstr("-")) | IN("launchd", "init", "systemd"))));
 
 # chartroom's own loops: {kind: watch|listen|dashboard, arg}
   def loop:

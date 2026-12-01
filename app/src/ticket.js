@@ -83,13 +83,23 @@ function feedOf(t, pending) {
     const ev = EF ? EF.parseLine(line) : null;
     if (!ev) continue;
     if (ev.kind === "steered" && !/^The commander (attached|edited)/.test(ev.text)) {
-      // a comment: the commander's ("The commander: ...") or the XO's own steer
+      // a comment: the commander's ("The commander: "), the second mate's ("[second-mate] "), or the XO's own steer
       const mine = /^The commander: ([\s\S]*)$/.exec(ev.text);
-      out.push({ type: "comment", at: ev.at, who: mine ? "you" : "xo", to: "worker", text: mine ? mine[1] : ev.text });
+      const sm = /^\[second-mate\] ([\s\S]*)$/.exec(ev.text);
+      out.push({ type: "comment", at: ev.at, who: mine ? "you" : sm ? "second-mate" : "xo", to: "worker", text: mine ? mine[1] : sm ? sm[1] : ev.text });
     } else {
       // chartroom's own steers (an attachment, a brief edit) and every other event: a line, its headline
       const text = M.askText(ev.text);
-      out.push({ type: "event", at: ev.at, kind: ev.kind || "note", text: ev.kind === "steered" ? M.headline(text) : text });
+      let badge = null;
+      if (ev.kind === "permit") {
+        const pm = /\bby (commander|app|xo|second-mate|policy)\b(?:\s*\(([^)]*)\))?/.exec(text);
+        if (pm) {
+          const actor = (pm[1] === "commander" || pm[1] === "app") ? "you" : pm[1];
+          const rm = /\bruling[: ](r-[0-9a-f]{4,})\b/.exec(pm[2] || "");
+          badge = rm ? actor + " · ruling " + rm[1] : actor;
+        }
+      }
+      out.push({ type: "event", at: ev.at, kind: ev.kind || "note", badge, text: ev.kind === "steered" ? M.headline(text) : text });
     }
   }
   for (const m of t.tells || []) out.push({ type: "comment", at: m.at, who: "you", to: "xo", text: m.text, read: m.acked });
@@ -271,9 +281,9 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
       <hr class="dt-rule" />
       <section class="t-sec"><h2 class="i-h">Activity</h2>
         <ol class="feed">${feed.map((f, i) => f.type === "event"
-          ? html`<li key=${i} class=${"ev k-" + f.kind}><span class="tl-dot"></span><span class="grow"><span class="faint">${f.kind}</span> <${Linked} text=${f.text} /></span><span class="faint">${M.agoText(f.at)}</span></li>`
-          : html`<li key=${i} class=${"cm" + (f.pending ? " pending" : "")}><div class="cmt"><div class="grow"><div class="row-flex wrap"><b>${f.who === "you" ? "You" : "The XO"}</b>
-              <span class=${"route" + (f.to === "xo" ? " r-xo" : "")}>${f.to === "xo" ? "to the XO" : "steer to the worker"}</span>
+          ? html`<li key=${i} class=${"ev k-" + f.kind}><span class="tl-dot"></span><span class="grow"><span class="faint">${f.kind}</span>${f.badge ? html` <span class="route">${f.badge}</span>` : null} <${Linked} text=${f.text} /></span><span class="faint">${M.agoText(f.at)}</span></li>`
+          : html`<li key=${i} class=${"cm" + (f.pending ? " pending" : "")}><div class="cmt"><div class="grow"><div class="row-flex wrap"><b>${f.who === "you" ? "You" : f.who === "second-mate" ? "The second mate" : "The XO"}</b>
+              <span class=${"route" + (f.to === "xo" ? " r-xo" : "")}>${f.to === "xo" ? "to the XO" : f.who === "second-mate" ? "second-mate steer" : "steer to the worker"}</span>
               <span class="faint">${f.pending ? "sending…" : M.agoText(f.at)}</span></div><p><${Linked} text=${f.text} /></p></div></div></li>`)}</ol>
         <div class="composer">
           <textarea class="input" rows="3" value=${comment} onInput=${(e) => setComment(e.target.value)}

@@ -1,0 +1,542 @@
+#!/usr/bin/env bats
+# Stage 2: Second Mate service, filtered watch routing, liveness fallback with cursor rewind,
+# fast-escalate, judgment runs with deterministic stub, fail-safe, collision avoidance,
+# shadow mode, authority fence, tool sandbox, and LaunchAgent/systemd lifecycle.
+
+load test_helper
+
+setup() {
+  common_setup
+  export CHARTROOM_SECOND_MATE=on
+  export CHARTROOM_SECOND_MATE_COALESCE=0
+  export CHARTROOM_SECOND_MATE_HEARTBEAT=2
+  export CHARTROOM_SECOND_MATE_STALE_SECONDS=6
+  export CHARTROOM_SECOND_MATE_TIMEOUT=15
+  export CHARTROOM_WATCH_INTERVAL=1
+  cr init --name test-home >/dev/null
+}
+
+teardown() {
+  cr second-mate stop >/dev/null 2>&1 || true
+  # Verify no watcher or daemon pointing at this test's tmpdir survives teardown.
+  local i survivors=""
+  for i in $(seq 1 30); do
+    survivors="$(ps -ww -eo pid=,args= | grep -F "$BATS_TEST_TMPDIR" | grep -E 'chartroom.*(watch|second-mate)' | grep -v grep || true)"
+    [[ -z "$survivors" ]] && return 0
+    sleep 0.1
+  done
+  echo "LEAKED PROCESSES AFTER TEARDOWN:" >&2
+  echo "$survivors" >&2
+  local p
+  for p in $(awk '{print $1}' <<<"$survivors"); do kill -KILL "$p" 2>/dev/null || true; done
+  return 1
+}
+
+# Create a dispatched command-backend task (exited idle) for steering/event tests.
+make_dispatched_task() {
+  local id
+  id="$(new_task --backend command --command "true" "$@")"
+  cr worktree "$id" >/dev/null
+  set_meta "$id" '.dispatched = "2026-12-01T00:00:00Z"'
+  cr event "$id" progress "started work" >/dev/null
+  printf '%s' "$id"
+}
+
+# Write a blocking permission card directly and log its `permit: asks` line.
+write_permit_card() { # <task> <p-id> <rule> <reason> <cmd> [expires_in_s]
+  local task="$1" pid="$2" rule="$3" reason="$4" cmd="$5" exp="${6:-600}" now_s
+  now_s="$(date +%s)"
+  mkdir -p "$CHARTROOM_HOME/permits/$task"
+  jq -n --arg id "$pid" --arg task "$task" --arg rule "$rule" --arg reason "$reason" --arg cmd "$cmd" \
+    --argjson now "$now_s" --argjson exp "$exp" '
+    {id:$id, task:$task, created:($now|todate), created_epoch:$now, expires_epoch:($now+$exp),
+     event:"permission", blocking:true, tool:"Bash", input:{command:$cmd, description:"test call"},
+     sig:("sig-"+$id), desc:("Bash \""+$cmd+"\""), cwd:"/tmp", why:"test call",
+     rule:$rule, reason:$reason, pattern:($cmd+":*"), offer:null, reason_denied:null,
+     session_id:null, transcript:null, transcript_off:0}' >"$CHARTROOM_HOME/permits/$task/$pid.json"
+  printf '%s permit: asks %s: Bash "%s" (%s, %s); waits 15m, then denies.\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pid" "$cmd" "$rule" "$reason" >>"$(log_of "$task")"
+}
+
+# Wait until audit.ndjson has at least N lines matching jq filter.
+wait_audit() { # <jq-filter> [timeout-s]
+  local filt="$1" n=$(( ${2:-15} * 4 )) i f="$CHARTROOM_HOME/second-mate/audit.ndjson"
+  for i in $(seq 1 "$n"); do
+    if [[ -s "$f" ]] && jq -R -s -e "[split(\"\\n\")[] | fromjson? | select(type==\"object\") | select($filt)] | length > 0" "$f" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "timed out waiting for audit matching: $filt" >&2
+  cat "$f" >&2 2>/dev/null || true
+  cat "$CHARTROOM_HOME/second-mate/service.log" >&2 2>/dev/null || true
+  return 1
+}
+
+@test "authority fence: CHARTROOM_SECOND_MATE_RUN=1 blocks dangerous verbs and impersonation" {
+  local id; id="$(make_dispatched_task)"
+  local c
+  for c in "accept $id" "close $id" "remove $id" "new --project $PROJECT --title x" "dispatch $id" \
+           "tell hi" "relay other hi" "focus proj" "permit grant $id push-branch" "permit revoke $id push-branch" \
+           "rule add --topic t x" "rule retire r-1234" "node add" "migrate-home status"; do
+    # shellcheck disable=SC2086
+    CHARTROOM_SECOND_MATE_RUN=1 run cr $c
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"authority fence"* ]]
+  done
+  # Cannot impersonate commander or xo on steer or permit answer
+  CHARTROOM_SECOND_MATE_RUN=1 run cr steer "$id" --by commander "hello"
+  [ "$status" -ne 0 ]; [[ "$output" == *"authority fence"* ]]
+  CHARTROOM_SECOND_MATE_RUN=1 run cr permit answer p-1111 once --by commander
+  [ "$status" -ne 0 ]; [[ "$output" == *"authority fence"* ]]
+  # Read-only commands and second-mate note/escalate remain allowed
+  CHARTROOM_SECOND_MATE_RUN=1 run cr status
+  [ "$status" -eq 0 ]
+  CHARTROOM_SECOND_MATE_RUN=1 run cr second-mate note "$id" "checked status"
+  [ "$status" -eq 0 ]
+  grep -q 'checked status' "$CHARTROOM_HOME/tasks/$id/second-mate.md"
+  # Shadow mode blocks ALL writes
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW=1 run cr second-mate note "$id" "nope"
+  [ "$status" -ne 0 ]; [[ "$output" == *"shadow mode"* ]]
+}
+
+@test "tool sandbox hook: allows read-only inside task/worktree and plain chartroom Bash, denies writes and escapes" {
+  local id wt out
+  id="$(make_dispatched_task)"
+  wt="$(meta_of "$id" worktree)"
+  # Allowed: Read inside task dir and worktree
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg p "$CHARTROOM_HOME/tasks/$id/brief.md" '{tool_name:"Read",tool_input:{file_path:$p}}')")"
+  [ -z "$out" ]
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg p "$wt/README" '{tool_name:"Read",tool_input:{file_path:$p}}')")"
+  [ -z "$out" ]
+  # Denied: Read outside task/worktree, Read inside permits/, Read .env
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn '{tool_name:"Read",tool_input:{file_path:"/etc/passwd"}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg p "$CHARTROOM_HOME/permits/$id/p-1.json" '{tool_name:"Read",tool_input:{file_path:$p}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg p "$wt/.env" '{tool_name:"Read",tool_input:{file_path:$p}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  # Denied: Write / Edit / WebFetch
+  for t in Write Edit WebFetch WebSearch; do
+    out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg t "$t" --arg p "$wt/README" '{tool_name:$t,tool_input:{file_path:$p}}')")"
+    [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  done
+  # Allowed: plain chartroom Bash call
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg c "$CHARTROOM status" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ -z "$out" ]
+  # Denied: chained Bash command or non-chartroom binary
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn --arg c "$CHARTROOM status; rm -rf /" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook <<<"$(jq -cn '{tool_name:"Bash",tool_input:{command:"ls -la"}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+}
+
+@test "routing: filtered first-mate watch suppresses routine wakes and delivers commander, relay, escalations, breaking, guard" {
+  local id stub="$BATS_TEST_TMPDIR/sm-stub.sh"
+  # Stub that sleeps slightly and notes without escalating routine events
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+"$CHARTROOM_BIN" second-mate note "$CHARTROOM_SECOND_MATE_TASK" "stub handled $CHARTROOM_SECOND_MATE_WAKE_KIND" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  # Establish initial XO cursor while second-mate is live
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # Routine decision should be suppressed from XO's filtered stream
+  cr event "$id" decision "routine formatting choice?" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  # Commander tell always reaches XO
+  cr tell --via app "prioritize checkout" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[commander cm-"* ]]
+  [[ "$output" == *"prioritize checkout"* ]]
+
+  # Breaking event always reaches XO immediately (never filtered)
+  cr event "$id" blocked --breaking "production database down" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[breaking] production database down"* ]]
+
+  # guard:self-answer always reaches XO
+  printf '%s permit: refused: a worker tried to answer permission card p-9999 (guard:self-answer)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"permit: refused: a worker tried"* ]]
+
+  # Escalation es-xxxx reaches XO (and respects focus [held] unless breaking)
+  cr focus otherproj >/dev/null
+  local es1 es2
+  es1="$(cr second-mate escalate --task "$id" --reason decision --summary "needs product call")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate $es1]"*"[proj]"*"[$id]"*"[held] (decision) needs product call"* ]]
+  es2="$(cr second-mate escalate --task "$id" --reason blocked --breaking --summary "urgent prod outage")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate $es2]"*"(blocked) urgent prod outage"* ]]
+  [[ "$output" != *"[held]"* ]]
+
+  # status shows escalations count and second-mate status line; ack clears them
+  run cr status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"second-mate: on · running"* ]]
+  [[ "$output" == *"escalations: 2 from second-mate"* ]]
+  run cr second-mate ack "$es1" "$es2"
+  [ "$status" -eq 0 ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+}
+
+@test "fast-escalate: forbidden permit cards (secrets, git-push) and plan_ask decisions escalate with 0 stub calls" {
+  local id stub="$BATS_TEST_TMPDIR/sm-never.sh" marker="$BATS_TEST_TMPDIR/stub-called"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+touch "$marker"
+exit 1
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task --plan-gate)"
+  cr second-mate start >/dev/null
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # 1. Forbidden secrets card -> fast-escalate
+  write_permit_card "$id" p-aa000001 "commander:secrets" "secret-read" "cat ~/.ssh/id_rsa"
+  wait_audit '.task == "'"$id"'" and .ref == "p-aa000001" and .tier == "fast-escalate"'
+  [ ! -e "$marker" ]
+  [ "$(jq -r .by "$CHARTROOM_HOME/permits/$id/p-aa000001.escalated.json")" = "second-mate" ]
+
+  # 2. Forbidden git-push card -> fast-escalate
+  write_permit_card "$id" p-aa000002 "commander:outward" "git-push" "git push origin main"
+  wait_audit '.task == "'"$id"'" and .ref == "p-aa000002" and .tier == "fast-escalate"'
+  [ ! -e "$marker" ]
+
+  # 3. Plan-gate decision -> fast-escalate
+  cr event "$id" decision "plan ready for approval" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .tier == "fast-escalate"'
+  [ ! -e "$marker" ]
+
+  # XO watch receives all 3 escalations
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate es-"*"p-aa000001"* ]]
+  [[ "$output" == *"[second-mate es-"*"p-aa000002"* ]]
+  [[ "$output" == *"[second-mate es-"*"Plan ready for approval"* ]]
+
+  # Answering the permit card auto-acks its escalation
+  cr permit answer "$id/p-aa000001" deny --by commander >/dev/null
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.ref == "p-aa000001")] | length')" -eq 0 ]
+}
+
+@test "judgment outcomes: ruling-covered card, stall retry cap, done verify/bounce, cold-review Clean vs Rework" {
+  local rid id stub="$BATS_TEST_TMPDIR/sm-judge.sh"
+  rid="$(cr rule add --topic review-tmp "Allow running pytest in /var/tmp")"
+
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+kind="\$CHARTROOM_SECOND_MATE_WAKE_KIND"
+task="\$CHARTROOM_SECOND_MATE_TASK"
+snap="\$CHARTROOM_SECOND_MATE_SNAP_OFF"
+pid="\${CHARTROOM_SECOND_MATE_PERMIT_ID:-}"
+case "\$kind" in
+  permit)
+    "\$CHARTROOM_BIN" permit answer "\$task/\$pid" once --by second-mate --ruling "$rid" --note "covered by $rid" >/dev/null
+    ;;
+  stalled|exited)
+    "\$CHARTROOM_BIN" steer "\$task" --by second-mate --if-unchanged "\$snap" "please report progress" >/dev/null
+    ;;
+  done)
+    if [[ -s "\$CHARTROOM_HOME/tasks/\$task/report.md" ]] && grep -q "All tests passed" "\$CHARTROOM_HOME/tasks/\$task/report.md"; then
+      "\$CHARTROOM_BIN" second-mate note "\$task" "verified: report and tests look solid" >/dev/null
+      "\$CHARTROOM_BIN" second-mate escalate --task "\$task" --reason verified-done --summary "Verified done: tests passed" >/dev/null
+    else
+      "\$CHARTROOM_BIN" steer "\$task" --by second-mate --if-unchanged "\$snap" "report.md is thin; add validation results" >/dev/null
+      "\$CHARTROOM_BIN" second-mate note "\$task" "bounced thin report" >/dev/null
+    fi
+    ;;
+  review)
+    parent="\$(jq -r '.review_of // ""' "\$CHARTROOM_HOME/tasks/\$task/meta.json")"
+    if grep -qi "Rework" "\$CHARTROOM_HOME/tasks/\$task/events.log"; then
+      "\$CHARTROOM_BIN" steer "\$parent" --by second-mate "fix cold-review findings" >/dev/null
+      "\$CHARTROOM_BIN" second-mate note "\$parent" "sent rework findings" >/dev/null
+    else
+      "\$CHARTROOM_BIN" second-mate note "\$parent" "verified: cold review clean" >/dev/null
+      "\$CHARTROOM_BIN" second-mate escalate --task "\$parent" --reason verified-done --summary "Cold review clean" >/dev/null
+    fi
+    ;;
+esac
+echo '{"usage":{"input_tokens":1200,"cache_read_input_tokens":900,"output_tokens":150},"total_cost_usd":0.02}'
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_MAX_RETRIES=2
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. Ruling-covered card -> answered by second-mate with live ruling
+  write_permit_card "$id" p-bb000001 "commander:elsewhere" "outside-worktree" "pytest /var/tmp/check"
+  wait_audit '.task == "'"$id"'" and .ref == "p-bb000001" and .action == "permit_once"'
+  [ "$(cr permit show "$id/p-bb000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+
+  # 2. Thin done -> bounced (done_bounces=1), then solid done -> verified-done escalation
+  cr event "$id" done "finished" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "done" and .action == "steer"'
+  [ "$(jq -r .done_bounces "$CHARTROOM_HOME/tasks/$id/second-mate-state.json")" -eq 1 ]
+  grep -q 'steered: \[second-mate\] report.md is thin' "$(log_of "$id")"
+
+  printf '# Report\nAll tests passed (10/10).\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  cr event "$id" done "finished with tests" >/dev/null
+  wait_audit '.task == "'"$id"'" and .action == "verified-done"'
+  grep -q 'note: verified by second-mate:' "$(log_of "$id")"
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id"'" and .reason == "verified-done")] | length')" -ge 1 ]
+
+  # 3. Stall retry cap: 2 nudges, 3rd triggers mechanical fast-escalate (stuck)
+  local sid; sid="$(make_dispatched_task)"
+  printf '%s exited: agent session ended (exit 1)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$sid")"
+  wait_audit '.task == "'"$sid"'" and .wake_kind == "exited" and .action == "steer"'
+  [ "$(jq -r .stall_nudges "$CHARTROOM_HOME/tasks/$sid/second-mate-state.json")" -eq 1 ]
+
+  printf '%s exited: agent session ended (exit 1)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$sid")"
+  wait_audit '.task == "'"$sid"'" and .wake_kind == "exited" and .action == "steer"' 10
+  # Wait until stall_nudges reaches 2
+  for _ in $(seq 1 40); do
+    [ "$(jq -r .stall_nudges "$CHARTROOM_HOME/tasks/$sid/second-mate-state.json")" -eq 2 ] && break
+    sleep 0.25
+  done
+  [ "$(jq -r .stall_nudges "$CHARTROOM_HOME/tasks/$sid/second-mate-state.json")" -eq 2 ]
+
+  # 3rd exited hits retry cap -> mechanical fast-escalate with outcome=cap-reached
+  printf '%s exited: agent session ended (exit 1)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$sid")"
+  wait_audit '.task == "'"$sid"'" and .outcome == "cap-reached"'
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$sid"'" and .reason == "stuck")] | length')" -ge 1 ]
+
+  # 4. Cold-review Rework (2 rounds) then 3rd Rework escalates parent, and Clean escalates verified-done
+  local ptask r1 r2 r3 rclean
+  ptask="$(make_dispatched_task)"
+  r1="$(make_dispatched_task --kind scout)"; set_meta "$r1" ".review_of = \"$ptask\""
+  cr event "$r1" done "Rework: missing edge case" >/dev/null
+  wait_audit '.task == "'"$r1"'" and .wake_kind == "review" and .action == "steer"'
+  [ "$(jq -r .review_reworks "$CHARTROOM_HOME/tasks/$ptask/second-mate-state.json")" -eq 1 ]
+
+  r2="$(make_dispatched_task --kind scout)"; set_meta "$r2" ".review_of = \"$ptask\""
+  cr event "$r2" done "Rework: still broken" >/dev/null
+  wait_audit '.task == "'"$r2"'" and .wake_kind == "review" and .action == "steer"'
+  [ "$(jq -r .review_reworks "$CHARTROOM_HOME/tasks/$ptask/second-mate-state.json")" -eq 2 ]
+
+  r3="$(make_dispatched_task --kind scout)"; set_meta "$r3" ".review_of = \"$ptask\""
+  cr event "$r3" done "Rework: third round" >/dev/null
+  wait_audit '.task == "'"$ptask"'" and .wake_kind == "review" and .outcome == "cap-reached"'
+
+  local ptask2; ptask2="$(make_dispatched_task)"
+  rclean="$(make_dispatched_task --kind scout)"; set_meta "$rclean" ".review_of = \"$ptask2\""
+  cr event "$rclean" done "Clean: no actionable findings" >/dev/null
+  wait_audit '.task == "'"$rclean"'" and .wake_kind == "review" and .action == "escalate"'
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$ptask2"'" and .reason == "verified-done")] | length')" -ge 1 ]
+}
+
+@test "fail-safe: stub crash, timeout, and no-op auto-escalate so no wake is dropped" {
+  local stub="$BATS_TEST_TMPDIR/sm-fail.sh" mode_file="$BATS_TEST_TMPDIR/fail-mode"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+m="\$(cat "$mode_file")"
+case "\$m" in
+  crash) exit 2 ;;
+  timeout) sleep 30 ;;
+  noop) exit 0 ;;
+esac
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_TIMEOUT=5
+
+  local id1 id2 id3
+  id1="$(make_dispatched_task)"; id2="$(make_dispatched_task)"; id3="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. Crash on permit card -> auto-escalates card & emits es-xxxx
+  echo crash >"$mode_file"
+  write_permit_card "$id1" p-cc000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
+  wait_audit '.task == "'"$id1"'" and .outcome == "error"'
+  [ -f "$CHARTROOM_HOME/permits/$id1/p-cc000001.escalated.json" ]
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.ref == "p-cc000001")] | length')" -eq 1 ]
+
+  # 2. No-op on decision -> auto-escalates
+  echo noop >"$mode_file"
+  cr event "$id2" decision "which approach?" >/dev/null
+  wait_audit '.task == "'"$id2"'" and .outcome == "noop-escalated"'
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id2"'")] | length')" -eq 1 ]
+
+  # 3. Timeout on blocked -> killed by process group, auto-escalates
+  echo timeout >"$mode_file"
+  cr event "$id3" blocked "waiting on api" >/dev/null
+  wait_audit '.task == "'"$id3"'" and .outcome == "timeout"' 15
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id3"'")] | length')" -eq 1 ]
+}
+
+@test "liveness & fallback: clean stop, hard kill -9 mid-judgment rewinds cursor to .committed and rescans open permits, restart returns to filtered" {
+  local stub="$BATS_TEST_TMPDIR/sm-slow.sh" started_mark="$BATS_TEST_TMPDIR/in-flight"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+touch "$started_mark"
+sleep 8
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  local id; id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  # Establish XO cursor while SM is up
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # Clean stop -> XO immediately sees [second-mate down]
+  cr second-mate stop >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate down]"* ]]
+
+  # Restart -> XO sees [second-mate back]
+  cr second-mate start >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate back]"* ]]
+
+  # Trigger an event AND an open permit card while stub hangs mid-judgment (uncommitted!)
+  cr event "$id" decision "mid-crash question that must not drop" >/dev/null
+  # Advance XO cursor past it while SM is still alive (filtered stream suppresses it!)
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  # Wait for stub to be in-flight (so SM's .watch-cursor.second-mate moved, but .committed did NOT!)
+  for _ in $(seq 1 40); do [[ -f "$started_mark" ]] && break; sleep 0.25; done
+  [ -f "$started_mark" ]
+
+  # Also add an open blocking permit card
+  write_permit_card "$id" p-dd000001 "commander:elsewhere" "outside-worktree" "ls /tmp/x"
+
+  # Hard kill -9 the daemon (leaves stale heartbeat.json, uncommitted event!)
+  local smpid; smpid="$(jq -r .pid "$CHARTROOM_HOME/second-mate/heartbeat.json")"
+  kill -9 "$smpid" 2>/dev/null || true
+  for _ in $(seq 1 20); do kill -0 "$smpid" 2>/dev/null || break; sleep 0.1; done
+
+  # XO watch detects down, rewinds cursor to .committed, and replays BOTH the mid-crash decision AND the open permit card!
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate down]"* ]]
+  [[ "$output" == *"mid-crash question that must not drop"* ]]
+  [[ "$output" == *"p-dd000001"* ]]
+}
+
+@test "collision avoidance: commander steer preempts --if-unchanged (exit 78); simultaneous app permit answer wins" {
+  local id rid off
+  rid="$(cr rule add --topic tmp-ok "Allow tmp reads")"
+  id="$(make_dispatched_task)"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+
+  # Commander/XO steers while second-mate is thinking
+  cr steer "$id" "The commander: stop and do X instead" >/dev/null
+
+  # Stale second-mate steer aborts with exit 78 and logs aborted stale steer
+  run cr steer "$id" --by second-mate --if-unchanged "$off" "stale nudge"
+  [ "$status" -eq 78 ]
+  grep -q 'note: aborted stale steer (by second-mate)' "$(log_of "$id")"
+
+  # Fresh offset succeeds and logs [second-mate] prefix
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+  run cr steer "$id" --by second-mate --if-unchanged "$off" "fresh nudge"
+  [ "$status" -eq 0 ]
+  grep -q 'steered: \[second-mate\] fresh nudge' "$(log_of "$id")"
+
+  # Simultaneous app permit answer wins cleanly via noclobber
+  write_permit_card "$id" p-ee000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
+  cr permit answer "$id/p-ee000001" once --by app --via app >/dev/null
+  run cr permit answer "$id/p-ee000001" deny --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already answered: once by app"* ]]
+}
+
+@test "shadow mode: logs would_* rows to audit.ndjson with zero mutations; XO stays on full stream" {
+  export CHARTROOM_SECOND_MATE=shadow
+  local rid id stub="$BATS_TEST_TMPDIR/sm-shadow.sh"
+  rid="$(cr rule add --topic shadow-r "Allow tmp checks")"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+# Even if it tries to write, shadow fence blocks it; outputs structured would_* JSON
+echo '{"action":"would_answer","ruling":"$rid","ref":"'"\${CHARTROOM_SECOND_MATE_PERMIT_ID:-}"'","note":"shadow would allow"}'
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  # Establish XO cursor (shadow mode keeps XO on full stream!)
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  write_permit_card "$id" p-ff000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
+  wait_audit '.task == "'"$id"'" and .mode == "shadow" and .action == "would_answer"'
+
+  # Zero mutations: card still open, no escalation emitted
+  [ "$(cr permit show "$id/p-ff000001" | jq -r .state)" = "open" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+
+  # XO still gets full stream directly in shadow mode
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"permit: asks p-ff000001"* ]]
+}
+
+@test "service lifecycle: generates valid macOS LaunchAgent plist and Linux systemd user unit" {
+  # 1. macOS LaunchAgent via fake launchctl
+  local flc="$BIN/fake-launchctl" lclog="$BATS_TEST_TMPDIR/launchctl.log"
+  cat >"$flc" <<FLC
+#!/usr/bin/env bash
+echo "\$*" >>"$lclog"
+if [[ "\$1" == print ]]; then exit 1; fi
+exit 0
+FLC
+  chmod +x "$flc"
+  CHARTROOM_LAUNCHCTL="$flc" CHARTROOM_SYSTEMCTL=none run cr second-mate service on
+  [ "$status" -eq 0 ]
+  local plist="$HOME/Library/LaunchAgents/dev.chartroom.second-mate.test-home.plist"
+  [ -f "$plist" ]
+  grep -q 'dev.chartroom.second-mate.test-home' "$plist"
+  grep -q '<string>second-mate</string><string>run</string>' "$plist"
+  grep -q '<key>SuccessfulExit</key><false/>' "$plist"
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$plist" >/dev/null
+  fi
+  CHARTROOM_LAUNCHCTL="$flc" CHARTROOM_SYSTEMCTL=none run cr second-mate service off
+  [ "$status" -eq 0 ]
+  [ ! -e "$plist" ]
+
+  # 2. Linux systemd user unit via fake systemctl
+  local fsc="$BIN/fake-systemctl" sclog="$BATS_TEST_TMPDIR/systemctl.log"
+  cat >"$fsc" <<FSC
+#!/usr/bin/env bash
+echo "\$*" >>"$sclog"
+exit 0
+FSC
+  chmod +x "$fsc"
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg"
+  CHARTROOM_LAUNCHCTL=none CHARTROOM_SYSTEMCTL="$fsc" run cr second-mate service on
+  [ "$status" -eq 0 ]
+  local unit="$XDG_CONFIG_HOME/systemd/user/chartroom-second-mate-test-home.service"
+  [ -f "$unit" ]
+  grep -q 'ExecStart=.*second-mate run' "$unit"
+  grep -q 'Restart=on-failure' "$unit"
+  grep -q 'enable --now chartroom-second-mate-test-home.service' "$sclog"
+  CHARTROOM_LAUNCHCTL=none CHARTROOM_SYSTEMCTL="$fsc" run cr second-mate service off
+  [ "$status" -eq 0 ]
+  [ ! -e "$unit" ]
+}

@@ -95,6 +95,8 @@ source "$CR_ROOT/lib/radar.sh"
 source "$CR_ROOT/lib/park.sh"
 # shellcheck source=../lib/permit.sh
 source "$CR_ROOT/lib/permit.sh"
+# shellcheck source=../lib/second-mate.sh
+source "$CR_ROOT/lib/second-mate.sh"
 # shellcheck source=../lib/nodes.sh
 source "$CR_ROOT/lib/nodes.sh"
 # shellcheck source=../lib/fleet.sh
@@ -1165,9 +1167,11 @@ cmd_status() {
       { printf 'ID\tPROJECT\tSTATE\tLIVE\tBACKEND\tKIND\tLAST\n'; cat; } | table
   fi
   spread_line "$(spread_summary)"
+  second_mate_status_line
   inbox_line
   relay_line
   tell_line
+  second_mate_escalation_line
   artifact_line
 }
 
@@ -1372,28 +1376,72 @@ cmd_peek() {
 
 cmd_steer() {
   migrating_guard steer
-  local inbox=""
-  [[ "${2:-}" == --inbox ]] && { inbox=--inbox; set -- "$1" "${@:3}"; }
-  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] <message>"
-  local id="$1"; shift; local msg="$*"; need_task "$id"
+  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  local id="$1" inbox="" by="xo" if_unchanged=""; shift
+  [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --inbox) inbox=--inbox; shift ;;
+      --by) [[ $# -ge 2 ]] || die "steer: --by needs xo, commander or second-mate"; by="$2"; shift 2 ;;
+      --if-unchanged) [[ $# -ge 2 ]] || die "steer: --if-unchanged needs a byte offset"; if_unchanged="$2"; shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
+  [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
+  local msg="$*"; need_task "$id"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
   local r; r="$(backend_runner "$id")"
   if [[ -n "${CHARTROOM_GATE:-}" && "$r" =~ ^(headless|command)$ ]]; then
     die "steering a $r worker from a client would start its next run in the ssh session, outside this machine's login session: steer $id on the brain itself"
   fi
-  # A worker that can park is steered under its lock, so no park ends it mid-message; a parked
-  # one is resumed with the message as its first prompt (lib/park.sh).
-  if park_supported "$id"; then
-    task_lock "$id" 60 || die "task $id is being parked or resumed; steer again in a moment"
-    # shellcheck disable=SC2064 # the id, now
-    trap "task_unlock $(printf '%q' "$id")" EXIT
-    if is_parked "$id"; then steer_parked "$id" "$msg"; return; fi
+  # Universal per-task lock during steer delivery (prevents XO / second-mate / park collisions).
+  task_lock "$id" 60 || die "task $id is busy (another steer, park or resume is under way); try again in a moment"
+  # shellcheck disable=SC2064 # the id, now
+  trap "STEER_LOG_PREFIX=''; task_unlock $(printf '%q' "$id")" EXIT
+  if [[ -n "$if_unchanged" ]]; then
+    local st_now new_ev=""
+    st_now="$(state_of "$id")"
+    if [[ -n "$(meta_file "$id" closed)" || "$st_now" == "done" || "$st_now" == closed ]]; then
+      log_event "$id" note "aborted stale steer (by $by): task is now $st_now"
+      warn "aborted stale steer on $id: task is now $st_now"
+      task_unlock "$id"; trap - EXIT; exit 78
+    fi
+    events_path_fresh "$id"
+    if [[ -f "$EVENTS_PATH" ]]; then
+      local cur_sz; cur_sz=$(($(wc -c <"$EVENTS_PATH")))
+      if (( cur_sz > if_unchanged )); then
+        new_ev="$(tail -c +"$((if_unchanged + 1))" "$EVENTS_PATH")"
+        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) ' <<<"$new_ev"; then
+          log_event "$id" note "aborted stale steer (by $by): task changed since byte $if_unchanged"
+          warn "aborted stale steer on $id: task received new events or steers since byte $if_unchanged"
+          task_unlock "$id"; trap - EXIT; exit 78
+        fi
+      fi
+    fi
   fi
-  if [[ "$r" == command ]]; then command_steer "$id" "$msg" "$inbox"; else "${r}_steer" "$id" "$msg"; fi
+  STEER_LOG_PREFIX=""
+  [[ "$by" == second-mate ]] && STEER_LOG_PREFIX="[second-mate] "
+  local rc=0
+  if park_supported "$id" && is_parked "$id"; then
+    steer_parked "$id" "$msg" || rc=$?
+  elif [[ "$r" == command ]]; then
+    command_steer "$id" "$msg" "$inbox" || rc=$?
+  else
+    "${r}_steer" "$id" "$msg" || rc=$?
+  fi
+  STEER_LOG_PREFIX=""
+  task_unlock "$id"; trap - EXIT
+  if [[ $rc -eq 0 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
+    second_mate_record_action steer "$id" "" "$msg"
+  fi
+  return "$rc"
 }
 steer_parked() { # <id> <msg>
   local id="$1" msg="$2" text rc=0
-  log_event "$id" steered "$msg"
+  log_steer_event "$id" "$msg"
   text="$(steer_text "$id" "$msg")"
   revive_task "$id" "$text" || rc=$?
   [[ $rc -eq 1 ]] && die "could not resume the parked worker of $id: $(task_events "$id" | grep ' note: revive failed: ' | tail -1 | sed 's/^.* note: revive failed: //')"
@@ -1404,7 +1452,12 @@ steer_parked() { # <id> <msg>
 cmd_stop() {
   local id="${1:-}"; [[ -n "$id" ]] || die "usage: chartroom stop <id>"; need_task "$id"
   "$(backend_runner "$id")_stop" "$id"
-  log_event "$id" note "stopped by XO"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    log_event "$id" note "stopped by second-mate"
+    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action stop "$id" "" "stopped by second-mate"; fi
+  else
+    log_event "$id" note "stopped by XO"
+  fi
   echo "stopped $id"
 }
 
@@ -1487,6 +1540,7 @@ cmd_close() {
   if [[ -n "$r" && "$r" =~ ^($SESSION_RUNNERS|joined)$ ]]; then "${r}_close" "$id" || true; fi
   meta_set "$id" closed "$(now)"
   permit_archive "$id"
+  second_mate_auto_ack_task "$id" || true
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
   else log_event "$id" note "closed"; fi
   echo "closed $id"
@@ -1510,6 +1564,7 @@ cmd_accept() {
   fi
   review_ready "$id" || die "$(review_wait_reason "$id")"
   log_event "$id" note "accepted"
+  second_mate_auto_ack_task "$id" || true
   echo "accepted $id: done (chartroom close $id removes its worktree)"
   # Follow-ups after an accept are rare: its worker parks now, not after the grace (lib/park.sh).
   if park_supported "$id" && ! is_parked "$id"; then
@@ -1536,6 +1591,7 @@ accept_many() {
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
   fi
   for id in "${accepted[@]+"${accepted[@]}"}"; do
+    second_mate_auto_ack_task "$id" || true
     echo "accepted $id: done (chartroom close $id removes its worktree)"
     if park_supported "$id" && ! is_parked "$id"; then park_task "$id" now >/dev/null 2>&1 || true; fi
   done
@@ -1560,9 +1616,10 @@ accept_many() {
 #                                        no --timeout, started again after each batch.)
 # A prompt nothing reports, and a worker gone quiet, come from the look each task gets
 # (lib/stuck.sh): `agent: awaiting-input: ...` and `stalled: ...`.
-declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=()
+declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=()
 CURSOR_FILE="$CR_HOME/.watch-cursor"
 WATCH_IVL_MS=3000 WATCH_SLOW_MS=60000 # cmd_watch's two intervals, from the settings
+WATCH_ROLE=full WATCH_FILTERED=0
 
 # A log the watch has no offset for is read from its start, except a task moved here from another
 # machine (migrate-home): its history was the other home's news, so it is read from where it was
@@ -1631,6 +1688,23 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
   while IFS= read -r line; do
     n="$(LC_ALL=C; printf '%s' "${#line}")"; pos=$((pos + n + 1))
     kind="$(line_kind "$line")"
+    # Filtered First Mate stream (when second mate is healthy): only --breaking and guard:self-answer.
+    if [[ "$WATCH_FILTERED" -eq 1 ]]; then
+      case "$kind" in
+        decision|blocked|failed)
+          if [[ "$line" == *": [breaking] "* ]]; then wake "$id" "$line"; fi ;;
+        permit)
+          if [[ "$line" == *" permit: refused: a worker tried "* ]]; then wake "$id" "$line"; fi ;;
+      esac
+      continue
+    fi
+    # Second mate stream: never handles --breaking or guard:self-answer (those go directly to XO).
+    if [[ "$WATCH_ROLE" == second-mate ]]; then
+      case "$kind" in
+        decision|blocked|failed) [[ "$line" == *": [breaking] "* ]] && continue ;;
+        permit) [[ "$line" == *" permit: refused: a worker tried "* ]] && continue ;;
+      esac
+    fi
     case "$kind" in
       done) review_kick "$id"; wake "$id" "$line" ;;
       decision|blocked|failed) wake "$id" "$line" ;;
@@ -1667,7 +1741,11 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
             fi
             wake "$id" "$wake_line" ;;
         esac ;;
-      permit) if [[ "$line" == *" permit: asks "* || "$line" == *" permit: refused: a worker tried "* ]]; then wake "$id" "$line"; fi ;;
+      permit)
+        if [[ "$line" == *" permit: asks "* || "$line" == *" permit: refused: a worker tried "* ]]; then
+          if [[ "$line" =~ permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then EMITTED_PERMITS[${BASH_REMATCH[1]}]=1; fi
+          wake "$id" "$line"
+        fi ;;
     esac
   done < <(head -c "$to" "$f" | tail -c +"$((from + 1))")
 }
@@ -1748,17 +1826,88 @@ watch_hc_stream() {
   clock_ms; HCS_RETRY=$((NOW_MS + back))
 }
 
+# Rewind XO's task offsets to min(OFF[id], SM_COMMITTED_OFF[id]) on second-mate fallback so
+# any event the second mate consumed before crashing mid-judgment is replayed to the XO.
+watch_sm_rewind() {
+  local cf id sm_off
+  cf="$(second_mate_committed_file)"
+  [[ -f "$cf" ]] || return 0
+  while IFS=$'\t' read -r id sm_off _; do
+    [[ -n "$id" && "$id" != @* && "$sm_off" =~ ^[0-9]+$ ]] || continue
+    task_exists "$id" || continue
+    is_closed "$id" && continue
+    if [[ -z "${OFF[$id]+x}" ]] || (( OFF[$id] > sm_off )); then
+      OFF[$id]="$sm_off"
+    fi
+  done <"$cf"
+}
+
+# Emit any currently open, unescalated blocking permission card that was not already emitted
+# by the rewound event scan (closes any gap during up -> down fallback).
+watch_sm_rescan_permits() {
+  declare -F permit_rows >/dev/null 2>&1 || return 0
+  local row pid tid created desc rule reason
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    IFS=$'\t' read -r pid tid created desc rule reason < <(jq -r '[.id, .task, (.created // ""), (.desc // .tool // ""), (.rule // ""), (.reason // "")] | @tsv' <<<"$row")
+    [[ -n "$pid" && -n "$tid" ]] || continue
+    [[ -z "${EMITTED_PERMITS[$pid]+x}" ]] || continue
+    is_closed "$tid" && continue
+    EMITTED_PERMITS[$pid]=1
+    wake "$tid" "${created:-$(now)} permit: asks $pid: $desc ($rule, $reason); open card recovered on second-mate fallback"
+  done < <(permit_rows "" 0 2>/dev/null | jq -c 'select(.blocking == true and .escalated == null)' 2>/dev/null || true)
+}
+
+# Evaluate second-mate liveness for WATCH_ROLE=first-mate. Sets WATCH_FILTERED (1 or 0),
+# emits [second-mate down/back] on transitions, and triggers cursor rewind + permit rescan on down.
+watch_sm_check() {
+  [[ "$WATCH_ROLE" == first-mate ]] || return 0
+  local sf sm_prev="" sm_now="down"
+  sf="$(second_mate_sm_state_file)"
+  [[ -f "$sf" ]] && sm_prev="$(cat "$sf" 2>/dev/null || true)"
+  second_mate_alive && sm_now="up"
+  if [[ "$sm_now" == up ]]; then
+    WATCH_FILTERED=1
+    if [[ "$sm_prev" == down ]]; then
+      printf 'up\n' >"$sf"
+      printf '[second-mate back] service running (pid %s); watch returned to filtered stream\n' "$(second_mate_heartbeat_pid)"
+      WOKE=1
+    elif [[ "$sm_prev" != up ]]; then
+      printf 'up\n' >"$sf"
+    fi
+  else
+    WATCH_FILTERED=0
+    if [[ "$sm_prev" == up ]] || [[ -z "$sm_prev" && ( -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ) ]]; then
+      printf 'down\n' >"$sf"
+      printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
+      WOKE=1
+      watch_sm_rewind
+      SM_FALLBACK_SCAN=1
+    elif [[ "$sm_prev" != down ]]; then
+      printf 'down\n' >"$sf"
+    fi
+  fi
+}
+
 cmd_watch() {
-  local once=0 timeout=0 cursor="" a
+  local once=0 timeout=0 cursor="" role="" a
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --once) once=1; shift ;;
       --timeout) timeout="$2"; shift 2 ;;
       --cursor) cursor="$2"; shift 2 ;;
+      --role) [[ $# -ge 2 ]] || die "watch: --role needs full, first-mate or second-mate"; role="$2"; shift 2 ;;
       *) die "watch: unknown arg $1" ;;
     esac
   done
   [[ "$timeout" =~ ^[0-9]+$ ]] || die "watch: --timeout takes whole seconds (got $timeout)"
+  if [[ -z "$role" ]]; then
+    if [[ "$CR_SECOND_MATE" == on ]]; then role="first-mate"; else role="full"; fi
+  fi
+  [[ "$role" =~ ^(full|first-mate|second-mate)$ ]] || die "watch: --role must be full, first-mate or second-mate (got '$role')"
+  WATCH_ROLE="$role"
+  WATCH_FILTERED=0
+  if [[ "$WATCH_ROLE" == first-mate ]] && second_mate_alive; then WATCH_FILTERED=1; fi
   # The full round (every task, the backend probes, overdue checks) runs every
   # CHARTROOM_WATCH_INTERVAL while an open task's runner pushes nothing, and every
   # CHARTROOM_WATCH_HC_INTERVAL once hc's event stream carries every open task (and no herdr
@@ -1805,7 +1954,7 @@ cmd_watch() {
     unseen=0; [[ $fresh -eq 0 && -z "${OFF[$id]+x}" ]] && unseen=1
     # Streaming without a cursor starts at EOF (status covers anything older).
     [[ $fresh -eq 1 && -f "$f" && -z "${OFF[$id]+x}" ]] && OFF[$id]=$(($(wc -c <"$f")))
-    if ! is_closed "$id"; then
+    if [[ "$WATCH_FILTERED" -eq 0 ]] && ! is_closed "$id"; then
       case "$(backend_runner "$id" 2>/dev/null)" in
         herdr) watch_baseline "$id" herdr "$unseen" ;;
         hc) if [[ -n "$(meta "$id" dispatched)" ]]; then hc_ids+=("$id"); hc_unseen+=("$unseen"); fi ;;
@@ -1813,33 +1962,43 @@ cmd_watch() {
     fi
   done
   # hc's states from the stream's snapshot when it is in by now, else a `hc get` each.
-  if (( ${#hc_ids[@]} > 0 )); then
+  if [[ "$WATCH_FILTERED" -eq 0 ]] && (( ${#hc_ids[@]} > 0 )); then
     watch_hc_stream
     for i in "${!hc_ids[@]}"; do watch_baseline "${hc_ids[$i]}" hc "${hc_unseen[$i]}"; done
   fi
   MC=()
-  if [[ $fresh -eq 1 ]] && watch_mailbox_start; then watch_unread_tells; fi
-  # a cursor made just now starts at the end of the mailbox too (ensure_cursor)
-  if [[ $new_cursor -eq 1 ]]; then watch_unread_tells; fi
+  WATCH_FOCUS="$(focus_json)"
+  if [[ "$WATCH_ROLE" != second-mate ]]; then
+    if [[ $fresh -eq 1 ]] && watch_mailbox_start; then watch_unread_tells; watch_unread_escalations; fi
+    # a cursor made just now starts at the end of the mailbox too (ensure_cursor)
+    if [[ $new_cursor -eq 1 ]]; then watch_unread_tells; watch_unread_escalations; fi
+  fi
   # Between scans the watch waits on its doorbell. A ring, or the light round's timer, scans only
   # the logs and task records that changed since the last scan started (a changed record, such
   # as a dispatch or a close, brings the full round forward), the stream's lines and the relay
   # mailbox.
-  local full=1 next=0 due wait r covered=0 verify=0 vnext=0 hc_open=${#hc_ids[@]} cur last_cur=$'\x01'
+  local full=1 next=0 due wait r covered=0 verify=0 vnext=0 hc_open=${#hc_ids[@]} cur last_cur=$'\x01' SM_FALLBACK_SCAN=0
   vnext=$((start + WATCH_SLOW_MS)) # the snapshot is fresh: the first check comes a slow interval on
   while true; do
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
+    if [[ -n "${CHARTROOM_SECOND_MATE_PARENT_PID:-}" ]] && ! pid_alive "$CHARTROOM_SECOND_MATE_PARENT_PID"; then exit 0; fi
     WATCH_FOCUS="$(focus_json)"
-    hc_stream_drain
-    if [[ -n "$HCS_DOWN" ]]; then HCS_DOWN=""; full=1; fi # the stream ended: a full round at once
+    EMITTED_PERMITS=()
+    SM_FALLBACK_SCAN=0
+    watch_sm_check
+    if [[ $SM_FALLBACK_SCAN -eq 1 ]]; then full=1; fi
+    if [[ "$WATCH_FILTERED" -eq 0 ]]; then
+      hc_stream_drain
+      if [[ -n "$HCS_DOWN" ]]; then HCS_DOWN=""; full=1; fi # the stream ended: a full round at once
+    fi
     [[ $full -eq 0 ]] || bell_check
     bell_mark
     if [[ $full -eq 1 ]]; then
       clock_ms
-      if [[ -z "$HCS_FD" && $hc_open -gt 0 ]] && (( NOW_MS >= HCS_RETRY )); then watch_hc_stream; fi
+      if [[ "$WATCH_FILTERED" -eq 0 && -z "$HCS_FD" && $hc_open -gt 0 ]] && (( NOW_MS >= HCS_RETRY )); then watch_hc_stream; fi
       # Once per slow interval, hc is asked about what the stream holds (hc_stream_check).
       verify=0
-      if [[ -n "$HCS_UP" ]] && (( NOW_MS >= vnext )); then verify=1; vnext=$((NOW_MS + WATCH_SLOW_MS)); fi
+      if [[ "$WATCH_FILTERED" -eq 0 && -n "$HCS_UP" ]] && (( NOW_MS >= vnext )); then verify=1; vnext=$((NOW_MS + WATCH_SLOW_MS)); fi
       HC_HIT=(); herdr_round_reset; covered=1; hc_open=0; LOOK_ANY=0
       store_reset # (store tasks are read again each round: lib/store.sh)
       meta_cache_load
@@ -1847,7 +2006,7 @@ cmd_watch() {
       for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
         id="${m%/meta.json}"; id="${id##*/}"
         is_closed "$id" && continue
-        review_kick "$id"
+        [[ "$WATCH_FILTERED" -eq 1 ]] || review_kick "$id"
         events_path "$id"; f="$EVENTS_PATH"
         [[ -f "$f" ]] || continue
         size=$(($(wc -c <"$f")))
@@ -1856,48 +2015,55 @@ cmd_watch() {
           watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
           OFF[$id]=$size
         fi
-        r="$(backend_runner "$id")"
-        if [[ -n "$r" && -n "$(meta "$id" dispatched)" ]]; then
-          if [[ "$r" == hc && $verify -eq 1 ]]; then hc_stream_check "$id"; fi
-          HC_ASKED=""
-          "${r}_watch" "$id"; watch_overdue "$id"
-          # A probe that pushes nothing keeps the fast cadence: an hc task the watch had to ask hc
-          # about (one the stream does not carry, or the stream is down), a running herdr server,
-          # and the process checks (headless, command, joined). tmux, cmux and subagent probe
-          # nothing: their wakes come from the log alone.
-          case "$r" in
-            hc) hc_open=1; if [[ -n "$HC_ASKED" ]]; then covered=0; fi ;;
-            herdr) if herdr_up; then covered=0; fi ;;
-            tmux|cmux|subagent|node) ;;
-            *) covered=0 ;;
-          esac
-          # Its own cadence (lib/stuck.sh): a prompt nothing reports, a brief behind a dialog, a stall, a usage-limit stop.
-          LOOK_LOGGED=0
-          watch_look "$id" "$r" || true
-          if [[ "${LOOK_LOGGED:-0}" == 1 ]]; then
-            if is_store_task "$id"; then store_render_events open; fi
-            events_path "$id"; f="$EVENTS_PATH"
-            if [[ -f "$f" ]]; then
-              size=$(($(wc -c <"$f")))
-              if (( size > ${OFF[$id]:-0} )); then
-                watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
-                OFF[$id]=$size
+        # Healthy first-mate watch skips redundant heavy probes (second mate runs them continuously).
+        if [[ "$WATCH_FILTERED" -eq 0 ]]; then
+          r="$(backend_runner "$id")"
+          if [[ -n "$r" && -n "$(meta "$id" dispatched)" ]]; then
+            if [[ "$r" == hc && $verify -eq 1 ]]; then hc_stream_check "$id"; fi
+            HC_ASKED=""
+            "${r}_watch" "$id"; watch_overdue "$id"
+            # A probe that pushes nothing keeps the fast cadence: an hc task the watch had to ask hc
+            # about (one the stream does not carry, or the stream is down), a running herdr server,
+            # and the process checks (headless, command, joined). tmux, cmux and subagent probe
+            # nothing: their wakes come from the log alone.
+            case "$r" in
+              hc) hc_open=1; if [[ -n "$HC_ASKED" ]]; then covered=0; fi ;;
+              herdr) if herdr_up; then covered=0; fi ;;
+              tmux|cmux|subagent|node) ;;
+              *) covered=0 ;;
+            esac
+            # Its own cadence (lib/stuck.sh): a prompt nothing reports, a brief behind a dialog, a stall, a usage-limit stop.
+            LOOK_LOGGED=0
+            watch_look "$id" "$r" || true
+            if [[ "${LOOK_LOGGED:-0}" == 1 ]]; then
+              if is_store_task "$id"; then store_render_events open; fi
+              events_path "$id"; f="$EVENTS_PATH"
+              if [[ -f "$f" ]]; then
+                size=$(($(wc -c <"$f")))
+                if (( size > ${OFF[$id]:-0} )); then
+                  watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
+                  OFF[$id]=$size
+                fi
               fi
             fi
           fi
         fi
       done
+      if [[ $SM_FALLBACK_SCAN -eq 1 ]]; then watch_sm_rescan_permits; fi
       # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park (lib/park.sh): never a wake.
-      park_due >/dev/null 2>&1 || true
+      [[ "$WATCH_FILTERED" -eq 1 ]] || park_due >/dev/null 2>&1 || true
       MC=()
-      watch_relays
-      watch_xo_context
-      usage_watch_refresh
+      if [[ "$WATCH_ROLE" != second-mate ]]; then
+        watch_relays
+        watch_xo_context
+      fi
+      [[ "$WATCH_FILTERED" -eq 1 ]] || usage_watch_refresh
       clock_ms
       if [[ $covered -eq 1 ]]; then next=$((NOW_MS + WATCH_SLOW_MS)); else next=$((NOW_MS + WATCH_IVL_MS)); fi
       if [[ $LOOK_ANY -eq 1 ]] && (( next > NOW_MS + LOOK_MS )); then next=$((NOW_MS + LOOK_MS)); fi
+      if [[ "$WATCH_ROLE" == first-mate ]] && (( next > NOW_MS + 30000 )); then next=$((NOW_MS + 30000)); fi
     else
-      hc_stream_wakes
+      [[ "$WATCH_FILTERED" -eq 1 ]] || hc_stream_wakes
       for f in "$CR_HOME"/tasks/*/events.log; do
         [[ "$f" -ot "$BELL_PREV" ]] && continue
         d="${f%/events.log}"; id="${d##*/}"
@@ -1905,7 +2071,11 @@ cmd_watch() {
         is_closed "$id" && continue
         size=$(($(wc -c <"$f")))
         [[ -n "${OFF[$id]+x}" ]] || watch_seed_off "$id"
-        if (( size > ${OFF[$id]:-0} )); then watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"; OFF[$id]=$size; watch_overdue "$id"; fi
+        if (( size > ${OFF[$id]:-0} )); then
+          watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
+          OFF[$id]=$size
+          [[ "$WATCH_FILTERED" -eq 1 ]] || watch_overdue "$id"
+        fi
       done
       if [[ -n "$BELL_PREV" ]]; then
         for f in "$CR_HOME"/tasks/*/meta.json; do [[ "$f" -ot "$BELL_PREV" ]] || next=0; done
@@ -1921,13 +2091,19 @@ cmd_watch() {
         if [[ -f "$STORE_D/.sizes" ]]; then
           while IFS=$'\t' read -r id size; do
             [[ "$size" =~ ^[0-9]+$ ]] || continue
-            if (( size > ${OFF[$id]:-0} )); then watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"; OFF[$id]=$size; watch_overdue "$id"; fi
+            if (( size > ${OFF[$id]:-0} )); then
+              watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
+              OFF[$id]=$size
+              [[ "$WATCH_FILTERED" -eq 1 ]] || watch_overdue "$id"
+            fi
           done <"$STORE_D/.sizes"
         fi
       fi
-      watch_relays light "$BELL_PREV"
+      [[ "$WATCH_ROLE" == second-mate ]] || watch_relays light "$BELL_PREV"
       clock_ms
-      for id in "${!WAIT_DUE[@]}"; do (( WAIT_DUE[$id] > NOW_MS )) || watch_overdue "$id"; done
+      if [[ "$WATCH_FILTERED" -eq 0 ]]; then
+        for id in "${!WAIT_DUE[@]}"; do (( WAIT_DUE[$id] > NOW_MS )) || watch_overdue "$id"; done
+      fi
     fi
     if [[ -n "$cursor" ]]; then
       cur=""
@@ -1946,6 +2122,7 @@ cmd_watch() {
     fi
     # Wait for a ring until the next round is due: the full one, or the light one.
     due=$next; (( due <= NOW_MS + WATCH_IVL_MS )) || due=$((NOW_MS + WATCH_IVL_MS))
+    if [[ "$WATCH_ROLE" == first-mate ]] && (( due > NOW_MS + 30000 )); then due=$((NOW_MS + 30000)); fi
     wait=$((due - NOW_MS))
     if [[ $once -eq 1 ]] && (( timeout > 0 && start + timeout * 1000 - NOW_MS < wait )); then wait=$((start + timeout * 1000 - NOW_MS)); fi
     if (( wait > 0 )); then
@@ -1953,6 +2130,7 @@ cmd_watch() {
       bell_wait "$a" || true
     fi
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
+    if [[ -n "${CHARTROOM_SECOND_MATE_PARENT_PID:-}" ]] && ! pid_alive "$CHARTROOM_SECOND_MATE_PARENT_PID"; then exit 0; fi
     clock_ms; full=0; (( NOW_MS < next )) || full=1
   done
 }
@@ -1993,11 +2171,12 @@ cmd_doctor() {
       --argjson app "$(app_doctor_brief_json)" --argjson pdf "$(page_doctor_json)" --arg hname "$hname" --arg hcfg "$hcfg" --arg ws "$CR_WORKSPACE" \
       --argjson agy "$(agy_doctor_json)" --argjson agents "$(spread_doctor_json)" --argjson agent_nodes "$(spread_doctor_nodes)" \
       --argjson usage "$(usage_rows_json)" --argjson grok "$(grok_doctor_json)" \
+      --argjson sm "$(second_mate_snapshot_json)" \
       '{version:$v,home:$h,home_source:$hs,home_name:(if $hname=="" then null else $hname end),
         home_config:(if $hcfg=="" then null else $hcfg end),workspace:$ws,harness:$harness,
         bash:{version:$bv,path:$bp,rerun_from:(if $bf=="" then null else $bf end)},
         path:{thin:($added!=""),added:($added|split(" ")|map(select(.!="")))},
-        order:($o|split(" ")),auto:(if $auto=="" then null else $auto end),app:$app,pdf:$pdf,agents:($agents + {agy:($agents.agy + $agy), grok:($agents.grok + $grok)}),agent_nodes:$agent_nodes,usage:$usage,backends:.}'
+        order:($o|split(" ")),auto:(if $auto=="" then null else $auto end),app:$app,pdf:$pdf,second_mate:$sm,agents:($agents + {agy:($agents.agy + $agy), grok:($agents.grok + $grok)}),agent_nodes:$agent_nodes,usage:$usage,backends:.}'
   else
     echo "chartroom $CR_VERSION"
     [[ "$CR_HOME_SOURCE" == "registered home"* ]] && hname=""
@@ -2022,6 +2201,7 @@ cmd_doctor() {
     spread_doctor_json | jq -r 'to_entries[] | "agent:    \(.key): signed in=\(.value.signed_in), usable full session=\(.value.usable)\(if .value.reason != "" then " (\(.value.reason))" else "" end)"'
     spread_doctor_nodes | jq -r '.[] | .node as $n | .agents | to_entries[] | "agent:    \($n) / \(.key): signed in=\(.value.signed_in), usable=\(.value.usable)\(if .value.reason != "" then " (\(.value.reason))" else "" end)"'
     usage_doctor_lines
+    second_mate_doctor_line
     node_doctor_line
     fleet_doctor_line
     device_doctor_line
@@ -2157,7 +2337,8 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           here. Refused, with each node's numbers, when none can
                                           take it. --dry-run only says where; --over-limit passes
                                           the limits
-  chartroom steer <id> [--inbox] <msg>    deliver an answer or follow-up to the worker (joined:
+  chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
+                                          deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
                                           a parked worker is resumed with it)
   chartroom stop <id>                     interrupt a worker
@@ -2387,13 +2568,19 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           read-only git in the task's worktree, on whichever
                                           machine the worker runs
   chartroom peek <id> [n]                 recent events and worker output
-  chartroom watch [--once [--timeout S]]  wake stream: one line per event that needs the XO,
+  chartroom watch [--once [--timeout S]] [--role full|first-mate|second-mate]
+                                          wake stream: one line per event that needs the XO,
                                           "[<id>] [<project>] <event>" ("[<id>] [<project>]
                                           [held] <event>" for a project out of focus), and one
                                           per relay from another home, "[relay <id>] [from
-                                          <home>] [<project>] [re <id>] <text>". Also looks at
-                                          each task for a prompt nothing reports (agent:
-                                          awaiting-input) and a worker gone quiet (stalled)
+                                          <home>] [<project>] [re <id>] <text>". When
+                                          CHARTROOM_SECOND_MATE=on and the second mate is live,
+                                          auto-filters to commander/relay/escalations/breaking
+                                          and falls back to full if the service stops
+  chartroom second-mate run|start|stop|status [--json]|service on|off|status|log|escalations|ack <es-id>...|note <id> <text>
+                                          per-home second mate service: handles routine wakes,
+                                          ruling-covered cards, stalls, done checks and reviews
+                                          on the brain (opt-in: CHARTROOM_SECOND_MATE=on|shadow)
   chartroom dashboard [open]              open the app (the web view of every home: Needs me,
                                           the board, Fleet and usage), as chartroom app open
                                           does; from a client home, the brain's app over the
@@ -2492,6 +2679,10 @@ EOF
 }
 
 cmd="${1:-help}"; shift || true
+# Mechanical authority fence during second-mate judgment runs (lib/second-mate.sh).
+if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+  second_mate_fence "$cmd" "$@"
+fi
 # A client home (lib/brain.sh): the command runs on the brain, and this run exits there. Local
 # commands, and every command in a home that is not a client, carry on below.
 brain_route "$cmd" "$@"
@@ -2511,6 +2702,7 @@ case "$cmd" in
   init|project|new|join|listen|worktree|dispatch|event|hook|status|board|resolve|inbox|relay|artifact|rule|focus|peek|git|steer|stop|attach|park|accept|close|sweep|watch|dashboard|radar|node|nodes|fleet|device|doctor|homes|brain|tell|ask|snooze|app|attachment|link|brief|set|request|initiative|permit|version|help|store|remove|restore|done|removed|usage|move) "cmd_$cmd" "$@" ;;
   review-sync) need_task "${1:-}"; review_sync "$1" ;;
   migrate-home) cmd_migrate_home "$@" ;;
+  second-mate) cmd_second_mate "$@" ;;
   install-skills) cmd_install_skills "$@" ;;
   ls) cmd_status "$@" ;;
   show) cmd_show "$@" ;;
