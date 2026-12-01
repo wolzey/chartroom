@@ -63,6 +63,16 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   # no bare "decision" item for t-push, and nothing for a closed task
   [ "$(jq -r '[.needs[] | select(.type == "task")] | length' <<<"$s")" -eq 0 ]
   [ "$(jq -r '.counts.needs' <<<"$s")" -eq 4 ]
+  # escalated.by is preserved (second-mate vs default xo)
+  se="$(jq -n --argjson now "$now" '
+    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
+     snoozes: {}, focus: null, requests: [], initiatives: [],
+     rows: [{id: "t-push", short_id: "abcd", title: "Ship gift cards", project: "shop", state: "decision", live: "working", prs: []}],
+     permits: [{id: "p-sm11", task: "t-push", created: "2026-01-01T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 600),
+                blocking: true, tool: "Bash", input: {command: "git push origin main"}, desc: "Bash \"git push origin main\"", cwd: "/w", why: "Push it",
+                rule: "commander:outward", reason: "git-push", pattern: "git push:*", reason_denied: null, state: "open", answer: null, late: null,
+                escalated: {at: "2026-01-01T00:00:05Z", by: "second-mate", note: "needs commander"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -r '.needs[0].escalated | "\(.by) \(.note)"' <<<"$se")" = "second-mate needs commander" ]
 }
 
 @test "snapshot: without the broker, no permission items and nothing breaks" {

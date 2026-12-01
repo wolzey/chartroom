@@ -198,21 +198,39 @@ rules_import() {
 cmd_rule() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    add) # add --topic T [--supersedes r-x|-] [--src S] <text>
-      local topic="" sup=auto src=chat id
+    add) # add --topic T [--supersedes r-x|-] [--src S] [--force] <text>
+      local topic="" sup=auto src=chat force=0 id sup_id=""
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --topic) topic="$2"; shift 2 ;;
           --supersedes) sup="$2"; shift 2 ;;
           --src) src="$2"; shift 2 ;;
+          --force) force=1; shift ;;
           --) shift; break ;;
           -*) die "rule add: unknown flag $1" ;;
           *) break ;;
         esac
       done
-      [[ -n "$topic" && $# -ge 1 ]] || die "usage: chartroom rule add --topic <slug> [--supersedes r-xxxx|-] [--src <token>] <text>"
+      [[ -n "$topic" && $# -ge 1 ]] || die "usage: chartroom rule add --topic <slug> [--supersedes r-xxxx|-] [--src <token>] [--force] <text>"
+      # Guard against silently deactivating an active permit rule attached to the ruling this would supersede.
+      if [[ "$sup" == auto ]]; then
+        sup_id="$(rules_live_json | jq -r --arg t "$topic" '[.[] | select(.topic == $t)] | first // {} | .id // ""')"
+      elif [[ "$sup" != "-" ]]; then
+        sup_id="$sup"
+      fi
+      if [[ -n "$sup_id" ]] && declare -F permit_ruling_rules_json >/dev/null 2>&1 &&
+         permit_ruling_rules_json | jq -e --arg r "$sup_id" 'any(.[]; .ruling == $r)' >/dev/null 2>&1; then
+        if [[ $force -ne 1 ]]; then
+          die "topic '$topic' has an active permit rule on $sup_id (chartroom rule permit ls): adding another ruling on '$topic' would deactivate that policy rule. Use a narrower --topic (such as ${topic}-<aspect>) for an unrelated ruling, or pass --force to supersede $sup_id and deactivate its permit rule"
+        fi
+      else
+        sup_id=""
+      fi
       id="$(rules_append "$(now)" "$topic" "$sup" "$src" "$*")"
       rules_render
+      if [[ -n "$sup_id" ]]; then
+        warn "warning: superseded $sup_id, which deactivated its permit rule (re-attach with: chartroom rule permit $id ...)"
+      fi
       echo "$id"
       ;;
     retire) # retire <r-id> [reason]

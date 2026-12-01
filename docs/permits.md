@@ -84,10 +84,11 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   directly under a standing ruling; `--by second-mate` marks an automated answer under a standing
   ruling. `--via` records the channel (`xo`, `terminal`, `app`, `second-mate`). `--ruling <r-id>`
   cites a **live** ruling in `rulings.log` (required for `--by second-mate`; superseded or retired
-  rulings are refused). `--by second-mate` is also mechanically fenced off from `guard:*`,
-  `commander:secrets`, `commander:money`, `commander:controls`, production writes (calls not
-  accepted by `prod-read`), `git push`, `gh pr merge`, `docker push`, deploys and publishes: those
-  must be escalated (`permit escalate --by second-mate`).
+  rulings are refused). `--by second-mate` re-evaluates the card's entire call through `lib/permit.jq`
+  and checks every matched class (never just the card's headline rule): `guard:*`,
+  `commander:secrets`, `commander:money`, `commander:controls`, `sudo`, remote machines (`ssh`/
+  `scp`/`rsync`), and any `outward`, `production` or `flags` call not accepted by `prod-read` or
+  `comment-pr` are refused and must be escalated (`permit escalate --by second-mate`).
 - **`chartroom permit audit`.** Aggregates answered cards (across open tasks in `permits/` and
   closed tasks in `tasks/*/permits/`) alongside `by policy (ruling:r-xxxx)` allows from task
   events, grouped by actor (`commander`, `app`, `xo`, `second-mate`, `policy`) and by ruling id.
@@ -96,27 +97,40 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
 ### Ruling-backed policy rules (`chartroom rule permit`)
 
 A live standing ruling in `rulings.log` can carry a narrow, machine-readable permit rule so
-rule-shaped work never becomes a card:
+rule-shaped work never becomes a card. Put rulings that carry a permit rule on their own narrow
+topic (for example `review-temp-checks`, never a catch-all topic like `permits`):
 
 ```
-chartroom rule permit r-1ad7 --kind review --root /var/tmp --class commander:elsewhere
-chartroom rule permit r-2b4e --tool Bash --cmd "python3 -m pytest"
-chartroom rule permit r-3c5f --kind scout --grant prod-read
-chartroom rule permit test r-1ad7 Write /var/tmp/check/out.txt --kind review
+chartroom rule add --topic review-temp-checks "reviews may run checks in /var/tmp/review-checks"
+chartroom rule permit <r-id> --kind review --root /var/tmp/review-checks
+chartroom rule permit <r-id> --cmd "custom-checker"
+chartroom rule permit <r-id> --kind scout --grant prod-read
+chartroom rule permit test <r-id> Write /var/tmp/review-checks/out.txt --kind review
 chartroom rule permit ls [--json]
-chartroom rule permit rm r-1ad7
+chartroom rule permit rm <r-id>
 ```
+
+Omit `--class` on `--root` rules so both file writes (`commander:elsewhere`) and commands run inside
+that root (`commander:unlisted`) are covered. Relative redirects after `cd` inside a work root or
+scratch copy (`S=/tmp/scr; cd $S/tree && pytest > ../x.log`) resolve against the tracked directory
+automatically.
 
 - **Storage and lifecycle.** Specs live in `$CR_HOME/permits/rulings.ndjson` (already protected by
-  `guard:store`), compiled into `$CR_HOME/permits/.live-ruling-rules.json` and invalidated on any
-  ruling or rule change. Only specs whose `r-id` is currently **live** in `rulings.log` apply:
-  superseding or retiring a ruling immediately deactivates its permit rule.
-- **Safety fence (enforced at registration and in `lib/permit.jq`).** `guard:*` always wins first.
-  Ruling rules can never allow `commander:secrets`, `commander:money`, `commander:controls`,
-  production writes, `git push`, `gh pr merge`, deploys or publishes. `--grant` accepts only
-  `prod-read` or `comment-pr` (never `push-branch`, `open-pr` or `merge-auto`). `--root` rejects
-  `/`, `~`, system directories, secret directories and `$CR_HOME/permits`. `--cmd` requires plain
-  words (checked under `plain_line`, no shells/wrappers, no risky verbs, no inline-code flags).
+  `guard:store`), cached in `$CR_HOME/permits/.live-ruling-rules.json` with a content fingerprint of
+  both `rulings.log` and `permits/rulings.ndjson` so a retired or superseded ruling can never stay
+  cached. Only specs whose `r-id` is currently **live** in `rulings.log` apply: retiring a ruling
+  deactivates its permit rule at once, and `chartroom rule add` refuses to supersede a ruling with
+  an active permit rule unless `--force` is passed.
+- **Safety fence (enforced at registration and in `lib/permit.jq`).** `guard:*` always wins first
+  (`chartroom rule permit|add|retire|import` and `permit escalate` are denied by `guard:self-answer`).
+  Ruling rules can never allow `commander:secrets`, `commander:money`, `commander:controls`, `sudo`,
+  remote machines, or any `outward`, `production` or `flags` call except through `--grant prod-read`
+  or `--grant comment-pr` (never `push-branch`, `open-pr` or `merge-auto`). Write tools (`Write`,
+  `Edit`, `MultiEdit`, `NotebookEdit`) require at least one `--root`. `--root` rejects `/`, `~`,
+  system and `/private/*` system directories, `/opt`, `~/.claude`, `~/Library`, `~/.config`,
+  `~/.local`, secret directories and `$CR_HOME/permits`. `--cmd` requires plain words (checked under
+  `plain_line`, no shells/wrappers, no outward/infra CLIs, no risky verbs such as `api`/`push`/
+  `merge`/`deploy`, no inline-code flags).
 - **Audit trail.** A match returns `allow` with rule `ruling:<r-id>` and logs
   `permit: allowed <desc> by policy (ruling:<r-id>)`. `rules_render` and `rule list` mark rulings
   with an active policy rule as `[policy]`.

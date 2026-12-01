@@ -2318,12 +2318,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           the XO relays the answer
   chartroom todo add [--project P] <text> the commander's own item, kept as an inbox item;
                                           prints its id
-  chartroom rule add --topic T [--supersedes r-x|-] [--src S] <text>
+  chartroom rule add --topic T [--supersedes r-x|-] [--src S] [--force] <text>
                                           record a lasting commander ruling in rulings.log
                                           (append-only); the newest ruling in a topic wins and
-                                          supersedes the previous one; re-renders the generated
-                                          block in commander.md (or a legacy captain.md); prints
-                                          the id
+                                          supersedes the previous one (--force required if the
+                                          superseded ruling has an active permit rule); re-renders
+                                          the generated block in commander.md; prints the id
   chartroom rule retire <r-id> [reason]   end a ruling's topic (appends; nothing is deleted)
   chartroom rule list [--all] [--json]    live rulings, newest first (--all: every ruling,
                                           live ones starred, with supersede links)
@@ -2359,12 +2359,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           hand an open card to the commander: the app pushes it
                                           to their devices now (else only once it has waited
                                           CHARTROOM_APP_PUSH_HOLD unanswered).
-  chartroom permit audit [--since 7d|24h|YYYY-MM-DD] [--by commander|app|xo|second-mate|policy] [--ruling r-xxxx] [--json]
-                                          audit answered cards (open + archived) and policy
-                                          ruling allows, grouped by actor and ruling.
                                           The first answer wins; a late allow (after the card's
                                           wait ran out) pre-approves the call and tells the
                                           worker to run it again. A worker may not answer
+  chartroom permit audit [--since 7d|24h|YYYY-MM-DD] [--by commander|app|xo|second-mate|policy] [--ruling r-xxxx] [--json]
+                                          audit answered cards (open + archived) and policy
+                                          ruling allows, grouped by actor and ruling.
   chartroom permit grant|revoke <id> <name>...
                                           change a task's enforced grants (push-branch, open-pr,
                                           merge-auto, comment-pr, prod-read); permit grants <id>

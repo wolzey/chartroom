@@ -834,7 +834,8 @@ class Pusher:
         if it.get("kind") == "permission":  # a worker's call, waiting on the commander
             body = "%s · %s" % (home, it.get("title") or "")
             if it.get("escalated"):
-                body += " · the XO left this one to you" + (": " + it["escalated"]["note"] if it["escalated"].get("note") else "")
+                who = "the second mate" if it["escalated"].get("by") == "second-mate" else "the XO"
+                body += " · " + who + " left this one to you" + (": " + it["escalated"]["note"] if it["escalated"].get("note") else "")
             return {"title": ("Allow %s?" % (it.get("desc") or "a call"))[:100], "body": body[:180],
                     "tag": key, "url": "/#/n/" + quote(key, safe="")}
         title = str(it.get("title") or "Chartroom")

@@ -33,30 +33,46 @@ permit_rulings_file() { printf '%s/rulings.ndjson' "$(permit_root)"; }
 permit_rulings_cache() { printf '%s/.live-ruling-rules.json' "$(permit_root)"; }
 permit_rulings_invalidate() { rm -f "$(permit_rulings_cache)" 2>/dev/null || true; }
 
+# Content fingerprint of rulings.log + permits/rulings.ndjson so a concurrent retire/supersede
+# can never leave a stale cache trusted (even within the same second or across a racing rebuild).
+permit_rulings_fingerprint() {
+  local lf rf s1="none" s2="none"
+  lf="$(rules_file)"; rf="$(permit_rulings_file)"
+  [[ -f "$lf" ]] && s1="$(cksum "$lf" 2>/dev/null | awk '{print $1 ":" $2}' || echo err)"
+  [[ -f "$rf" ]] && s2="$(cksum "$rf" 2>/dev/null | awk '{print $1 ":" $2}' || echo err)"
+  printf '%s|%s' "$s1" "$s2"
+}
+
 # Live ruling-backed permit rules (Stage 1): latest non-removed spec per ruling in
 # $CR_HOME/permits/rulings.ndjson whose ruling id is still live in rulings.log.
-# Cached under permits/ (which guard:store protects) and invalidated on any ruling or rule write.
+# Cached under permits/ (which guard:store protects) with a content fingerprint inside the cache.
 permit_ruling_rules_json() {
-  local rf cache lf
+  local rf cache fp1 fp2 cached_fp live out payload
   rf="$(permit_rulings_file)"
   [[ -s "$rf" ]] || { echo '[]'; return 0; }
   cache="$(permit_rulings_cache)"
-  lf="$(rules_file)"
-  if [[ -f "$cache" && ! "$cache" -ot "$rf" && ( ! -f "$lf" || ! "$cache" -ot "$lf" ) ]]; then
-    cat "$cache" 2>/dev/null && return 0
+  fp1="$(permit_rulings_fingerprint)"
+  if [[ -f "$cache" ]]; then
+    cached_fp="$(jq -r '.fp // ""' "$cache" 2>/dev/null || true)"
+    if [[ -n "$cached_fp" && "$cached_fp" == "$fp1" ]]; then
+      jq -c '.rules // []' "$cache" 2>/dev/null && return 0
+    fi
   fi
-  local live out
   live="$(rules_live_json 2>/dev/null || echo '[]')"
   out="$(jq -R -s -c --argjson live "$live" '
     ([$live[].id] | map({key: ., value: true}) | from_entries) as $ok
     | [split("\n")[] | fromjson? | select(type == "object" and (.ruling | type) == "string")]
     | reduce .[] as $r ({}; .[$r.ruling] = $r)
     | [.[] | select((.removed != true) and ($ok[.ruling] == true) and (.match | type) == "object")]' "$rf" 2>/dev/null)" || out='[]'
-  mkdir -p "$(permit_root)"
-  if printf '%s\n' "$out" >"$cache.tmp.$$" 2>/dev/null; then
-    mv "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null
-  else
-    rm -f "$cache.tmp.$$" 2>/dev/null
+  fp2="$(permit_rulings_fingerprint)"
+  if [[ "$fp1" == "$fp2" ]]; then
+    mkdir -p "$(permit_root)"
+    payload="$(jq -cn --arg fp "$fp1" --argjson rules "$out" '{fp: $fp, rules: $rules}')"
+    if printf '%s\n' "$payload" >"$cache.tmp.$$" 2>/dev/null; then
+      mv "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null
+    else
+      rm -f "$cache.tmp.$$" 2>/dev/null
+    fi
   fi
   printf '%s' "$out"
 }
@@ -140,14 +156,14 @@ permit_query() { # <id> <event> <payload>
   task_project="${project%/}"; task_project="${task_project##*/}"
   [[ -n "$review_of" ]] && is_review=true
   rr="$(permit_ruling_rules_json)"
-  # The worktree's branch, only when a grant (or a ruling-backed grant) could need it; and what a push's grant measures against.
-  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":'* ) && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
+  # The worktree's branch, only when a grant (or a ruling-backed non-null grant) could need it; and what a push's grant measures against.
+  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
     cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
     base="${base#origin/}"; base="${base#refs/heads/}"; [[ "$base" =~ ^[0-9a-f]{40}$ ]] && base=""
   fi
   # The task's repo and the pull requests its record names, only for a GitHub API write a grant could cover.
-  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":'* ) && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
+  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
     repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
     if [[ "$repo" == github.com/*/* ]]; then
       repo="${repo#github.com/}"
@@ -529,35 +545,67 @@ permit_require_live_ruling() { # <r-id>
   die "no such ruling: $rid"
 }
 
-# Mechanical fence for --by second-mate: prints the refusal reason and returns 0 when the card is
-# outside the second mate's authority (must be escalated to the commander instead); returns 1 when
-# eligible under a standing ruling.
+# Mechanical fence for --by second-mate: re-evaluates the card's actual call through lib/permit.jq
+# (with inspect_classes=true) so EVERY matched class across the entire command line is checked,
+# never just the card's headline rule. Prints the refusal reason and returns 0 when forbidden;
+# returns 1 only when the entire call is verified eligible under a standing ruling.
 permit_second_mate_forbidden() { # <task id> <card json>
-  local id="$1" card="$2" rule reason
-  IFS=$'\t' read -r rule reason < <(jq -r '[.rule // "", .reason // ""] | @tsv' <<<"$card")
-  case "$rule" in
-    guard:*) echo "guard rule ($rule) cannot be answered by second-mate"; return 0 ;;
-    commander:secrets|commander:money|commander:controls)
-      echo "$rule ($reason) requires the commander; escalate instead"; return 0 ;;
-    commander:outward)
-      if [[ "$reason" =~ ^(git-push|gh-pr-merge|docker\ push|deploy\ \(|(npm|pnpm|yarn|bun)\ (publish|unpublish|deprecate|dist-tag)|gh\ release\ ) ]]; then
-        echo "$rule ($reason) requires the commander; escalate instead"; return 0
-      fi ;;
-    commander:production|commander:flags)
-      # Only read-only calls that lib/permit.jq's prod-read grant accepts are eligible.
-      local wt="" q v
-      meta_path "$id"
-      [[ -n "$META_PATH" && -f "$META_PATH" ]] && wt="$(jq -r '.worktree // ""' "$META_PATH" 2>/dev/null || true)"
-      q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" '
-        {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (.cwd // $wt),
-         roots: {agy: ((.event // "") == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
-         branch: "", current_branch: "", grants: ["prod-read"], always: [], pre: null,
-         branch_prefix: "", base_branch: "", repo: "", prs: [], ruling_rules: []}' <<<"$card")"
-      v="$(permit_decide "$q" 2>/dev/null || echo '{}')"
-      if [[ "$(jq -r '"\(.verdict // "") \(.rule // "")"' <<<"$v")" != "allow grant:prod-read" ]]; then
-        echo "$rule ($reason) is not a verified read-only prod-read call; escalate instead"; return 0
-      fi ;;
-  esac
+  local id="$1" card="$2" card_rule wt="" branch="" base="" project="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
+  card_rule="$(jq -r '.rule // ""' <<<"$card")"
+  if [[ "$card_rule" == guard:* || "$card_rule" =~ ^commander:(secrets|money|controls)$ ]]; then
+    echo "$card_rule requires the commander; escalate instead"; return 0
+  fi
+  meta_path "$id"
+  if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
+    { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // "")' "$META_PATH" 2>/dev/null) || true
+  fi
+  { IFS= read -r tool; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
+  if [[ "$tool" == Bash && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
+    cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
+    [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
+    base="${base#origin/}"; base="${base#refs/heads/}"; [[ "$base" =~ ^[0-9a-f]{40}$ ]] && base=""
+  fi
+  if [[ "$tool" == Bash && -n "$project" && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
+    repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
+    if [[ "$repo" == github.com/*/* ]]; then
+      repo="${repo#github.com/}"
+      events_path "$id"
+      prs="$(cat "$EVENTS_PATH" "$(tdir "$id")/report.md" "$(tdir "$id")/links.ndjson" 2>/dev/null | grep -oiE "github\.com/$repo/pull/[0-9]+" | grep -oE '[0-9]+$' | sort -u | paste -sd, - || true)"
+    else repo=""; fi
+  fi
+  store_uid_of
+  local q v bad need_grant
+  q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
+    --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" '
+    {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (if (.cwd // "") != "" then .cwd else $wt end),
+     roots: {agy: ((.event // "") == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
+     branch: $branch, current_branch: $cur, grants: [], always: [], pre: null,
+     branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
+     ruling_rules: [], inspect_classes: true}' <<<"$card")" || { echo "could not build policy query"; return 0; }
+  v="$(permit_decide "$q" 2>/dev/null)" || { echo "policy evaluation failed (fail-closed)"; return 0; }
+  [[ -n "$v" ]] && jq -e 'type == "object" and (.verdict | type) == "string"' >/dev/null 2>&1 <<<"$v" || { echo "invalid policy verdict (fail-closed)"; return 0; }
+  if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
+    echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
+  fi
+  # Any match of secrets, money, controls, sudo or remote machine anywhere on the line is always forbidden.
+  bad="$(jq -r '
+    [.classes[]? | select((.class | IN("secrets", "money", "controls"))
+      or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)))]
+    | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
+  if [[ -n "$bad" ]]; then
+    echo "commander:$bad requires the commander; escalate instead"; return 0
+  fi
+  # Any outward, production or flags match anywhere on the line is allowlisted ONLY if lib/permit.jq
+  # accepts the entire call under the safe read-only/comment grants (prod-read, comment-pr).
+  need_grant="$(jq -r '[.classes[]? | select(.class | IN("outward", "production", "flags"))] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
+  if [[ -n "$need_grant" ]]; then
+    local qg vg
+    qg="$(jq -c '.grants = ["prod-read", "comment-pr"] | del(.inspect_classes)' <<<"$q")"
+    vg="$(permit_decide "$qg" 2>/dev/null || echo '{}')"
+    if [[ "$(jq -r '.verdict // ""' <<<"$vg")" != allow || "$(jq -r '.rule // ""' <<<"$vg")" != grant:* ]]; then
+      echo "commander:$need_grant is outside the second mate's allowlist (only verified prod-read or comment-pr is eligible); escalate instead"; return 0
+    fi
+  fi
   return 1
 }
 
@@ -763,13 +811,31 @@ permit_cmd_audit() {
 # ---------------------------------------------------------------- ruling-backed permit rules CLI
 
 permit_ruling_usage() {
-  echo "usage: chartroom rule permit <r-id> [--tool <T>] [--cmd \"<words>\"]... [--root <dir>]... [--class commander:elsewhere|commander:unlisted|commander:outward] [--kind ship|scout|review]... [--project <name>]... [--grant prod-read|comment-pr]"
+  echo "usage: chartroom rule permit <r-id> [--tool <T>] [--cmd \"<words>\"]... [--root <dir>]... [--class commander:elsewhere|commander:unlisted] [--kind ship|scout|review]... [--project <name>]... [--grant prod-read|comment-pr]"
   echo "       chartroom rule permit rm <r-id>  |  ls [--json]  |  test <r-id> <tool> <cmd-or-path> [--event pre-tool|permission] [--task <id>] [--kind ship|scout|review] [--project <name>]"
 }
 
-# Validate one --root path for a ruling permit rule (rejects /, ~, system dirs, permits/, secret dirs).
+# Check one normalized path against the root safety fence (shared for raw and resolved paths).
+permit_ruling_check_root_path() { # <raw label> <normalized path>
+  local p="$1" norm="$2" proot
+  proot="$(permit_root)"
+  if [[ "$norm" == "/" || "$norm" == "$HOME" || "$norm" =~ ^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$) || "$norm" =~ ^/(var|Users|home|private|private/var)$ ]]; then
+    die "rule permit: --root '$p' is too broad or a system directory"
+  fi
+  if [[ "$norm" == /private/* && ! "$norm" =~ ^/private/(tmp|var/tmp|var/folders)(/|$) ]]; then
+    die "rule permit: --root '$p' cannot target a protected /private system directory"
+  fi
+  if [[ "$norm" == "$proot" || "$norm" == "$proot"/* || "$proot" == "$norm"/* ]]; then
+    die "rule permit: --root '$p' cannot overlap chartroom's permit store ($proot)"
+  fi
+  if [[ "$norm" =~ /\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$) || "$norm" == "$HOME/Library" || "$norm" == "$HOME/Library/"* ]]; then
+    die "rule permit: --root '$p' cannot target a secrets, agent-config or Library directory"
+  fi
+}
+
+# Validate one --root path for a ruling permit rule (rejects /, ~, system dirs, permits/, secret/config dirs).
 permit_ruling_validate_root() { # <raw path>
-  local p="$1" norm
+  local p="$1" norm real=""
   [[ -n "$p" ]] || die "rule permit: --root cannot be empty"
   [[ "$p" != *".."* && "$p" != *"*"* && "$p" != *"?"* && "$p" != *"["* ]] || die "rule permit: --root '$p' must be a plain directory path (no .. or globs)"
   if [[ "$p" =~ ^\$HOME/(.+)$ ]]; then
@@ -785,15 +851,10 @@ permit_ruling_validate_root() { # <raw path>
     die "rule permit: --root '$p' must start with /, ~/ or \$HOME/"
   fi
   norm="$(jq -rn --arg p "$norm" '$p | split("/") | reduce .[] as $s ([]; if $s == "" or $s == "." then . else . + [$s] end) | "/" + join("/")')"
-  local proot; proot="$(permit_root)"
-  if [[ "$norm" == "/" || "$norm" == "$HOME" || "$norm" =~ ^/(etc|usr|bin|sbin|System|Library)(/|$) ]]; then
-    die "rule permit: --root '$p' is too broad or a system directory"
-  fi
-  if [[ "$norm" == "$proot" || "$norm" == "$proot"/* || "$proot" == "$norm"/* ]]; then
-    die "rule permit: --root '$p' cannot overlap chartroom's permit store ($proot)"
-  fi
-  if [[ "$norm" =~ /\.(ssh|aws|kube|gnupg)(/|$)|/\.config/gcloud(/|$) ]]; then
-    die "rule permit: --root '$p' cannot target a secrets directory"
+  permit_ruling_check_root_path "$p" "$norm"
+  if [[ -d "$norm" ]]; then
+    real="$(cd -P -- "$norm" 2>/dev/null && pwd)" || real=""
+    [[ -z "$real" || "$real" == "$norm" ]] || permit_ruling_check_root_path "$p" "$real"
   fi
 }
 
@@ -814,9 +875,18 @@ permit_ruling_validate_cmd() { # <cmd string>
   if [[ "$head" =~ ^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$ ]]; then
     die "rule permit: --cmd cannot allow deploy CLI '$head'"
   fi
+  if [[ "$head" =~ ^(curl|wget|http|https|xh|httpie|docker|kubectl|helm|terraform|tofu|pulumi|argocd|ansible|ansible-playbook|gcloud|az|aws|gsutil|doctl|bq|psql|mysql|sqlcmd|pg_dump|pg_restore|redis-cli|mongosh|mongo|slack|gog|mail|mailx|mutt|sendmail|msmtp|twilio|jira|acli|linear|osascript|terminal-notifier)$ ]]; then
+    die "rule permit: --cmd cannot allow outward/infra/network CLI '$head' (use --grant prod-read for read-only production access)"
+  fi
+  if [[ "$head" == gh ]] && [[ -z "${words[1]:-}" || "${words[1]:-}" =~ ^(api|workflow|run|repo|release|pr|issue|secret|variable|auth|gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache)$ ]]; then
+    die "rule permit: --cmd cannot allow 'gh ${words[1]:-<bare>}' (use --grant comment-pr for PR comments)"
+  fi
+  if [[ "$head" == git ]] && [[ -z "${words[1]:-}" || "${words[1]:-}" =~ ^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$ ]]; then
+    die "rule permit: --cmd cannot allow 'git ${words[1]:-<bare>}'"
+  fi
   for w in "${words[@]}"; do
     [[ "$w" =~ ^[A-Za-z0-9._/@:+-]+$ ]] || die "rule permit: --cmd word '$w' contains unsupported characters"
-    if [[ "$w" =~ ^(push|delete|destroy|drop|rm|remove|merge|publish|unpublish|deploy|apply|release|secret|auth|reset|purge|terminate|revoke|rotate|force)$ ]]; then
+    if [[ "$w" =~ ^(push|api|delete|destroy|drop|rm|remove|merge|publish|unpublish|deploy|apply|release|secret|auth|reset|purge|terminate|revoke|rotate|force)$ ]]; then
       die "rule permit: --cmd cannot include forbidden verb '$w'"
     fi
   done
@@ -912,12 +982,12 @@ permit_ruling_cmd() { # called from cmd_rule permit ...
   local rid="$1"; shift
   permit_from_worker && permit_refuse_worker "attach a permit rule to ruling $rid" "${CHARTROOM_TASK:-}"
   permit_require_live_ruling "$rid"
-  local tool="" rclass="" grant="" k p
+  local tool="" rclass="" grant="" k p _cw
   local -a cmds=() roots=() kinds=() projects=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tool) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; tool="$2"; shift 2 ;;
-      --cmd) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; cmds+=("$(permit_ruling_validate_cmd "$2")"); shift 2 ;;
+      --cmd) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; _cw="$(permit_ruling_validate_cmd "$2")" || exit 1; cmds+=("$_cw"); shift 2 ;;
       --root) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; permit_ruling_validate_root "$2"; roots+=("$2"); shift 2 ;;
       --class) [[ $# -ge 2 ]] || die "$(permit_ruling_usage)"; rclass="$2"; shift 2 ;;
       --kind)
@@ -936,8 +1006,12 @@ permit_ruling_cmd() { # called from cmd_rule permit ...
       *) die "rule permit: unknown flag $1"$'\n'"$(permit_ruling_usage)" ;;
     esac
   done
-  if [[ -n "$rclass" && ! "$rclass" =~ ^commander:(elsewhere|unlisted|outward)$ ]]; then
-    die "rule permit: --class may only be commander:elsewhere, commander:unlisted or commander:outward (got '$rclass')"
+  if [[ -n "$rclass" ]]; then
+    if [[ "$rclass" == commander:outward && "$grant" != comment-pr ]]; then
+      die "rule permit: --class commander:outward is only allowed with --grant comment-pr"
+    elif [[ ! "$rclass" =~ ^commander:(elsewhere|unlisted|outward)$ ]]; then
+      die "rule permit: --class may only be commander:elsewhere or commander:unlisted (got '$rclass')"
+    fi
   fi
   if [[ -n "$grant" && ! "$grant" =~ ^(prod-read|comment-pr)$ ]]; then
     die "rule permit: --grant may only be prod-read or comment-pr (push-branch, open-pr and merge-auto cannot be set via a standing ruling)"
@@ -952,16 +1026,21 @@ permit_ruling_cmd() { # called from cmd_rule permit ...
       die "rule permit: unsupported --tool '$tool'"
     fi
   fi
+  if [[ "$tool" =~ ^(Write|Edit|MultiEdit|NotebookEdit)$ ]] && (( ${#roots[@]} == 0 )); then
+    die "rule permit: --tool $tool requires at least one --root directory (unbounded writes are forbidden)"
+  fi
   if (( ${#cmds[@]} > 0 )); then
     [[ -z "$tool" ]] && tool="Bash"
     [[ "$tool" == Bash ]] || die "rule permit: --cmd only applies to --tool Bash"
   fi
   if (( ${#cmds[@]} == 0 && ${#roots[@]} == 0 )) && [[ -z "$grant" ]]; then
     if [[ -z "$tool" || "$tool" == Bash ]]; then
-      die "rule permit: specify at least one of --cmd, --root, --grant, or a non-Bash --tool"
+      die "rule permit: specify at least one of --cmd, --root, --grant, or a non-Bash read-only --tool"
     fi
   fi
 
+  local had_rule=0
+  if permit_ruling_rules_json | jq -e --arg r "$rid" 'any(.[]; .ruling == $r)' >/dev/null 2>&1; then had_rule=1; fi
   local cmds_json='[]' roots_json='[]' kinds_json='[]' projects_json='[]' rec
   (( ${#cmds[@]} == 0 )) || cmds_json="$(printf '%s\n' "${cmds[@]}" | jq -s -c .)"
   (( ${#roots[@]} == 0 )) || roots_json="$(printf '%s\n' "${roots[@]}" | jq -R . | jq -s -c 'unique')"
@@ -984,7 +1063,8 @@ permit_ruling_cmd() { # called from cmd_rule permit ...
   printf '%s\n' "$rec" >>"$(permit_rulings_file)"
   permit_rulings_invalidate
   rules_render
-  echo "attached permit rule to $rid: $(jq -c '.match' <<<"$rec")"
+  if [[ $had_rule -eq 1 ]]; then echo "replaced permit rule on $rid: $(jq -c '.match' <<<"$rec")"
+  else echo "attached permit rule to $rid: $(jq -c '.match' <<<"$rec")"; fi
 }
 
 permit_cmd_grant() { # grant|revoke|grants <task> [<name>...]

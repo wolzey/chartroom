@@ -539,20 +539,22 @@ def always_words($rs; $cmd; $segs; $rest):
 #
 # A live standing ruling (rulings.log) may carry a narrow deterministic permit rule in
 # $CR_HOME/permits/rulings.ndjson (protected by guard:store). Guards always run first;
-# ruling rules never allow secrets, money, controls, production writes, push, merge, deploy
-# or publish.
+# ruling rules never allow secrets, money, controls, production writes, push, merge, deploy,
+# publish, remote machines, sudo or unrooted writes. Only --grant prod-read|comment-pr can
+# cover production/flags reads or PR comments.
 
-def ruling_forbidden_outward:
-  test("^(git-push|gh-pr-merge|docker push|deploy \\(|(npm|pnpm|yarn|bun) (publish|unpublish|deprecate|dist-tag)|gh release )");
 def ruling_has_forbidden($m):
-  $m | any((.class | IN("secrets", "money", "controls", "production", "flags"))
-           or (.class == "outward" and (.kind | ruling_forbidden_outward)));
+  $m | any((.class | IN("secrets", "money", "controls", "production", "flags", "outward"))
+           or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)));
 def unsafe_root($R):
   . as $r
   | $r == "" or $r == "/" or $r == ($R.user_home // "")
   or (($R.permits // "") != "" and (($r | under($R.permits)) or ($R.permits | under($r))))
-  or ($r | test("^/(etc|usr|bin|sbin|System|Library)(/|$)"))
-  or ($r | test("/\\.(ssh|aws|kube|gnupg)(/|$)|/\\.config/gcloud(/|$)"));
+  or ($r | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"))
+  or ($r | test("^/(var|Users|home|private|private/var)$"))
+  or ($r | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"))
+  or ($r | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"))
+  or (($R.user_home // "") != "" and ($r | under($R.user_home + "/Library")));
 def safe_allow_roots($roots; $R):
   [$roots[]? | strings | select(. != "" and (contains("..") | not) and (test("[*?\\[]") | not))
    | (if ($R.user_home // "") != "" then gsub("^\\$HOME(?=/|$)"; $R.user_home) else . end)
@@ -579,7 +581,10 @@ def ruling_seg_match($p):
        and ($w[1:$n] == $p[1:])
        and (.head | IN(shells[], "eval", "source", ".") | not)
        and ($w[$n:] | any(IN(no_widen_verbs[])) | not)
-       and (((.head | IN(script_runners[])) | not) or ($n >= 2 and (.args | any(inline_code_flag) | not))));
+       and (((.head | IN(script_runners[])) | not)
+            or ($n >= 2
+                and ($p[1:] | any(inline_code_flag) | not)
+                and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
   | if ($mt.tool // null) != null and $mt.tool != $tool then null
@@ -610,26 +615,61 @@ def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
           | if (write_tools | index($tool)) and (($mt.cmd_words // []) | length) == 0
                and ($paths | length) > 0 and ($paths | all(under_any($wr_ext))) and ($paths | any(under_any($er)))
               then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
-            elif $tool == "Bash" and ($q | bash_local($R) | not) and ($q | bash_local_wr($R; []; $wr_ext))
+            elif $tool == "Bash" and ($rest.verdict == "card" or ($q | bash_local($R) | not)) and ($q | bash_local_wr($R; []; $wr_ext))
                  and ((($mt.cmd_words // []) | length) == 0
                       or (plain_line($cmd; $segs) and ($segs | any(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p))))))
               then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
             else null end
         end
-    # 3. plain Bash command prefixes
+    # 3. plain Bash command prefixes (only when local:bash would not already cover the call)
     elif (($mt.cmd_words // []) | length) > 0 then
       if $tool != "Bash" or (plain_line($cmd; $segs) | not) then null
+      elif ($rest.verdict != "card" and ($q | bash_local($R))) then null
       elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
            and ($segs | any(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p))))
         then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
       else null end
-    # 4. explicit non-Bash tool allow (e.g., an approved read-only MCP tool)
-    elif ($mt.tool // null) != null and $mt.tool != "Bash" then
+    # 4. explicit non-Bash, non-write tool allow (e.g., an approved read-only MCP tool; write tools require --root)
+    elif ($mt.tool // null) != null and $mt.tool != "Bash" and ((write_tools | index($tool)) == null) then
       {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
     else null end;
 def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   first(($q.ruling_rules // [])[] | select(type == "object" and (.ruling | type) == "string" and ruling_for_task($q))
         | ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) | select(. != null)) // null;
+
+# Track cwd across cd/pushd and VAR=value assignments so relative redirects and mutating
+# path arguments resolve against the active directory (failing closed if cwd becomes unknown).
+def bash_tracked_writes($segs; $R):
+  reduce $segs[] as $s ({cwd: $R.cwd, ok_cwd: (($R.cwd // "") != ""), v: {HOME: $R.user_home}, redirs: [], wpaths: []};
+    .v.PWD = .cwd
+    | reduce (($s.env[]? | select($s.head == "")), (if $s.head == "export" then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+    | (.v) as $vars | (.cwd) as $c0 | (.ok_cwd) as $okc
+    | .redirs += [
+        $s.redirs[] | expand_vars($vars) | select(test("[$`]") | not)
+        | if startswith("/") or startswith("~/") or . == "~" then resolve($c0; $R.user_home)
+          elif $okc then resolve($c0; $R.user_home)
+          else "/__unresolved__/" + . end
+      ]
+    | .wpaths += (
+        if ($s.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
+           or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
+           or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
+        then
+          [$s | path_args[], (.args[] | select((startswith("-") or test("[[:space:]/]")) | not) | select(test("[$`]") | not))]
+          | map(expand_vars($vars) | select(test("[$`]") | not)
+                | if $okc or startswith("/") or startswith("~/") or . == "~" then resolve($c0; $R.user_home) else "/__unresolved__/" + . end)
+        else [] end)
+    | if ($s.head | IN("cd", "pushd")) then
+        ($s.args | map(select(startswith("-") | not)) | first // "~") as $d
+        | ($d | expand_vars($vars)) as $de
+        | if ($de | test("[$`]")) or $de == "-" then .ok_cwd = false
+          elif ($de | startswith("/") or startswith("~/") or . == "~") then .cwd = ($de | resolve($c0; $R.user_home)) | .ok_cwd = true
+          elif $okc then .cwd = ($de | resolve($c0; $R.user_home))
+          else .ok_cwd = false end
+      elif $s.head == "popd" then .ok_cwd = false
+      else . end
+  )
+  | {redirs, wpaths: (.redirs + .wpaths)};
 
 # ---------------------------------------------------------------- the decision
 
@@ -653,13 +693,9 @@ def decide:
   | (if $tool == "Bash" then [$segs[] | .head, (urls[])] | join(" ")
      elif ($tool | startswith("mcp__")) and ($tool | mcp_read_only | not) then $text
      else "" end) as $utext
-  | ([$segs[] | .redirs[] | select(test("[$`]") | not) | resolve($R.cwd; $R.user_home)]) as $redir
-  # What a Bash line writes: its redirects, and the paths of commands that change files.
-  | ($redir + [$segs[] | select((.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
-                         or (.head == "sed" and (.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
-                         or (.head == "perl" and (.args | any(test("^-[a-zA-Z]*i")))))
-                | path_args[], (.args[] | select((startswith("-") or test("[[:space:]/]")) | not) | select(test("[$`]") | not))
-                | select(test("[$`]") | not) | resolve($R.cwd; $R.user_home)]) as $wpaths
+  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: []} end) as $tw
+  | $tw.redirs as $redir
+  | $tw.wpaths as $wpaths
   # A script that names a control file (python3 - <<EOF ... meta.json): the commander's look.
   | ($tool == "Bash" and ($segs | any(.head | test("^(python3?|node|ruby|perl|bash|sh|zsh|jq)$")))) as $interp
   | ((($q.grants // []) | index("prod-read")) != null) as $prodread
@@ -668,8 +704,11 @@ def decide:
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
     elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
-    elif $segs | any(.args as $a | ([.head] + $a) as $w | any(range(0; ($w | length) - 1); $w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke"))))
-      then {verdict: "deny", rule: "guard:self-answer", why: "answers or grants a chartroom permission"}
+    elif $segs | any(.args as $a | ([.head] + $a) as $w
+      | any(range(0; ($w | length) - 1);
+          ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
+          or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import")))))
+      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
     elif ((write_tools | index($tool)) and ($paths | any(IN(control_files($R)[]))))
       or ($wpaths | any(IN(control_files($R)[])))
       then {verdict: "deny", rule: "guard:controls", why: "rewrites the task's own control files"}
@@ -737,10 +776,11 @@ def decide:
           else .pattern == "sig:\($q.sig)" end)] | first) as $a
       | (if $a == null and $tool == "Bash" then always_words([$q.always[]? | select(.tool == "Bash" and (.words | type) == "array")]; $cmd; $segs; $rest) else null end) as $aw
       # 3. always for this task
-      | if $a != null then {verdict: "allow", rule: "always:\($a.from)", why: "the commander said always for this task"}
-        elif $aw != null then {verdict: "allow", rule: "always:\($aw)", why: "the commander said always for this task"}
-        elif $rest.verdict == "allow" then $rest
-        else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end
+      | (if $a != null then {verdict: "allow", rule: "always:\($a.from)", why: "the commander said always for this task"}
+         elif $aw != null then {verdict: "allow", rule: "always:\($aw)", why: "the commander said always for this task"}
+         elif $rest.verdict == "allow" then $rest
+         else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}]} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover.
