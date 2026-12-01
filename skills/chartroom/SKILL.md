@@ -296,10 +296,10 @@ On a wake:
   is yours: check the thing (CI, the review) yourself, then re-run it with `chartroom steer`.
   Escalate only if the wait is on the commander or another person who has gone quiet.
 
-If a wake batch needs nothing from the commander, relaunch the watch and end the turn with **no
-chat text at all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled
-it", not "relaunching the watch" (see **Talking to the commander** for what counts as routine
-and what warrants speaking).
+If a wake batch needs nothing from the commander, say nothing to the commander (**no chat text
+at all**) and wait for the next wake: not a one-liner, not "nothing needs you", not "waiting on
+X", not "handled it", not "relaunching the watch" (see **Talking to the commander** for what
+counts as routine and what warrants speaking, and your harness reference for how to wait).
 
 When the fleet goes quiet (nothing in flight but waits), or the commander says the machine is
 hot or slow, run the `sweep` skill (`chartroom sweep --apply`). Relay its summary line only when
