@@ -128,9 +128,9 @@ are stable from 0.1.0.
 
 ### Changed
 - The XO skill now states plainly that a turn handling only routine wakes ends with no chat text
-  at all (including cards already answered under a ruling and unasked clean sweeps), speaking
-  only for commander decisions, finished work ready for their nod, real failures or risks, or
-  direct answers.
+  at all. Cards answered under a ruling or standing word are silent, and unasked sweep summaries
+  that freed something are silent too. It speaks only for commander decisions, finished work
+  ready for their nod, real failures or risks, or direct answers.
 - **The app replaces the web dashboard.** `chartroom dashboard` (and `dashboard open`) opens the
   app, as `chartroom app open` does; from a client home it asks the brain for its app's tailnet
   address and opens that here, with no ssh tunnel (an older brain that answers with a loopback

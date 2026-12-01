@@ -6,7 +6,7 @@ where the newest ruling in a topic wins, and rewrites the generated block below.
 the block by hand; text outside it is hand-written.
 
 - Delivery default: commit on a task branch in an isolated worktree; never push, open a PR, or merge without my word in the moment.
-- Stay quiet unless something needs me: speak only for decisions I must make, finished work ready for my nod, or real failures or risks; never report "still working".
+- Escalate only decisions I must make. Batch status; never report "still working".
 - Backend default: pick per the chartroom skill's rubric unless I name one.
 
 ## Rulings

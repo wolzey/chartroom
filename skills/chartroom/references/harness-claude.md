@@ -18,7 +18,8 @@ one running for the whole session: the same stream carries relays from other hom
 (`[relay <id>] [from <home>] ...`), so there is no second watcher to run. Starting it again is
 never news, on any turn: no "restarted the watcher" or "nothing new" lines. If nothing in the
 batch needs the commander, end the turn with **no text at all** after relaunching `watch --once`:
-not a one-liner, not "handled it", not "nothing needs you". A quiet fleet stays silent.
+not a one-liner, not "handled it", not "nothing needs you", no placeholder character and no
+"handling it" line. A quiet fleet stays silent.
 
 `--once` keeps its own cursor, `$CHARTROOM_HOME/.watch-cursor`, so no logged event or relay is
 missed between calls. The streaming `chartroom watch` never moves it, so in a home that has used
