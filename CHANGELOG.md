@@ -129,7 +129,8 @@ are stable from 0.1.0.
 ### Changed
 - The XO skill (`skills/chartroom/SKILL.md`, `references/harness-claude.md`,
   `skills/sweep/SKILL.md`) and new-home `templates/commander.md` now state plainly that a turn
-  handling only routine wakes ends with no chat text at all, speaking only for commander
+  handling only routine wakes ends with no chat text at all (including ruling-backed permit
+  answers via `--by xo --ruling <r-id>` and unasked clean sweeps), speaking only for commander
   decisions, finished work ready for their nod, real failures or risks, or direct answers.
 - **The app replaces the web dashboard.** `chartroom dashboard` (and `dashboard open`) opens the
   app, as `chartroom app open` does; from a client home it asks the brain for its app's tailnet

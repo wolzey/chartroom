@@ -1,6 +1,6 @@
 ---
 name: sweep
-description: Free what the XO's crew left running (sessions of finished tasks, done tasks safe to close, orphaned chartroom loops, dev servers and daemons in closed worktrees) with one `chartroom sweep --apply`, relay one line, and ask the commander only about what needs a human. Use at session start after status, when the fleet goes quiet, when the commander says the machine is hot or slow, or when the user invokes /sweep or $sweep.
+description: Free what the XO's crew left running (sessions of finished tasks, done tasks safe to close, orphaned chartroom loops, dev servers and daemons in closed worktrees) with one `chartroom sweep --apply`, ask the commander only about what needs a human, and relay the summary only when they asked or an item needs a human. Use at session start after status, when the fleet goes quiet, when the commander says the machine is hot or slow, or when the user invokes /sweep or $sweep.
 ---
 
 # Sweep

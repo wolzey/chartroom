@@ -551,9 +551,10 @@ another home. Those are raised only once the task has been idle for `--idle-hour
 (`CHARTROOM_SWEEP_IDLE_HOURS`, default 24), so fresh work is not nagged about.
 
 The `sweep` skill has the XO run `chartroom sweep --apply` at session start, when the fleet goes
-quiet, and when you say the machine is hot or slow; it relays the summary line and asks you only
-about what needs a human. There is no daemon: a harness that can schedule (Claude Code's `/loop`,
-cron) can run `chartroom sweep --apply` now and then.
+quiet, and when you say the machine is hot or slow; it relays the summary only when you asked or
+an item needs a human, asking only about those, and otherwise says nothing. There is no daemon: a
+harness that can schedule (Claude Code's `/loop`, cron) can run `chartroom sweep --apply` now and
+then.
 
 ## Stuck workers wake the XO
 
