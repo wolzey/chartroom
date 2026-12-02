@@ -5,18 +5,20 @@ on:
   pull_request:
 
 # A new push to the same pull request cancels the run it replaces.
-# A push to main is keyed on the branch, so it does not cancel a pull request.
+# A push to main does not cancel another run. Cancelling the main run
+# would drop the only suite a commit gets when its pull request did not
+# run one. The group still keeps a push from cancelling a pull request.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
 # waited about 41 minutes for a runner and then failed in bats (signal 9) after
 # about 85 minutes, so it does not earn a slot. A push to main runs the suite
-# unless this commit's check runs already show the bats jobs finished. The
-# filtered runs list lags after a pull request goes green, so it is not the
-# source. A pull request that skipped bats for a docs-only change counts.
-# Nothing found runs the suite.
+# unless a successful pull request already finished the bats jobs, or
+# skipped them because the change was docs-only. The filtered runs list
+# lags after a pull request goes green, so the decision reads check runs
+# and then the run itself. Nothing found runs the suite.
 jobs:
   gate:
     name: privacy and shellcheck
@@ -41,9 +43,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # gh reads GH_TOKEN, not the Actions token, unless this is set.
-    # Check runs need checks: read. Confirming a docs-only pull request
-    # reads that workflow run, which needs actions: read. Setting any
-    # permission clears the rest, so checkout keeps contents: read.
+    # Check runs need checks: read. Every candidate run is read back,
+    # which needs actions: read, and counts only when it is a successful
+    # pull request. Setting any permission clears the rest, so checkout
+    # keeps contents: read.
     permissions:
       actions: read
       checks: read
@@ -66,11 +69,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # On main, skip the suite when this commit's check runs already
-          # show the bats jobs finished. Group by workflow run so a later
-          # skipped push does not hide an earlier success. A pull request
-          # whose bats jobs were all skipped counts only when that run
-          # succeeded: on a pull request that means the docs-only path.
+          # On main, skip the suite when a successful pull request already
+          # finished the bats jobs, or skipped them for a docs-only change.
+          # Check runs are grouped by workflow run. The run itself must be
+          # a pull request whose conclusion is success. A push that ran the
+          # suite, or a pull request that failed another job, does not count.
           # Anything else runs the suite.
           if [[ "$EVENT_NAME" == "push" ]]; then
             tested=false
@@ -98,7 +101,7 @@ jobs:
                     *) run_bad[$run]=$(( ${run_bad[$run]:-0} + 1 )) ;;
                   esac
                 done <<< "$lines"
-                proof=""
+                proof_list=()
                 docs_list=()
                 if [[ -n "$run_ids" ]]; then
                   IFS=',' read -r -a run_list <<< "$run_ids"
@@ -107,16 +110,33 @@ jobs:
                     b=${run_bad[$run]:-0}
                     s=${run_skip[$run]:-0}
                     if (( o > 0 && b == 0 && s == 0 )); then
-                      proof="${proof} ${run}"
+                      proof_list+=("$run")
                     elif (( s > 0 && o == 0 && b == 0 )); then
                       docs_list+=("$run")
                     fi
                   done
                 fi
-                if [[ -n "$proof" ]]; then
-                  tested=true
-                  detail="runs${proof} finished bats jobs for ${SHA}"
-                elif ((${#docs_list[@]} > 0)); then
+                # Bats jobs can pass while the run failed another job. Read
+                # the run and keep it only when the pull request succeeded.
+                if ((${#proof_list[@]} > 0)); then
+                  for run in "${proof_list[@]}"; do
+                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                      lookup=fail
+                      detail="run lookup failed for ${run}"
+                      break
+                    fi
+                    event=${meta%%$'\t'*}
+                    conc=${meta#*$'\t'}
+                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                      tested=true
+                      o=${run_ok[$run]:-0}
+                      detail="pull request run ${run} finished ${o} bats jobs for ${SHA}"
+                      break
+                    fi
+                    detail="run ${run} finished bats jobs but is ${event} ${conc}"
+                  done
+                fi
+                if [[ "$lookup" == "ok" && "$tested" == false ]] && ((${#docs_list[@]} > 0)); then
                   for run in "${docs_list[@]}"; do
                     if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
                       lookup=fail
