@@ -217,11 +217,12 @@ jobs:
           # stay serial. Pieces and files share four GNU parallel slots.
           # These stay out of that pool. Each failed while other files ran
           # beside it and passed when run alone: usage.bats (re-dispatch
-          # status), stuck.bats (a busy loop measured as idle), and
-          # second-mate.bats (a stub missed its wait). They run after the pool.
+          # status), stuck.bats (a busy loop measured as idle),
+          # second-mate.bats (a stub missed its wait), and brain.bats (an
+          # upload tar the gate could not read). They run after the pool.
           serial_file() {
             case "$1" in
-              usage.bats | stuck.bats | second-mate.bats) return 0 ;;
+              usage.bats | stuck.bats | second-mate.bats | brain.bats) return 0 ;;
               *) return 1 ;;
             esac
           }
@@ -371,36 +372,45 @@ jobs:
             serial_load[s]=0
           done
           : >"$tmp/shard-$SHARD.tsv"
+          sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv" >"$tmp/sorted.tsv"
+          # Serial files are reserved first. They run after the pool, so each
+          # second counts JOBS times in the load. A file joins a shard that
+          # already has serial work when the wall stays within 8 minutes.
           while IFS=$'\t' read -r w id file filter; do
-            best=1
-            for ((s = 2; s <= SHARDS; s++)); do
-              ((load[s] < load[best])) && best=$s
+            serial_file "${file##*/}" || continue
+            best=0
+            pack_wall=0
+            for ((s = 1; s <= SHARDS; s++)); do
+              ((serial_load[s] == 0)) && continue
+              wall=$((load[s] / JOBS + w))
+              if ((wall <= 480 && (best == 0 || wall < pack_wall))); then
+                best=$s
+                pack_wall=$wall
+              fi
             done
-            # The pool overlaps JOBS ways. A serial file runs after it, so
-            # count that file as JOBS times its seconds. Load is the planned
-            # wall clock, scaled by JOBS. A later serial file joins a shard
-            # that already has serial work when that wall stays within 10 min.
-            cost=$w
-            if serial_file "${file##*/}"; then
-              pack=0
-              pack_wall=0
-              for ((s = 1; s <= SHARDS; s++)); do
-                ((serial_load[s] == 0)) && continue
-                wall=$((load[s] / JOBS + w))
-                if ((wall <= 600 && (pack == 0 || wall < pack_wall))); then
-                  pack=$s
-                  pack_wall=$wall
-                fi
+            if ((best == 0)); then
+              best=1
+              for ((s = 2; s <= SHARDS; s++)); do
+                ((serial_load[s] < serial_load[best] || (serial_load[s] == serial_load[best] && load[s] < load[best]))) && best=$s
               done
-              ((pack > 0)) && best=$pack
-              cost=$((w * JOBS))
-              serial_load[best]=$((serial_load[best] + w))
             fi
             if ((best == SHARD)); then
               printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
             fi
-            load[best]=$((load[best] + cost))
-          done < <(sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv")
+            serial_load[best]=$((serial_load[best] + w))
+            load[best]=$((load[best] + w * JOBS))
+          done <"$tmp/sorted.tsv"
+          while IFS=$'\t' read -r w id file filter; do
+            serial_file "${file##*/}" && continue
+            best=1
+            for ((s = 2; s <= SHARDS; s++)); do
+              ((load[s] < load[best] || (load[s] == load[best] && serial_load[s] < serial_load[best]))) && best=$s
+            done
+            if ((best == SHARD)); then
+              printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
+            fi
+            load[best]=$((load[best] + w))
+          done <"$tmp/sorted.tsv"
           echo "shard $SHARD/$SHARDS planned-wall $((load[SHARD] / JOBS))s"
           [[ -s "$tmp/shard-$SHARD.tsv" ]] || {
             echo "shard $SHARD has no tests" >&2

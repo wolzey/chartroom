@@ -574,7 +574,9 @@ tmux_codex() {
   export FAKE_TMUX_DIR="$BATS_TEST_TMPDIR/tmux" FAKE_HERDR_DIR="$BATS_TEST_TMPDIR/herdr"; mkdir -p "$FAKE_TMUX_DIR" "$FAKE_HERDR_DIR"; herdr_sock_up
   # The trust dialog is on screen until its Enter; the hooks dialog replaces it.
   next_dialog() { # <screen file> <calls log> <the call that answers it>
-    ( for _ in $(seq 1 100); do grep -q "$3" "$2" 2>/dev/null && { codex_hooks_dialog >"$1"; exit 0; }; sleep 0.1; done ) 3>&- &
+    # Herdr's start retries for about 20s before Enter is logged. A 10s
+    # watch exits first, and the brief is then refused.
+    ( for _ in $(seq 1 400); do grep -q "$3" "$2" 2>/dev/null && { codex_hooks_dialog >"$1"; exit 0; }; sleep 0.1; done ) 3>&- &
   }
   codex_trust_dialog >"$FAKE_TMUX_DIR/screen"
   next_dialog "$FAKE_TMUX_DIR/screen" "$FAKE_TMUX_DIR/calls.log" 'send-keys -t %1 Enter'
@@ -603,7 +605,7 @@ tmux_codex() {
   id="$(new_task --backend herdr:codex)"
   # The fake blocks a start only at its trust dialog, whose Enter chartroom sends; herdr then still says blocked.
   codex_trust_dialog >"$FAKE_HERDR_DIR/screen"
-  ( for _ in $(seq 1 100); do [[ -f "$FAKE_HERDR_DIR/agents/$id" ]] && grep -q '^agent send-keys .* enter' "$FAKE_HERDR_DIR/calls.log" 2>/dev/null && { read -r p t _ <"$FAKE_HERDR_DIR/agents/$id"; echo "$p $t blocked" >"$FAKE_HERDR_DIR/agents/$id"; printf 'Some dialog nobody has seen\n' >"$FAKE_HERDR_DIR/screen"; exit 0; }; sleep 0.1; done ) 3>&- &
+  ( for _ in $(seq 1 400); do [[ -f "$FAKE_HERDR_DIR/agents/$id" ]] && grep -q '^agent send-keys .* enter' "$FAKE_HERDR_DIR/calls.log" 2>/dev/null && { read -r p t _ <"$FAKE_HERDR_DIR/agents/$id"; echo "$p $t blocked" >"$FAKE_HERDR_DIR/agents/$id"; printf 'Some dialog nobody has seen\n' >"$FAKE_HERDR_DIR/screen"; exit 0; }; sleep 0.1; done ) 3>&- &
   run cr dispatch "$id"
   [ "$status" -eq 0 ]
   [[ "$output" == *"waiting at a startup dialog"* ]]
@@ -625,7 +627,7 @@ tmux_codex() {
   use_fake tmux
   export FAKE_TMUX_DIR="$BATS_TEST_TMPDIR/tmux"; mkdir -p "$FAKE_TMUX_DIR"
   codex_hooks_dialog >"$FAKE_TMUX_DIR/screen"
-  ( for _ in $(seq 1 100); do grep -q 'send-keys -t %1 Escape' "$FAKE_TMUX_DIR/calls.log" 2>/dev/null && { echo "Working (3s • esc to interrupt)" >"$FAKE_TMUX_DIR/screen"; exit 0; }; sleep 0.1; done ) 3>&- &
+  ( for _ in $(seq 1 400); do grep -q 'send-keys -t %1 Escape' "$FAKE_TMUX_DIR/calls.log" 2>/dev/null && { echo "Working (3s • esc to interrupt)" >"$FAKE_TMUX_DIR/screen"; exit 0; }; sleep 0.1; done ) 3>&- &
   id="$(new_task --backend tmux:codex)"
   run cr dispatch "$id"
   [ "$status" -eq 0 ]
