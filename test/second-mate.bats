@@ -974,26 +974,29 @@ STUB
 }
 
 @test "Review-4 P2-1 regression: note-only done (without pending cold review) and Clean review auto-escalate to XO; pending cold review stays quiet" {
-  local stub="$BATS_TEST_TMPDIR/sm-r4-p21.sh"
-  cat >"$stub" <<'STUB'
+  local stub="$BATS_TEST_TMPDIR/sm-r4-p21.sh" note_file="$BATS_TEST_TMPDIR/r4-note-text"
+  echo "verified: report and tests look solid" >"$note_file"
+  cat >"$stub" <<STUB
 #!/usr/bin/env bash
 set -euo pipefail
-task="$CHARTROOM_SECOND_MATE_TASK"
-case "$CHARTROOM_SECOND_MATE_WAKE_KIND" in
+task="\$CHARTROOM_SECOND_MATE_TASK"
+ntxt="\$(cat "$note_file")"
+case "\$CHARTROOM_SECOND_MATE_WAKE_KIND" in
   done)
-    "$CHARTROOM_BIN" second-mate note "$task" "verified: report and tests look solid" >/dev/null
+    "\$CHARTROOM_BIN" second-mate note "\$task" "\$ntxt" >/dev/null
     ;;
   review)
-    parent="$(jq -r '.review_of // ""' "$CHARTROOM_HOME/tasks/$task/meta.json")"
-    "$CHARTROOM_BIN" second-mate note "$parent" "verified: cold review clean" >/dev/null
+    parent="\$(jq -r '.review_of // ""' "\$CHARTROOM_HOME/tasks/\$task/meta.json")"
+    "\$CHARTROOM_BIN" second-mate note "\$parent" "verified: cold review clean" >/dev/null
     ;;
 esac
 STUB
   chmod +x "$stub"
   export CHARTROOM_SECOND_MATE_CMD="$stub"
 
-  local id_no_cr id_with_cr ptask rclean
+  local id_no_cr id_unverified id_with_cr ptask rclean
   id_no_cr="$(make_dispatched_task)"
+  id_unverified="$(make_dispatched_task)"
   id_with_cr="$(make_dispatched_task)"
   ptask="$(new_task --backend subagent)"
   cr worktree "$ptask" >/dev/null
@@ -1005,13 +1008,20 @@ STUB
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
 
-  # 1. PROBE B: done with NO pending cold review + note-only stub -> MUST auto-escalate as verified-done and wake XO!
+  # 1. PROBE B: done with NO pending cold review + verified note-only stub -> MUST auto-escalate as verified-done and wake XO!
   cr event "$id_no_cr" done "finished without cold review" >/dev/null
   wait_audit '.task == "'"$id_no_cr"'" and .wake_kind == "done" and .action == "verified-done" and .outcome == "note-escalated"' 15
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id_no_cr"'" and .reason == "verified-done")] | length')" -eq 1 ]
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [[ "$output" == *"[second-mate es-"*"[$id_no_cr]"*"(verified-done)"* ]]
+
+  # 1b. done with NO pending cold review + non-verified note-only stub -> MUST auto-escalate as decision, never verified-done
+  echo "looked at report without verifying" >"$note_file"
+  cr event "$id_unverified" done "finished unverified note" >/dev/null
+  wait_audit '.task == "'"$id_unverified"'" and .wake_kind == "done" and .action == "escalate" and .outcome == "noop-escalated"' 15
+  [ "$(cr second-mate escalations --json | jq -r '[.[] | select(.task == "'"$id_unverified"'")][0].reason')" = "decision" ]
+  echo "verified: report and tests look solid" >"$note_file"
 
   # 2. done WITH cold review pending -> note-only stays quiet (no premature escalation)
   set_meta "$id_with_cr" '.review_pending = "1"'
