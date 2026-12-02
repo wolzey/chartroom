@@ -32,10 +32,12 @@ launch_codex() { # <id> <wt> <prompt> [resume-thread]
   args=(exec --json -C "$wt" "${sb[@]}" "${mo[@]}" -o "$d/final.md")
   if [[ -n "$thread" ]]; then args+=(resume "$thread" "$prompt"); else args+=("$prompt"); fi
   # Detached on purpose: the worker must outlive the XO's session.
+  (second_mate_clear_env
   CR_T="$d" CR_E="$(events_append_path "$id")" nohup bash -c 'codex "$@" </dev/null >>"$CR_T/codex.jsonl" 2>>"$CR_T/codex.err"; rc=$?
     printf "%s exited: codex process ended (exit %s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >>"$CR_E"' \
     _ "${args[@]}" >/dev/null 2>&1 &
-  local pid=$!; disown || true
+    echo $! >"$d/pid.tmp"; disown || true)
+  local pid; pid="$(cat "$d/pid.tmp")"; rm -f "$d/pid.tmp"
   meta_set "$id" pid "$pid"
   if [[ -z "$thread" ]]; then
     local i t=""
@@ -73,6 +75,7 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   # The wrapper holds the FIFO open (fd 9) so steer can write more user turns, and closes
   # it once the stream ends on a `result` with nothing new for 3s, then ends claude.
   (cd "$wt" || exit 1
+  second_mate_clear_env
   CR_T="$d" CR_E="$(events_append_path "$id")" CR_CLAUDE="$b" nohup bash -c '
     "$CR_CLAUDE" "$@" <"$CR_T/stdin.fifo" >>"$CR_T/claude.jsonl" 2>>"$CR_T/claude.err" &
     cpid=$!

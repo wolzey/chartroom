@@ -343,6 +343,19 @@ log_event() {
 # Steer attribution prefix (set to "[second-mate] " by cmd_steer --by second-mate).
 STEER_LOG_PREFIX=""
 log_steer_event() { log_event "$1" steered "${STEER_LOG_PREFIX}${2}"; }
+
+# Strip second-mate judgment runtime env vars before spawning/resuming any worker process so
+# workers never inherit the second-mate authority fence.
+second_mate_clear_env() {
+  unset CHARTROOM_SECOND_MATE_RUN CHARTROOM_SECOND_MATE_SHADOW \
+    CHARTROOM_SECOND_MATE_TASK CHARTROOM_SECOND_MATE_WAKE_KIND \
+    CHARTROOM_SECOND_MATE_SNAP_OFF CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF \
+    CHARTROOM_SECOND_MATE_MODEL CHARTROOM_SECOND_MATE_PROMPT_FILE \
+    CHARTROOM_SECOND_MATE_SYSTEM_FILE CHARTROOM_SECOND_MATE_CONTEXT_FILE \
+    CHARTROOM_SECOND_MATE_ACTION_FILE CHARTROOM_SECOND_MATE_PERMIT_ID \
+    CHARTROOM_SECOND_MATE_PERMIT_IDS CHARTROOM_SECOND_MATE_PARENT_PID \
+    SM_PGID_FILE
+}
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
 # task's device: lib/backends/node.sh). A store task takes its kind and text (the store stamps it).
 log_event_line() { # <id> <line>

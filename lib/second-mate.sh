@@ -326,10 +326,11 @@ second_mate_state_reset() { # <id> <stall_nudges|done_bounces|review_reworks>
 
 # ---------------------------------------------------------------- authority fence & tool sandbox
 
-# Enforced in bin/chartroom whenever CHARTROOM_SECOND_MATE_RUN=1.
+# Enforced in bin/chartroom whenever CHARTROOM_SECOND_MATE_RUN=1 and directly inside second_mate_hook_cmd.
 second_mate_fence() { # <cmd> [args...]
-  local cmd="$1"; shift || true
+  local cmd="${1:-}"; shift || true
   local sub="${1:-}"
+  [[ -n "$cmd" ]] || die "second-mate authority fence: empty command"
   # Read-only commands always allowed (even in shadow mode).
   case "$cmd" in
     status|ls|show|board|resolve|peek|git|version|help|-h|--help|-v|--version) return 0 ;;
@@ -364,16 +365,49 @@ second_mate_fence() { # <cmd> [args...]
       esac ;;
     steer)
       [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'steer' is forbidden (no writes in shadow mode)"
-      local a prev=""
+      local steer_target="${1:-}" a prev="" has_if_unchanged=0 if_val=""
+      [[ -n "$steer_target" ]] || die "second-mate authority fence: 'steer' requires a target task id"
+      shift || true
       for a in "$@"; do
         if [[ "$prev" == --by && "$a" != second-mate ]]; then
           die "second-mate authority fence: 'steer' may only use --by second-mate (got --by $a)"
         fi
+        if [[ "$prev" == --if-unchanged ]]; then
+          has_if_unchanged=1; if_val="$a"
+        fi
         prev="$a"
       done
+      if [[ $has_if_unchanged -ne 1 || ! "$if_val" =~ ^[0-9]+$ ]]; then
+        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes>"
+      fi
+      if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+        local resolved_t parent_t=""
+        resolved_t="$(cmd_resolve "$steer_target" 2>/dev/null || printf '%s' "$steer_target")"
+        if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
+          parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+        fi
+        if [[ "$resolved_t" != "$CHARTROOM_SECOND_MATE_TASK" && ( -z "$parent_t" || "$resolved_t" != "$parent_t" ) ]]; then
+          die "second-mate authority fence: 'steer $steer_target' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK${parent_t:+, $parent_t})"
+        fi
+      fi
       return 0 ;;
     stop)
       [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'stop' is forbidden (no writes in shadow mode)"
+      local stop_target="${1:-}"
+      [[ -n "$stop_target" ]] || die "second-mate authority fence: 'stop' requires a target task id"
+      if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+        local resolved_s
+        resolved_s="$(cmd_resolve "$stop_target" 2>/dev/null || printf '%s' "$stop_target")"
+        if [[ "$resolved_s" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+          die "second-mate authority fence: 'stop $stop_target' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+        fi
+      fi
+      if [[ -n "${CHARTROOM_SECOND_MATE_WAKE_KIND:-}" ]]; then
+        case "$CHARTROOM_SECOND_MATE_WAKE_KIND" in
+          stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input) ;;
+          *) die "second-mate authority fence: 'stop' is only allowed for stall recovery (wake kind: $CHARTROOM_SECOND_MATE_WAKE_KIND)" ;;
+        esac
+      fi
       return 0 ;;
     second-mate)
       case "$sub" in
@@ -391,11 +425,12 @@ second_mate_fence() { # <cmd> [args...]
 # PreToolUse sandbox hook for Claude judgment runs (invoked via sm-settings.json).
 # Allows only:
 #   - Read/Glob/Grep strictly inside the task dir, parent task dir (if review), or task worktree
-#     (never under permits/ or secret files)
-#   - Bash invoking $CR_BIN (or chartroom) with no shell operators / chaining
+#     (never under permits/, '..' traversals, or secret files)
+#   - Bash matching the exact shape ^(CHARTROOM_HOME=<this home> )?(chartroom|<CR_BIN>)( |$)
+#     with no non-space whitespace, no shell operators, and passing second_mate_fence directly.
 # Denies Write, Edit, WebFetch, WebSearch, MCP tools, and arbitrary shell commands.
 second_mate_hook_cmd() {
-  local payload tool path cmd tid="${CHARTROOM_SECOND_MATE_TASK:-}" wt="" td="" parent="" ptd="" permits
+  local payload tool path pattern cmd tid="${CHARTROOM_SECOND_MATE_TASK:-}" wt="" td="" parent="" ptd="" permits
   payload="$(cat 2>/dev/null || true)"
   tool="$(jq -r '.tool_name // ""' <<<"$payload" 2>/dev/null || true)"
   permits="$(permit_root)"
@@ -409,11 +444,19 @@ second_mate_hook_cmd() {
     jq -cn --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
     exit 0
   }
+  sm_hook_allow() {
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}\n'
+    exit 0
+  }
   case "$tool" in
     Read|Glob|Grep)
       path="$(jq -r '.tool_input.file_path // .tool_input.path // ""' <<<"$payload" 2>/dev/null || true)"
       [[ -n "$path" ]] || sm_hook_deny "second-mate sandbox: $tool requires an explicit path inside the task dir or worktree"
       [[ "$path" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in path"
+      if [[ "$tool" == Glob ]]; then
+        pattern="$(jq -r '.tool_input.pattern // ""' <<<"$payload" 2>/dev/null || true)"
+        [[ "$pattern" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in Glob pattern"
+      fi
       local rpath="$path"
       if [[ -e "$path" ]]; then rpath="$(realpath_f "$path" 2>/dev/null || printf '%s' "$path")"; fi
       if [[ "$rpath" == "$permits" || "$rpath" == "$permits"/* ]]; then
@@ -431,23 +474,69 @@ second_mate_hook_cmd() {
         if [[ "$rpath" == "$rroot" || "$rpath" == "$rroot"/* ]]; then ok=1; break; fi
       done
       (( ok == 1 )) || sm_hook_deny "second-mate sandbox: $tool path '$path' is outside the task dir and worktree"
-      exit 0 ;;
+      sm_hook_allow ;;
     Bash)
       cmd="$(jq -r '.tool_input.command // ""' <<<"$payload" 2>/dev/null || true)"
       [[ -n "$cmd" ]] || sm_hook_deny "second-mate sandbox: empty Bash command"
-      if [[ "$cmd" == *$'\n'* ]] || [[ "$cmd" =~ [\;\&\|\`\<\>] ]] || [[ "$cmd" == *'$('* ]]; then
+      # Reject any whitespace other than plain ASCII space (blocks TAB/newline/CR env-prefix bypasses).
+      if [[ "$cmd" == *$'\t'* || "$cmd" == *$'\n'* || "$cmd" == *$'\r'* || "$cmd" == *$'\v'* || "$cmd" == *$'\f'* ]]; then
+        sm_hook_deny "second-mate sandbox: Bash command may only use single ASCII spaces (no tabs or newlines)"
+      fi
+      if [[ "$cmd" == " "* || "$cmd" == *" " ]]; then
+        sm_hook_deny "second-mate sandbox: Bash command may not have leading or trailing spaces"
+      fi
+      if [[ "$cmd" =~ [\;\&\|\`\<\>] ]] || [[ "$cmd" == *'$('* || "$cmd" == *'${'* ]]; then
         sm_hook_deny "second-mate sandbox: Bash may only run a single plain chartroom CLI command (no chaining, pipes, redirects, or subshells)"
       fi
-      local first_word="${cmd%% *}"
-      # Allow optional CHARTROOM_HOME=... prefix only if pointing to this CR_HOME.
-      if [[ "$first_word" == CHARTROOM_HOME=* ]]; then
-        local rest="${cmd#* }"; rest="${rest#"${rest%%[![:space:]]*}"}"
-        first_word="${rest%% *}"
+      # Enforce exact literal shape: ^(CHARTROOM_HOME=<this CR_HOME> )?(chartroom|<CR_BIN>)( |$)
+      local rest="$cmd" expected_prefix="CHARTROOM_HOME=${CR_HOME} "
+      if [[ "$rest" == CHARTROOM_HOME=* ]]; then
+        if [[ "$rest" != "${expected_prefix}"* ]]; then
+          sm_hook_deny "second-mate sandbox: CHARTROOM_HOME prefix must match '$CR_HOME' followed by a single space"
+        fi
+        rest="${rest#"$expected_prefix"}"
       fi
-      if [[ "$first_word" != "$CR_BIN" && "$first_word" != chartroom ]]; then
-        sm_hook_deny "second-mate sandbox: Bash may only invoke '$CR_BIN' (got '$first_word')"
+      local bin_ok=0 after=""
+      if [[ "$rest" == "$CR_BIN" ]]; then
+        bin_ok=1; after=""
+      elif [[ "$rest" == "$CR_BIN "* ]]; then
+        bin_ok=1; after="${rest#"$CR_BIN "}"
+      elif [[ "$rest" == "chartroom" ]]; then
+        bin_ok=1; after=""
+      elif [[ "$rest" == "chartroom "* ]]; then
+        bin_ok=1; after="${rest#"chartroom "}"
       fi
-      exit 0 ;;
+      if (( bin_ok != 1 )); then
+        sm_hook_deny "second-mate sandbox: Bash must invoke '$CR_BIN' (or 'chartroom') directly with exact single-space prefix"
+      fi
+      if [[ "$after" == " "* ]]; then
+        sm_hook_deny "second-mate sandbox: Bash command may not contain multiple spaces after binary"
+      fi
+      # Parse arguments with Text::ParseWords (fails closed on unmatched quotes) and enforce
+      # second_mate_fence directly inside the hook so the fence never depends on env vars.
+      local -a sm_argv=()
+      if [[ -n "$after" ]]; then
+        local parsed_out line_arg
+        if ! parsed_out="$(perl -MText::ParseWords -e '
+          my $s = shift @ARGV;
+          my @w = parse_line(qr/ +/, 0, $s);
+          exit 2 if !@w || grep { !defined $_ } @w;
+          for my $x (@w) { print "$x\n"; }
+          print "__SM_PARSE_OK__\n";
+        ' "$after" 2>/dev/null)"; then
+          sm_hook_deny "second-mate sandbox: could not parse chartroom arguments cleanly"
+        fi
+        while IFS= read -r line_arg; do
+          [[ "$line_arg" == "__SM_PARSE_OK__" ]] && break
+          sm_argv+=("$line_arg")
+        done <<<"$parsed_out"
+      fi
+      (( ${#sm_argv[@]} > 0 )) || sm_hook_deny "second-mate sandbox: chartroom subcommand required"
+      local fence_err=""
+      if ! fence_err="$( ( second_mate_fence "${sm_argv[@]}" ) 2>&1 )"; then
+        sm_hook_deny "${fence_err:-second-mate authority fence: command denied}"
+      fi
+      sm_hook_allow ;;
     *)
       sm_hook_deny "second-mate sandbox: tool '$tool' is not allowed during a second-mate judgment run" ;;
   esac
@@ -464,6 +553,115 @@ second_mate_write_settings() { # prints path to sm-settings.json
 }
 
 # ---------------------------------------------------------------- committed watermark & locks
+
+second_mate_initial_offset() { # <task-id> -> prints 0 or migrated_log_bytes
+  local id="$1" mj
+  if task_exists "$id"; then
+    meta_path "$id"
+    if [[ -f "$META_PATH" ]]; then
+      mj="$(<"$META_PATH")"
+      if [[ "$mj" =~ \"migrated_log_bytes\":[[:space:]]*\"([0-9]+)\" ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+    fi
+  fi
+  printf '0'
+}
+
+# Ensure <task-id> has an entry in .committed before a wake is handled so any crash mid-judgment
+# (for a task created after the daemon started) rewinds to 0 / migrated_log_bytes on fallback or restart.
+second_mate_ensure_committed_entry() { # <task-id>
+  local id="$1" f lock i owner init_off tmp
+  f="$(second_mate_committed_file)"
+  lock="$(second_mate_dir)/.committed.lock"
+  mkdir -p "$(second_mate_dir)"
+  if [[ -f "$f" ]] && awk -F'\t' -v id="$id" '$1 == id { found = 1; exit } END { exit (found ? 0 : 1) }' "$f"; then
+    return 0
+  fi
+  init_off="$(second_mate_initial_offset "$id")"
+  for i in $(seq 1 100); do
+    if mkdir "$lock" 2>/dev/null; then
+      echo $$ >"$lock/pid"
+      if ! [[ -f "$f" ]] || ! awk -F'\t' -v id="$id" '$1 == id { found = 1; exit } END { exit (found ? 0 : 1) }' "$f"; then
+        tmp="$f.tmp.$$"
+        if [[ -f "$f" ]]; then cp -- "$f" "$tmp"; else : >"$tmp"; fi
+        printf '%s\t%s\n' "$id" "$init_off" >>"$tmp" && mv "$tmp" "$f"
+      fi
+      rm -rf "$lock"
+      return 0
+    fi
+    owner="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    sleep 0.05
+  done
+  return 1
+}
+
+# Reconcile .watch-cursor.second-mate and .committed on service restart:
+#   - If the XO took over during an outage (.watch-sm-state == down): advance both cursors to
+#     max(committed, xo_cursor) so wakes already handled by the XO are NOT re-handled.
+#   - Otherwise (fast crash-restart before the XO noticed): rewind .watch-cursor.second-mate back
+#     to .committed so any in-flight wake read before crashing is replayed.
+second_mate_reconcile_cursors() {
+  local cursor committed xo_cursor sm_state_f sm_state=""
+  cursor="$(second_mate_cursor_file)"
+  committed="$(second_mate_committed_file)"
+  xo_cursor="$CURSOR_FILE"
+  sm_state_f="$(second_mate_sm_state_file)"
+  [[ -f "$sm_state_f" ]] && sm_state="$(cat "$sm_state_f" 2>/dev/null || true)"
+
+  local -A cur_off=() com_off=() xo_off=() all_ids=()
+  local state_lines="" id a b m c x
+  if [[ -f "$cursor" ]]; then
+    while IFS=$'\t' read -r id a b; do
+      case "$id" in
+        "") ;;
+        @state:*) state_lines+="$id"$'\t'"$a"$'\t'"$b"$'\n' ;;
+        *)
+          [[ "$a" =~ ^[0-9]+$ ]] || continue
+          cur_off[$id]="$a"; all_ids[$id]=1 ;;
+      esac
+    done <"$cursor"
+  fi
+  if [[ -f "$committed" ]]; then
+    while IFS=$'\t' read -r id a _; do
+      [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+      com_off[$id]="$a"; all_ids[$id]=1
+    done <"$committed"
+  fi
+  if [[ "$sm_state" == down && -f "$xo_cursor" ]]; then
+    while IFS=$'\t' read -r id a _; do
+      [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+      xo_off[$id]="$a"; all_ids[$id]=1
+    done <"$xo_cursor"
+  fi
+
+  local out_cur="" out_com=""
+  if [[ "$sm_state" == down ]]; then
+    for id in "${!all_ids[@]}"; do
+      c="${com_off[$id]:-$(second_mate_initial_offset "$id")}"
+      x="${xo_off[$id]:-0}"
+      m=$(( c > x ? c : x ))
+      out_cur+="$id"$'\t'"$m"$'\n'
+      out_com+="$id"$'\t'"$m"$'\n'
+    done
+    out_cur+="$state_lines"
+    printf '%s' "$out_cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor"
+    printf '%s' "$out_com" >"$committed.tmp.$$" && mv "$committed.tmp.$$" "$committed"
+  else
+    for id in "${!all_ids[@]}"; do
+      if [[ -n "${com_off[$id]+x}" ]]; then
+        m="${com_off[$id]}"
+      else
+        m="$(second_mate_initial_offset "$id")"
+      fi
+      out_cur+="$id"$'\t'"$m"$'\n'
+    done
+    out_cur+="$state_lines"
+    printf '%s' "$out_cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor"
+  fi
+}
 
 second_mate_commit_offset() { # <task-id> <byte-offset>
   local id="$1" off="$2" f lock i owner tmp
@@ -510,33 +708,55 @@ second_mate_task_unlock() {
   return 0
 }
 
-# Process-group bounded execution: puts child in its own pgrp so timeouts kill the whole tree.
+# Process-group bounded execution: puts child in its own pgrp so timeouts AND stop/TERM kill the whole tree.
 second_mate_run_bounded() { # <seconds> <cmd...>
   local secs="$1"; shift
   perl -e '
     use strict;
-    use POSIX qw(:sys_wait_h);
     my $secs = shift @ARGV;
+    my $pgfile = $ENV{SM_PGID_FILE} // "";
     my $pid = fork();
     die "fork: $!" unless defined $pid;
     if ($pid == 0) {
       setpgrp(0, 0);
       exec @ARGV or exit 127;
     }
-    my $timed = 0;
-    local $SIG{ALRM} = sub {
-      $timed = 1;
+    if ($pgfile ne "") {
+      if (open my $fh, ">", $pgfile) { print $fh "$pid\n"; close $fh; }
+    }
+    my $cleanup = sub { unlink $pgfile if $pgfile ne ""; };
+    my $kill_grp = sub {
       kill "TERM", -$pid;
-      sleep 1;
+      select(undef, undef, undef, 0.3);
       kill "KILL", -$pid;
     };
+    my $timed = 0;
+    local $SIG{ALRM} = sub { $timed = 1; $kill_grp->(); };
+    local $SIG{TERM} = sub { $kill_grp->(); $cleanup->(); exit 143; };
+    local $SIG{INT}  = sub { $kill_grp->(); $cleanup->(); exit 130; };
+    local $SIG{HUP}  = sub { $kill_grp->(); $cleanup->(); exit 129; };
     alarm($secs);
-    my $w = waitpid($pid, 0);
+    waitpid($pid, 0);
     my $st = $?;
     alarm(0);
+    $cleanup->();
     exit 124 if $timed;
     exit(($st & 127) ? (128 + ($st & 127)) : ($st >> 8));
   ' "$secs" "$@"
+}
+
+second_mate_kill_pgids() {
+  local f pg
+  shopt -s nullglob
+  for f in "$(second_mate_dir)"/pgid-*; do
+    pg="$(cat "$f" 2>/dev/null || true)"
+    if [[ "$pg" =~ ^[0-9]+$ ]] && (( pg > 1 )); then
+      kill -TERM -- "-$pg" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -- "-$pg" 2>/dev/null || true
+    fi
+    rm -f "$f"
+  done
 }
 
 # ---------------------------------------------------------------- audit log
@@ -697,8 +917,8 @@ second_mate_build_system_prompt() { # <out-file>
 }
 
 # Build per-wake user prompt file with pre-fetched context bundle.
-second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file> <permit-id-or-empty> <out-file>
-  local id="$1" kind="$2" snap_off="$3" wfile="$4" pid="$5" out="$6"
+second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file> <permit-ids-csv-or-empty> <parent-snap-off-or-empty> <out-file>
+  local id="$1" kind="$2" snap_off="$3" wfile="$4" pids_csv="$5" parent_snap_off="$6" out="$7"
   local d meta_json state live grants sm_state
   d="$(tdir "$id")"
   meta_path "$id"
@@ -712,6 +932,9 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
     printf 'TASK_ID: %s\n' "$id"
     printf 'WAKE_KIND: %s\n' "$kind"
     printf 'SNAP_OFF: %s\n' "$snap_off"
+    if [[ -n "$parent_snap_off" ]]; then
+      printf 'PARENT_SNAP_OFF: %s\n' "$parent_snap_off"
+    fi
     printf 'MAX_RETRIES: %s\n' "$CR_SECOND_MATE_MAX_RETRIES"
     printf 'CHARTROOM_BIN: %s\n\n' "$CR_BIN"
     printf '## Wake line(s)\n\n'
@@ -737,12 +960,17 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
     fi
     case "$kind" in
       permit)
-        if [[ -n "$pid" ]]; then
-          local card now_s left
-          card="$(permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)' 2>/dev/null || true)"
+        if [[ -n "$pids_csv" ]]; then
+          local -a p_arr=()
+          local p_one card now_s left
+          IFS=, read -r -a p_arr <<<"$pids_csv"
           printf -v now_s '%(%s)T' -1
-          left="$(jq -r --argjson now "$now_s" '((.expires_epoch // $now) - $now)' <<<"${card:-"{}"}" 2>/dev/null || echo 0)"
-          printf '\n## Permission card (%s, %ss remaining)\n\n%s\n' "$pid" "$left" "${card:-"{}"}"
+          for p_one in "${p_arr[@]}"; do
+            [[ -n "$p_one" ]] || continue
+            card="$(permit_rows "$id" 1 | jq -c --arg p "$p_one" 'select(.id == $p)' 2>/dev/null || true)"
+            left="$(jq -r --argjson now "$now_s" '((.expires_epoch // $now) - $now)' <<<"${card:-"{}"}" 2>/dev/null || echo 0)"
+            printf '\n## Permission card (%s, %ss remaining)\n\n%s\n' "$p_one" "$left" "${card:-"{}"}"
+          done
         fi ;;
       done)
         if [[ -f "$d/report.md" ]]; then
@@ -787,30 +1015,6 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
 
 # ---------------------------------------------------------------- per-task wake handler
 
-# Determine the dominant wake kind & permit id from a coalesced batch of wakes for one task.
-second_mate_classify_batch() { # <wakes-file> -> sets SM_B_KIND SM_B_PID SM_B_TEXT
-  SM_B_KIND="other" SM_B_PID="" SM_B_TEXT=""
-  local line prio=0 p
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    second_mate_parse_wake "$line" || continue
-    case "$SM_WAKE_KIND" in
-      permit) p=100 ;;
-      decision) p=90 ;;
-      review) p=85 ;;
-      done) p=80 ;;
-      blocked|failed) p=70 ;;
-      out-of-usage) p=65 ;;
-      awaiting-input|revive-failed) p=60 ;;
-      stalled|waiting-overdue|exited|turn-ended|lost) p=50 ;;
-      *) p=10 ;;
-    esac
-    if (( p >= prio )); then
-      prio=$p; SM_B_KIND="$SM_WAKE_KIND"; SM_B_PID="$SM_WAKE_PID"; SM_B_TEXT="$SM_WAKE_TEXT"
-    fi
-  done <"$1"
-}
-
 second_mate_is_plan_ask() { # <task-id> <decision-text>
   local id="$1" txt="$2"
   jq -rn --arg t "$txt" '$t | test("plan (is )?ready for (your )?approval|approve the plan|plan\\.md (is )?ready"; "i")' | grep -qx true && return 0
@@ -829,169 +1033,107 @@ second_mate_now_ms() {
   fi
 }
 
-# Handle one coalesced wake batch for a task. Runs in a background child of second_mate_run.
-second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
-  local id="$1" snap_off="$2" wfile="$3"
+# Run a single judgment invocation (with usage-limit check, bounded pgrp execution, fail-safe, and audit).
+second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext> <tmp-dir> <tag>
+  local id="$1" snap_off="$2" kind="$3" wfile="$4" pids_csv="$5" wtext="$6" tmp="$7" tag="$8"
   local t0 t1 dur mode="$CR_SECOND_MATE"
   t0="$(second_mate_now_ms)"
-  task_exists "$id" || { rm -f "$wfile"; return 0; }
-  if [[ -n "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
-    second_mate_commit_offset "$id" "$snap_off"
-    rm -f "$wfile"
-    return 0
-  fi
-  second_mate_task_lock "$id" 120 || { rm -f "$wfile"; return 1; }
-  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm.XXXXXX")"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp' '$wfile'; second_mate_task_unlock $(printf '%q' "$id")" EXIT
 
-  second_mate_classify_batch "$wfile"
-  local kind="$SM_B_KIND" pid="$SM_B_PID" wtext="$SM_B_TEXT"
-
-  # 1. Fast-escalate: forbidden permit card classes (0 ms / 0 LLM)
-  if [[ "$kind" == permit && -n "$pid" ]]; then
-    local card card_state why now_s left
-    card="$(permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)' 2>/dev/null || true)"
-    card_state="$(jq -r '.state // "missing"' <<<"${card:-"{}"}")"
-    if [[ "$card_state" != open ]]; then
-      second_mate_commit_offset "$id" "$snap_off"
-      return 0
-    fi
-    printf -v now_s '%(%s)T' -1
-    left="$(jq -r --argjson now "$now_s" '((.expires_epoch // $now) - $now)' <<<"$card")"
-    if why="$(permit_second_mate_forbidden "$id" "$card")" || (( left <= 35 )); then
-      [[ -n "$why" ]] || why="card expires in ${left}s; escalating immediately"
-      local act="escalate"
-      if [[ "$mode" == on ]]; then
-        CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$pid" --by second-mate --note "$why" >/dev/null 2>&1 || true
-      else
-        act="would_escalate"
-      fi
-      t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-      second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
-        --arg act "$act" --arg ref "$pid" --argjson dur "$dur" --arg note "$why" \
-        '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-          ref:$ref, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
-      second_mate_commit_offset "$id" "$snap_off"
-      return 0
-    fi
+  local -a jpids=()
+  local primary_pid=""
+  if [[ -n "$pids_csv" ]]; then
+    IFS=, read -r -a jpids <<<"$pids_csv"
+    primary_pid="${jpids[0]:-}"
   fi
 
-  # 2. Fast-escalate: plan-gate decision (0 ms / 0 LLM)
-  if [[ "$kind" == decision ]] && second_mate_is_plan_ask "$id" "$wtext"; then
-    local msg="Plan ready for approval: ${wtext#* decision: }" act="escalate"
-    if [[ "$mode" == on ]]; then
-      second_mate_emit_escalation --task "$id" --reason decision --summary "$msg" >/dev/null || true
-    else
-      act="would_escalate"
-    fi
-    t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
-      --arg act "$act" --argjson dur "$dur" --arg note "$msg" \
-      '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-        ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
-    second_mate_commit_offset "$id" "$snap_off"
-    return 0
-  fi
-
-  # 3. Mechanical retry-cap backstop (stall nudges, done bounces, cold-review reworks)
-  local sm_state cap_field="" cap_reason="" cap_target="$id" cap_val=0
-  case "$kind" in
-    stalled|turn-ended|exited|lost|waiting-overdue|revive-failed)
-      cap_field="stall_nudges"; cap_reason="stuck" ;;
-    done)
-      cap_field="done_bounces"; cap_reason="verified-done" ;;
-    review)
-      local parent verdict
-      parent="$(meta "$id" review_of 2>/dev/null || true)"
-      verdict="$(review_verdict "$id" 2>/dev/null || true)"
-      if [[ -n "$parent" && "$verdict" == rework ]]; then
-        cap_target="$parent"; cap_field="review_reworks"; cap_reason="review"
-      fi ;;
-  esac
-  if [[ -n "$cap_field" ]] && task_exists "$cap_target"; then
-    sm_state="$(second_mate_state_get "$cap_target")"
-    cap_val="$(jq -r --arg k "$cap_field" '.[$k] // 0' <<<"$sm_state")"
-    if (( cap_val >= CR_SECOND_MATE_MAX_RETRIES )) && [[ "$kind" != "done" ]]; then
-      local cnote="Retry cap reached ($cap_field=$cap_val >= $CR_SECOND_MATE_MAX_RETRIES) on $kind; escalating to XO"
-      local act="escalate"
-      if [[ "$mode" == on ]]; then
-        second_mate_emit_escalation --task "$cap_target" --reason "$cap_reason" --summary "$cnote" >/dev/null || true
-      else
-        act="would_escalate"
-      fi
-      t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-      second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$cap_target" --arg wk "$kind" --arg mode "$mode" \
-        --arg act "$act" --argjson dur "$dur" --arg note "$cnote" \
-        '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-          ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"cap-reached", note:$note}')"
-      second_mate_commit_offset "$id" "$snap_off"
-      return 0
-    fi
-  fi
-
-  # 4. Usage-limit check (for real Claude runs)
+  # Usage-limit check (for real Claude runs)
   if [[ -z "${CHARTROOM_SECOND_MATE_CMD:-}" ]] && declare -F usage_agent_out >/dev/null 2>&1 && usage_agent_out claude >/dev/null 2>&1; then
     local unote="Claude usage limit reached; escalating $kind wake to XO"
     local act="escalate"
-    if [[ "$mode" == on ]]; then
-      if [[ "$kind" == permit && -n "$pid" ]]; then
-        CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$pid" --by second-mate --note "$unote" >/dev/null 2>&1 || true
-      else
-        second_mate_emit_escalation --task "$id" --reason "$([[ "$kind" == decision ]] && echo decision || echo stuck)" --summary "$unote" >/dev/null || true
-      fi
+    [[ "$mode" == on ]] || act="would_escalate"
+    if [[ "$kind" == permit && ${#jpids[@]} -gt 0 ]]; then
+      local jp
+      for jp in "${jpids[@]}"; do
+        if [[ "$mode" == on ]]; then
+          ( CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$jp" --by second-mate --note "$unote" ) >/dev/null 2>&1 || true
+        fi
+        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
+          --arg act "$act" --arg ref "$jp" --argjson dur "$dur" --arg note "$unote" \
+          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+            ref:$ref, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"usage-limit", note:$note}')"
+      done
     else
-      act="would_escalate"
+      if [[ "$mode" == on ]]; then
+        ( second_mate_emit_escalation --task "$id" --reason "$([[ "$kind" == decision ]] && echo decision || echo stuck)" --summary "$unote" ) >/dev/null 2>&1 || true
+      fi
+      t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+      second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
+        --arg act "$act" --argjson dur "$dur" --arg note "$unote" \
+        '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+          ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"usage-limit", note:$note}')"
     fi
-    t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
-      --arg act "$act" --arg ref "$pid" --argjson dur "$dur" --arg note "$unote" \
-      '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-        ref:(if $ref == "" then null else $ref end), duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"usage-limit", note:$note}')"
-    second_mate_commit_offset "$id" "$snap_off"
     return 0
   fi
 
-  # 5. Judgment run
   local model="$CR_SECOND_MATE_MODEL" timeout="$CR_SECOND_MATE_TIMEOUT"
+  local parent="" parent_snap_off=""
+  if [[ "$kind" == review ]]; then
+    parent="$(meta "$id" review_of 2>/dev/null || true)"
+    if [[ -n "$parent" ]] && task_exists "$parent"; then
+      parent_snap_off=0
+      events_path_fresh "$parent"
+      [[ -f "$EVENTS_PATH" ]] && parent_snap_off=$(($(wc -c <"$EVENTS_PATH")))
+    fi
+  fi
+
   case "$kind" in
     stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) model="$CR_SECOND_MATE_ROUTINE_MODEL" ;;
     done|review) (( timeout < 120 )) && timeout=120 ;;
     permit)
-      if [[ -n "$pid" ]]; then
-        local card now_s left
-        card="$(permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)' 2>/dev/null || true)"
+      if (( ${#jpids[@]} > 0 )); then
+        local jp card now_s left
         printf -v now_s '%(%s)T' -1
-        left="$(jq -r --argjson now "$now_s" '((.expires_epoch // ($now + 120)) - $now)' <<<"${card:-"{}"}")"
-        if (( left - 30 < timeout )); then timeout=$((left - 30)); fi
+        for jp in "${jpids[@]}"; do
+          card="$(permit_rows "$id" 1 | jq -c --arg p "$jp" 'select(.id == $p)' 2>/dev/null || true)"
+          left="$(jq -r --argjson now "$now_s" '((.expires_epoch // ($now + 120)) - $now)' <<<"${card:-"{}"}")"
+          if (( left - 30 < timeout )); then timeout=$((left - 30)); fi
+        done
         (( timeout < 10 )) && timeout=10
       fi ;;
   esac
 
-  local sys_file="$tmp/system.md" prompt_file="$tmp/prompt.md" ctx_file="$tmp/context.json"
-  local act_file="$tmp/actions.ndjson" stdout_file="$tmp/stdout.txt" stderr_file="$tmp/stderr.txt"
+  local sys_file="$tmp/system-${tag}.md" prompt_file="$tmp/prompt-${tag}.md" ctx_file="$tmp/context-${tag}.json"
+  local act_file="$tmp/actions-${tag}.ndjson" stdout_file="$tmp/stdout-${tag}.txt" stderr_file="$tmp/stderr-${tag}.txt"
   : >"$act_file"
   second_mate_build_system_prompt "$sys_file"
-  second_mate_build_user_prompt "$id" "$kind" "$snap_off" "$wfile" "$pid" "$prompt_file"
+  second_mate_build_user_prompt "$id" "$kind" "$snap_off" "$wfile" "$pids_csv" "$parent_snap_off" "$prompt_file"
   jq -cn --arg task "$id" --arg kind "$kind" --arg mode "$mode" --arg snap "$snap_off" \
-    --arg pid "$pid" --arg model "$model" --arg text "$wtext" --arg actf "$act_file" \
+    --arg psnap "$parent_snap_off" --arg pid "$primary_pid" --arg pids "$pids_csv" \
+    --arg model "$model" --arg text "$wtext" --arg actf "$act_file" \
     --arg bin "$CR_BIN" --arg home "$CR_HOME" \
-    '{task:$task, wake_kind:$kind, mode:$mode, snap_off:($snap|tonumber), permit_id:(if $pid=="" then null else $pid end),
+    '{task:$task, wake_kind:$kind, mode:$mode, snap_off:($snap|tonumber),
+      parent_snap_off:(if $psnap=="" then null else ($psnap|tonumber) end),
+      permit_id:(if $pid=="" then null else $pid end),
+      permit_ids:(if $pids=="" then [] else ($pids | split(",")) end),
       model:$model, wake_text:$text, action_file:$actf, chartroom_bin:$bin, chartroom_home:$home}' >"$ctx_file"
 
   local sm_settings; sm_settings="$(second_mate_write_settings)"
-  local run_rc=0 shadow_flag=""
+  local run_rc=0 shadow_flag="" pgfile
   [[ "$mode" == shadow ]] && shadow_flag=1
+  pgfile="$(second_mate_dir)/pgid-${id}-${BASHPID}-${tag}"
 
   if [[ -n "${CHARTROOM_SECOND_MATE_CMD:-}" ]]; then
     (
       cd "$CR_HOME" || exit 1
       export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
         CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
-        CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_MODEL="$model" \
+        CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
+        CHARTROOM_SECOND_MATE_MODEL="$model" \
         CHARTROOM_SECOND_MATE_PROMPT_FILE="$prompt_file" CHARTROOM_SECOND_MATE_SYSTEM_FILE="$sys_file" \
         CHARTROOM_SECOND_MATE_CONTEXT_FILE="$ctx_file" CHARTROOM_SECOND_MATE_ACTION_FILE="$act_file" \
-        CHARTROOM_SECOND_MATE_PERMIT_ID="$pid"
+        CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
+        SM_PGID_FILE="$pgfile"
       if [[ -x "$CHARTROOM_SECOND_MATE_CMD" ]]; then
         second_mate_run_bounded "$timeout" "$CHARTROOM_SECOND_MATE_CMD" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
       else
@@ -1004,19 +1146,27 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
       run_rc=127
       echo "claude not on PATH" >"$stderr_file"
     else
+      local sm_workdir
+      sm_workdir="$(second_mate_dir)/workdir"
+      mkdir -p "$sm_workdir"
       (
-        cd "$CR_HOME" || exit 1
+        cd "$sm_workdir" || exit 1
         export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
           CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
-          CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_MODEL="$model" \
-          CHARTROOM_SECOND_MATE_ACTION_FILE="$act_file" CHARTROOM_SECOND_MATE_PERMIT_ID="$pid"
+          CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
+          CHARTROOM_SECOND_MATE_MODEL="$model" \
+          CHARTROOM_SECOND_MATE_ACTION_FILE="$act_file" \
+          CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
+          SM_PGID_FILE="$pgfile"
         second_mate_run_bounded "$timeout" "$cbin" -p \
+          --permission-mode default \
           --output-format json --no-session-persistence --max-turns 6 \
           --model "$model" --settings "$sm_settings" \
           --system-prompt "$(cat "$sys_file")" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
       ) || run_rc=$?
     fi
   fi
+  rm -f "$pgfile"
 
   # Extract usage/cost from JSON stdout if available.
   local in_tok=0 cache_tok=0 out_tok=0 cost_usd=0
@@ -1026,7 +1176,7 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
        (.usage.output_tokens // 0), (.total_cost_usd // 0)] | @tsv' "$stdout_file" 2>/dev/null || printf '0\t0\t0\t0')
   fi
 
-  local action="" ruling="" ref="$pid" note="" outcome="ok"
+  local action="" ruling="" ref="$primary_pid" note="" outcome="ok"
   if [[ "$mode" == shadow ]]; then
     # Shadow mode: parse proposed decision from stdout JSON (or Claude .result JSON); zero mutations.
     local shadow_obj=""
@@ -1038,66 +1188,122 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
         else null end' "$stdout_file" 2>/dev/null || true)"
     fi
     if [[ -n "$shadow_obj" && "$shadow_obj" != null ]]; then
-      IFS=$'\t' read -r action ruling ref note < <(jq -r '[(.action // "would_noop"), (.ruling // ""), (.ref // ""), (.note // "")] | @tsv' <<<"$shadow_obj")
+      { IFS= read -r action; IFS= read -r ruling; IFS= read -r ref; IFS= read -r note; } < <(
+        jq -r '(.action // "would_noop"), (.ruling // ""), (.ref // ""), (.note // "")' <<<"$shadow_obj")
       [[ "$action" == would_* ]] || action="would_${action}"
     elif [[ $run_rc -ne 0 ]]; then
       action="would_escalate"; outcome="error"; note="shadow runner exited $run_rc"
     else
       action="would_noop"; note="shadow run produced no structured action"
     fi
-  else
-    # Live mode: check actions recorded in $act_file.
-    if [[ -s "$act_file" ]]; then
-      # Prefer the primary non-note action if one occurred, else the last action (note).
-      local chosen
-      chosen="$(jq -s -c '([.[] | select(.action != "note")] | last) // (last // null)' "$act_file" 2>/dev/null || true)"
-      if [[ -n "$chosen" && "$chosen" != null ]]; then
-        IFS=$'\t' read -r action ruling ref note < <(jq -r '[(.action // ""), (.ruling // ""), (.ref // ""), (.note // "")] | @tsv' <<<"$chosen")
-      fi
-      # Bump retry counters when a steer occurred on a stall / done bounce / review rework.
-      if jq -s -e 'any(.[]; .action == "steer")' "$act_file" >/dev/null 2>&1; then
-        case "$kind" in
-          stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) second_mate_state_bump "$id" stall_nudges ;;
-          done) second_mate_state_bump "$id" done_bounces ;;
-          review)
-            local parent; parent="$(meta "$id" review_of 2>/dev/null || true)"
-            [[ -n "$parent" ]] && task_exists "$parent" && second_mate_state_bump "$parent" review_reworks ;;
-        esac
-      fi
-      # Detect verified-done escalation for clean audit accounting.
-      if [[ "$kind" == "done" && "$action" == escalate ]] && jq -s -e 'any(.[]; .action == "note" and ((.note // "") | test("^verified"; "i")))' "$act_file" >/dev/null 2>&1; then
-        action="verified-done"
-      fi
-    fi
+    t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
+      --arg model "$model" --arg act "$action" --arg ruling "$ruling" --arg ref "$ref" \
+      --argjson dur "$dur" --argjson itok "${in_tok:-0}" --argjson ctok "${cache_tok:-0}" \
+      --argjson otok "${out_tok:-0}" --argjson cost "${cost_usd:-0}" --arg out "$outcome" --arg note "$note" \
+      '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"judge", model:$model, action:$act,
+        ruling:(if $ruling=="" then null else $ruling end),
+        ref:(if $ref=="" then null else $ref end),
+        duration_ms:$dur, input_tokens:$itok, cache_read_tokens:$ctok, output_tokens:$otok, cost_usd:$cost,
+        outcome:$out, note:(if $note=="" then null else $note end)}')"
+    return 0
+  fi
 
-    # Fail-safe: error, timeout, or no action taken on an actionable wake -> auto-escalate!
-    if [[ $run_rc -ne 0 || -z "$action" ]]; then
-      local why_fail="no action recorded"
-      if [[ $run_rc -eq 124 ]]; then why_fail="judgment timed out after ${timeout}s"; outcome="timeout"
-      elif [[ $run_rc -ne 0 ]]; then why_fail="judgment runner failed (exit $run_rc)"; outcome="error"
-      else outcome="noop-escalated"; fi
-      # If an open permit card is still unanswered, escalate it so the app pushes immediately.
-      if [[ "$kind" == permit && -n "$pid" ]]; then
-        local st; st="$(permit_rows "$id" 1 | jq -r --arg p "$pid" 'select(.id == $p) | .state' 2>/dev/null || true)"
-        if [[ "$st" == open ]]; then
-          CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$pid" --by second-mate --note "Auto-escalated: $why_fail" >/dev/null 2>&1 || true
-          action="permit_escalate"; ref="$pid"; note="Auto-escalated: $why_fail"
-        else
-          # Card was answered concurrently (e.g., commander answered in app): nothing left to escalate!
-          action="preempted"; ref="$pid"; outcome="preempted"; note="card already $st"
-        fi
+  # Live mode: permit batches verify EVERY card in jpids individually so no open card is ever dropped.
+  if [[ "$kind" == permit && ${#jpids[@]} -gt 0 ]]; then
+    local why_fail="no action recorded" fail_outcome="noop-escalated"
+    if [[ $run_rc -eq 124 ]]; then why_fail="judgment timed out after ${timeout}s"; fail_outcome="timeout"
+    elif [[ $run_rc -ne 0 ]]; then why_fail="judgment runner failed (exit $run_rc)"; fail_outcome="error"; fi
+    local first_row=1 jp card_row st esc chosen p_act p_rul p_ref p_note p_out
+    local r_itok r_ctok r_otok r_cost
+    t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+    for jp in "${jpids[@]}"; do
+      if (( first_row == 1 )); then
+        r_itok="${in_tok:-0}"; r_ctok="${cache_tok:-0}"; r_otok="${out_tok:-0}"; r_cost="${cost_usd:-0}"; first_row=0
       else
-        local ereason="decision"
-        case "$kind" in
-          done) ereason="verified-done" ;;
-          review) ereason="review" ;;
-          blocked|failed) ereason="blocked" ;;
-          stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input|out-of-usage) ereason="stuck" ;;
-        esac
-        second_mate_emit_escalation --task "$id" --reason "$ereason" --summary "Auto-escalated ($kind): $why_fail — ${wtext:0:200}" >/dev/null || true
-        action="escalate"; note="Auto-escalated: $why_fail"
+        r_itok=0; r_ctok=0; r_otok=0; r_cost=0
       fi
+      card_row="$(permit_rows "$id" 1 | jq -c --arg p "$jp" 'select(.id == $p)' 2>/dev/null || true)"
+      st="$(jq -r '.state // "missing"' <<<"${card_row:-"{}"}")"
+      esc="$(jq -r '.escalated // ""' <<<"${card_row:-"{}"}")"
+      chosen=""
+      if [[ -s "$act_file" ]]; then
+        chosen="$(jq -s -c --arg p "$jp" '([.[] | select(.action != "note" and .ref == $p)] | last) // null' "$act_file" 2>/dev/null || true)"
+        if [[ ( -z "$chosen" || "$chosen" == null ) && ${#jpids[@]} -eq 1 ]]; then
+          chosen="$(jq -s -c '([.[] | select(.action != "note")] | last) // null' "$act_file" 2>/dev/null || true)"
+        fi
+      fi
+      p_act=""; p_rul=""; p_ref="$jp"; p_note=""; p_out="ok"
+      if [[ "$st" == open && -z "$esc" ]]; then
+        ( CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$jp" --by second-mate --note "Auto-escalated: $why_fail" ) >/dev/null 2>&1 || true
+        p_act="permit_escalate"; p_out="$fail_outcome"; p_note="Auto-escalated: $why_fail"
+      elif [[ -n "$chosen" && "$chosen" != null ]]; then
+        { IFS= read -r p_act; IFS= read -r p_rul; IFS= read -r p_ref; IFS= read -r p_note; } < <(
+          jq -r '(.action // ""), (.ruling // ""), (.ref // ""), (.note // "")' <<<"$chosen")
+        [[ -n "$p_ref" ]] || p_ref="$jp"
+      else
+        p_act="preempted"; p_out="preempted"; p_note="card already ${st}${esc:+ (escalated)}"
+      fi
+      second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
+        --arg model "$model" --arg act "$p_act" --arg ruling "$p_rul" --arg ref "$p_ref" \
+        --argjson dur "$dur" --argjson itok "$r_itok" --argjson ctok "$r_ctok" \
+        --argjson otok "$r_otok" --argjson cost "$r_cost" --arg out "$p_out" --arg note "$p_note" \
+        '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"judge", model:$model, action:$act,
+          ruling:(if $ruling=="" then null else $ruling end),
+          ref:(if $ref=="" then null else $ref end),
+          duration_ms:$dur, input_tokens:$itok, cache_read_tokens:$ctok, output_tokens:$otok, cost_usd:$cost,
+          outcome:$out, note:(if $note=="" then null else $note end)}')"
+    done
+    return 0
+  fi
+
+  # Live mode (non-permit wakes): check actions recorded in $act_file.
+  local primary_chosen="" any_chosen=""
+  if [[ -s "$act_file" ]]; then
+    primary_chosen="$(jq -s -c '([.[] | select(.action != "note")] | last) // null' "$act_file" 2>/dev/null || true)"
+    any_chosen="$(jq -s -c 'last // null' "$act_file" 2>/dev/null || true)"
+    # Bump retry counters when a steer occurred on a stall / done bounce / review rework.
+    if jq -s -e 'any(.[]; .action == "steer")' "$act_file" >/dev/null 2>&1; then
+      case "$kind" in
+        stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) second_mate_state_bump "$id" stall_nudges ;;
+        done) second_mate_state_bump "$id" done_bounces ;;
+        review)
+          [[ -n "$parent" ]] && task_exists "$parent" && second_mate_state_bump "$parent" review_reworks ;;
+      esac
     fi
+  fi
+
+  # For decision/blocked/failed wakes, a note alone never counts as handled (P2-5):
+  # require a real steer/escalate/stop action or trigger the fail-safe auto-escalation.
+  local chosen=""
+  case "$kind" in
+    decision|blocked|failed) chosen="$primary_chosen" ;;
+    *) if [[ -n "$primary_chosen" && "$primary_chosen" != null ]]; then chosen="$primary_chosen"; else chosen="$any_chosen"; fi ;;
+  esac
+  if [[ -n "$chosen" && "$chosen" != null ]]; then
+    { IFS= read -r action; IFS= read -r ruling; IFS= read -r ref; IFS= read -r note; } < <(
+      jq -r '(.action // ""), (.ruling // ""), (.ref // ""), (.note // "")' <<<"$chosen")
+  fi
+  # Detect verified-done escalation for clean audit accounting.
+  if [[ "$kind" == "done" && "$action" == escalate ]] && jq -s -e 'any(.[]; .action == "note" and ((.note // "") | test("^verified"; "i")))' "$act_file" >/dev/null 2>&1; then
+    action="verified-done"
+  fi
+
+  # Fail-safe: if no valid action was recorded, auto-escalate (never clobber a real action that already succeeded).
+  if [[ -z "$action" ]]; then
+    local why_fail="no action recorded"
+    if [[ $run_rc -eq 124 ]]; then why_fail="judgment timed out after ${timeout}s"; outcome="timeout"
+    elif [[ $run_rc -ne 0 ]]; then why_fail="judgment runner failed (exit $run_rc)"; outcome="error"
+    else outcome="noop-escalated"; fi
+    local ereason="decision"
+    case "$kind" in
+      done) ereason="verified-done" ;;
+      review) ereason="review" ;;
+      blocked|failed) ereason="blocked" ;;
+      stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input|out-of-usage) ereason="stuck" ;;
+    esac
+    ( second_mate_emit_escalation --task "$id" --reason "$ereason" --summary "Auto-escalated ($kind): $why_fail — ${wtext:0:200}" ) >/dev/null 2>&1 || true
+    action="escalate"; note="Auto-escalated: $why_fail"
   fi
 
   t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
@@ -1110,6 +1316,165 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
       ref:(if $ref=="" then null else $ref end),
       duration_ms:$dur, input_tokens:$itok, cache_read_tokens:$ctok, output_tokens:$otok, cost_usd:$cost,
       outcome:$out, note:(if $note=="" then null else $note end)}')"
+  return 0
+}
+
+# Handle one coalesced wake batch for a task. Splits mixed batches and handles EVERY permit card
+# and EVERY distinct wake kind before committing the batch's watermark.
+second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
+  local id="$1" snap_off="$2" wfile="$3"
+  local mode="$CR_SECOND_MATE"
+  task_exists "$id" || { rm -f "$wfile"; return 0; }
+  if [[ -n "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
+    second_mate_commit_offset "$id" "$snap_off"
+    rm -f "$wfile"
+    return 0
+  fi
+  second_mate_task_lock "$id" 120 || { rm -f "$wfile"; return 1; }
+  local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp' '$wfile'; second_mate_task_unlock $(printf '%q' "$id")" EXIT
+
+  # Partition every line in $wfile into:
+  #   - permit_pids (deduplicated in arrival order) + $tmp/w-permit.txt
+  #   - distinct non-permit wake groups (stall family coalesced; decision/review/done/blocked/etc. separate)
+  local -a permit_pids=() group_order=()
+  local -A seen_pid=() seen_grp=() grp_kind=() grp_text=()
+  local permit_text="" line grp
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    second_mate_parse_wake "$line" || continue
+    if [[ "$SM_WAKE_KIND" == permit && -n "$SM_WAKE_PID" ]]; then
+      printf '%s\n' "$line" >>"$tmp/w-permit.txt"
+      permit_text="$SM_WAKE_TEXT"
+      if [[ -z "${seen_pid[$SM_WAKE_PID]+x}" ]]; then
+        seen_pid[$SM_WAKE_PID]=1
+        permit_pids+=("$SM_WAKE_PID")
+      fi
+    else
+      case "$SM_WAKE_KIND" in
+        stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) grp="stall" ;;
+        *) grp="$SM_WAKE_KIND" ;;
+      esac
+      printf '%s\n' "$line" >>"$tmp/w-grp-${grp}.txt"
+      if [[ -z "${seen_grp[$grp]+x}" ]]; then
+        seen_grp[$grp]=1
+        group_order+=("$grp")
+      fi
+      grp_kind[$grp]="$SM_WAKE_KIND"
+      grp_text[$grp]="$SM_WAKE_TEXT"
+    fi
+  done <"$wfile"
+
+  local tag_idx=0
+
+  # 1. Handle EVERY permit card in the batch: fast-escalate each forbidden/expiring card individually,
+  #    then pass ALL remaining open cards together to one judgment run (with per-card fail-safe).
+  if (( ${#permit_pids[@]} > 0 )); then
+    local -a judge_pids=()
+    local pid card card_state why now_s left t0 t1 dur act
+    for pid in "${permit_pids[@]}"; do
+      t0="$(second_mate_now_ms)"
+      card="$(permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)' 2>/dev/null || true)"
+      card_state="$(jq -r '.state // "missing"' <<<"${card:-"{}"}")"
+      [[ "$card_state" == open ]] || continue
+      printf -v now_s '%(%s)T' -1
+      left="$(jq -r --argjson now "$now_s" '((.expires_epoch // $now) - $now)' <<<"$card")"
+      if why="$(permit_second_mate_forbidden "$id" "$card")" || (( left <= 35 )); then
+        [[ -n "$why" ]] || why="card expires in ${left}s; escalating immediately"
+        act="escalate"
+        if [[ "$mode" == on ]]; then
+          ( CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$pid" --by second-mate --note "$why" ) >/dev/null 2>&1 || true
+        else
+          act="would_escalate"
+        fi
+        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "permit" --arg mode "$mode" \
+          --arg act "$act" --arg ref "$pid" --argjson dur "$dur" --arg note "$why" \
+          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+            ref:$ref, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
+      else
+        judge_pids+=("$pid")
+      fi
+    done
+    if (( ${#judge_pids[@]} > 0 )); then
+      local pids_csv
+      pids_csv="$(IFS=,; printf '%s' "${judge_pids[*]}")"
+      tag_idx=$((tag_idx + 1))
+      second_mate_run_judgment "$id" "$snap_off" "permit" "$tmp/w-permit.txt" "$pids_csv" "$permit_text" "$tmp" "p${tag_idx}"
+    fi
+  fi
+
+  # 2. Handle EVERY distinct non-permit wake group in the batch.
+  local gkind gfile gtext t0 t1 dur
+  for grp in "${group_order[@]}"; do
+    t0="$(second_mate_now_ms)"
+    gkind="${grp_kind[$grp]}"
+    gfile="$tmp/w-grp-${grp}.txt"
+    gtext="${grp_text[$grp]}"
+
+    # 2a. Fast-escalate plan-gate decision (check every decision line in the sub-batch).
+    if [[ "$gkind" == decision ]]; then
+      local plan_line="" dline
+      while IFS= read -r dline; do
+        [[ -n "$dline" ]] || continue
+        if second_mate_is_plan_ask "$id" "$dline"; then plan_line="$dline"; break; fi
+      done <"$gfile"
+      if [[ -n "$plan_line" ]]; then
+        local msg="Plan ready for approval: ${plan_line#* decision: }" act="escalate"
+        if [[ "$mode" == on ]]; then
+          ( second_mate_emit_escalation --task "$id" --reason decision --summary "$msg" ) >/dev/null 2>&1 || true
+        else
+          act="would_escalate"
+        fi
+        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$gkind" --arg mode "$mode" \
+          --arg act "$act" --argjson dur "$dur" --arg note "$msg" \
+          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+            ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
+        continue
+      fi
+    fi
+
+    # 2b. Mechanical retry-cap backstop (stall nudges, done bounces, cold-review reworks).
+    local sm_state cap_field="" cap_reason="" cap_target="$id" cap_val=0
+    case "$gkind" in
+      stalled|turn-ended|exited|lost|waiting-overdue|revive-failed)
+        cap_field="stall_nudges"; cap_reason="stuck" ;;
+      done)
+        cap_field="done_bounces"; cap_reason="decision" ;;
+      review)
+        local parent verdict
+        parent="$(meta "$id" review_of 2>/dev/null || true)"
+        verdict="$(review_verdict "$id" 2>/dev/null || true)"
+        if [[ -n "$parent" && "$verdict" == rework ]]; then
+          cap_target="$parent"; cap_field="review_reworks"; cap_reason="review"
+        fi ;;
+    esac
+    if [[ -n "$cap_field" ]] && task_exists "$cap_target"; then
+      sm_state="$(second_mate_state_get "$cap_target")"
+      cap_val="$(jq -r --arg k "$cap_field" '.[$k] // 0' <<<"$sm_state")"
+      if (( cap_val >= CR_SECOND_MATE_MAX_RETRIES )); then
+        local cnote="Retry cap reached ($cap_field=$cap_val >= $CR_SECOND_MATE_MAX_RETRIES) on $gkind; escalating to XO"
+        local act="escalate"
+        if [[ "$mode" == on ]]; then
+          ( second_mate_emit_escalation --task "$cap_target" --reason "$cap_reason" --summary "$cnote" ) >/dev/null 2>&1 || true
+        else
+          act="would_escalate"
+        fi
+        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$cap_target" --arg wk "$gkind" --arg mode "$mode" \
+          --arg act "$act" --argjson dur "$dur" --arg note "$cnote" \
+          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+            ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"cap-reached", note:$note}')"
+        continue
+      fi
+    fi
+
+    # 2c. Judgment run for this non-permit wake group.
+    tag_idx=$((tag_idx + 1))
+    second_mate_run_judgment "$id" "$snap_off" "$gkind" "$gfile" "" "$gtext" "$tmp" "g${tag_idx}"
+  done
 
   second_mate_commit_offset "$id" "$snap_off"
   return 0
@@ -1137,6 +1502,7 @@ sm_cleanup() {
     if pid_alive "$SM_WATCH_PID"; then kill -KILL "$SM_WATCH_PID" 2>/dev/null || true; fi
     wait "$SM_WATCH_PID" 2>/dev/null || true
   fi
+  second_mate_kill_pgids
   for p in "${!SM_IN_FLIGHT[@]}"; do
     kill_tree "$p"
     wait "$p" 2>/dev/null || true
@@ -1163,11 +1529,16 @@ second_mate_run_cmd() {
   coalesce="$(cfg SECOND_MATE_COALESCE '' 2)"
   [[ "$coalesce" =~ ^[0-9]+$ ]] || coalesce=2
 
-  local cursor committed
+  local cursor committed had_committed=0
   cursor="$(second_mate_cursor_file)"
   committed="$(second_mate_committed_file)"
+  [[ -f "$committed" ]] && had_committed=1
   CURSOR_FILE="$cursor" ensure_cursor
-  [[ -f "$committed" ]] || cp -- "$cursor" "$committed"
+  if (( had_committed == 1 )); then
+    second_mate_reconcile_cursors
+  else
+    cp -- "$cursor" "$committed"
+  fi
 
   SM_STOP=0; SM_WATCH_PID=""; SM_WFD=""; SM_CLEANED=0; SM_IN_FLIGHT=()
   SM_RUNTMP="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm-run.XXXXXX")"
@@ -1201,6 +1572,8 @@ second_mate_run_cmd() {
       tid="$SM_WAKE_TASK"
       last_wake="$(now)"
       printf -v now_s '%(%s)T' -1
+      # Record initial committed entry for newly-seen tasks before spawning any handler.
+      second_mate_ensure_committed_entry "$tid" || true
       # Snapshot current log byte size for optimistic preemption & committed watermark.
       off_now=0
       if task_exists "$tid"; then
@@ -1458,6 +1831,7 @@ second_mate_stop_cmd() {
     if pid_alive "$wpid"; then kill -KILL "$wpid" 2>/dev/null || true; fi
     stopped=1
   fi
+  second_mate_kill_pgids
   rm -f "$(second_mate_heartbeat_file)" "$(second_mate_pidfile)" "$(second_mate_watch_pidfile)"
   bell_ring "" watch
   if (( stopped == 1 )); then echo "second-mate stopped (pid ${pid:-$wpid})"

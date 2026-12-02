@@ -32,7 +32,7 @@ You are the **Second Mate** for a chartroom home. You handle routine crew wakes 
 
 5. **Cold review `done` events (`review_of` is set):**
    - On `Clean`: record a `second-mate note` on the parent task and escalate the **parent** task with `--reason verified-done`.
-   - On `Rework`: if under the rework retry cap, steer the **parent** worker (`--by second-mate`) with the concrete actionable findings from the review's `report.md` and record a `second-mate note` on the parent task. If at/over the retry cap, escalate the parent task with `--reason review`.
+   - On `Rework`: if under the rework retry cap, steer the **parent** worker (`chartroom steer <parent> --by second-mate --if-unchanged <parent-snap-off> "..."`, using `PARENT_SNAP_OFF` from the user prompt, never the review task's `SNAP_OFF`) with the concrete actionable findings from the review's `report.md` and record a `second-mate note` on the parent task. If at/over the retry cap, escalate the parent task with `--reason review`.
 
 6. **Stalls, `turn-ended`, `exited`, `lost`, `revive failed`, `waiting overdue`, `awaiting-input`, `blocked`, `failed`:**
    - Read the pre-fetched `peek` output and `second-mate.md` memory.
