@@ -203,6 +203,15 @@ EOF
   [ "$(ALWAYS="$npm_always" verdict pre-tool [] Bash '{"command":"npm test -- --watch=false"}')" = "allow always:p-1" ]
   [ "$(ALWAYS="$npm_always" verdict pre-tool [] Bash '{"command":"npm test && git push --force origin main"}')" = "card commander:outward" ]
   [ "$(ALWAYS="$npm_always" verdict pre-tool [] Bash '{"command":"npm testing"}')" = "none none" ]
+  # A file tool's always pattern is the one path it covers. Holding one does not stop the policy
+  # judging that tool's other calls: inside the worktree is local, another path is still a card.
+  local file_always='[{"tool":"Edit","pattern":"/elsewhere/a.mjs","from":"p-7"},{"tool":"Write","pattern":"/elsewhere/a.mjs","from":"p-8"}]'
+  [ "$(ALWAYS="$file_always" verdict agy-pre-tool [] Edit '{"file_path":"/elsewhere/a.mjs"}')" = "allow always:p-7" ]
+  [ "$(ALWAYS="$file_always" verdict agy-pre-tool [] Edit '{"file_path":"/w/wt/src/a.js"}')" = "allow local:files" ]
+  [ "$(ALWAYS="$file_always" verdict agy-pre-tool [] Edit '{"file_path":"/elsewhere/b.mjs"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$file_always" verdict permission [] Write '{"file_path":"/elsewhere/a.mjs"}')" = "allow always:p-8" ]
+  [ "$(ALWAYS="$file_always" verdict permission [] Write '{"file_path":"/w/wt/src/a.js"}')" = "allow local:files" ]
+  [ "$(ALWAYS="$file_always" verdict pre-tool [] Edit '{"file_path":"/w/wt/src/a.js"}')" = "none none" ]
 }
 
 # One policy verdict in a real home's layout: the worktree at /h/worktrees/p/x, three levels below
@@ -889,6 +898,64 @@ EOF
   export CHARTROOM_PERMIT_WAIT_SECONDS=1
   [ "$(agy_hook future_tool '{}' | jq -r .decision)" = deny ]
   [ "$(jq -r .answer "$CHARTROOM_HOME/permits/$id/$(card_id).answer.json")" = expired ]
+}
+
+# Once the commander answered an agy edit or write "always" (its own scratch file, outside the
+# worktree), every later call of that tool failed in the policy and agy refused it as "could not
+# evaluate". The argument shapes are agy 1.5.22's own, from its transcripts: edit_file takes
+# {Path,Target,Replacement} or {Path,Edits:[{Target,Replacement}]}; write_file takes
+# {Path,Content,Overwrite|Append}. The values are made up.
+@test "agy broker: edits and writes are judged as before after an always answer for one file" {
+  task_with_worktree --backend hc:agy
+  local out="$BATS_TEST_TMPDIR/agy-always.out" pid input c t edit_one edit_many scratch=/elsewhere/scratch/audit.mjs
+  edit_one='{"Target":"const a = 1;","Replacement":"const a = 2;"}'
+  edit_many='{"Edits":[{"Target":"import x from \"x\";\n","Replacement":""},{"Target":"router.use(\n  \"/docs\",","Replacement":"router.use(\n  \"/docs\", guard,"}]}'
+  # The commander answers an edit of the scratch file, then a write of it, "always".
+  while IFS='|' read -r t input; do
+    agy_hook "$t" "$(jq -c --arg p "$scratch" '.Path = $p' <<<"$input")" >"$out" & pid=$!
+    wait_card
+    c="$(card_id)"
+    [ "$(jq -r .rule "$(card_file)")" = commander:elsewhere ]
+    answer "$c" always
+    wait "$pid"
+    [ "$(jq -r .decision "$out")" = allow ]
+    rm -f "$CHARTROOM_HOME/permits/$id"/p-*.json
+  done <<EOF
+edit_file|$edit_one
+write_file|{"Content":"export {};\n","Overwrite":true}
+EOF
+  [ "$(jq -sc 'map(.tool) | sort' "$CHARTROOM_HOME/permits/$id/always.ndjson")" = '["Edit","Write"]' ]
+  # Inside the worktree, each edit and write shape is still allowed by the local rule.
+  while IFS='|' read -r t input; do
+    input="$(jq -c --arg p "$WT/src/routes/index.js" 'if has("TargetFile") then .TargetFile = $p else .Path = $p end' <<<"$input")"
+    [ "$(agy_hook "$t" "$input" | jq -r .decision)" = allow ]
+  done <<EOF
+edit_file|$edit_one
+edit_file|$edit_many
+write_file|{"Content":"export {};\n","Overwrite":true}
+write_file|{"Content":"// more\n","Append":true}
+write_to_file|{"TargetFile":"","CodeContent":"export {};\n"}
+replace_file_content|{"TargetFile":"","TargetContent":"a","ReplacementContent":"b"}
+multi_replace_file_content|{"TargetFile":"","ReplacementChunks":[{"TargetContent":"a","ReplacementContent":"b"}]}
+EOF
+  [ "$(events "$id" | grep -c "permit: allowed Edit $WT/src/routes/index.js by policy (local:files)")" -eq 4 ]
+  [ "$(events "$id" | grep -c "permit: allowed Write $WT/src/routes/index.js by policy (local:files)")" -eq 3 ]
+  # The answered file itself passes by the always rule, both shapes.
+  [ "$(agy_hook edit_file "$(jq -c --arg p "$scratch" '.Path = $p' <<<"$edit_many")" | jq -r .decision)" = allow ]
+  [ "$(agy_hook write_file "$(jq -cn --arg p "$scratch" '{Path:$p,Content:"x",Append:true}')" | jq -r .decision)" = allow ]
+  events "$id" | grep -q "permit: allowed Edit $scratch by the commander's always rule"
+  events "$id" | grep -q "permit: allowed Write $scratch by the commander's always rule"
+  # Another file outside the worktree still waits on a card.
+  agy_hook edit_file "$(jq -c '.Path = "/elsewhere/other.mjs"' <<<"$edit_one")" >"$out" & pid=$!
+  wait_card
+  [ "$(jq -r .rule "$(card_file)")" = commander:elsewhere ]
+  kill -0 "$pid"
+  answer "$(card_id)" deny --note 'test refusal'
+  wait "$pid"
+  [ "$(jq -r .decision "$out")" = deny ]
+  [[ "$(jq -r .reason "$out")" == *"test refusal"* ]]
+  # And the guards still refuse what they refuse.
+  [ "$(agy_hook edit_file "$(jq -c --arg p "$CHARTROOM_HOME/tasks/$id/meta.json" '.Path = $p' <<<"$edit_one")" | jq -r .decision)" = deny ]
 }
 
 # update_steps rewrites the checklist on every call, so an "always" signature would ask again

@@ -828,7 +828,8 @@ def decide:
             | if ($p | endswith(":*")) then $plain and ($segs | length) == 1 and ($cmd == $p[:-2] or ($cmd | startswith($p[:-2] + " ")))
               elif ($p | contains("*")) then $plain and ($segs | length) == 1 and ($cmd | test("^" + ($p | split("*") | map(esc) | join(".*")) + "$"))
               else $cmd == $p end)
-          elif (file_tools | index($tool)) then ($paths | index(.pattern)) != null
+          # Bind the pattern first: past `$paths |`, `.` is the path list, not the always entry.
+          elif (file_tools | index($tool)) then (.pattern as $p | $paths | any(.[]; . == $p))
           else .pattern == "sig:\($q.sig)" end)] | first) as $a
       | (if $a == null and $tool == "Bash" then always_words([$q.always[]? | select(.tool == "Bash" and (.words | type) == "array")]; $cmd; $segs; $rest) else null end) as $aw
       # 3. always for this task

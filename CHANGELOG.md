@@ -165,6 +165,11 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Once the commander answered a file edit or write "always" (one file outside the worktree), the permission policy
+  failed on every later call of that tool: it read the always rule's path from the wrong value. agy workers were refused
+  every edit, in the worktree too, with "chartroom could not evaluate this call", and nothing reached the task's events.
+  Claude workers lost chartroom's verdict for that tool and fell back to Claude's own prompts. The always rule now
+  covers its one file, and the tool's other calls are judged as before.
 - A worker could write its own grants or task record with a `cd` the shell skips before the write
   (`true || cd /tmp/a/b/c && echo … > ../../../permits/<id>/grants.json`, or the cd after a pipe, `;` or `&`, in a
   subshell or `$(...)`, behind `env`, `!` or a comment): the policy read the write from the cd's directory and allowed it
