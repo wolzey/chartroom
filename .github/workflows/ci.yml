@@ -123,6 +123,15 @@ jobs:
           # more is cut into pieces of 10 tests so one file cannot hold a runner
           # for the whole measured 619s of device.bats. Tests inside one piece
           # stay serial. Pieces and files share four GNU parallel slots.
+          # usage.bats stays out of that pool: on the first sharded run its
+          # re-dispatch test failed (status not 0) while other files ran beside
+          # it, and the same test passed in the serial baseline.
+          serial_file() {
+            case "$1" in
+              usage.bats) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
           weight_of() {
             case "$1" in
               device.bats) echo 619 ;;
@@ -196,7 +205,7 @@ jobs:
             fi
           }
           tmp="$RUNNER_TEMP/bats-shard"
-          mkdir -p "$tmp/names" "$tmp/scripts"
+          mkdir -p "$tmp/names" "$tmp/scripts" "$tmp/serial"
           : >"$tmp/units.tsv"
           uid=0
           add_unit() { # weight, file, filter ("-" = the whole file), names...
@@ -252,27 +261,36 @@ jobs:
             exit 1
           }
           nscripts=0
+          nserial=0
           while IFS=$'\t' read -r w id file filter; do
-            nscripts=$((nscripts + 1))
-            script="$tmp/scripts/$(printf '%02d' "$nscripts").sh"
             expect=$(wc -l <"$tmp/names/$id" | tr -d ' ')
+            if serial_file "${file##*/}"; then
+              nserial=$((nserial + 1))
+              script="$tmp/serial/$(printf '%02d' "$nserial").sh"
+              note=serial
+            else
+              nscripts=$((nscripts + 1))
+              script="$tmp/scripts/$(printf '%02d' "$nscripts").sh"
+              note=parallel
+            fi
             {
               printf '#!/bin/bash\nset -euo pipefail\n'
               if [[ "$filter" == "-" ]]; then
                 printf 'got=$(bats -c %q | tail -n 1 | tr -d "[:space:]")\n' "$file"
                 printf '[[ "$got" == %q ]] || { echo "count $got expected %s for %s" >&2; exit 1; }\n' "$expect" "$expect" "$file"
-                printf 'exec bats %q\n' "$file"
+                printf 'exec bats --print-output-on-failure %q\n' "$file"
               else
                 printf 'got=$(bats -c --filter %q %q | tail -n 1 | tr -d "[:space:]")\n' "$filter" "$file"
                 printf '[[ "$got" == %q ]] || { echo "count $got expected %s for %s" >&2; exit 1; }\n' "$expect" "$expect" "$file"
-                printf 'exec bats --filter %q %q\n' "$filter" "$file"
+                printf 'exec bats --print-output-on-failure --filter %q %q\n' "$filter" "$file"
               fi
             } >"$script"
-            echo "  ${w}s ${file} (${expect} tests)"
+            echo "  ${w}s ${file} (${expect} tests, ${note})"
           done <"$tmp/shard-$SHARD.tsv"
+          status=0
           if ((nscripts == 1)); then
-            bash "$tmp/scripts/01.sh"
-          else
+            bash "$tmp/scripts/01.sh" || status=1
+          elif ((nscripts > 1)); then
             jobs=$JOBS
             ((jobs > nscripts)) && jobs=$nscripts
             set +e
@@ -282,5 +300,10 @@ jobs:
             if [[ -f "$tmp/joblog" ]]; then
               column -t "$tmp/joblog" || cat "$tmp/joblog"
             fi
-            exit "$status"
           fi
+          if ((nserial > 0)); then
+            for script in "$tmp/serial"/*.sh; do
+              bash "$script" || status=1
+            done
+          fi
+          exit "$status"
