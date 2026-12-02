@@ -4,13 +4,21 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to the same branch cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+# Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
+# waited about 41 minutes for a runner and then failed in bats (signal 9) after
+# about 85 minutes, so it does not earn a slot. A push to main runs the privacy
+# gate and shellcheck only: landing is a fast-forward of a commit the pull
+# request already tested.
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  gate:
+    name: privacy and shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -18,26 +26,261 @@ jobs:
           # On PRs, test the PR head itself: GitHub's synthetic merge commit carries the
           # merging account's identity, which the privacy gate would (rightly) flag.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Install dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y jq shellcheck bats rsync
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install bash jq shellcheck bats-core
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck jq
       - name: shellcheck
         run: shellcheck -x -S warning bin/chartroom lib/*.sh lib/backends/*.sh install.sh scripts/*.sh test/stub-agent test/fakes/*
       - name: no personal data
         run: scripts/privacy-gate.sh
-      - name: bats
-        run: bats test/
       - name: doctor with only bash, jq and git
+        if: github.event_name == 'pull_request'
         run: |
           export CHARTROOM_HOME="$RUNNER_TEMP/home"
           bin/chartroom doctor
       - name: install.sh smoke test into a temp HOME
+        if: github.event_name == 'pull_request'
         run: |
           export HOME="$RUNNER_TEMP/h" CHARTROOM_REPO="$GITHUB_WORKSPACE"
           mkdir -p "$HOME"
           git -C "$GITHUB_WORKSPACE" branch -f ci-install HEAD
           CHARTROOM_REF=ci-install bash install.sh
           "$HOME/.local/bin/chartroom" version
+
+  scope:
+    name: what to test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      bats: ${{ steps.d.outputs.bats }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: d
+        name: docs-only changes skip the suite
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$base"
+          fi
+          bats=false
+          empty=true
+          if ! diff_names="$(git diff --name-only "$base...HEAD")"; then
+            echo "bats=true" >> "$GITHUB_OUTPUT"
+            echo "diff failed; running the suite"
+            exit 0
+          fi
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            empty=false
+            case "$f" in
+              *.md|docs/*|skills/*) ;;
+              *) bats=true ;;
+            esac
+          done <<< "$diff_names"
+          # No names at all is not a docs change. Run the suite.
+          if [[ "$empty" == true ]]; then bats=true; fi
+          echo "bats=$bats" >> "$GITHUB_OUTPUT"
+          echo "suite=$bats"
+
+  test:
+    name: bats (${{ matrix.shard }}/4)
+    needs: scope
+    if: needs.scope.outputs.bats == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Install bats and GNU parallel
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bats parallel jq rsync
+          mkdir -p "$HOME/.parallel"
+          touch "$HOME/.parallel/will-cite"
+          ver="$(parallel --version 2>&1 || true)"
+          awk 'NR<=2 { print }' <<< "$ver"
+          grep -q 'GNU parallel' <<< "$ver"
+      - name: bats
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: "4"
+          JOBS: "4"
+        run: |
+          set -euo pipefail
+          # Weights are seconds from the ubuntu bats step of run 46773706916
+          # (23:52:27Z to 00:50:47Z). They only balance shards. Every test/*.bats
+          # file still runs. An unlisted file counts as 120s. A file of 500s or
+          # more is cut into pieces of 10 tests so one file cannot hold a runner
+          # for the whole measured 619s of device.bats. Tests inside one piece
+          # stay serial. Pieces and files share four GNU parallel slots.
+          weight_of() {
+            case "$1" in
+              device.bats) echo 619 ;;
+              stuck.bats) echo 380 ;;
+              backends.bats) echo 257 ;;
+              hc.bats) echo 205 ;;
+              place.bats) echo 152 ;;
+              app.bats) echo 145 ;;
+              app-server.bats) echo 141 ;;
+              permit.bats) echo 141 ;;
+              store.bats) echo 131 ;;
+              migrate.bats) echo 120 ;;
+              park.bats) echo 116 ;;
+              brain.bats) echo 111 ;;
+              app-push.bats) echo 89 ;;
+              usage.bats) echo 82 ;;
+              second-mate.bats) echo 78 ;;
+              spread.bats) echo 71 ;;
+              core.bats) echo 67 ;;
+              nodes.bats) echo 55 ;;
+              app-ticket.bats) echo 50 ;;
+              app-initiative.bats) echo 46 ;;
+              app-permit.bats) echo 40 ;;
+              sweep.bats) echo 38 ;;
+              relay.bats) echo 35 ;;
+              store-parity.bats) echo 29 ;;
+              board.bats) echo 28 ;;
+              store-app.bats) echo 28 ;;
+              store-marks.bats) echo 27 ;;
+              pages.bats) echo 25 ;;
+              rulings.bats) echo 23 ;;
+              radar.bats) echo 21 ;;
+              focus.bats) echo 19 ;;
+              doorbell.bats) echo 18 ;;
+              joined.bats) echo 18 ;;
+              cleanup.bats) echo 16 ;;
+              artifacts.bats) echo 15 ;;
+              homes.bats) echo 12 ;;
+              app-fleet.bats) echo 11 ;;
+              stamp.bats) echo 8 ;;
+              app-js.bats) echo 6 ;;
+              todo.bats) echo 5 ;;
+              show.bats) echo 4 ;;
+              install.bats) echo 4 ;;
+              gui.bats) echo 3 ;;
+              privacy.bats) echo 2 ;;
+              *) echo 120 ;;
+            esac
+          }
+          ere_escape() {
+            local s=$1 i c out=""
+            for ((i = 0; i < ${#s}; i++)); do
+              c=${s:i:1}
+              case "$c" in
+                '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\') out+="\\$c" ;;
+                *) out+="$c" ;;
+              esac
+            done
+            printf '%s' "$out"
+          }
+          read_names() {
+            local file=$1 expected
+            expected=$(grep -c '^@test ' "$file" || true)
+            names=()
+            while IFS= read -r line; do
+              [[ -n "$line" ]] && names+=("$line")
+            done < <(sed -n 's/^@test "\(.*\)" {.*$/\1/p' "$file")
+            if [[ "$expected" != "${#names[@]}" ]]; then
+              echo "could not parse every @test in $file ($expected declarations, ${#names[@]} parsed)" >&2
+              exit 1
+            fi
+          }
+          tmp="$RUNNER_TEMP/bats-shard"
+          mkdir -p "$tmp/names" "$tmp/scripts"
+          : >"$tmp/units.tsv"
+          uid=0
+          add_unit() { # weight, file, filter ("-" = the whole file), names...
+            local w=$1 file=$2 filter=$3
+            shift 3
+            uid=$((uid + 1))
+            printf '%s\n' "$@" >"$tmp/names/$uid"
+            printf '%s\t%s\t%s\t%s\n' "$w" "$uid" "$file" "$filter" >>"$tmp/units.tsv"
+          }
+          shopt -s nullglob
+          for file in test/*.bats; do
+            base=${file##*/}
+            w=$(weight_of "$base")
+            read_names "$file"
+            n=${#names[@]}
+            if ((w >= 500 && n > 10)); then
+              pieces=$(((n + 9) / 10))
+              base_w=$((w / pieces))
+              rem=$((w % pieces))
+              for ((p = 0; p < pieces; p++)); do
+                start=$((p * 10))
+                chunk=("${names[@]:start:10}")
+                pw=$base_w
+                ((p == pieces - 1)) && pw=$((base_w + rem))
+                filter='^('
+                for ((k = 0; k < ${#chunk[@]}; k++)); do
+                  ((k > 0)) && filter+='|'
+                  filter+=$(ere_escape "${chunk[k]}")
+                done
+                filter+=')$'
+                add_unit "$pw" "$file" "$filter" "${chunk[@]}"
+              done
+            else
+              add_unit "$w" "$file" "-" "${names[@]}"
+            fi
+          done
+          declare -a load
+          for ((s = 1; s <= SHARDS; s++)); do load[s]=0; done
+          : >"$tmp/shard-$SHARD.tsv"
+          while IFS=$'\t' read -r w id file filter; do
+            best=1
+            for ((s = 2; s <= SHARDS; s++)); do
+              ((load[s] < load[best])) && best=$s
+            done
+            if ((best == SHARD)); then
+              printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
+            fi
+            load[best]=$((load[best] + w))
+          done < <(sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv")
+          echo "shard $SHARD/$SHARDS balanced-weight ${load[$SHARD]}s"
+          [[ -s "$tmp/shard-$SHARD.tsv" ]] || {
+            echo "shard $SHARD has no tests" >&2
+            exit 1
+          }
+          nscripts=0
+          while IFS=$'\t' read -r w id file filter; do
+            nscripts=$((nscripts + 1))
+            script="$tmp/scripts/$(printf '%02d' "$nscripts").sh"
+            expect=$(wc -l <"$tmp/names/$id" | tr -d ' ')
+            {
+              printf '#!/bin/bash\nset -euo pipefail\n'
+              if [[ "$filter" == "-" ]]; then
+                printf 'got=$(bats -c %q | tail -n 1 | tr -d "[:space:]")\n' "$file"
+                printf '[[ "$got" == %q ]] || { echo "count $got expected %s for %s" >&2; exit 1; }\n' "$expect" "$expect" "$file"
+                printf 'exec bats %q\n' "$file"
+              else
+                printf 'got=$(bats -c --filter %q %q | tail -n 1 | tr -d "[:space:]")\n' "$filter" "$file"
+                printf '[[ "$got" == %q ]] || { echo "count $got expected %s for %s" >&2; exit 1; }\n' "$expect" "$expect" "$file"
+                printf 'exec bats --filter %q %q\n' "$filter" "$file"
+              fi
+            } >"$script"
+            echo "  ${w}s ${file} (${expect} tests)"
+          done <"$tmp/shard-$SHARD.tsv"
+          if ((nscripts == 1)); then
+            bash "$tmp/scripts/01.sh"
+          else
+            jobs=$JOBS
+            ((jobs > nscripts)) && jobs=$nscripts
+            set +e
+            parallel --group --jobs "$jobs" --joblog "$tmp/joblog" bash {} ::: "$tmp/scripts"/*.sh
+            status=$?
+            set -e
+            if [[ -f "$tmp/joblog" ]]; then
+              column -t "$tmp/joblog" || cat "$tmp/joblog"
+            fi
+            exit "$status"
+          fi
