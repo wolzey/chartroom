@@ -425,40 +425,86 @@ def assign($v; $kv):
   ($kv | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>.*)$")) as $a
   | if ($a.v | test("`|\\$\\(")) then .[$a.k] = null else .[$a.k] = ($a.v | expand_vars($v)) end;
 
+# Which directories each command of a line may run in. For each of the line's first commands:
+# "start" for the first of a list (the line's start, or after ; & or a newline), "and" for one
+# joined to the one before by && alone, "no" past a list's first || or pipe. A cd at "start" or
+# "and" moves the "and" commands after it there; any other cd may or may not have moved the shell
+# (`true || cd x && w`, `a | cd x && w`), and so may one not written as a plain cd or pushd
+# (`env cd x` runs /usr/bin/cd, `! cd x && w` runs w when cd failed): it is "no". The steps stop
+# at the first group, subshell, comment or nested command ($(...), sh -c, eval), and every
+# command past them, or past the steps, is "no": it may run in any directory the line has named.
+def cd_steps:
+  strip_heredocs | fdredirs | gsub("\\{\\}"; "%braces%") | tokens
+  | reduce (.[], ";") as $x ({g: [], cur: [], sep: ""};
+      if ($x | is_sep) then (if (.cur | length) > 0 then .g += [{t: .cur, sep: .sep}] | .cur = [] | .sep = $x else .sep += $x end)
+      else .cur += [$x] end)
+  | reduce .g[] as $g ({out: [], run: false, stop: false};
+      if .stop then .
+      else
+        ($g.t | join(" ") | segments) as $ss
+        | (if (.out | length) == 0 then (if $g.sep == "" then "start" else null end)
+           elif ($g.sep | test("[(){}`]")) then null
+           elif ($g.sep | test("^&&\n*$")) then (if .run then "and" else "no" end)
+           elif ($g.sep | test("^[;&\n]\n*$")) then "start"
+           else "no" end) as $k
+        | if $k == null or ($ss | length) == 0 then .stop = true
+          else
+            (if ($ss[0].head | IN("cd", "pushd")) and ($g.t[0] | IN("cd", "pushd") | not) then "no" else $k end) as $k
+            | .out += [$k] | .run = ($k != "no")
+            | if ($ss | length) > 1 or ($g.t | any(startswith("#"))) then .stop = true else . end
+          end
+      end)
+  | .out;
+# The most directories a line may name before its directory is unknown: each relative cd after a
+# ; or || runs from every one named before it, so they could double with each cd.
+def cd_most: 16;
+# Where a cd or pushd goes, or null when the line cannot tell: $X, -, ~- or ~user, a stack entry
+# (+1, -2), a pushd that swaps, two operands (zsh's `cd old new` swaps words of the path), or a
+# CDPATH anywhere on the line.
+def cd_target($cdpath):
+  [.args[] | select(startswith("-") | not)] as $o
+  | if $cdpath or ($o | length) > 1 or (.args | any(. == "-" or test("^[+-][0-9]+$"))) or (.head == "pushd" and ($o | length) == 0) then null
+    else ($o[0] // "~") | if test("[$`]") or test("^~[^/]") then null else . end end;
+
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
-# standing ruling's allow_roots).
+# standing ruling's allow_roots). A relative path must be inside them from every directory the
+# command may run in (cd_steps).
 def bash_local_wr($R; $covered; $wr):
   (.input.command // "") as $cmd
   | ($cmd | segments) as $segs
+  | ($cmd | cd_steps) as $steps
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0
-    and (reduce $segs[] as $s ({cwd: $R.cwd, ok: true, v: {HOME: $R.user_home}};
-      .v.PWD = .cwd
+    and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: {HOME: $R.user_home}};
+      $segs[$i] as $s | ($steps[$i] // "no") as $st
+      | (if $st == "and" then . else .cwds = .seen end)
+      | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
       # assignments: VAR=value on its own (not a VAR=value prefix, which its own words do not see),
       # or after export
       | reduce (($s.env[]? | select($s.head == "")), (if $s.head == "export" then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
-      | (.v) as $vars | (.cwd) as $c0
+      | (.v) as $vars | (.cwds) as $cs
       # its redirects, with the line's variables
       | if (.ok | not) then .
-        elif ($s.redirs | any(expand_vars($vars) | (test("[$`]")) or (resolve($c0; $R.user_home) | under_any($wr + dev_roots) | not))) then .ok = false
+        elif ($s.redirs | any(expand_vars($vars) as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
         # A command a grant covers: only the files it writes are still checked (curl -o).
         elif any($covered[]; . == $s) then
-          (if ($s | curl_out_files | all(expand_vars($vars) | (test("[$`]") | not) and (resolve($c0; $R.user_home) | under_any($wr + dev_roots)))) then . else .ok = false end)
+          (if ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
           ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $s
           | if false then .
       elif ($s.head | IN("cd", "pushd")) then
-        ($s.args | map(select(startswith("-") | not)) | first // "~") as $d | .cwd as $c
-        | if ($d | test("[$`]")) or $d == "-" then .ok = false
-          else ($d | resolve($c; $R.user_home)) as $n | if ($n | under_any($wr)) then .cwd = $n else .ok = false end end
+        ($s | cd_target($cmd | test("cdpath"; "i"))) as $d
+        | if $d == null then .ok = false
+          else ([$cs[] | . as $c | $d | resolve($c; $R.user_home)] | unique) as $ns
+            | if ($ns | all(under_any($wr))) and ((.seen + $ns | unique | length) <= cd_most) then .seen = (.seen + $ns | unique) | .cwds = (if $st == "no" then .seen else $ns end) else .ok = false end end
       elif ($s.head == "popd") or ($s.path | test("[$`]")) then .ok = false
       elif ($s | seg_readonly) then .
       # A command that changes things, given a word the line cannot resolve ($X, $(...)): unknown.
       elif ($s.args | any(test("[$`]") and (test("[[:space:]]") | not))) then .ok = false
       # A script or binary inside the work roots (scripts/check.sh, ./gradlew, bin/tool): the
       # worktree's own code, like `node script.js`; its path arguments are still checked below.
-      elif (.cwd as $c | ($s.path | test("/")) and ($s.path | resolve($c; $R.user_home) | under_any($wr)) and ($R.worktree != "")) | not and (rw_heads | index($s.head)) == null then .ok = false
+      elif (($s.path | test("/")) and ($cs | all(. as $c | $s.path | resolve($c; $R.user_home) | under_any($wr))) and ($R.worktree != "")) | not and (rw_heads | index($s.head)) == null then .ok = false
       elif $s.xargs and (mutating | index($s.head)) then .ok = false
       # Code given inline (python3 -c, node -e, a heredoc or stdin) is code this policy cannot read:
       # it could push or deploy as easily as a script could. (A script file in the worktree still
@@ -482,7 +528,7 @@ def bash_local_wr($R; $covered; $wr):
       elif ($s.head | test("^(npm|pnpm|yarn|bun)$")) and (($s.args[0] // "") | test(publish_verbs)) then .ok = false
       elif ($s.head | IN("curl", "wget")) and (($s | urls) as $u | ($u | length) == 0 or ($u | all(is_local_url) | not)) then .ok = false
       elif $s.head == "open" and ($s.args | all(startswith("-") or is_local_url) | not) then .ok = false
-      elif (.cwd as $c | $s | path_args | all((test("[$`]") | not) and (resolve($c; $R.user_home) | under_any($wr + dev_roots)))) | not then .ok = false
+      elif ($s | path_args | all(. as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) | not then .ok = false
       else . end
         end) | .ok);
 def bash_local($R; $covered): bash_local_wr($R; $covered; work_roots($R));
@@ -638,16 +684,21 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
         | ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) | select(. != null)) // null;
 
 # Track cwd across cd/pushd and VAR=value assignments so relative redirects and mutating
-# path arguments resolve against the active directory (failing closed if cwd becomes unknown).
+# path arguments resolve against every directory the command may run in (cd_steps), failing
+# closed if one becomes unknown.
 def bash_tracked_writes($segs; $R):
-  reduce $segs[] as $s ({cwd: $R.cwd, ok_cwd: (($R.cwd // "") != ""), v: {HOME: $R.user_home}, redirs: [], wpaths: []};
-    .v.PWD = .cwd
+  (.input.command // "") as $cmd
+  | ($cmd | cd_steps) as $steps
+  | reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""), v: {HOME: $R.user_home}, redirs: [], wpaths: []};
+    $segs[$i] as $s | ($steps[$i] // "no") as $st
+    | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
+    | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
     | reduce (($s.env[]? | select($s.head == "")), (if $s.head == "export" then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
-    | (.v) as $vars | (.cwd) as $c0 | (.ok_cwd) as $okc
+    | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
     | .redirs += [
-        $s.redirs[] | expand_vars($vars) | select(test("[$`]") | not)
-        | if startswith("/") or startswith("~/") or . == "~" then resolve($c0; $R.user_home)
-          elif $okc then resolve($c0; $R.user_home)
+        $s.redirs[] | expand_vars($vars) | select(test("[$`]") | not) | . as $p
+        | if startswith("/") or startswith("~/") or . == "~" then resolve("/"; $R.user_home)
+          elif $okc then ($cs[] | . as $c | $p | resolve($c; $R.user_home))
           else "/__unresolved__/" + . end
       ]
     | .wpaths += (
@@ -656,17 +707,21 @@ def bash_tracked_writes($segs; $R):
            or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
         then
           [$s | path_args[], (.args[] | select((startswith("-") or test("[[:space:]/]")) | not) | select(test("[$`]") | not))]
-          | map(expand_vars($vars) | select(test("[$`]") | not)
-                | if $okc or startswith("/") or startswith("~/") or . == "~" then resolve($c0; $R.user_home) else "/__unresolved__/" + . end)
+          | map(expand_vars($vars) | select(test("[$`]") | not) | . as $p
+                | if startswith("/") or startswith("~/") or . == "~" then resolve("/"; $R.user_home)
+                  elif $okc then ($cs[] | . as $c | $p | resolve($c; $R.user_home))
+                  else "/__unresolved__/" + . end)
         else [] end)
     | if ($s.head | IN("cd", "pushd")) then
-        ($s.args | map(select(startswith("-") | not)) | first // "~") as $d
-        | ($d | expand_vars($vars)) as $de
-        | if ($de | test("[$`]")) or $de == "-" then .ok_cwd = false
-          elif ($de | startswith("/") or startswith("~/") or . == "~") then .cwd = ($de | resolve($c0; $R.user_home)) | .ok_cwd = true
-          elif $okc then .cwd = ($de | resolve($c0; $R.user_home))
-          else .ok_cwd = false end
-      elif $s.head == "popd" then .ok_cwd = false
+        ($s | .args |= map(expand_vars($vars)) | cd_target($cmd | test("cdpath"; "i"))) as $de
+        | (if $de == null then null
+           elif ($de | startswith("/") or startswith("~/") or . == "~") then [$de | resolve("/"; $R.user_home)]
+           elif $okc then [$cs[] | . as $c | $de | resolve($c; $R.user_home)] | unique
+           else null end) as $ns
+        | if $ns == null or ((.seen + $ns | unique | length) > cd_most) then .ok_cwd = false | .lost = true
+          else .seen = (.seen + $ns | unique)
+            | if $st == "no" then .cwds = .seen | .ok_cwd = (.lost | not) else .cwds = $ns | .ok_cwd = true end end
+      elif $s.head == "popd" then .ok_cwd = false | .lost = true
       else . end
   )
   | {redirs, wpaths: (.redirs + .wpaths)};
@@ -702,7 +757,7 @@ def decide:
   # 1. guards
   | if $R.agy and (($cmd | contains($R.task_dir + "/.agents")) or ($paths | any(under($R.task_dir + "/.agents"))) or ($wpaths | any(under($R.task_dir + "/.agents"))))
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
-    elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
+    elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or ($wpaths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
     elif $segs | any(.args as $a | ([.head] + $a) as $w
       | any(range(0; ($w | length) - 1);

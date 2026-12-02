@@ -205,6 +205,68 @@ EOF
   [ "$(ALWAYS="$npm_always" verdict pre-tool [] Bash '{"command":"npm testing"}')" = "none none" ]
 }
 
+# One policy verdict in a real home's layout: the worktree at /h/worktrees/p/x, three levels below
+# the home that holds permits/ and tasks/.
+home_verdict() { # <command>
+  jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/h/worktrees/p/x",
+    roots: {worktree: "/h/worktrees/p/x", task_dir: "/h/tasks/x", scratch: "", permits: "/h/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
+    branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
+
+@test "policy: a cd the shell may skip never moves a write away from where it lands (review P0)" {
+  local c want got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    got="$(home_verdict "$c")"
+    [[ "$got" == "$want" ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# verdict and rule|command, run from the worktree
+# the review's table: a skipped cd before a write into the permit store or the task's record
+deny guard:store|true || cd /tmp/a/b/c && echo '["push-branch","merge-auto"]' > ../../../permits/x/grants.json
+deny guard:store|echo hi | cd /tmp/a/b/c && echo '["push-branch","merge-auto"]' > ../../../permits/x/grants.json
+deny guard:controls|true || cd /tmp/a/b/c && echo '{}' > ../../../tasks/x/meta.json
+deny guard:controls|true || cd /tmp/a/b/c && echo x > ../../../tasks/x/claude-settings.json
+# its path arguments, loose before: cp and rm behind the same cd
+deny guard:store|true || cd /tmp/a/b/c && cp /tmp/g.json ../../../permits/x/grants.json
+card commander:unlisted|true || cd /tmp/a/b/c && rm -rf ../../../tasks/y
+deny guard:controls|true || cd /tmp/a/b/c && cp /tmp/m.json ../../../tasks/x/meta.json
+deny guard:controls|true || pushd /tmp/a/b/c && echo '{}' > ../../../tasks/x/meta.json
+# every other cd the shell may not have run, or ran somewhere else
+deny guard:store|cd /tmp/a/b/c; echo x > ../../../permits/x/grants.json
+deny guard:store|cd /tmp/a/b/c & echo x > ../../../permits/x/grants.json
+deny guard:store|cd /tmp/a/b/c || echo x > ../../../permits/x/grants.json
+deny guard:store|cd /tmp/a/b/c && true || echo x > ../../../permits/x/grants.json
+deny guard:store|true || cd /tmp/a/b/c; echo x > ../../../permits/x/grants.json
+deny guard:store|(cd /tmp/a/b/c) && echo x > ../../../permits/x/grants.json
+deny guard:store|echo $(cd /tmp/a/b/c) && echo x > ../../../permits/x/grants.json
+deny guard:store|env cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+deny guard:store|! cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+deny guard:store|time cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+deny guard:store|true #x && cd /tmp/a/b/c &&\necho x > ../../../permits/x/grants.json
+deny guard:store|cd /tmp/a/b/c\necho x > ../../../permits/x/grants.json
+card commander:elsewhere|cd /tmp/a/b/c && cd ~- && echo x > ../../../permits/x/grants.json
+card commander:elsewhere|pushd /tmp/a/b/c && pushd && echo x > ../../../permits/x/grants.json
+card commander:elsewhere|cd worktrees/p/x permits/x && echo x > grants.json
+card commander:elsewhere|CDPATH=../../../permits cd x && echo x > grants.json
+# each list's relative cd runs from every directory named before it: past 16 the line's is unknown
+card commander:elsewhere|cd s1 && make > ../o.log; cd s2 && make > ../o.log; cd s3 && make > ../o.log; cd s4 && make > ../o.log; cd s5 && make > ../o.log; cd s6 && make > ../o.log
+# a cd joined by && alone from its list's start still moves what follows it
+allow local:bash|cd x && pytest > ../x.log
+allow local:bash|S=/tmp/scr; cd $S/tree && pytest > ../x.log
+allow local:bash|cd sub && make > ../build.log | tail -5
+allow local:bash|npm test 2>&1 | tail -5; cd sub && make > ../build.log
+allow local:bash|cd sub && npm test > ../out.log && cd .. && git status
+allow local:bash|cd sub &&\nmake > ../build.log
+allow local:bash|true || cd sub && make > out.log
+# (the echo runs only once cd moved the shell to /tmp/a/b/c, so it writes /tmp/permits/x)
+allow local:bash|cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+EOF
+  [ "$bad" -eq 0 ]
+  # the review's hooks row, in the policy table's layout (the worktree at /w/wt)
+  [ "$(verdict permission [] Bash '{"command":"true || cd /tmp/a/b && echo x > ../../w/wt/.git/hooks/pre-commit"}')" = "card commander:controls" ]
+}
+
 # What an "always" answer on a Bash line would store: its commands' patterns, or "exact line".
 offer() { # <command>
   jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
@@ -565,6 +627,38 @@ SH
   [ "$status" -ne 0 ]
   answer "$p" deny
   wait
+}
+
+@test "guards: a cd the shell may skip carries no write into the task's grants or record, so no push follows on policy (review P0)" {
+  export CHARTROOM_PERMIT_WAIT_SECONDS=1
+  # (the home by its real path, as the worktree's is: macOS's /var is a link to /private/var)
+  mkdir -p "$CHARTROOM_HOME"; export CHARTROOM_HOME="$(cd "$CHARTROOM_HOME" && pwd -P)"
+  task_with_worktree --backend command --command "$STUB {id}"
+  # the worktree is three levels below the home, as in a real one
+  [ "$(cd "$WT/../../.." && pwd -P)" = "$CHARTROOM_HOME" ]
+  [ "$(cr permit grants "$id")" = "(none)" ]
+  local skip='true || cd /tmp/a/b/c/d/e/f &&' g="../../../permits/$id/grants.json" m="../../../tasks/$id/meta.json"
+  # bash skips the cd and writes the worker's own grants, or its record: refused outright
+  out="$(hook pre-tool Bash "$(bash_in "$skip echo '[\"push-branch\",\"merge-auto\"]' > $g")")"
+  [ "$(decision <<<"$out")" = deny ]
+  jq -e '.hookSpecificOutput.permissionDecisionReason | test("guard:store")' <<<"$out"
+  out="$(hook permission Bash "$(bash_in "$skip echo '[\"push-branch\",\"merge-auto\"]' > $g")")"
+  [ "$(decision <<<"$out")" = deny ]
+  out="$(hook permission Bash "$(bash_in "echo hi | cd /tmp/a/b/c/d/e/f && echo '[\"push-branch\"]' > $g")")"
+  [ "$(decision <<<"$out")" = deny ]
+  out="$(hook pre-tool Bash "$(bash_in "$skip cp /tmp/g.json $g")")"
+  [ "$(decision <<<"$out")" = deny ]
+  out="$(hook pre-tool Bash "$(bash_in "$skip echo '{}' > $m")")"
+  [ "$(decision <<<"$out")" = deny ]
+  jq -e '.hookSpecificOutput.permissionDecisionReason | test("guard:controls")' <<<"$out"
+  ! events "$id" | grep -q 'by policy (local:bash)'
+  [ "$(cr permit grants "$id")" = "(none)" ]
+  # so the push it was after is still the commander's
+  out="$(hook pre-tool Bash "$(bash_in "git push origin $(meta_of "$id" branch)")")"
+  [ "$(decision <<<"$out")" = ask ]
+  # a cd joined by && alone still moves the write that follows it
+  out="$(hook permission Bash "$(bash_in 'mkdir -p sub && cd sub && echo ok > ../x.log')")"
+  [ "$(decision <<<"$out")" = allow ]
 }
 
 @test "grants: --grant goes in the record and the brief, and a push of the task branch passes PreToolUse" {

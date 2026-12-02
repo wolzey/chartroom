@@ -165,6 +165,13 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A worker could write its own grants or task record with a `cd` the shell skips before the write
+  (`true || cd /tmp/a/b/c && echo … > ../../../permits/<id>/grants.json`, or the cd after a pipe, `;` or `&`, in a
+  subshell or `$(...)`, behind `env`, `!` or a comment): the policy read the write from the cd's directory and allowed it
+  as `local:bash`. A cd now moves only the commands joined to it by `&&` alone from the start of their list; any
+  other relative write or path must be safe from every directory the line may be in. A write that lands in the permit
+  store is refused (`guard:store`), and a cd the line cannot place (zsh's `cd old new`, `~-`, a stack entry, CDPATH)
+  is unknown.
 - `comment-pr` allows review replies under jq 1.8, and the quiet wake after an answered card works on Linux.
 - Claude workers on a machine whose own Claude settings leave commit attribution on (a new device) added
   the AI attribution trailer to commits. Every worker's settings now turn commit and PR attribution off.
