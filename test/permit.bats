@@ -245,6 +245,10 @@ deny guard:store|! cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
 deny guard:store|time cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
 deny guard:store|true #x && cd /tmp/a/b/c &&\necho x > ../../../permits/x/grants.json
 deny guard:store|cd /tmp/a/b/c\necho x > ../../../permits/x/grants.json
+# an escaped ; and a line's continuation are not the lists they look like
+deny guard:store|true || echo \\; cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+deny guard:store|true || \\\ncd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+card commander:elsewhere|cd /tmp/a\\\n/b/c && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|cd /tmp/a/b/c && cd ~- && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|pushd /tmp/a/b/c && pushd && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|cd worktrees/p/x permits/x && echo x > grants.json

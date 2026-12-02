@@ -431,8 +431,9 @@ def assign($v; $kv):
 # "and" moves the "and" commands after it there; any other cd may or may not have moved the shell
 # (`true || cd x && w`, `a | cd x && w`), and so may one not written as a plain cd or pushd
 # (`env cd x` runs /usr/bin/cd, `! cd x && w` runs w when cd failed): it is "no". The steps stop
-# at the first group, subshell, comment or nested command ($(...), sh -c, eval), and every
-# command past them, or past the steps, is "no": it may run in any directory the line has named.
+# at the first group, subshell, comment, nested command ($(...), sh -c, eval) or backslash at a
+# word's end (`echo \; cd x` and a line's continuation are not the lists they look like), and
+# every command past them, or past the steps, is "no": it may run in any directory the line has named.
 def cd_steps:
   strip_heredocs | fdredirs | gsub("\\{\\}"; "%braces%") | tokens
   | reduce (.[], ";") as $x ({g: [], cur: [], sep: ""};
@@ -451,20 +452,20 @@ def cd_steps:
           else
             (if ($ss[0].head | IN("cd", "pushd")) and ($g.t[0] | IN("cd", "pushd") | not) then "no" else $k end) as $k
             | .out += [$k] | .run = ($k != "no")
-            | if ($ss | length) > 1 or ($g.t | any(startswith("#"))) then .stop = true else . end
+            | if ($ss | length) > 1 or ($g.t | any(startswith("#") or endswith("\\"))) then .stop = true else . end
           end
       end)
   | .out;
 # The most directories a line may name before its directory is unknown: each relative cd after a
 # ; or || runs from every one named before it, so they could double with each cd.
 def cd_most: 16;
-# Where a cd or pushd goes, or null when the line cannot tell: $X, -, ~- or ~user, a stack entry
+# Where a cd or pushd goes, or null when the line cannot tell: $X, a backslash, -, ~- or ~user, a stack entry
 # (+1, -2), a pushd that swaps, two operands (zsh's `cd old new` swaps words of the path), or a
 # CDPATH anywhere on the line.
 def cd_target($cdpath):
   [.args[] | select(startswith("-") | not)] as $o
   | if $cdpath or ($o | length) > 1 or (.args | any(. == "-" or test("^[+-][0-9]+$"))) or (.head == "pushd" and ($o | length) == 0) then null
-    else ($o[0] // "~") | if test("[$`]") or test("^~[^/]") then null else . end end;
+    else ($o[0] // "~") | if test("[$`\\\\]") or test("^~[^/]") then null else . end end;
 
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
