@@ -13,8 +13,10 @@ concurrency:
 # Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
 # waited about 41 minutes for a runner and then failed in bats (signal 9) after
 # about 85 minutes, so it does not earn a slot. A push to main runs the suite
-# unless a pull request run of this workflow already finished the bats jobs
-# for that same commit. A run that skipped the suite does not count.
+# unless this commit's check runs already show the bats jobs finished. The
+# filtered runs list lags after a pull request goes green, so it is not the
+# source. A pull request that skipped bats for a docs-only change counts.
+# Nothing found runs the suite.
 jobs:
   gate:
     name: privacy and shellcheck
@@ -39,10 +41,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # gh reads GH_TOKEN, not the Actions token, unless this is set.
-    # The runs API requires actions: read. Setting any permission clears
-    # the rest, so checkout keeps contents: read.
+    # Check runs need checks: read. Confirming a docs-only pull request
+    # reads that workflow run, which needs actions: read. Setting any
+    # permission clears the rest, so checkout keeps contents: read.
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       bats: ${{ steps.d.outputs.bats }}
@@ -62,45 +66,75 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # On main, skip the suite only when a pull request run already
-          # finished the bats jobs for this commit. A green run that skipped
-          # the suite does not count. A missing token or a lookup failure
-          # runs the suite.
+          # On main, skip the suite when this commit's check runs already
+          # show the bats jobs finished. Group by workflow run so a later
+          # skipped push does not hide an earlier success. A pull request
+          # whose bats jobs were all skipped counts only when that run
+          # succeeded: on a pull request that means the docs-only path.
+          # Anything else runs the suite.
           if [[ "$EVENT_NAME" == "push" ]]; then
             tested=false
             lookup=fail
-            detail="no request"
-            if [[ -n "${GH_TOKEN:-}" ]] && ids="$(gh api --paginate --jq '.workflow_runs[].id' \
-                "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=pull_request&status=success&per_page=20")"; then
-              lookup=ok
-              detail="no pull request run finished the suite for ${SHA}"
-              while IFS= read -r id; do
-                [[ -z "$id" ]] && continue
-                if ! conclusions="$(gh api --paginate --jq '.jobs[] | select(.name | startswith("bats")) | .conclusion' \
-                    "repos/${REPO}/actions/runs/${id}/jobs?per_page=100")"; then
-                  lookup=fail
-                  detail="jobs lookup failed for ${id}"
-                  break
+            detail="no token"
+            if [[ -n "${GH_TOKEN:-}" ]]; then
+              if lines="$(gh api --paginate --jq '.check_runs[] | select(.app.slug == "github-actions") | select(.name | startswith("bats")) | [(.details_url // ""), (.conclusion // "none")] | @tsv' \
+                  "repos/${REPO}/commits/${SHA}/check-runs?per_page=100")"; then
+                lookup=ok
+                detail="no finished bats jobs for ${SHA}"
+                declare -A run_ok run_bad run_skip
+                run_ids=""
+                while IFS=$'\t' read -r url conclusion; do
+                  [[ -n "$url" && "$url" == *"/runs/"* ]] || continue
+                  run=${url#*/runs/}
+                  run=${run%%/*}
+                  [[ -n "$run" && "$run" != "${GITHUB_RUN_ID:-}" ]] || continue
+                  case ",${run_ids}," in
+                    *,"$run",*) ;;
+                    *) run_ids="${run_ids:+$run_ids,}$run" ;;
+                  esac
+                  case "$conclusion" in
+                    success) run_ok[$run]=$(( ${run_ok[$run]:-0} + 1 )) ;;
+                    skipped) run_skip[$run]=$(( ${run_skip[$run]:-0} + 1 )) ;;
+                    *) run_bad[$run]=$(( ${run_bad[$run]:-0} + 1 )) ;;
+                  esac
+                done <<< "$lines"
+                proof=""
+                docs_list=()
+                if [[ -n "$run_ids" ]]; then
+                  IFS=',' read -r -a run_list <<< "$run_ids"
+                  for run in "${run_list[@]}"; do
+                    o=${run_ok[$run]:-0}
+                    b=${run_bad[$run]:-0}
+                    s=${run_skip[$run]:-0}
+                    if (( o > 0 && b == 0 && s == 0 )); then
+                      proof="${proof} ${run}"
+                    elif (( s > 0 && o == 0 && b == 0 )); then
+                      docs_list+=("$run")
+                    fi
+                  done
                 fi
-                ok=0
-                bad=0
-                while IFS= read -r c; do
-                  [[ -z "$c" ]] && continue
-                  if [[ "$c" == "success" ]]; then
-                    ok=$((ok + 1))
-                  else
-                    bad=$((bad + 1))
-                  fi
-                done <<< "$conclusions"
-                if ((ok > 0 && bad == 0)); then
+                if [[ -n "$proof" ]]; then
                   tested=true
-                  detail="pull request run ${id} finished ${ok} bats jobs for ${SHA}"
-                  break
+                  detail="runs${proof} finished bats jobs for ${SHA}"
+                elif ((${#docs_list[@]} > 0)); then
+                  for run in "${docs_list[@]}"; do
+                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                      lookup=fail
+                      detail="run lookup failed for ${run}"
+                      break
+                    fi
+                    event=${meta%%$'\t'*}
+                    conc=${meta#*$'\t'}
+                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                      tested=true
+                      detail="pull request run ${run} skipped bats as docs-only for ${SHA}"
+                      break
+                    fi
+                  done
                 fi
-                detail="pull request run ${id} did not finish the suite (bats success ${ok}, other ${bad})"
-              done <<< "$ids"
-            else
-              detail="runs lookup failed for ${SHA}"
+              else
+                detail="check run lookup failed for ${SHA}"
+              fi
             fi
             if [[ "$lookup" == "ok" && "$tested" == true ]]; then
               echo "bats=false" >> "$GITHUB_OUTPUT"
@@ -186,7 +220,7 @@ jobs:
       # zero-based job index and reads job-total. Dropping an entry
       # still runs every test.
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
         with:
