@@ -39,13 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # gh reads GH_TOKEN, not the Actions token, unless this is set.
-    # The runs API requires actions: read. pull-requests: read is the
-    # token's pull request scope. Setting any permission clears the rest,
-    # so checkout keeps contents: read.
+    # The runs API requires actions: read. Setting any permission clears
+    # the rest, so checkout keeps contents: read.
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     outputs:
       bats: ${{ steps.d.outputs.bats }}
     steps:
@@ -64,11 +62,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -n "${GH_TOKEN:-}" ]]; then
-            echo "gh token is set"
-          else
-            echo "gh token is missing"
-          fi
           # On main, skip the suite only when a pull request run already
           # finished the bats jobs for this commit. A green run that skipped
           # the suite does not count. A missing token or a lookup failure
@@ -117,12 +110,6 @@ jobs:
               echo "${detail}; running the suite"
             fi
             exit 0
-          fi
-          if [[ -n "${GH_TOKEN:-}" ]] && gh api --jq '.total_count' \
-              "repos/${REPO}/actions/workflows/ci.yml/runs?per_page=1" >/dev/null; then
-            echo "actions lookup: ok"
-          else
-            echo "actions lookup: denied"
           fi
           base="$BASE"
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -344,6 +331,7 @@ jobs:
               pieces=$(((n + 9) / 10))
               base_w=$((w / pieces))
               rem=$((w % pieces))
+              covered=0
               for ((p = 0; p < pieces; p++)); do
                 start=$((p * 10))
                 chunk=("${names[@]:start:10}")
@@ -355,8 +343,16 @@ jobs:
                   filter+=$(ere_escape "${chunk[k]}")
                 done
                 filter+=')$'
+                covered=$((covered + ${#chunk[@]}))
                 add_unit "$pw" "$file" "$filter" "${chunk[@]}"
               done
+              # A name the planner did not parse is in no piece. bats -c
+              # counts it, so the piece total must match that count.
+              got=$(bats -c "$file" | tail -n 1 | tr -d '[:space:]')
+              [[ "$got" == "$covered" ]] || {
+                echo "split $file covers $covered tests, bats -c is $got" >&2
+                exit 1
+              }
             else
               add_unit "$w" "$file" "-" "${names[@]}"
             fi
