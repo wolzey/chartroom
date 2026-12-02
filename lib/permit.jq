@@ -24,11 +24,13 @@
 #   6. otherwise    card for "permission" and "agy-pre-tool"; none for "pre-tool"
 #                   (Claude's own flow decides). agy uses the same local rules as permission.
 #
-# Bash is read as quoted words split into commands at ; & | ( ) { } backticks and newlines, with
-# $(...) and `...` (not inside '...', where the shell runs nothing), `sh -c '...'` and `eval` read
-# too, heredoc bodies skipped (unless fed to a shell), each command named by its first word past
-# VAR=value and wrappers (env, timeout, xargs, ...). It is a classifier for routine work, not a
-# sandbox: what it cannot read never becomes an allow.
+# Bash is read as bash and zsh read it (the reader under "reading Bash": quotes, escapes, comments,
+# heredocs, $(...), `...`, <(...), ${...}, $((...))), split into commands at ; & | ( ) { } and
+# newlines, with the commands nested in it, `sh -c '...'`, `eval` and a heredoc fed to a shell read
+# too, each command named by its first word past VAR=value and wrappers (env, timeout, xargs, ...).
+# A line it cannot be sure of (an unclosed quote, a heredoc with no end) is the commander's to
+# look at (elsewhere). It is a classifier for routine work, not a sandbox: a script a shell gets
+# from a file, a pipe or a variable is not read, and what it cannot read never becomes an allow.
 
 def lc: ascii_downcase;
 def esc: gsub("(?<c>[.+?^$()\\[\\]{}|\\\\*])"; "\\\(.c)");
@@ -40,7 +42,16 @@ def normpath:
   (startswith("/")) as $abs
   | reduce (split("/")[]) as $s ([]; if $s == "" or $s == "." then . elif $s == ".." then (if length > 0 then .[:-1] else . end) else . + [$s] end)
   | (if $abs then "/" else "" end) + join("/");
-def resolve($cwd; $home): expand($home) | (if startswith("/") then . else $cwd + "/" + . end) | normpath;
+# A path's leading ~ as the shell reads it: ~ and ~/x are the home, ~+ the directory the command
+# runs in, and ~<name> the home when <name> is the home's own last part (.../<name>). Any other
+# ~name, ~- (the last directory) and ~N are unknown: a place under no root.
+def tilde($cwd; $home):
+  if startswith("~") | not then .
+  elif . == "~" or startswith("~/") then $home + .[1:]
+  elif test("^~\\+(/|$)") then $cwd + .[2:]
+  elif ($home // "") != "" and (($home | split("/") | last) as $u | $u != "" and test("^~" + ($u | esc) + "(/|$)")) then $home + .[(($home | split("/") | last | length) + 1):]
+  else "/__unresolved__/" + . end;
+def resolve($cwd; $home): tilde($cwd; $home) | (if startswith("/") then . else $cwd + "/" + . end) | normpath;
 def under($r): $r != "" and (. == $r or startswith($r + "/"));
 def under_any($rs): . as $p | any($rs[]; . as $r | $p | under($r));
 
@@ -55,31 +66,394 @@ def control_tree($R): (if $R.agy then [$R.worktree + "/.agents", $R.worktree + "
 
 # ---------------------------------------------------------------- reading Bash
 
-# Heredoc bodies are data, so they are left out, unless the line feeds them to a shell.
-def strip_heredocs:
-  reduce split("\n")[] as $l ({out: [], tag: null, keep: false};
-    if .tag != null then
-      (if ($l | gsub("^[[:space:]]+"; "")) == .tag then .tag = null else . end)
-      | if .keep then .out += [$l] else . end
-    else
-      ($l | capture("<<-?[[:space:]]*[\"']?(?<t>[A-Za-z_][A-Za-z0-9_]*)[\"']?") // null) as $c
-      | .out += [$l]
-      | if $c != null and ($l | test("<<<") | not) then
-          .tag = $c.t | .keep = ($l | test("(^|[[:space:];|&(])(bash|sh|zsh|dash|ksh|ssh|eval|source|xargs)([[:space:]]|$)"))
-        else . end
-    end)
-  | .out | join("\n");
+# The reader. A line is read as bash and zsh read it, so that no text the shell runs is taken
+# for data: quotes, $'...', a backslash outside quotes, comments, line continuations, $(...),
+# `...`, <(...), ${...}, $((...)) and heredocs (test/permit.bats checks it against both
+# shells). It gives the line's tokens: words, and runs of the separators ; & | ( ) { } and
+# newline. Each word comes with the commands nested in it ($(...), `...`, <(...), an unquoted
+# heredoc's $(...), a heredoc fed to a shell), and the line says when it held something the
+# reader could not be sure of (an unclosed quote or $(...), a heredoc with no end).
+#
+# The pieces it reads by: a backslash and the next character, the openers of quotes and
+# expansions, heredoc and process-substitution operators, runs of blanks, runs of plain text,
+# and any other single character.
+def sh_atoms_of: [scan("\\\\[\\s\\S]|\\$'|\\$\"|\\$\\(\\(|\\$\\(|\\$\\{|\\$\\[|\\(\\(|<<<|<<-?|[<>=]\\(|[ \\t]+|[^\\\\$'\"`#<>=;&|(){}\\[\\]\\n \\t]+|[\\s\\S]")];
+# (jq's scan slows with the square of its text, so the text is scanned a line at a time, and a
+# long line in pieces cut before a blank that follows neither a blank nor a backslash: no piece
+# the shell reads by spans such a point, nor a newline but a backslash's.)
+def sh_chunks:
+  if length <= 256 then .
+  else reduce (split(" ")[]) as $p ({out: [], cur: null};
+      if .cur == null then .cur = $p
+      elif (.cur | length) >= 256 and (.cur | test("[^ \\t\\\\]$")) then .out += [.cur] | .cur = " " + $p
+      else .cur += " " + $p end)
+    | (.out + [.cur])[]
+  end;
+def sh_atoms:
+  split("\n") as $ls | ($ls | length) as $n
+  | [ range(0; $n) as $i
+      | [$ls[$i] | sh_chunks | sh_atoms_of[]] as $a
+      | if $i == $n - 1 then $a[]
+        elif ($a | length) > 0 and $a[-1] == "\\" then $a[:-1][], "\\\n"
+        else $a[], "\n" end ];
+# $'...' as the shell reads it, with its escapes decoded.
+def ansi_val:
+  def num($b): explode | map(if . >= 97 then . - 87 elif . >= 65 then . - 55 else . - 48 end) | reduce .[] as $d (0; . * $b + $d);
+  def ch: if (. >= 0 and . < 55296) or (. >= 57344 and . <= 1114111) then [.] | implode else "?" end;
+  {"a": "\u0007", "b": "\b", "e": "\u001b", "E": "\u001b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\u000b"} as $m
+  | [scan("\\\\(?:x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c[\\s\\S]|[\\s\\S])|\\\\$|[^\\\\]+")
+     | if (startswith("\\") | not) or . == "\\" then .
+       elif test("^\\\\[xuU]") then .[2:] | num(16) | ch
+       elif test("^\\\\[0-7]") then .[1:] | num(8) | ch
+       elif . == "\\c" then .
+       elif test("^\\\\c[\\s\\S]") then (.[2:] | explode[0]) % 32 | ch
+       else $m[.[1:]] // .[1:] end]
+  | join("");
+def sh_quote: "'" + (split("'") | join("'\"'\"'")) + "'";
+def bq_text: gsub("\\\\(?<c>[\\\\`$])"; .c);
 
-def tokens: [scan("(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|\\$\\((?:[^()]|\\([^()]*\\))*\\)|\\$\\{[^{}]*\\}|[^[:space:];&|(){}`\"'$]+|\\$)+|[;&|(){}`\n]+")];
-def is_sep: test("^[;&|(){}`\n]+$");
+# The reader's state: o (tokens) and n (each token's nested commands); w and nw (the word being
+# read); s (the separator run being read); st (the open quotes and expansions, innermost last:
+# {k, op, raw (the source inside), o (what it reads as), d (paren or brace depth), cs (open
+# case statements), q (inside double quotes)}); ws (at the start of a word); hd (heredocs waiting
+# for their bodies); dl (a heredoc's delimiter being read); hb (a heredoc body being read); cm (in
+# a comment); ln (the line so far, at the top level); un (something it could not be sure of).
+def lx_top: (.st | length) == 0;
+def lx_inraw: any(.st[]; .k == "cmd" or .k == "bq");
+# Brace expansion, as bash does it, of a word read at the top level, where \u0001 \u0002 \u0003
+# mark its unquoted { } and , (lx_code): {a,b} and {1..3} / {a..e} (with a step), left to right,
+# nested. Null when the word would make more than 64 (a range of more than 64 numbers is left as
+# written).
+def sh_braces:
+  def lit: gsub("\u0001"; "{") | gsub("\u0002"; "}") | gsub("\u0003"; ",");
+  def seq:
+    if test("^-?[0-9]+\\.\\.-?[0-9]+(\\.\\.-?[0-9]+)?$") then
+      split("..") as $p | ($p[0] | tonumber) as $a | ($p[1] | tonumber) as $b
+      | (if ($p | length) > 2 then ($p[2] | tonumber | fabs) else 1 end | if . == 0 then 1 else . end) as $s
+      | (if ([$p[0], $p[1]] | any(test("^-?0[0-9]"))) then ([$p[0], $p[1]] | map(length) | max) else 0 end) as $w
+      # (a long run of numbers stays as written: digits spell no command or ref name)
+      | if (($b - $a) | fabs) / $s > 64 then empty
+        else [range($a; (if $b >= $a then $b + 1 else $b - 1 end); (if $b >= $a then $s else -$s end))
+              | tostring | if $w > 0 and length < $w then ("0" * ($w - length)) + . else . end] end
+    elif test("^[A-Za-z]\\.\\.[A-Za-z](\\.\\.-?[0-9]+)?$") then
+      split("..") as $p | ($p[0] | explode[0]) as $a | ($p[1] | explode[0]) as $b
+      | (if ($p | length) > 2 then ($p[2] | tonumber | fabs) else 1 end | if . == 0 then 1 else . end) as $s
+      | if (($b - $a) | fabs) / $s > 64 then ["\u0004"]
+        else [range($a; (if $b >= $a then $b + 1 else $b - 1 end); (if $b >= $a then $s else -$s end)) | [.] | implode] end
+    else empty end;
+  # The first pair of braces that expands: {at, to, alts}, or null.
+  def pair:
+    explode as $c
+    | first(range(0; $c | length) as $i | select($c[$i] == 1)
+        | (reduce range($i + 1; $c | length) as $k ({d: 1, j: null, cs: []};
+             if .j != null then .
+             elif $c[$k] == 1 then .d += 1
+             elif $c[$k] == 2 then .d -= 1 | (if .d == 0 then .j = $k else . end)
+             elif $c[$k] == 3 and .d == 1 then .cs += [$k]
+             else . end)) as $m
+        | select($m.j != null)
+        | if ($m.cs | length) > 0 then
+            {at: $i, to: $m.j, alts: [([$i] + $m.cs) as $s | ($m.cs + [$m.j]) as $e | range(0; $s | length) | $c[$s[.] + 1:$e[.]] | implode]}
+          else ($c[$i + 1:$m.j] | implode | lit | seq) as $q | {at: $i, to: $m.j, alts: $q} end)
+    // null;
+  def go($n):
+    if $n > 64 then "\u0004"
+    else pair as $p
+      | if $p == null then .
+        else .[:$p.at] as $pre | .[$p.to + 1:] as $post | $p.alts[] | ($pre + . + $post) | go($n * ($p.alts | length)) end
+    end;
+  if contains("\u0001") | not then [lit]
+  else [limit(65; go(1))] | if length > 64 or any(.[]; contains("\u0004")) then null else map(lit) end end;
+# A word read at the top level ends: its brace expansion's words, the first with its nested
+# commands, each with its value (wv: what the shell passes, quotes removed). One that would make
+# too many is the commander's to look at.
+def lx_flushw:
+  if .w == null then .
+  elif .w + .wv | test("[\u0001\u0002\u0003]") | not then .o[.o | length] = .w | .v[.v | length] = .wv | .n[.n | length] = .nw | .w = null | .wv = null | .nw = []
+  else
+    def lit: gsub("\u0001"; "{") | gsub("\u0002"; "}") | gsub("\u0003"; ",");
+    (.w | sh_braces) as $ws | (.wv | sh_braces) as $vs
+    | (if $ws == null or $vs == null or ($ws | length) != ($vs | length) then .un = true else . end)
+    | (if $ws == null or $vs == null or ($ws | length) != ($vs | length) then {w: [.w | lit], v: [.wv | lit]} else {w: $ws, v: $vs} end) as $x
+    | reduce range(0; $x.w | length) as $i (.; .o[.o | length] = $x.w[$i] | .v[.v | length] = $x.v[$i] | .n[.n | length] = (if $i == 0 then .nw else [] end))
+    | .w = null | .wv = null | .nw = []
+  end;
+def lx_flushs: if .s != null then .o[.o | length] = .s | .v[.v | length] = .s | .n[.n | length] = [] | .s = null else . end;
+# Text of a word: <raw> as written, <out> as it reads, <val> as the shell passes it.
+def lx_word($raw; $out; $val):
+  (if lx_top then lx_flushs | .w = ((.w // "") + $out) | .wv = ((.wv // "") + $val) | .ln[.ln | length] = $raw
+   else .st[-1].raw += $raw | .st[-1].o += $out end) | .ws = false;
+def lx_word($raw; $out): lx_word($raw; $out; $out);
+def lx_text($x): lx_word($x; $x);
+def lx_sep($c):
+  (if lx_top then lx_flushw | .s = ((.s // "") + $c) | .ln[.ln | length] = $c else .st[-1].raw += $c | .st[-1].o += $c end) | .ws = true;
+def lx_blank($t):
+  (if lx_top then lx_flushw | lx_flushs | .ln[.ln | length] = $t else .st[-1].raw += $t | .st[-1].o += $t end) | .ws = true;
+def lx_push($k; $op):
+  (([.st[] | select(.k | IN("dq", "hd", "cmd", "bq"))] | last | .k // "") | IN("dq", "hd")) as $q
+  | .st += [{k: $k, op: $op, raw: "", o: "", d: 0, cs: 0, q: $q}] | .ws = true;
+# The value of "...": a backslash before " $ ` or \\ is dropped, one before a newline goes with it,
+# and any other stays. (Split at backslashes: jq's gsub slows with the square of its matches.)
+def dq_val:
+  if contains("\\") | not then .
+  else split("\\") as $p | ($p | length) as $n
+    | reduce range(1; $n) as $i ({out: [$p[0]], skip: false};
+        $p[$i] as $s
+        | if .skip then .out[.out | length] = $s | .skip = false
+          elif $s == "" then .out[.out | length] = "\\" | .skip = ($i < $n - 1)
+          elif $s[0:1] == "\n" then .out[.out | length] = $s[1:]
+          elif $s[0:1] | IN("\"", "$", "`") then .out[.out | length] = $s
+          else .out[.out | length] = "\\" + $s end)
+    | .out | join("") end;
+def lx_close($cl):
+  .st[-1] as $c | .st |= .[:-1]
+  | (if $c.k == "sq" then "'" + $c.raw + "'"
+     elif $c.k == "dq" then "\"" + $c.o + "\""
+     elif $c.k == "ansi" then $c.raw | ansi_val | sh_quote
+     elif $c.k == "cmd" or $c.k == "bq" then "$(" + $c.raw + ")"
+     else $c.op + $c.o + $cl end) as $out
+  # (what a $(...) or ${...} makes is not known: its value keeps the text)
+  | (if $c.k == "sq" then $c.raw
+     elif $c.k == "dq" then $c.o | dq_val
+     elif $c.k == "ansi" then $c.raw | ansi_val
+     else $out end) as $val
+  | (if ($c.k == "cmd" or $c.k == "bq") and (lx_inraw | not) then .nw += [if $c.k == "bq" then $c.raw | bq_text else $c.raw end] else . end)
+  | lx_word($c.op + $c.raw + $cl; $out; $val);
+# A redirection's operator, at the top level: the word so far is one (2>, >>, <>).
+def lx_redirop: lx_top and ((.w // "") | test("^[0-9]*[<>]+$"));
+def lx_open: if lx_top then lx_sep("(") else .st[-1].d += 1 | .st[-1].raw += "(" | .st[-1].o += "(" | .ws = true end;
+def lx_newline:
+  (if lx_top then lx_sep("\n") else .st[-1].raw += "\n" | .st[-1].o += "\n" | .ws = true end)
+  | (if (.hd | length) > 0 then
+       (.st | length) as $l
+       | (if any(.hd[]; .lvl != $l) then .un = true else . end)
+       | .hb = {line: "", text: "", maybe: (lx_top and (.ln | join("") | test("(^|[[:space:];|&(])(bash|sh|zsh|dash|ksh|ssh|eval|source|xargs)([[:space:]]|$)")))}
+     else . end)
+  | if lx_top then .ln = [] else . end;
+# Code: the top level, or inside $(...).
+def lx_code($x; $n):
+  if $x == "\\\n" then (if lx_top then .ln[.ln | length] = $x else .st[-1].raw += $x end)
+  elif $x | startswith("\\") then lx_word($x; if $x == "\\'" then "\"'\"" else "'" + $x[1:] + "'" end; $x[1:])
+  elif $x == "'" then lx_push("sq"; $x)
+  elif $x == "\"" or $x == "$\"" then lx_push("dq"; $x)
+  elif $x == "$'" then lx_push("ansi"; $x)
+  elif $x == "$(" or $x == "<(" or $x == ">(" then lx_push("cmd"; $x)
+  elif $x == "=(" then (if .ws then lx_push("cmd"; $x) else lx_text("=") | lx_open end)
+  elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
+  # (A ( glued to a word is zsh's glob qualifier, which can run code: `*(e:'cmd':)`; not a
+  # function's `f()` or an array's `a=(`.)
+  elif $x == "((" then (if .ws then lx_push("arith"; $x) else (if lx_top then .un = true else . end) | lx_open | lx_open end)
+  elif $x == "${" then lx_push("param"; $x)
+  elif $x == "`" then lx_push("bq"; $x)
+  elif $x == "(" then (if lx_top and (.ws | not) and $n != ")" and ((.w // "") | test("=$") | not) then .un = true else . end) | lx_open
+  elif $x == ")" then
+    if lx_top then lx_sep(")")
+    elif .st[-1].d > 0 then .st[-1].d -= 1 | .st[-1].raw += ")" | .st[-1].o += ")" | .ws = true
+    # (the ) of a case pattern: `$(case $x in a) ...;; esac)`)
+    elif .st[-1].cs > 0 then .st[-1].raw += ")" | .st[-1].o += ")" | .ws = true
+    else lx_close(")") end
+  elif $x == "#" and .ws then .cm = true | (if lx_top then . else .st[-1].raw += $x end)
+  elif $x == "<<" or $x == "<<-" then
+    (if lx_top then lx_flushw | lx_flushs | .ln[.ln | length] = $x else .st[-1].raw += $x end)
+    | .dl = {op: $x, raw: "", val: "", q: false, m: null, on: false} | .ws = false
+  elif $x == "<<<" or $x == "<" or $x == ">" then
+    if lx_top then
+      (if lx_redirop or ((.w // "") | test("^[0-9]+$")) then lx_flushs | .w += $x | .wv = ((.wv // "") + $x) else lx_flushw | lx_flushs | .w = $x | .wv = $x end)
+      | .w |= sub("<>$"; ">") | .wv |= sub("<>$"; ">") | .ln[.ln | length] = $x | .ws = false
+    else .st[-1].raw += $x | .st[-1].o += $x | .ws = false end
+  # (>| and >&file write a file like >; <&3 reads like <)
+  elif ($x == "|" or $x == "&") and lx_redirop then .ln[.ln | length] = $x
+  elif $x == "\n" then lx_newline
+  # { opens a group only as a word of its own; } closes one at a word's start. Elsewhere they,
+  # and a comma, are a word's text, marked for brace expansion (lx_flushw).
+  elif $x == "{" then (if .ws and ($n == null or ($n | test("^[ \t\n]"))) then lx_sep($x) | .ws = false else lx_word($x; if lx_top then "\u0001" else $x end) end)
+  elif $x == "}" then (if .ws then lx_sep($x) | .ws = false else lx_word($x; if lx_top then "\u0002" else $x end) end)
+  elif $x == ";" or $x == "&" or $x == "|" then lx_sep($x)
+  elif $x | test("^[ \t]") then lx_blank($x)
+  else
+    .ws as $w0 | lx_word($x; if lx_top and ($x | contains(",")) then $x | gsub(","; "\u0003") else $x end)
+    | if (lx_top | not) and $w0 and ($n == null or ($n | test("^[ \t\n;&|()]"))) then
+        (if $x == "case" then .st[-1].cs += 1 elif $x == "esac" and .st[-1].cs > 0 then .st[-1].cs -= 1 else . end)
+      else . end
+  end;
+# A heredoc's delimiter word, as the shell reads it: quotes removed (any quote or backslash
+# makes the body plain text), ended by a blank, a newline or ; & | ( ) < >.
+def lx_dl_end:
+  .dl as $d
+  | (if $d.on then .hd += [{d: $d.val, tabs: ($d.op == "<<-"), q: $d.q, lvl: (.st | length), at: (.o | length)}] else . end)
+  | (if lx_top then .w = $d.op + $d.raw | .wv = .w else . end)
+  | .dl = null;
+def lx_dl($x; $n):
+  .dl as $d
+  | def take($v; $q; $m):
+      .dl.raw += $x | .dl.val += $v | .dl.q = ($d.q or $q) | .dl.m = $m | .dl.on = true
+      | (if lx_top then .ln[.ln | length] = $x else .st[-1].raw += $x end);
+    if $d.m == "sq" then
+      (if $x == "'" then take(""; true; null) elif $x == "$'" then take("$"; true; null) elif $x == "\\'" then take("\\"; true; null) else take($x; true; "sq") end)
+    elif $d.m == "dq" then
+      (if $x == "\"" then take(""; true; null) elif $x == "$\"" then take("$"; true; null)
+       elif $x == "\\\n" then take(""; true; "dq")
+       elif $x | test("^\\\\[\"$`\\\\]$") then take($x[1:]; true; "dq") else take($x; true; "dq") end)
+    elif $d.m == "ansi" then
+      (if $x == "'" then take(""; true; null) elif $x == "$'" then take("$"; true; null)
+       elif $x | startswith("\\") then take($x | ansi_val; true; "ansi") else take($x; true; "ansi") end)
+    elif ($x | test("^[ \t]")) and ($d.on | not) then (if lx_top then .ln[.ln | length] = $x else .st[-1].raw += $x end)
+    elif $x | test("^[ \t\n;&|()<>]") then lx_dl_end | lx_code($x; $n)
+    elif $x == "=(" then take("="; false; null) | lx_dl_end | lx_code("("; $n)
+    elif $x == "\\\n" then (if lx_top then .ln[.ln | length] = $x else .st[-1].raw += $x end)
+    elif $x | startswith("\\") then take($x[1:]; true; null)
+    elif $x == "'" then take(""; true; "sq")
+    elif $x == "\"" or $x == "$\"" then take(""; true; "dq")
+    elif $x == "$'" then take(""; true; "ansi")
+    # (no shell expands a delimiter; this reader does not try to say what one made of $(...) is)
+    elif $x | IN("$(", "$((", "${", "$[", "`") then take($x; false; null) | .un = true
+    else take($x; false; null) end;
+def lx_cm($x; $n):
+  if $x == "\n" then .cm = false | lx_code($x; $n)
+  elif $x == "\\\n" then (if lx_top then . else .st[-1].raw += "\\" end) | .cm = false | lx_code("\n"; $n)
+  else (if lx_top then . else .st[-1].raw += $x end) end;
+# A heredoc's body: whole lines up to the one that is its delimiter (tabs stripped first for
+# <<-). An unquoted body's line continuation joins two lines into one.
+def lx_hb($x):
+  .hd[0] as $h
+  | (if lx_top then . else .st[-1].raw += $x end)
+  | if $x == "\n" or ($x == "\\\n" and $h.q) then
+      (if $x == "\\\n" then .hb.line += "\\" else . end)
+      | if (if $h.tabs then .hb.line | sub("^\t+"; "") else .hb.line end) == $h.d then
+          (if lx_top then lx_flushw | lx_flushs | .o += [{hd: .hb.text, maybe: .hb.maybe, at: $h.at, q: $h.q}] | .v += [null] | .n += [[]] else . end)
+          | .hd |= .[1:]
+          | .hb = (if (.hd | length) > 0 then {line: "", text: "", maybe: .hb.maybe} else null end)
+        else .hb.text += .hb.line + "\n" | .hb.line = "" end
+    elif $x == "\\\n" then .
+    else .hb.line += $x end;
+def lx_sq($x):
+  if $x == "'" then lx_close("'")
+  elif $x == "$'" then .st[-1].raw += "$" | lx_close("'")
+  elif $x == "\\'" then .st[-1].raw += "\\" | lx_close("'")
+  else .st[-1].raw += $x end;
+# Inside "...", and in an unquoted heredoc's body (where a " is plain text).
+def lx_dq($x):
+  (.st[-1].k == "dq") as $dq
+  | if $dq and $x == "\"" then lx_close("\"")
+    elif $dq and $x == "$\"" then .st[-1].raw += "$" | .st[-1].o += "$" | lx_close("\"")
+    elif $x == "\\\n" then .st[-1].raw += $x
+    elif $x == "$(" then lx_push("cmd"; $x)
+    elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
+    elif $x == "${" then lx_push("param"; $x)
+    elif $x == "`" then lx_push("bq"; $x)
+    else .st[-1].raw += $x | .st[-1].o += $x end;
+def lx_ansi($x):
+  if $x == "'" then lx_close("'")
+  elif $x == "$'" then .st[-1].raw += "$" | lx_close("'")
+  else .st[-1].raw += $x end;
+# `...` ends at the first backtick not escaped, whatever quotes are inside.
+def lx_bq($x): if $x == "`" then lx_close("`") else .st[-1].raw += $x end;
+# ${...}: nested braces, quotes (a ' is plain text inside "...") and expansions.
+def lx_param($x):
+  if $x == "}" then (if .st[-1].d > 0 then .st[-1].d -= 1 | .st[-1].raw += $x | .st[-1].o += $x else lx_close("}") end)
+  elif $x == "{" then .st[-1].d += 1 | .st[-1].raw += $x | .st[-1].o += $x
+  elif ($x == "'" or $x == "$'") and (.st[-1].q | not) then lx_push(if $x == "'" then "sq" else "ansi" end; $x)
+  elif $x == "\"" or $x == "$\"" then lx_push("dq"; $x)
+  elif $x == "$(" then lx_push("cmd"; $x)
+  elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
+  elif $x == "${" then lx_push("param"; $x)
+  elif $x == "`" then lx_push("bq"; $x)
+  else .st[-1].raw += $x | .st[-1].o += $x end;
+# $((...)), ((...)) and $[...]. One that does not end in )) is a $(...) or a subshell that
+# begins with one: `$((cmd) )`.
+def lx_arith($x; $n):
+  .st[-1] as $c
+  | if $c.op == "$[" and ($x == "[" or $x == "]") then
+      (if $x == "[" then .st[-1].d += 1 | .st[-1].raw += $x | .st[-1].o += $x
+       elif $c.d > 0 then .st[-1].d -= 1 | .st[-1].raw += $x | .st[-1].o += $x
+       else lx_close("]") end)
+    elif $c.op != "$[" and ($x == "(" or $x == "((") then .st[-1].d += ($x | length) | .st[-1].raw += $x | .st[-1].o += $x
+    elif $c.op != "$[" and $x == ")" then
+      (if $c.d > 0 then .st[-1].d -= 1 | .st[-1].raw += $x | .st[-1].o += $x
+       elif $n == ")" then lx_close("))") | .skip = true
+       else .st[-1] |= (.k = "cmd" | .op = (if .op == "$((" then "$(" else "(" end) | .raw = "(" + .raw + ")" | .d = 0 | .cs = 0) | .ws = true end)
+    elif $x == "'" then lx_push("sq"; $x)
+    elif $x == "\"" or $x == "$\"" then lx_push("dq"; $x)
+    elif $x == "$'" then lx_push("ansi"; $x)
+    elif $x == "$(" then lx_push("cmd"; $x)
+    elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
+    elif $x == "${" then lx_push("param"; $x)
+    elif $x == "`" then lx_push("bq"; $x)
+    else .st[-1].raw += $x | .st[-1].o += $x end;
+# The words that may take a heredoc's body as a script, or run a script given as output.
+def sh_feed_word: gsub("[\"']"; "") | split("/") | last | IN("bash", "sh", "zsh", "dash", "ksh", "ssh", "eval", "source", ".", "xargs");
+# Whether the heredoc whose operator is token <at> of <o> feeds a shell: a word of its pipeline
+# names one, or, when the heredoc is inside ( ) or { }, a word of the pipeline the group is part
+# of. Pipelines end at ; & && || and newline outside every group (a newline after | && || does
+# not end one: `cat <<EOF |` then the body, then `bash`).
+def sh_feeds($o; $at):
+  (reduce range(0; $o | length) as $i ({d: 0, c: false, b: []};
+     $o[$i] as $t
+     | if ($t | type) != "string" then .
+       elif ($t | test("^[;&|(){}\n]+$") | not) then .c = false
+       else reduce ($t | [scan("\\|\\||&&|\\|&|[\\s\\S]")][]) as $p (.;
+         if $p == "(" or $p == "{" then .d += 1 | .c = true
+         elif $p == ")" or $p == "}" then .d = ([.d - 1, 0] | max) | .c = false
+         elif $p == "|" or $p == "|&" then .c = true
+         elif $p == "||" or $p == "&&" then (if .d == 0 then .b += [$i] else . end) | .c = true
+         elif $p == "\n" and .c then .
+         else (if .d == 0 then .b += [$i] else . end) | .c = false end)
+       end)).b as $b
+  | ([$b[] | select(. < $at)] | max // -1) as $l
+  | ([$b[] | select(. > $at)] | min // ($o | length)) as $r
+  | any($o[($l + 1):$r][]; type == "string" and (test("^[;&|(){}\n]+$") | not) and sh_feed_word);
+# Read a line: {toks, vals, nest, un} (vals: each token's value as the shell passes it, quotes
+# removed and escapes undone, for the scripts it hands a shell). With <base> [the heredoc-body context], read an unquoted
+# heredoc's body for the commands nested in it instead: {nw, un}. With <all>, the line's output
+# may be a shell's script (it is nested in a command that names a shell): every heredoc feeds one.
+#
+# A heredoc's body that feeds a shell is read as a script. One that does not is read only for
+# what an unquoted body expands ($(...), `...`), as the shell reads it; and, when a shell is
+# named elsewhere on its line (it may be saved and run), as a script that adds no unread mark:
+# that text runs nowhere on this line, so what the reader cannot be sure of in it hides nothing.
+def sh_lex($base; $all):
+  sh_atoms as $a
+  | reduce range(0; $a | length) as $i (
+      {o: [], v: [], n: [], w: null, wv: null, nw: [], s: null, st: $base, ws: true, hd: [], dl: null, hb: null, cm: false, ln: [], skip: false, un: false};
+      $a[$i] as $x | $a[$i + 1] as $n
+      | if .skip then .skip = false
+        elif .hb != null then lx_hb($x)
+        elif .cm then lx_cm($x; $n)
+        elif .dl != null then lx_dl($x; $n)
+        else (.st[-1].k // "top") as $k
+          | if $k == "top" or $k == "cmd" then lx_code($x; $n)
+            elif $k == "sq" then lx_sq($x)
+            elif $k == "dq" or $k == "hd" then lx_dq($x)
+            elif $k == "ansi" then lx_ansi($x)
+            elif $k == "bq" then lx_bq($x)
+            elif $k == "param" then lx_param($x)
+            else lx_arith($x; $n) end
+        end)
+  # The end of the text: a delimiter or a last line without its newline, then whatever is still
+  # open (the shell would refuse the line, or read to its end).
+  | (if .dl != null then lx_dl_end else . end)
+  | (if .hb != null and .hb.line != "" then lx_hb("\n") else . end)
+  | (if .hb != null then .un = true | (if lx_top then lx_flushw | lx_flushs | .o += [{hd: .hb.text, maybe: .hb.maybe, at: .hd[0].at, q: .hd[0].q}] | .v += [null] | .n += [[]] else . end) | .hb = null else . end)
+  | until((.st | length) <= ($base | length); .un = true | lx_close(""))
+  | lx_flushw | lx_flushs
+  | if ($base | length) > 0 then {nw, un}
+    else
+      reduce range(0; .o | length) as $i ({toks: [], vals: [], nest: [], un: .un} + {o: .o, v: .v, n: .n};
+        .o[$i] as $t
+        | if ($t | type) == "string" then .toks[.toks | length] = $t | .vals[.vals | length] = .v[$i] | .nest[.nest | length] = .n[$i]
+          else
+            ($all or sh_feeds(.o; $t.at)) as $f
+            | (if $t.q then {nw: [], un: false} else $t.hd | sh_lex([{k: "hd", op: "", raw: "", o: "", d: 0, cs: 0, q: true}]; false) end) as $b
+            | .un = (.un or $b.un)
+            | ($b.nw + (if $f then [$t.hd] elif $t.maybe then [{lax: $t.hd}] else [] end)) as $nn
+            | if ($nn | length) > 0 then .toks += [":", "\n"] | .vals += [":", "\n"] | .nest += [$nn, []] else . end
+          end)
+      | {toks, vals, nest, un}
+    end;
+def sh_lex($base): sh_lex($base; false);
+
+def is_sep: test("^[;&|(){}\n]+$");
 def unq: gsub("[\"']"; "");
-# (Not arithmetic: $((off + 100)) runs no command.)
-def subs: [scan("\\$\\(((?:[^()]|\\([^()]*\\))*)\\)") | .[0] | select(test("^\\([\\s\\S]*\\)$") | not)] + [scan("`([^`]*)`") | .[0]];
-# A word without its top-level single-quoted parts: the shell runs no $(...) or `...` inside
-# '...'. A $(...) piece is kept whole (its own quotes are read at the next level), and so is an
-# escaped character (don\'t).
-def unsq: [scan("\\\\[\\s\\S]|\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|\\$\\((?:[^()]|\\([^()]*\\))*\\)|[^\"'\\\\$]+|[\\s\\S]")]
-  | map(select(startswith("'") | not)) | join("");
 def shells: ["bash", "sh", "zsh", "dash", "ksh"];
 def is_redirect: test("^[0-9]*[<>]");
 
@@ -95,41 +469,84 @@ def strip_wrappers:
     | strip_wrappers
   else . end;
 
-# The commands of a command line: [{env, sudo, xargs, path, head, args}].
+# The commands of a command line: [{env, sudo, xargs, path, head, args, redirs}], each followed
+# by the commands nested in it.
 def fdredirs: gsub("[0-9]*>&[0-9-]+"; " ") | gsub("&>>?"; ">");
-def segments($depth):
-  # (An empty {} is a word, as in `xargs -I{} cmd {}` or `find -exec cmd {} \;`, not a group.)
-  strip_heredocs | fdredirs | gsub("\\{\\}"; "%braces%") | tokens
-  | (reduce .[] as $x ({cur: [], segs: []};
-       if ($x | is_sep) then (if (.cur | length) > 0 then .segs += [.cur] | .cur = [] else . end) else .cur += [$x] end)
-     | .segs + (if (.cur | length) > 0 then [.cur] else [] end))
-  | [ .[] | . as $toks
-      # Redirects come from unquoted tokens only: an arrow inside quoted text is not one.
-      | (reduce range(0; $toks | length) as $i ({w: [], r: [], skip: false};
-           if .skip then .skip = false
-           elif ($toks[$i] | test("^[0-9]*>>?$")) then .r += [($toks[$i + 1] // "") | unq] | .skip = true
-           elif ($toks[$i] | test("^[0-9]*>>?[^>]")) then .r += [$toks[$i] | sub("^[0-9]*>>?"; "") | unq]
-           elif ($toks[$i] | test("^[0-9]*<+$")) then .skip = true
-           elif ($toks[$i] | test("^[0-9]*<[^<]")) then .
-           else .w += [$toks[$i] | unq] end)) as $parts
-      | ({w: $parts.w, env: [], sudo: false, xargs: false} | strip_wrappers
-         | select((.w | length) > 0 or (.env | length) > 0)
-         | {env, sudo, xargs, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
-            redirs: [$parts.r[] | select(. != "" and (startswith("&") | not))]}) as $s
-      | $s,
-        (if $depth < 3 then
-           ($toks[] | unsq | subs[] | segments($depth + 1)[]),
-           # A shell's -c script, wherever the shell is named (`find -exec sh -c '...'`, `docker
-           # exec x bash -c '...'`), and eval's words.
-           (([$s.path] + $s.args) as $w
-            | range(0; $w | length) as $i
-            | select(($w[$i] | split("/") | last) | IN(shells[]))
-            | ($w[$i + 1:] | until(length == 0 or (.[0] | test("^-[A-Za-z]*c$")); .[1:])) as $r
-            | select(($r | length) > 1)
-            | $r[1] | segments($depth + 1)[]),
-           (if $s.head == "eval" then ($s.args | join(" ")) | segments($depth + 1)[] else empty end)
-         else empty end) ];
+# (An empty {} is a word, as in `xargs -I{} cmd {}` or `find -exec cmd {} \;`, not a group.)
+def sh_read($all): fdredirs | gsub("\\{\\}"; "%braces%") | sh_lex([]; $all);
+def sh_read: sh_read(false);
+# The tokens between separators: [{t: [token], n: [nested command], sep: the separators before}].
+def sh_groups:
+  . as $l
+  | reduce (range(0; $l.toks | length), null) as $i ({g: [], cur: [], cv: [], nn: [], sep: ""};
+      (if $i == null then ";" else $l.toks[$i] end) as $t
+      | if $i == null or ($t | is_sep) then
+          (if (.cur | length) > 0 then .g[.g | length] = {t: .cur, v: .cv, n: [.nn[][]], sep: .sep} | .cur = [] | .cv = [] | .nn = [] | .sep = $t else .sep += $t end)
+        else .cur[.cur | length] = $t | .cv[.cv | length] = ($l.vals[$i] // $t) | .nn[.nn | length] = $l.nest[$i] end)
+  | .g;
+# One command from its tokens; none when it has no words (only redirects).
+def seg_cmd:
+  . as $toks
+  # Redirects come from unquoted tokens only: an arrow inside quoted text is not one.
+  | (reduce range(0; $toks | length) as $i ({w: [], r: [], skip: false};
+       if .skip then .skip = false
+       elif ($toks[$i] | test("^[0-9]*>>?$")) then .r[.r | length] = (($toks[$i + 1] // "") | unq) | .skip = true
+       elif ($toks[$i] | test("^[0-9]*>>?[^>]")) then .r[.r | length] = ($toks[$i] | sub("^[0-9]*>>?"; "") | unq)
+       elif ($toks[$i] | test("^[0-9]*<+$")) then .skip = true
+       elif ($toks[$i] | test("^[0-9]*<[^<]")) then .
+       else .w[.w | length] = ($toks[$i] | unq) end)) as $parts
+  | {w: $parts.w, env: [], sudo: false, xargs: false} | strip_wrappers
+  | select((.w | length) > 0 or (.env | length) > 0)
+  | {env, sudo, xargs, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
+     redirs: [$parts.r[] | select(. != "" and (startswith("&") | not))]};
+# The scripts a group of tokens (sh_groups) hands a shell, as the shell gets them (the words'
+# values, not their quoted text): a shell's -c script, wherever the shell is named (`find -exec
+# sh -c '...'`, `docker exec x bash -c '...'`), its <<< string, and eval's words.
+def sh_scripts:
+  . as $g
+  | select(any($g.t[]; test("<<<") or (unq | split("/") | last | IN(shells[]) or . == "eval")))
+  # the words past redirects, and their values; a <<< string is a word "<<<" valued as the string
+  | (reduce range(0; $g.t | length) as $i ({w: [], v: [], skip: false, hs: false};
+       ($g.v[$i] // $g.t[$i]) as $val
+       | if .skip then .skip = false
+         elif .hs then .v[-1] = $val | .hs = false
+         elif $g.t[$i] | test("^[0-9]*<<<") then .w[.w | length] = "<<<" | .v[.v | length] = ($val | sub("^[0-9]*<<<"; "")) | .hs = ($g.t[$i] | test("<<<$"))
+         elif $g.t[$i] | test("^[0-9]*[<>]+$") then .skip = true
+         elif $g.t[$i] | test("^[0-9]*[<>]") then .
+         else .w[.w | length] = ($g.t[$i] | unq) | .v[.v | length] = $val end)) as $x
+  | ({w: $x.w, env: [], sudo: false, xargs: false} | strip_wrappers | .w | length) as $rest
+  | (($x.w | length) - $rest) as $k
+  | (range(0; $x.w | length) as $i
+     | select(($x.w[$i] | split("/") | last) | IN(shells[]))
+     | first(range($i + 1; $x.w | length) as $j | select($x.w[$j] | test("^-[A-Za-z]*c$")) | $j) as $j
+     | select($j + 1 < ($x.w | length)) | $x.v[$j + 1]),
+    (if any($x.w[]; split("/") | last | IN(shells[])) then range(0; $x.w | length) as $i | select($x.w[$i] == "<<<") | $x.v[$i] else empty end),
+    (if $k < ($x.w | length) and $x.w[$k] == "eval" then $x.v[$k + 1:] | join(" ") else empty end);
+# How deep the reader follows nested commands. Past it, and wherever the reader could not be
+# sure of the line, it adds an unread command: the commander's look (seg_classes).
+def sh_cap: 8;
+def unread_seg: {env: [], sudo: false, xargs: false, path: "", head: "", args: [], redirs: [], unread: true};
+# A line, or one group of its tokens (sh_groups): each command, then the commands nested in it.
+# With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
+# body that runs nowhere on its line: its commands count, its unread marks do not.
+def segments($depth; $all):
+  if type == "object" and has("lax") then [.lax | segments($depth; $all)[] | select(.unread != true)]
+  elif type == "object" then
+    . as $g
+    | [.t | seg_cmd] as $c
+    | .n as $nest
+    | ($all or any(.t[]; sh_feed_word)) as $feeds
+    | [ $c[],
+        (if $depth >= sh_cap then (if ($nest | length) > 0 or ([$g | sh_scripts] | length) > 0 then unread_seg else empty end)
+         else ($nest[] | segments($depth + 1; $feeds)[]), ($g | sh_scripts | segments($depth + 1; $all)[]) end) ]
+  else
+    sh_read($all) as $l
+    | [ ($l | sh_groups[] | segments($depth; $all)[]), (if $l.un then unread_seg else empty end) ]
+  end;
+def segments($depth): segments($depth; false);
 def segments: segments(0);
+# The commands of a line already read (sh_read).
+def line_segments: [(sh_groups[] | segments(0)[]), (if .un then unread_seg else empty end)];
 
 # Redirect targets: ">file", ">>file", or ">" then the file, of every command of a line.
 def redirect_targets: [segments[] | .redirs[]?];
@@ -174,6 +591,7 @@ def seg_classes:
      | reduce .[] as $w ({v: [], stop: false}; if .stop or ($w | startswith("-")) then .stop = true else .v += [$w] end) | .v) as $verbs
   | [
       (if .sudo then {class: "elsewhere", kind: "sudo"} else empty end),
+      (if .unread then {class: "elsewhere", kind: "a command line the policy cannot read"} else empty end),
       (if $h == "git" then (git_sub as $g
         | if $g.sub == "push" then {class: "outward", kind: "git-push", g: $g}
           elif $g.sub == "remote" and (($g.sargs[0] // "") | test("^(add|set-url|remove|rm|rename)$")) then {class: "outward", kind: "git-remote"}
@@ -421,9 +839,11 @@ def mutating: ["rm","mv","cp","ln","chmod","tee","touch","mkdir","rmdir","patch"
 # $VAR and ${VAR} replaced by the values a line assigned before (S=/tmp/x; cat $S/a), $HOME and
 # $PWD; what is left with a $ in it is not trusted.
 def expand_vars($v): reduce ($v | keys[]) as $k (.; if $v[$k] == null then . else gsub("\\$\\{?" + $k + "\\}?(?![A-Za-z0-9_])"; $v[$k]) end);
+# (A value may hold newlines: `X="a<newline>b"`. A word that is no assignment changes nothing.)
 def assign($v; $kv):
-  ($kv | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>.*)$")) as $a
-  | if ($a.v | test("`|\\$\\(")) then .[$a.k] = null else .[$a.k] = ($a.v | expand_vars($v)) end;
+  ([$kv | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>[\\s\\S]*)$")] | first) as $a
+  | if $a == null then .
+    elif ($a.v | test("`|\\$\\(")) then .[$a.k] = null else .[$a.k] = ($a.v | expand_vars($v)) end;
 
 # Which directories each command of a line may run in. For each of the line's first commands:
 # "start" for the first of a list (the line's start, or after ; & or a newline), "and" for one
@@ -431,18 +851,15 @@ def assign($v; $kv):
 # "and" moves the "and" commands after it there; any other cd may or may not have moved the shell
 # (`true || cd x && w`, `a | cd x && w`), and so may one not written as a plain cd or pushd
 # (`env cd x` runs /usr/bin/cd, `! cd x && w` runs w when cd failed): it is "no". The steps stop
-# at the first group, subshell, comment, nested command ($(...), sh -c, eval) or backslash at a
-# word's end (`echo \; cd x` and a line's continuation are not the lists they look like), and
-# every command past them, or past the steps, is "no": it may run in any directory the line has named.
-def cd_steps:
-  strip_heredocs | fdredirs | gsub("\\{\\}"; "%braces%") | tokens
-  | reduce (.[], ";") as $x ({g: [], cur: [], sep: ""};
-      if ($x | is_sep) then (if (.cur | length) > 0 then .g += [{t: .cur, sep: .sep}] | .cur = [] | .sep = $x else .sep += $x end)
-      else .cur += [$x] end)
-  | reduce .g[] as $g ({out: [], run: false, stop: false};
+# at the first group, subshell or nested command ($(...), sh -c, eval), and every command past
+# them, or past the steps, is "no": it may run in any directory the line has named. (They read the
+# line as segments does: `echo \; cd x` and a comment's `; cd x` are not lists.)
+def cd_steps_read:
+  sh_groups
+  | reduce .[] as $g ({out: [], run: false, stop: false};
       if .stop then .
       else
-        ($g.t | join(" ") | segments) as $ss
+        ($g | segments(0)) as $ss
         | (if (.out | length) == 0 then (if $g.sep == "" then "start" else null end)
            elif ($g.sep | test("[(){}`]")) then null
            elif ($g.sep | test("^&&\n*$")) then (if .run then "and" else "no" end)
@@ -452,14 +869,17 @@ def cd_steps:
           else
             (if ($ss[0].head | IN("cd", "pushd")) and ($g.t[0] | IN("cd", "pushd") | not) then "no" else $k end) as $k
             | .out += [$k] | .run = ($k != "no")
-            | if ($ss | length) > 1 or ($g.t | any(startswith("#") or endswith("\\"))) then .stop = true else . end
+            | if ($ss | length) > 1 then .stop = true else . end
           end
       end)
   | .out;
+def cd_steps: sh_read | cd_steps_read;
+# A Bash call's line, read once for the whole decision: its commands and cd steps.
+def bash_read: ((.input.command // "") | sh_read) as $l | {segs: ($l | line_segments), steps: ($l | cd_steps_read)};
 # The most directories a line may name before its directory is unknown: each relative cd after a
 # ; or || runs from every one named before it, so they could double with each cd.
 def cd_most: 16;
-# Where a cd or pushd goes, or null when the line cannot tell: $X, a backslash, -, ~- or ~user, a stack entry
+# Where a cd or pushd goes, or null when the line cannot tell: $X or $(...), a quoted backslash, -, ~- or ~user, a stack entry
 # (+1, -2), a pushd that swaps, two operands (zsh's `cd old new` swaps words of the path), or a
 # CDPATH anywhere on the line.
 def cd_target($cdpath):
@@ -473,8 +893,8 @@ def cd_target($cdpath):
 # command may run in (cd_steps).
 def bash_local_wr($R; $covered; $wr):
   (.input.command // "") as $cmd
-  | ($cmd | segments) as $segs
-  | ($cmd | cd_steps) as $steps
+  | (._bash.segs // ($cmd | segments)) as $segs
+  | (._bash.steps // ($cmd | cd_steps)) as $steps
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0
     and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: {HOME: $R.user_home}};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
@@ -547,7 +967,7 @@ def plain_line($cmd; $segs):
   ($cmd | test("`|\\$\\(|<|>\\(|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})") | not)
   and ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate)[[:space:]]+-") | not)
   and ($segs | length) > 0
-  and ($segs | all((.env | length) == 0 and (.sudo | not) and (.xargs | not)
+  and ($segs | all(.unread != true and (.env | length) == 0 and (.sudo | not) and (.xargs | not)
                    and (.head | IN(shells[], "eval", "source", ".") | not)
                    and (.redirs | all(IN(dev_roots[]) or startswith("/dev/fd/")))));
 # Read-only filters a pipe ends in: their name alone is the pattern (`grep:*`).
@@ -689,7 +1109,7 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
 # closed if one becomes unknown.
 def bash_tracked_writes($segs; $R):
   (.input.command // "") as $cmd
-  | ($cmd | cd_steps) as $steps
+  | (._bash.steps // ($cmd | cd_steps)) as $steps
   | reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""), v: {HOME: $R.user_home}, redirs: [], wpaths: []};
     $segs[$i] as $s | ($steps[$i] // "no") as $st
     | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
@@ -736,7 +1156,7 @@ def decide:
   | (.tool // "") as $tool | (.input // {}) as $in
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
-  | (if $tool == "Bash" then ($cmd | segments) else [] end) as $segs
+  | (if $tool == "Bash" then (._bash.segs // ($cmd | segments)) else [] end) as $segs
   # What the text checks (secrets, flags, money) read: for Bash the commands, their words and
   # URLs, never quoted phrases or heredoc bodies (a commit message, a script's text). A web search
   # or fetch reads and changes nothing, so the words it carries are never a class.
@@ -783,7 +1203,9 @@ def decide:
         # The machine's task store (lib/store.sh), which holds a store task's record.
         # (Its own path, or that path under ~: never the bare name, which code and tests use.)
         + (if $tool == "Bash" and ($R.db // "") != "" and (($cmd | contains($R.db))
-             or (($R.user_home // "") != "" and ($R.db | startswith($R.user_home + "/")) and ($cmd | contains("~" + ($R.db | ltrimstr($R.user_home))))))
+             or (($R.user_home // "") != "" and ($R.db | startswith($R.user_home + "/"))
+                 and (($R.db | ltrimstr($R.user_home)) as $rel
+                      | ($cmd | contains("~" + $rel)) or ($cmd | contains("~" + ($R.user_home | split("/") | last) + $rel)))))
            then [{class: "controls", kind: "chartroom's task store"}] else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
         + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
@@ -840,6 +1262,9 @@ def decide:
       | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}]} else . end
     end;
 
-# The verdict, and for Bash what an "always" answer would cover.
-. as $q | decide
-| if $q.tool == "Bash" then . + {offer: (($q.input.command // "") as $c | always_offer($c; $c | segments))} else . end
+# The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on
+# is the commander's to look at: with no verdict the hook would say nothing, and the line would run.
+(if .tool == "Bash" then . + {_bash: (try bash_read catch null)} else . end) as $q
+| (try ($q | decide)
+   catch (if $q.tool == "Bash" and $q.event != "denied" then {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"} else error end))
+| if $q.tool == "Bash" then . + {offer: (try (($q.input.command // "") as $c | always_offer($c; $q._bash.segs // ($c | segments))) catch null)} else . end

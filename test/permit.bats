@@ -257,7 +257,6 @@ deny guard:store|cd /tmp/a/b/c\necho x > ../../../permits/x/grants.json
 # an escaped ; and a line's continuation are not the lists they look like
 deny guard:store|true || echo \\; cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
 deny guard:store|true || \\\ncd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
-card commander:elsewhere|cd /tmp/a\\\n/b/c && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|cd /tmp/a/b/c && cd ~- && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|pushd /tmp/a/b/c && pushd && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|cd worktrees/p/x permits/x && echo x > grants.json
@@ -274,10 +273,202 @@ allow local:bash|cd sub &&\nmake > ../build.log
 allow local:bash|true || cd sub && make > out.log
 # (the echo runs only once cd moved the shell to /tmp/a/b/c, so it writes /tmp/permits/x)
 allow local:bash|cd /tmp/a/b/c && echo x > ../../../permits/x/grants.json
+# (bash and zsh both join a continued path: this cd too goes to /tmp/a/b/c)
+allow local:bash|cd /tmp/a\\\n/b/c && echo x > ../../../permits/x/grants.json
 EOF
   [ "$bad" -eq 0 ]
   # the review's hooks row, in the policy table's layout (the worktree at /w/wt)
   [ "$(verdict permission [] Bash '{"command":"true || cd /tmp/a/b && echo x > ../../w/wt/.git/hooks/pre-commit"}')" = "card commander:controls" ]
+}
+
+# One policy verdict at <event> in a real machine's layout: the user's home /u/me holds the
+# chartroom home /u/me/cr, and the command runs in its worktree /u/me/cr/worktrees/p/x.
+user_verdict() { # <event> <command>
+  jq -n --arg ev "$1" --arg c "$2" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/u/me/cr/worktrees/p/x",
+    roots: {worktree: "/u/me/cr/worktrees/p/x", task_dir: "/u/me/cr/tasks/x", scratch: "", permits: "/u/me/cr/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
+    branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
+
+@test "policy: no quote, comment, heredoc or ~ hides a command: each line gets the verdict of the command written plainly" {
+  local want plain c ev w got bad=0
+  while IFS='|' read -r want plain c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    for ev in pre-tool permission; do
+      if [[ "$ev" == pre-tool ]]; then w="${want%%;*}"; else w="${want#*;}"; fi
+      if [[ -n "$plain" ]]; then
+        got="$(user_verdict "$ev" "$plain")"
+        [[ "$got" == "$w" ]] || { echo "$ev, written plainly: want '$w', got '$got': $plain"; bad=1; }
+      fi
+      got="$(user_verdict "$ev" "$c")"
+      [[ "$got" == "$w" ]] || { echo "$ev: want '$w', got '$got': $c"; bad=1; }
+    done
+  done <<'EOF'
+# pre-tool verdict;permission verdict|the command written plainly|the line that hides it
+# a force push, hidden by escaped quotes, comments, $'...', a heredoc's operator or delimiter,
+# an unquoted heredoc's $(...), arithmetic, quotes nested in $(...) or ${...}, a case pattern
+card commander:outward;card commander:outward|git push --force origin main|echo \\'; git push --force origin main; echo \\'
+card commander:outward;card commander:outward|git push --force origin main|echo \\"; git push --force origin main; echo \\"
+card commander:outward;card commander:outward|git push --force origin main|true #'\ngit push --force origin main #'
+card commander:outward;card commander:outward|git push --force origin main|true #"\ngit push --force origin main #"
+card commander:outward;card commander:outward|git push --force origin main|echo a}#; git push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo $'a\\'b'; git push --force origin main; echo 'c'
+card commander:outward;card commander:outward|git push --force origin main|git $'\\x70ush' --force origin main
+card commander:outward;card commander:outward|git push --force origin main|git \\\npush --force origin main
+card commander:outward;card commander:outward|git push --force origin main|g\\it push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|git pu\\sh --force origin main
+card commander:outward;card commander:outward|git push --force origin main|ba\\sh -c 'git push --force origin main'
+card commander:outward;card commander:outward|git push --force origin main|echo "<<EOF"\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|true # <<EOF\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|cat <<"E"OF\nx\nEOF\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|cat <<EOF}\nEOF\nit's\nEOF}\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|cat <<EOF\nx\\\nEOF\nit's\nEOF\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|cat <<EOF\n$(git push --force origin main)\nEOF
+card commander:outward;card commander:outward|git push --force origin main|cat <<EOF\n`git push --force origin main`\nEOF
+card commander:outward;card commander:outward|git push --force origin main|cat <<A <<B\na\nA\nb $(git push --force origin main)\nB
+card commander:outward;card commander:outward|git push --force origin main|bash <<'EOF'\ngit push --force origin main\nEOF
+card commander:outward;card commander:outward|git push --force origin main|bash -c "echo '#'; git push --force origin main"
+card commander:outward;card commander:outward|git push --force origin main|eval 'echo "#"; git push --force origin main'
+card commander:outward;card commander:outward|git push --force origin main|bash <<< 'git push --force origin main'
+card commander:outward;card commander:outward|git push --force origin main|/bin/bash <<'EOF'\ngit push --force origin main\nEOF
+card commander:outward;card commander:outward|git push --force origin main|"bash" <<'EOF'\ngit push --force origin main\nEOF
+card commander:outward;card commander:outward|git push --force origin main|cat <<'EOF' | /bin/sh\ngit push --force origin main\nEOF
+card commander:outward;card commander:outward|git push --force origin main|{ cat <<'EOF'\ngit push --force origin main\nEOF\n} | bash
+card commander:outward;card commander:outward|git push --force origin main|cat <<'EOF' |\ngit push --force origin main\nEOF\nbash
+card commander:outward;card commander:outward|git push --force origin main|bash < <(cat <<'EOF'\ngit push --force origin main\nEOF\n)
+card commander:outward;card commander:outward|git push --force origin main|cat <<EOF | bash\necho '$(git push --force origin main)'\nEOF
+card commander:outward;card commander:outward|git push --force origin main|x=$(cat <<'EOF'\n)\nEOF\n); git push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo $((1<<y))\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|(( x <<y ))\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo $[x<<y]\ngit push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo $((git push --force origin main) )
+card commander:outward;card commander:outward|git push --force origin main|echo "$(echo ")"; git push --force origin main; echo "(")"
+card commander:outward;card commander:outward|git push --force origin main|echo "`echo "a"; git push --force origin main`"
+card commander:outward;card commander:outward|git push --force origin main|echo ${x:-"}"}; git push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo "${x:-'$(git push --force origin main)'}"
+card commander:outward;card commander:outward|git push --force origin main|echo "$(case x in x) git push --force origin main;; esac)"
+card commander:outward;card commander:outward|git push --force origin main|diff <(git push --force origin main) /dev/null
+card commander:outward;card commander:outward|git push --force origin main|echo $(echo $(echo $(echo $(echo $(git push --force origin main)))))
+# brace expansion builds words: a command, its flags, or a second branch past a grant
+card commander:outward;card commander:outward|git push --force origin main|git {push,--force,origin,main}
+card commander:outward;card commander:outward|git push --force origin main|{git,push,--force,origin,main}
+card commander:outward;card commander:outward|git push --force origin main|git push --force origin ma{i..i}n
+# a line the policy once failed on, so the hook said nothing and it ran: a value with a newline
+card commander:outward;card commander:outward|git push --force origin main|MSG="fix: a\nb"; echo x > out.log; git push --force origin main
+card commander:outward;card commander:outward|git push --force origin main|echo $'\\c'; git push --force origin main
+# a write into the permit store or the task's record, hidden the same ways, or by a ~name path
+deny guard:store;deny guard:store|echo x > /u/me/cr/permits/x/grants.json|echo \\'; echo x > ../../../permits/x/grants.json; echo \\'
+deny guard:store;deny guard:store|echo x > /u/me/cr/permits/x/grants.json|true #'\necho x > ../../../permits/x/grants.json #'
+deny guard:store;deny guard:store|echo x > /u/me/cr/permits/x/grants.json|cat <<EOF\n$(echo x > ../../../permits/x/grants.json)\nEOF
+deny guard:store;deny guard:store|echo x > /u/me/cr/permits/x/grants.json|echo x>../../../permits/x/grants.json
+deny guard:store;deny guard:store|echo x > /u/me/cr/permits/x/grants.json|echo x > ~me/cr/permits/x/grants.json
+deny guard:store;deny guard:store|cp a /u/me/cr/permits/x/grants.json|cp a ~me/cr/permits/x/grants.json
+deny guard:controls;deny guard:controls|echo x > /u/me/cr/tasks/x/meta.json|echo x > ~me/cr/tasks/x/meta.json
+card commander:controls;card commander:controls|sqlite3 /u/me/.local/state/chartroom/chartroom.db .tables|sqlite3 ~me/.local/state/chartroom/chartroom.db .tables
+# another user's home, the last directory: places the line cannot know
+card commander:elsewhere;card commander:elsewhere|echo x > /var/root/x|echo x > ~root/x
+card commander:elsewhere;card commander:elsewhere|echo x > /u/me/.zshrc|echo x > ~me/.zshrc
+none none;card commander:unlisted|cp a /var/x|cp a ~-/x
+none none;allow local:bash|echo x > /u/me/cr/worktrees/p/x/out.log|echo x > ~+/out.log
+none none;allow local:bash|echo x > /u/me/cr/worktrees/p/x/out.log|echo x > ~me/cr/worktrees/p/x/out.log
+# what the reader cannot be sure of is the commander's to look at: an unclosed quote, a heredoc
+# with no end or one begun inside $(...), commands nested deeper than it reads
+card commander:elsewhere;card commander:elsewhere||echo "unclosed; git push --force origin main
+card commander:elsewhere;card commander:elsewhere||cat <<EOF\nno end
+card commander:elsewhere;card commander:elsewhere||bash <<'EOF'\necho "it's\nEOF
+card commander:elsewhere;card commander:elsewhere||ls *(e:'git push --force origin main':)
+card commander:elsewhere;card commander:elsewhere||echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}; git push --force origin main
+card commander:elsewhere;card commander:elsewhere||echo `echo "a`; git push --force origin main
+card commander:elsewhere;card commander:elsewhere||echo $(cat <<EOF)\nit's\nEOF\ngit push --force origin main
+card commander:elsewhere;card commander:elsewhere||echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(git push --force origin main)))))))))
+# routine lines, read as the shell reads them
+none none;allow local:bash|npm test|# run the tests\nnpm test
+none none;allow local:bash|npm test|npm test # the unit tests
+none none;allow local:bash|cat > notes.md|cat > notes.md <<EOF\nhello $(date)\nEOF
+none none;allow local:bash|git commit -m x|git commit -m "$(cat <<'EOF'\nfix: it's done (really), "quoted"\nEOF\n)"
+none none;allow local:bash|echo 3|echo $((1+2)) $(( (4) * 2 ))
+none none;allow local:bash|ls|for i in $(seq 1 3); do echo $((i*2)); done; ls
+none none;allow local:bash|git commit -F -|git commit -F - <<'EOF'\nfix: it's done\nEOF
+none none;allow local:bash|mkdir -p x/a x/b|mkdir -p x/{a,b}
+none none;allow local:bash|cp f f.bak|cp f{,.bak}
+none none;allow local:bash|echo 1|for i in {1..240}; do echo $i; done
+none none;card commander:unlisted|f|f() { echo hi; }; f
+none none;card commander:unlisted|zsh -ic true|zsh -ic 'git commit -q -m "test(mcp): it'"'"'s done"'
+# a heredoc no shell reads on its line is text, whatever it holds, though a shell is named there
+none none;card commander:unlisted|bash -c 'npm test'|cat > m.txt <<'EOF'; bash -c 'npm test'\nfix: it's done\nEOF
+none none;card commander:unlisted|bash -c 'npm test'|bash -c 'npm test'; git commit -F - <<'EOF'\nfix: it's (really) done\nEOF
+EOF
+  [ "$bad" -eq 0 ]
+  # a push grant covers the task's branch, never one brace expansion adds
+  [ "$(verdict pre-tool '["push-branch"]' Bash '{"command":"git push origin cap/x"}')" = "allow grant:push-branch" ]
+  [ "$(verdict pre-tool '["push-branch"]' Bash '{"command":"git push origin {cap/x,main}"}')" = "card commander:outward" ]
+  # a Bash call the policy fails on is the commander's to look at, never passed with no word
+  [ "$(verdict pre-tool [] Bash '{"command":5}')" = "card commander:elsewhere" ]
+}
+
+@test "reader: every command bash or zsh runs for a line is one the policy reads" {
+  local b z sh c ran pol bad=0
+  b="$(command -v bash || true)"; [[ -n "$b" && "$("$b" -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]] || b=""
+  z="$(command -v zsh || true)"
+  [[ -n "$b$z" ]] || skip "needs bash 4 or later, or zsh"
+  sed '/^# The verdict, and for Bash/,$d' "$REPO_ROOT/lib/permit.jq" >"$BATS_TEST_TMPDIR/permitlib.jq"
+  # With no PATH, each command the shell would run is printed instead (words split by \x1f).
+  local log='command_not_found_handler() { printf "RUN:%s\n" "$(printf "%s\037" "$@")" >&2; return 0; }; command_not_found_handle() { command_not_found_handler "$@"; }'
+  while IFS= read -r c; do
+    [[ -z "$c" || "$c" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    ran="$(for sh in $b $z; do (cd "$BATS_TEST_TMPDIR" && PATH=/nonexistent "$sh" -c "$log
+$c" 2>&1 >/dev/null); done | grep -a '^RUN:gitx' | sort -u || true)"
+    pol="$(jq -cn --arg c "$c" -L "$BATS_TEST_TMPDIR" 'include "permitlib"; [$c | segments[] | select(.head == "gitx") | [.path] + .args]')"
+    # a word the policy reads as $(...) or $X stands for whatever the shell made of it
+    jq -en --arg ran "$ran" --argjson pol "$pol" '
+      [$ran | split("\n")[] | select(. != "") | ltrimstr("RUN:") | split("\u001f")[:-1]]
+      | all(. as $r | any($pol[]; length == ($r | length) and ([., $r] | transpose | all(.[0] == .[1] or (.[0] | test("[$`]"))))))' >/dev/null \
+      || { echo "the shell ran: $ran"; echo "the policy read: $pol"; echo "for: $c"; bad=1; }
+  done <<'EOF'
+echo \\'; gitx push esc-sq; echo \\'
+true #'\ngitx push comment-sq #'
+echo a # b ; gitx push not-run\ngitx push after-comment
+echo a}#; gitx push brace-hash
+echo $'a\\'b'; gitx push ansi
+gitx $'\\x70ush' ansi-hex
+gitx \\\npush continued
+echo "<<EOF"\ngitx push quoted-heredoc-op
+true # <<EOF\ngitx push comment-heredoc-op
+cat <<"E"OF\nx\nEOF\ngitx push split-delim
+cat <<EOF\n$(gitx push body-sub)\n`gitx push body-bq`\n\\$(gitx push escaped)\nEOF
+cat <<EOF}\nEOF\nit's\nEOF}\ngitx push brace-delim
+cat <<'EOF'\nx\\\nEOF\ngitx push quoted-cont
+cat <<EOF\nx\\\nEOF\nit's\nEOF\ngitx push body-cont
+cat <<E\\\nOF\nbody\nEOF\ngitx push delim-cont
+cat <<$'X'\nX\ngitx push ansi-delim
+cat <<EOF;gitx push semi-after-delim\nbody\nEOF
+cat <<A <<B\na\nA\nb $(gitx push second-body)\nB\ngitx push after-two
+cat <<-EOF\n\tEOF\ngitx push tab-ended
+x=$(cat <<'EOF'\n)\nEOF\n); gitx push after-heredoc-in-sub
+echo $((1<<y))\ngitx push after-shift
+(( x <<y ))\ngitx push arith-cmd
+echo $[x<<y]\ngitx push old-arith
+echo $((gitx push arith-space) )
+echo $(( $(gitx push sub-in-arith) + 1 ))
+echo "$(echo ")"; gitx push nested-dq; echo "(")"
+echo `echo "a`; gitx push bq-quote
+echo "`echo "a"; gitx push bq-in-dq`"
+echo ${x:-$(gitx push param-default)}
+echo ${x:-"}"}; gitx push brace-in-dq
+echo ${x:-'}'}; gitx push brace-in-sq
+echo "${x:-'$(gitx push dq-param-sq)'}"
+echo $(case x in x) gitx push in-case-sub;; esac)
+echo "$(case x in x) gitx push in-case-dq;; esac)"
+diff <(gitx push procsub) /dev/null
+echo $(gitx push $(echo $(echo deep)))
+echo "a\\"; gitx push not-run-in-dq"; gitx push after-dq
+echo a # b \\\ngitx push comment-cont
+gitx {push,brace-args}
+gitx push brace-{a,b} ma{i..i}n
+x{,y} && gitx push after-brace-cmd
+EOF
+  [ "$bad" -eq 0 ]
 }
 
 # What an "always" answer on a Bash line would store: its commands' patterns, or "exact line".
@@ -672,6 +863,27 @@ SH
   # a cd joined by && alone still moves the write that follows it
   out="$(hook permission Bash "$(bash_in 'mkdir -p sub && cd sub && echo ok > ../x.log')")"
   [ "$(decision <<<"$out")" = allow ]
+}
+
+@test "guards: no escaped quote, quote in a comment or ~user path hides a push or a grants write from the hook" {
+  export CHARTROOM_PERMIT_WAIT_SECONDS=1
+  # the chartroom home in the user's home, both by their real paths (macOS's /var is a link to /private/var)
+  export HOME="$(cd "$HOME" && pwd -P)"; export CHARTROOM_HOME="$HOME/cr"
+  task_with_worktree --backend command --command "$STUB {id}"
+  local u="${HOME##*/}" line
+  # each of these hid a force-push to main from the policy, so it passed with no card
+  for line in "echo \\'; git push --force origin main; echo \\'" "$(printf "true #'\ngit push --force origin main #'")" "echo \$'a\\'b'; git push --force origin main"; do
+    out="$(hook pre-tool Bash "$(bash_in "$line")")"
+    [ "$(decision <<<"$out")" = ask ]
+    out="$(hook permission Bash "$(bash_in "$line")")"
+    [ "$(decision <<<"$out")" != allow ] || false
+  done
+  # ~<user> is the user's home, so this is the worker's own grants file: refused
+  out="$(hook pre-tool Bash "$(bash_in "echo '[\"push-branch\"]' > ~$u/cr/permits/$id/grants.json")")"
+  [ "$(decision <<<"$out")" = deny ]
+  jq -e '.hookSpecificOutput.permissionDecisionReason | test("guard:store")' <<<"$out"
+  ! events "$id" | grep -q 'by policy (local:bash)'
+  [ "$(cr permit grants "$id")" = "(none)" ]
 }
 
 @test "grants: --grant goes in the record and the brief, and a push of the task branch passes PreToolUse" {

@@ -177,6 +177,18 @@ are stable from 0.1.0.
   other relative write or path must be safe from every directory the line may be in. A write that lands in the permit
   store is refused (`guard:store`), and a cd the line cannot place (zsh's `cd old new`, `~-`, a stack entry, CDPATH)
   is unknown.
+- The policy's Bash reader could be fooled by the shell's own quoting, so a command was hidden from it, even a
+  force-push to main: an escaped quote (`echo \'; git push --force origin main; echo \'`), a quote in a comment
+  (`true #'` then a line), `$'...'`, a heredoc's operator or delimiter in quotes, quotes nested in `$(...)` or
+  `${...}`, an escaped command name (`g\it push`), brace expansion (`git {push,--force,origin,main}`, or a second
+  branch past a push grant), a heredoc or here-string fed to `/bin/bash`, `"bash"` or a group piped to a shell, or a
+  quote inside a `bash -c` or `eval` script. Such a line passed PreToolUse with no card and was allowed as
+  `local:bash` on a prompt. Bash is now read as bash and zsh read it (a test checks the commands both shells run
+  against the ones the policy reads), and a line the reader cannot be sure of (an unclosed quote, a heredoc with no
+  end, a zsh glob qualifier such as `*(e:'cmd':)`, a brace expansion past 64 words) cards as `elsewhere`. A `~name`
+  path resolves as the shell does: `~<you>/…/permits/<id>/grants.json` is refused (`guard:store`), and another
+  user's home or `~-` is a place the policy cannot know. A line the policy fails on (one was a variable set to a
+  value with a newline) cards as `elsewhere` instead of passing with no word. A decision reads the line once.
 - `comment-pr` allows review replies under jq 1.8, and the quiet wake after an answered card works on Linux.
 - Claude workers on a machine whose own Claude settings leave commit attribution on (a new device) added
   the AI attribution trailer to commits. Every worker's settings now turn commit and PR attribution off.
