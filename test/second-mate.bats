@@ -972,3 +972,116 @@ STUB
   wait_audit '.task == "'"$id"'" and .wake_kind == "turn-ended" and .outcome == "cap-reached"' 5
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id"'" and .reason == "stuck")] | length')" -ge 1 ]
 }
+
+@test "Review-4 P2-1 regression: note-only done (without pending cold review) and Clean review auto-escalate to XO; pending cold review stays quiet" {
+  local stub="$BATS_TEST_TMPDIR/sm-r4-p21.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+task="$CHARTROOM_SECOND_MATE_TASK"
+case "$CHARTROOM_SECOND_MATE_WAKE_KIND" in
+  done)
+    "$CHARTROOM_BIN" second-mate note "$task" "verified: report and tests look solid" >/dev/null
+    ;;
+  review)
+    parent="$(jq -r '.review_of // ""' "$CHARTROOM_HOME/tasks/$task/meta.json")"
+    "$CHARTROOM_BIN" second-mate note "$parent" "verified: cold review clean" >/dev/null
+    ;;
+esac
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  local id_no_cr id_with_cr ptask rclean
+  id_no_cr="$(make_dispatched_task)"
+  id_with_cr="$(make_dispatched_task)"
+  ptask="$(new_task --backend subagent)"
+  cr worktree "$ptask" >/dev/null
+  set_meta "$ptask" '.dispatched = "2026-12-01T00:00:00Z"'
+  rclean="$(make_dispatched_task --kind scout)"
+  set_meta "$rclean" ".review_of = \"$ptask\""
+
+  cr second-mate start >/dev/null
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # 1. PROBE B: done with NO pending cold review + note-only stub -> MUST auto-escalate as verified-done and wake XO!
+  cr event "$id_no_cr" done "finished without cold review" >/dev/null
+  wait_audit '.task == "'"$id_no_cr"'" and .wake_kind == "done" and .action == "verified-done" and .outcome == "note-escalated"' 15
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id_no_cr"'" and .reason == "verified-done")] | length')" -eq 1 ]
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate es-"*"[$id_no_cr]"*"(verified-done)"* ]]
+
+  # 2. done WITH cold review pending -> note-only stays quiet (no premature escalation)
+  set_meta "$id_with_cr" '.review_pending = "1"'
+  cr event "$id_with_cr" done "finished awaiting cold review" >/dev/null
+  wait_audit '.task == "'"$id_with_cr"'" and .wake_kind == "done" and .action == "note" and .outcome == "ok"' 15
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id_with_cr"'")] | length')" -eq 0 ]
+
+  # 3. PROBE C: Clean cold review + note-only stub -> MUST auto-escalate parent as verified-done and wake XO!
+  cr event "$rclean" done "Clean: no actionable findings" >/dev/null
+  wait_audit '.task == "'"$rclean"'" and .wake_kind == "review" and .action == "verified-done" and .outcome == "note-escalated"' 15
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$ptask"'" and .reason == "verified-done")] | length')" -eq 1 ]
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate es-"*"[$ptask]"*"(verified-done)"* ]]
+}
+
+@test "Review-4 P2-2 regression: done judgment crash or timeout escalates as decision, never verified-done" {
+  local stub="$BATS_TEST_TMPDIR/sm-r4-p22.sh" mode_file="$BATS_TEST_TMPDIR/r4-mode"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+m="\$(cat "$mode_file")"
+case "\$m" in
+  crash) exit 2 ;;
+  timeout) sleep 30 ;;
+esac
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_TIMEOUT=5
+
+  local id1 id2
+  id1="$(make_dispatched_task)"
+  id2="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. PROBE A: done check crashes -> escalates with reason=decision, NEVER verified-done
+  echo crash >"$mode_file"
+  cr event "$id1" done "finished work" >/dev/null
+  wait_audit '.task == "'"$id1"'" and .wake_kind == "done" and .outcome == "error"' 15
+  [ "$(cr second-mate escalations --json | jq -r '[.[] | select(.task == "'"$id1"'")][0].reason')" = "decision" ]
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id1"'" and .reason == "verified-done")] | length')" -eq 0 ]
+
+  # 2. done check times out -> escalates with reason=decision, NEVER verified-done
+  # (stop daemon first and run directly with a 2s bound to avoid the 120s minimum floor for done wakes)
+  cr second-mate stop >/dev/null
+  local root bfile off
+  root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+  echo timeout >"$mode_file"
+  cr event "$id2" done "finished work slow" >/dev/null
+  bfile="$BATS_TEST_TMPDIR/r4-timeout-batch.txt"
+  printf '[%s] [proj] 2026-12-01T00:00:00Z done: finished work slow\n' "$id2" >"$bfile"
+  off="$(wc -c <"$(log_of "$id2")" | tr -d ' ')"
+  run env CHARTROOM_HOME="$CHARTROOM_HOME" CHARTROOM_SECOND_MATE=on CHARTROOM_SECOND_MATE_CMD="$stub" bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$root"'"; CR_BIN="'"$CHARTROOM"'"; CR_HOME="'"$CHARTROOM_HOME"'"
+    source "$CR_ROOT/lib/core.sh"
+    source "$CR_ROOT/lib/rulings.sh"
+    source "$CR_ROOT/lib/focus.sh"
+    source "$CR_ROOT/lib/relay.sh"
+    source "$CR_ROOT/lib/permit.sh"
+    source "$CR_ROOT/lib/second-mate.sh"
+    CR_SECOND_MATE=on; CR_SECOND_MATE_MAX_RETRIES=2
+    CR_SECOND_MATE_MODEL=opus; CR_SECOND_MATE_ROUTINE_MODEL=sonnet; CR_SECOND_MATE_TIMEOUT=2
+    second_mate_run_bounded() { shift; command perl -e "use strict; my \$pid = fork(); if (\$pid == 0) { setpgrp(0,0); exec @ARGV or exit 127; } local \$SIG{ALRM} = sub { kill \"TERM\", -\$pid; select(undef,undef,undef,0.2); kill \"KILL\", -\$pid; exit 124; }; alarm(2); waitpid(\$pid, 0); exit(\$? >> 8);" "$@"; }
+    state_of() { echo review; }
+    live_of() { echo idle; }
+    second_mate_handle_task "'"$id2"'" "'"$off"'" "'"$bfile"'"
+  '
+  [ "$status" -eq 0 ]
+  wait_audit '.task == "'"$id2"'" and .wake_kind == "done" and .outcome == "timeout"' 5
+  [ "$(cr second-mate escalations --json | jq -r '[.[] | select(.task == "'"$id2"'")][0].reason')" = "decision" ]
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id2"'" and .reason == "verified-done")] | length')" -eq 0 ]
+}

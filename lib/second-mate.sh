@@ -1299,11 +1299,24 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     fi
   fi
 
-  # For decision/blocked/failed wakes, a note alone never counts as handled (P2-5):
-  # require a real steer/escalate/stop action or trigger the fail-safe auto-escalation.
-  local chosen=""
+  # For decision/blocked/failed/review wakes, a note alone never counts as handled.
+  # For done wakes, a note alone is accepted ONLY while a cold review is actually pending;
+  # otherwise finished work MUST be steered or escalated so the XO always hears about it (Review-4 P2-1).
+  local chosen="" cr_pending=0
+  if [[ "$kind" == "done" ]]; then
+    if [[ "$(meta "$id" review_pending 2>/dev/null || true)" == 1 ]] ||
+       [[ -n "$(meta "$id" review_task 2>/dev/null || true)" && -z "$(meta "$id" review_result 2>/dev/null || true)" ]]; then
+      cr_pending=1
+    fi
+  fi
   case "$kind" in
-    decision|blocked|failed) chosen="$primary_chosen" ;;
+    decision|blocked|failed|review) chosen="$primary_chosen" ;;
+    done)
+      if (( cr_pending == 1 )); then
+        if [[ -n "$primary_chosen" && "$primary_chosen" != null ]]; then chosen="$primary_chosen"; else chosen="$any_chosen"; fi
+      else
+        chosen="$primary_chosen"
+      fi ;;
     *) if [[ -n "$primary_chosen" && "$primary_chosen" != null ]]; then chosen="$primary_chosen"; else chosen="$any_chosen"; fi ;;
   esac
   if [[ -n "$chosen" && "$chosen" != null ]]; then
@@ -1321,15 +1334,46 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     if [[ $run_rc -eq 124 ]]; then why_fail="judgment timed out after ${timeout}s"; outcome="timeout"
     elif [[ $run_rc -ne 0 ]]; then why_fail="judgment runner failed (exit $run_rc)"; outcome="error"
     else outcome="noop-escalated"; fi
-    local ereason="decision"
+
+    local verified_note=""
+    if [[ $run_rc -eq 0 && -s "$act_file" ]]; then
+      verified_note="$(jq -s -r '[.[] | select(.action == "note" and ((.note // "") | test("^verified"; "i"))) | .note] | last // ""' "$act_file" 2>/dev/null || true)"
+    fi
+
+    local esc_target="$id" ereason="decision" esc_summary=""
     case "$kind" in
-      done) ereason="verified-done" ;;
-      review) ereason="review" ;;
+      done)
+        if [[ -n "$verified_note" ]]; then
+          ereason="verified-done"
+          esc_summary="Verified done (auto-escalated from note): ${verified_note:0:200}"
+          outcome="note-escalated"
+          action="verified-done"
+          note="$verified_note"
+        else
+          # Never label an unverified, crashed, or timed-out done check as verified-done (Review-4 P2-2).
+          ereason="decision"
+        fi ;;
+      review)
+        [[ -n "$parent" ]] && task_exists "$parent" && esc_target="$parent"
+        local rverdict=""
+        rverdict="$(review_verdict "$id" 2>/dev/null || true)"
+        if [[ -n "$verified_note" && "$rverdict" == clean ]]; then
+          ereason="verified-done"
+          esc_summary="Cold review clean (auto-escalated from note): ${verified_note:0:200}"
+          outcome="note-escalated"
+          action="verified-done"
+          note="$verified_note"
+        else
+          ereason="review"
+        fi ;;
       blocked|failed) ereason="blocked" ;;
       stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input|out-of-usage) ereason="stuck" ;;
     esac
-    ( second_mate_emit_escalation --task "$id" --reason "$ereason" --summary "Auto-escalated ($kind): $why_fail — ${wtext:0:200}" ) >/dev/null 2>&1 || true
-    action="escalate"; note="Auto-escalated: $why_fail"
+    if [[ -z "$esc_summary" ]]; then
+      esc_summary="Auto-escalated ($kind): $why_fail — ${wtext:0:200}"
+      action="escalate"; note="Auto-escalated: $why_fail"
+    fi
+    ( second_mate_emit_escalation --task "$esc_target" --reason "$ereason" --summary "$esc_summary" ) >/dev/null 2>&1 || true
   fi
 
   t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
