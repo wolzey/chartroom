@@ -13,7 +13,8 @@ concurrency:
 # Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
 # waited about 41 minutes for a runner and then failed in bats (signal 9) after
 # about 85 minutes, so it does not earn a slot. A push to main runs the suite
-# only when no pull request run of this workflow has already passed that commit.
+# unless a pull request run of this workflow already finished the bats jobs
+# for that same commit. A run that skipped the suite does not count.
 jobs:
   gate:
     name: privacy and shellcheck
@@ -27,34 +28,24 @@ jobs:
           # merging account's identity, which the privacy gate would (rightly) flag.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck jq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - name: shellcheck
         run: shellcheck -x -S warning bin/chartroom lib/*.sh lib/backends/*.sh install.sh scripts/*.sh test/stub-agent test/fakes/*
       - name: no personal data
         run: scripts/privacy-gate.sh
-      - name: doctor with only bash, jq and git
-        if: github.event_name == 'pull_request'
-        run: |
-          export CHARTROOM_HOME="$RUNNER_TEMP/home"
-          bin/chartroom doctor
-      - name: install.sh smoke test into a temp HOME
-        if: github.event_name == 'pull_request'
-        run: |
-          export HOME="$RUNNER_TEMP/h" CHARTROOM_REPO="$GITHUB_WORKSPACE"
-          mkdir -p "$HOME"
-          git -C "$GITHUB_WORKSPACE" branch -f ci-install HEAD
-          CHARTROOM_REF=ci-install bash install.sh
-          "$HOME/.local/bin/chartroom" version
 
   scope:
     name: what to test
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # actions: read is for the main-branch lookup below. Setting any
-    # permission clears the rest, so checkout keeps contents: read.
+    # gh reads GH_TOKEN, not the Actions token, unless this is set.
+    # The runs API requires actions: read. pull-requests: read is the
+    # token's pull request scope. Setting any permission clears the rest,
+    # so checkout keeps contents: read.
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       bats: ${{ steps.d.outputs.bats }}
     steps:
@@ -70,25 +61,68 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # On main, skip the suite only when a pull request run of this
-          # workflow already succeeded for this commit. A lookup failure
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            echo "gh token is set"
+          else
+            echo "gh token is missing"
+          fi
+          # On main, skip the suite only when a pull request run already
+          # finished the bats jobs for this commit. A green run that skipped
+          # the suite does not count. A missing token or a lookup failure
           # runs the suite.
           if [[ "$EVENT_NAME" == "push" ]]; then
-            count="fail"
-            if out="$(gh api --jq '.total_count' \
-                "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=pull_request&status=success&per_page=1")"; then
-              count="${out//$'\n'/}"
+            tested=false
+            lookup=fail
+            detail="no request"
+            if [[ -n "${GH_TOKEN:-}" ]] && ids="$(gh api --paginate --jq '.workflow_runs[].id' \
+                "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=pull_request&status=success&per_page=20")"; then
+              lookup=ok
+              detail="no pull request run finished the suite for ${SHA}"
+              while IFS= read -r id; do
+                [[ -z "$id" ]] && continue
+                if ! conclusions="$(gh api --paginate --jq '.jobs[] | select(.name | startswith("bats")) | .conclusion' \
+                    "repos/${REPO}/actions/runs/${id}/jobs?per_page=100")"; then
+                  lookup=fail
+                  detail="jobs lookup failed for ${id}"
+                  break
+                fi
+                ok=0
+                bad=0
+                while IFS= read -r c; do
+                  [[ -z "$c" ]] && continue
+                  if [[ "$c" == "success" ]]; then
+                    ok=$((ok + 1))
+                  else
+                    bad=$((bad + 1))
+                  fi
+                done <<< "$conclusions"
+                if ((ok > 0 && bad == 0)); then
+                  tested=true
+                  detail="pull request run ${id} finished ${ok} bats jobs for ${SHA}"
+                  break
+                fi
+                detail="pull request run ${id} did not finish the suite (bats success ${ok}, other ${bad})"
+              done <<< "$ids"
+            else
+              detail="runs lookup failed for ${SHA}"
             fi
-            if [[ "$count" =~ ^[0-9]+$ ]] && [[ "$count" -gt 0 ]]; then
+            if [[ "$lookup" == "ok" && "$tested" == true ]]; then
               echo "bats=false" >> "$GITHUB_OUTPUT"
-              echo "a pull request run already passed ${SHA} (${count}); skipping the suite"
+              echo "${detail}; skipping the suite"
             else
               echo "bats=true" >> "$GITHUB_OUTPUT"
-              echo "no successful pull request run for ${SHA} (lookup: ${count}); running the suite"
+              echo "${detail}; running the suite"
             fi
             exit 0
+          fi
+          if [[ -n "${GH_TOKEN:-}" ]] && gh api --jq '.total_count' \
+              "repos/${REPO}/actions/workflows/ci.yml/runs?per_page=1" >/dev/null; then
+            echo "actions lookup: ok"
+          else
+            echo "actions lookup: denied"
           fi
           base="$BASE"
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -96,28 +130,60 @@ jobs:
           fi
           bats=false
           empty=true
-          if ! diff_names="$(git diff --name-only "$base...HEAD")"; then
+          # --no-renames lists both sides of a move. A rename into docs/
+          # would otherwise show only the docs path and skip the suite.
+          if ! diff_names="$(git diff --no-renames --name-only "$base...HEAD")"; then
             echo "bats=true" >> "$GITHUB_OUTPUT"
             echo "diff failed; running the suite"
             exit 0
           fi
-          # Only these paths are docs. skills/, templates, the root README,
-          # adapters, and any other markdown are read by the suite.
+          # Only these paths are docs. skills/ is always a suite run: the
+          # install and join tests read it. templates, the root README,
+          # adapters, and any other markdown are read by the suite too.
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
             empty=false
             case "$f" in
-              docs/*|CHANGELOG.md|app/vendor/LICENSES.md) continue ;;
+              skills/*)
+                bats=true
+                ;;
+              docs/*|CHANGELOG.md|app/vendor/LICENSES.md)
+                ;;
+              *)
+                if [[ ! "$f" =~ ^mods/[^/]+/README\.md$ ]]; then
+                  bats=true
+                fi
+                ;;
             esac
-            if [[ "$f" =~ ^mods/[^/]+/README\.md$ ]]; then
-              continue
-            fi
-            bats=true
           done <<< "$diff_names"
           # No names at all is not a docs change. Run the suite.
           if [[ "$empty" == true ]]; then bats=true; fi
           echo "bats=$bats" >> "$GITHUB_OUTPUT"
           echo "suite=$bats"
+
+  smoke:
+    name: doctor and install
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (github.event_name == 'pull_request' || needs.scope.outputs.bats == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq
+      - name: doctor with only bash, jq and git
+        run: |
+          export CHARTROOM_HOME="$RUNNER_TEMP/home"
+          bin/chartroom doctor
+      - name: install.sh smoke test into a temp HOME
+        run: |
+          export HOME="$RUNNER_TEMP/h" CHARTROOM_REPO="$GITHUB_WORKSPACE"
+          mkdir -p "$HOME"
+          git -C "$GITHUB_WORKSPACE" branch -f ci-install HEAD
+          CHARTROOM_REF=ci-install bash install.sh
+          "$HOME/.local/bin/chartroom" version
 
   test:
     name: bats (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -255,7 +321,13 @@ jobs:
             local w=$1 file=$2 filter=$3
             shift 3
             uid=$((uid + 1))
-            printf '%s\n' "$@" >"$tmp/names/$uid"
+            # printf with no arguments still writes one line, which would
+            # make an empty file look like one test.
+            if (($# > 0)); then
+              printf '%s\n' "$@" >"$tmp/names/$uid"
+            else
+              : >"$tmp/names/$uid"
+            fi
             printf '%s\t%s\t%s\t%s\n' "$w" "$uid" "$file" "$filter" >>"$tmp/units.tsv"
           }
           shopt -s nullglob
@@ -264,6 +336,10 @@ jobs:
             w=$(weight_of "$base")
             read_names "$file"
             n=${#names[@]}
+            if ((n == 0)); then
+              echo "skip $file (no tests)"
+              continue
+            fi
             if ((w >= 500 && n > 10)); then
               pieces=$(((n + 9) / 10))
               base_w=$((w / pieces))
