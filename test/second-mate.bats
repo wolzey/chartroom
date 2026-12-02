@@ -42,7 +42,7 @@ make_dispatched_task() {
   printf '%s' "$id"
 }
 
-# Write a blocking permission card directly and log its `permit: asks` line.
+# Write a blocking permission card directly and log its `permit: asks` line (and ring watch bell).
 write_permit_card() { # <task> <p-id> <rule> <reason> <cmd> [expires_in_s]
   local task="$1" pid="$2" rule="$3" reason="$4" cmd="$5" exp="${6:-600}" now_s
   now_s="$(date +%s)"
@@ -56,11 +56,14 @@ write_permit_card() { # <task> <p-id> <rule> <reason> <cmd> [expires_in_s]
      session_id:null, transcript:null, transcript_off:0}' >"$CHARTROOM_HOME/permits/$task/$pid.json"
   printf '%s permit: asks %s: Bash "%s" (%s, %s); waits 15m, then denies.\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pid" "$cmd" "$rule" "$reason" >>"$(log_of "$task")"
+  # Ring open watch bell FIFOs for this test home only (mirrors log_event -> bell_ring).
+  local root; root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+  CR_ROOT="$root" CR_HOME="$CHARTROOM_HOME" bash -c 'source "$CR_ROOT/lib/core.sh"; bell_ring "" watch' 2>/dev/null || true
 }
 
 # Wait until audit.ndjson has at least N lines matching jq filter.
 wait_audit() { # <jq-filter> [timeout-s]
-  local filt="$1" n=$(( ${2:-15} * 4 )) i f="$CHARTROOM_HOME/second-mate/audit.ndjson"
+  local filt="$1" n=$(( ${2:-20} * 4 )) i f="$CHARTROOM_HOME/second-mate/audit.ndjson"
   for i in $(seq 1 "$n"); do
     if [[ -s "$f" ]] && jq -R -s -e "[split(\"\\n\")[] | fromjson? | select(type==\"object\") | select($filt)] | length > 0" "$f" >/dev/null 2>&1; then
       return 0
@@ -70,6 +73,7 @@ wait_audit() { # <jq-filter> [timeout-s]
   echo "timed out waiting for audit matching: $filt" >&2
   cat "$f" >&2 2>/dev/null || true
   cat "$CHARTROOM_HOME/second-mate/service.log" >&2 2>/dev/null || true
+  cat "$CHARTROOM_HOME/.watch-cursor.second-mate" >&2 2>/dev/null || true
   return 1
 }
 
@@ -876,4 +880,95 @@ STUB
   write_permit_card "$id2" p-22000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp/noteonly"
   wait_audit '.task == "'"$id2"'" and .ref == "p-22000001" and .action == "permit_escalate" and .outcome == "noop-escalated"' 15
   [ -f "$CHARTROOM_HOME/permits/$id2/p-22000001.escalated.json" ]
+}
+
+@test "Review-3 P1-1 regression: hc/herdr turn-end wakes classify as turn-ended, coalesce with agent: turn-ended, prefetch peek, and hit stall retry cap" {
+  local id stub="$BATS_TEST_TMPDIR/sm-hc-turn.sh" calls="$BATS_TEST_TMPDIR/hc-calls.log"
+  local prompt_dump="$BATS_TEST_TMPDIR/hc-prompt.txt"
+  id="$(new_task --backend subagent)"
+  cr worktree "$id" >/dev/null
+  set_meta "$id" '.dispatched = "2026-12-01T00:00:00Z"'
+  cr event "$id" progress "working" >/dev/null
+
+  # 1. Unit-check anchored wake classification on real hc/herdr/log wake shapes
+  local root; root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+  local cls
+  cls="$(CR_ROOT="$root" CR_HOME="$CHARTROOM_HOME" bash -c '
+    set -euo pipefail
+    source "$CR_ROOT/lib/core.sh"
+    source "$CR_ROOT/lib/second-mate.sh"
+    meta() { echo ""; }
+    for line in \
+      "['"$id"'] [proj] hc: agent stopped its turn without reporting" \
+      "['"$id"'] [proj] herdr: agent stopped its turn without reporting" \
+      "['"$id"'] [proj] hc: agent reported an error; read its screen (chartroom peek '"$id"')" \
+      "['"$id"'] [proj] lost: hc terminal t1 is no longer running" \
+      "['"$id"'] [proj] 2026-12-01T00:00:00Z agent: turn-ended (stopped its turn without reporting)" \
+      "['"$id"'] [proj] 2026-12-01T00:00:00Z done: Fixed lost+found and quoted permit: asks p-1234: in docs"; do
+      second_mate_parse_wake "$line"
+      printf "%s\n" "$SM_WAKE_KIND"
+    done
+  ')"
+  [ "$cls" = $'turn-ended\nturn-ended\nfailed\nlost\nturn-ended\ndone' ]
+
+  # 2. End-to-end coalesced batch: BOTH `agent: turn-ended` AND `hc: agent stopped its turn without reporting`
+  #    must coalesce into ONE judgment run (not two!), prefetch `## Worker peek`, bump stall_nudges,
+  #    and hit mechanical cap-reached on the 3rd silent turn-end with 0 additional stub calls.
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+echo "\$CHARTROOM_SECOND_MATE_TASK \$CHARTROOM_SECOND_MATE_WAKE_KIND" >>"$calls"
+cp "\$CHARTROOM_SECOND_MATE_PROMPT_FILE" "$prompt_dump"
+"\$CHARTROOM_BIN" steer "\$CHARTROOM_SECOND_MATE_TASK" --by second-mate --if-unchanged "\$CHARTROOM_SECOND_MATE_SNAP_OFF" "please report status" >/dev/null
+STUB
+  chmod +x "$stub"
+
+  local b1="$BATS_TEST_TMPDIR/batch1.txt" b2="$BATS_TEST_TMPDIR/batch2.txt" b3="$BATS_TEST_TMPDIR/batch3.txt" off
+  run_sm_batch() {
+    local bf="$1" boff="$2"
+    CHARTROOM_HOME="$CHARTROOM_HOME" CHARTROOM_SECOND_MATE=on CHARTROOM_SECOND_MATE_MAX_RETRIES=2 \
+      CHARTROOM_SECOND_MATE_CMD="$stub" bash -c '
+        set -euo pipefail
+        CR_ROOT="'"$root"'"; CR_BIN="'"$CHARTROOM"'"; CR_HOME="'"$CHARTROOM_HOME"'"
+        source "$CR_ROOT/lib/core.sh"
+        source "$CR_ROOT/lib/rulings.sh"
+        source "$CR_ROOT/lib/focus.sh"
+        source "$CR_ROOT/lib/relay.sh"
+        source "$CR_ROOT/lib/permit.sh"
+        source "$CR_ROOT/lib/second-mate.sh"
+        CR_SECOND_MATE=on; CR_SECOND_MATE_MAX_RETRIES=2
+        CR_SECOND_MATE_MODEL=opus; CR_SECOND_MATE_ROUTINE_MODEL=sonnet; CR_SECOND_MATE_TIMEOUT=15
+        cmd_peek() { echo "stub peek output"; }
+        state_of() { echo working; }
+        live_of() { echo idle; }
+        second_mate_handle_task "'"$id"'" "'"$boff"'" "'"$bf"'"
+      '
+  }
+
+  printf '[%s] [proj] 2026-12-01T00:00:00Z agent: turn-ended (stopped its turn without reporting)\n[%s] [proj] hc: agent stopped its turn without reporting\n' "$id" "$id" >"$b1"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+  run run_sm_batch "$b1" "$off"
+  [ "$status" -eq 0 ]
+  # Coalesced into ONE run (not two!), classified turn-ended, with Worker peek prefetched
+  [ "$(wc -l <"$calls" | tr -d ' ')" -eq 1 ]
+  grep -qx "$id turn-ended" "$calls"
+  grep -q '^## Worker peek' "$prompt_dump"
+  [ "$(jq -r .stall_nudges "$CHARTROOM_HOME/tasks/$id/second-mate-state.json")" -eq 1 ]
+
+  # 2nd hc turn-end -> nudged again (stall_nudges=2)
+  printf '[%s] [proj] hc: agent stopped its turn without reporting\n' "$id" >"$b2"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+  run run_sm_batch "$b2" "$off"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$calls" | tr -d ' ')" -eq 2 ]
+  [ "$(jq -r .stall_nudges "$CHARTROOM_HOME/tasks/$id/second-mate-state.json")" -eq 2 ]
+
+  # 3rd hc turn-end -> mechanical cap-reached with 0 additional stub calls, escalates stuck
+  printf '[%s] [proj] hc: agent stopped its turn without reporting\n' "$id" >"$b3"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+  run run_sm_batch "$b3" "$off"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$calls" | tr -d ' ')" -eq 2 ]
+  wait_audit '.task == "'"$id"'" and .wake_kind == "turn-ended" and .outcome == "cap-reached"' 5
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id"'" and .reason == "stuck")] | length')" -ge 1 ]
 }

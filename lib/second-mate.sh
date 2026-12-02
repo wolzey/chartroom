@@ -861,8 +861,10 @@ second_mate_status_cmd() { # [--json]
 # ---------------------------------------------------------------- wake parsing & context bundle
 
 # Parse a wake line "[<id>] [<project>] [held] <text>" into SM_WAKE_TASK, SM_WAKE_TEXT, SM_WAKE_KIND, SM_WAKE_PID.
+# Anchors classification on the event kind (timestamped log lines) or probe prefix (hc/herdr/stall/lost)
+# so prose substrings never misclassify wakes and hc/herdr turn-ends coalesce with agent: turn-ended.
 second_mate_parse_wake() { # <line>
-  local line="$1" rest
+  local line="$1" rest body
   SM_WAKE_TASK="" SM_WAKE_TEXT="" SM_WAKE_KIND="other" SM_WAKE_PID=""
   [[ "$line" =~ ^\[([A-Za-z0-9][A-Za-z0-9_.-]*)\]\ (.*)$ ]] || return 1
   SM_WAKE_TASK="${BASH_REMATCH[1]}"
@@ -871,22 +873,34 @@ second_mate_parse_wake() { # <line>
   if [[ "$rest" =~ ^\[[^]]+\]\ (.*)$ ]]; then rest="${BASH_REMATCH[1]}"; fi
   if [[ "$rest" == "[held] "* ]]; then rest="${rest#\[held\] }"; fi
   SM_WAKE_TEXT="$rest"
-  if [[ "$rest" =~ permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then
-    SM_WAKE_KIND="permit"; SM_WAKE_PID="${BASH_REMATCH[1]}"
-  elif [[ "$rest" == *" decision: "* ]]; then SM_WAKE_KIND="decision"
-  elif [[ "$rest" == *" done: "* ]]; then
-    if [[ -n "$(meta "$SM_WAKE_TASK" review_of 2>/dev/null || true)" ]]; then SM_WAKE_KIND="review"
-    else SM_WAKE_KIND="done"; fi
-  elif [[ "$rest" == *" blocked: "* ]]; then SM_WAKE_KIND="blocked"
-  elif [[ "$rest" == *" failed: "* ]]; then SM_WAKE_KIND="failed"
-  elif [[ "$rest" == *" agent: turn-ended"* ]]; then SM_WAKE_KIND="turn-ended"
-  elif [[ "$rest" == *" agent: awaiting-input"* ]]; then SM_WAKE_KIND="awaiting-input"
-  elif [[ "$rest" == *" agent: out-of-usage"* ]]; then SM_WAKE_KIND="out-of-usage"
-  elif [[ "$rest" == *" exited: "* ]]; then SM_WAKE_KIND="exited"
-  elif [[ "$rest" == *"stalled:"* || "$rest" == *"stalled "* ]]; then SM_WAKE_KIND="stalled"
-  elif [[ "$rest" == *"waiting overdue:"* ]]; then SM_WAKE_KIND="waiting-overdue"
-  elif [[ "$rest" == *"revive failed:"* ]]; then SM_WAKE_KIND="revive-failed"
-  elif [[ "$rest" == *"lost"* || "$rest" == *"gone"* ]]; then SM_WAKE_KIND="lost"
+  if [[ "$rest" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (.*)$ ]]; then
+    body="${BASH_REMATCH[1]}"
+    if [[ "$body" =~ ^permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then
+      SM_WAKE_KIND="permit"; SM_WAKE_PID="${BASH_REMATCH[1]}"
+    elif [[ "$body" == "decision: "* ]]; then SM_WAKE_KIND="decision"
+    elif [[ "$body" == "done: "* ]]; then
+      if [[ -n "$(meta "$SM_WAKE_TASK" review_of 2>/dev/null || true)" ]]; then SM_WAKE_KIND="review"
+      else SM_WAKE_KIND="done"; fi
+    elif [[ "$body" == "blocked: "* ]]; then SM_WAKE_KIND="blocked"
+    elif [[ "$body" == "failed: "* ]]; then SM_WAKE_KIND="failed"
+    elif [[ "$body" == "agent: turn-ended"* ]]; then SM_WAKE_KIND="turn-ended"
+    elif [[ "$body" == "agent: awaiting-input"* ]]; then SM_WAKE_KIND="awaiting-input"
+    elif [[ "$body" == "agent: out-of-usage"* ]]; then SM_WAKE_KIND="out-of-usage"
+    elif [[ "$body" == "exited: "* ]]; then SM_WAKE_KIND="exited"
+    elif [[ "$body" == "note: revive failed: "* ]]; then SM_WAKE_KIND="revive-failed"
+    elif [[ "$body" == "note: waiting overdue: "* ]]; then SM_WAKE_KIND="waiting-overdue"
+    elif [[ "$body" == "note: stalled:"* || "$body" == "note: stalled "* ]]; then SM_WAKE_KIND="stalled"
+    elif [[ "$body" == "note: lost:"* || "$body" == "note: lost "* || "$body" == "note: gone:"* || "$body" == "note: gone "* ]]; then SM_WAKE_KIND="lost"
+    fi
+  else
+    case "$rest" in
+      "hc: agent stopped its turn"*|"herdr: agent stopped its turn"*) SM_WAKE_KIND="turn-ended" ;;
+      "hc: agent reported an error"*) SM_WAKE_KIND="failed" ;;
+      "stalled:"*|"stalled "*) SM_WAKE_KIND="stalled" ;;
+      "waiting overdue:"*) SM_WAKE_KIND="waiting-overdue" ;;
+      "revive failed:"*) SM_WAKE_KIND="revive-failed" ;;
+      "lost:"*|"lost "*|"gone:"*|"gone "*) SM_WAKE_KIND="lost" ;;
+    esac
   fi
   return 0
 }
@@ -1146,8 +1160,9 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       run_rc=127
       echo "claude not on PATH" >"$stderr_file"
     else
-      local sm_workdir
-      sm_workdir="$(second_mate_dir)/workdir"
+      local sm_workdir max_turns=6
+      [[ "$kind" == "done" || "$kind" == review ]] && max_turns=10
+      sm_workdir="$tmp/workdir"
       mkdir -p "$sm_workdir"
       (
         cd "$sm_workdir" || exit 1
@@ -1160,13 +1175,24 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
           SM_PGID_FILE="$pgfile"
         second_mate_run_bounded "$timeout" "$cbin" -p \
           --permission-mode default \
-          --output-format json --no-session-persistence --max-turns 6 \
+          --output-format json --no-session-persistence --max-turns "$max_turns" \
           --model "$model" --settings "$sm_settings" \
           --system-prompt "$(cat "$sys_file")" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
       ) || run_rc=$?
     fi
   fi
   rm -f "$pgfile"
+
+  if [[ $run_rc -ne 0 ]]; then
+    local diag=""
+    if [[ -s "$stdout_file" ]] && jq -e 'type == "object"' "$stdout_file" >/dev/null 2>&1; then
+      diag="$(jq -r '[(.subtype // ""), (.result // "" | gsub("[\r\n]+"; " ") | .[0:240])] | map(select(length > 0)) | join(": ")' "$stdout_file" 2>/dev/null || true)"
+    fi
+    if [[ -z "$diag" && -s "$stderr_file" ]]; then
+      diag="$(head -n 2 "$stderr_file" | tr '\r\n' ' ' | cut -c1-240)"
+    fi
+    printf '%s judgment runner exit=%s task=%s kind=%s%s\n' "$(now)" "$run_rc" "$id" "$kind" "${diag:+ ($diag)}" >&2
+  fi
 
   # Extract usage/cost from JSON stdout if available.
   local in_tok=0 cache_tok=0 out_tok=0 cost_usd=0
@@ -1549,12 +1575,8 @@ second_mate_run_cmd() {
   trap 'SM_STOP=1' TERM INT HUP
   trap 'sm_cleanup' EXIT
 
-  echo $$ >"$(second_mate_pidfile)"
-  second_mate_write_heartbeat "$started" 0 ""
-  printf -v last_hb '%(%s)T' -1
-  bell_ring "" watch
-
-  # Start streaming child watch on the second-mate cursor.
+  # Start streaming child watch on the second-mate cursor BEFORE writing the heartbeat so
+  # `second-mate start` returns only once the watcher process is already spawned.
   sm_start_watch() {
     CHARTROOM_SECOND_MATE_PARENT_PID="$$" "$CR_BIN" watch --role second-mate --cursor "$cursor" </dev/null >"$SM_RUNTMP/wakes.fifo" 2>>"$(second_mate_logfile)" &
     SM_WATCH_PID=$!
@@ -1562,6 +1584,11 @@ second_mate_run_cmd() {
   }
   exec {SM_WFD}<>"$SM_RUNTMP/wakes.fifo"
   sm_start_watch
+
+  echo $$ >"$(second_mate_pidfile)"
+  second_mate_write_heartbeat "$started" 0 ""
+  printf -v last_hb '%(%s)T' -1
+  bell_ring "" watch
 
   local line tid off_now p t
   while (( SM_STOP == 0 )); do
