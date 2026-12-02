@@ -215,12 +215,13 @@ jobs:
           # more is cut into pieces of 10 tests so one file cannot hold a runner
           # for the whole measured 619s of device.bats. Tests inside one piece
           # stay serial. Pieces and files share four GNU parallel slots.
-          # usage.bats stays out of that pool: on the first sharded run its
-          # re-dispatch test failed (status not 0) while other files ran beside
-          # it, and the same test passed in the serial baseline.
+          # These stay out of that pool. Each failed while other files ran
+          # beside it and passed when run alone: usage.bats (re-dispatch
+          # status), stuck.bats (a busy loop measured as idle), and
+          # second-mate.bats (a stub missed its wait). They run after the pool.
           serial_file() {
             case "$1" in
-              usage.bats) return 0 ;;
+              usage.bats | stuck.bats | second-mate.bats) return 0 ;;
               *) return 1 ;;
             esac
           }
@@ -324,6 +325,13 @@ jobs:
             read_names "$file"
             n=${#names[@]}
             if ((n == 0)); then
+              # bats accepts an indented @test. A file of only those parses
+              # as empty here, so do not skip it unless bats -c agrees.
+              got=$(bats -c "$file" | tail -n 1 | tr -d '[:space:]')
+              [[ "$got" == "0" ]] || {
+                echo "skip $file parsed no tests, bats -c is $got" >&2
+                exit 1
+              }
               echo "skip $file (no tests)"
               continue
             fi
@@ -357,20 +365,43 @@ jobs:
               add_unit "$w" "$file" "-" "${names[@]}"
             fi
           done
-          declare -a load
-          for ((s = 1; s <= SHARDS; s++)); do load[s]=0; done
+          declare -a load serial_load
+          for ((s = 1; s <= SHARDS; s++)); do
+            load[s]=0
+            serial_load[s]=0
+          done
           : >"$tmp/shard-$SHARD.tsv"
           while IFS=$'\t' read -r w id file filter; do
             best=1
             for ((s = 2; s <= SHARDS; s++)); do
               ((load[s] < load[best])) && best=$s
             done
+            # The pool overlaps JOBS ways. A serial file runs after it, so
+            # count that file as JOBS times its seconds. Load is the planned
+            # wall clock, scaled by JOBS. A later serial file joins a shard
+            # that already has serial work when that wall stays within 10 min.
+            cost=$w
+            if serial_file "${file##*/}"; then
+              pack=0
+              pack_wall=0
+              for ((s = 1; s <= SHARDS; s++)); do
+                ((serial_load[s] == 0)) && continue
+                wall=$((load[s] / JOBS + w))
+                if ((wall <= 600 && (pack == 0 || wall < pack_wall))); then
+                  pack=$s
+                  pack_wall=$wall
+                fi
+              done
+              ((pack > 0)) && best=$pack
+              cost=$((w * JOBS))
+              serial_load[best]=$((serial_load[best] + w))
+            fi
             if ((best == SHARD)); then
               printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
             fi
-            load[best]=$((load[best] + w))
+            load[best]=$((load[best] + cost))
           done < <(sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv")
-          echo "shard $SHARD/$SHARDS balanced-weight ${load[$SHARD]}s"
+          echo "shard $SHARD/$SHARDS planned-wall $((load[SHARD] / JOBS))s"
           [[ -s "$tmp/shard-$SHARD.tsv" ]] || {
             echo "shard $SHARD has no tests" >&2
             exit 1
@@ -381,11 +412,11 @@ jobs:
             expect=$(wc -l <"$tmp/names/$id" | tr -d ' ')
             if serial_file "${file##*/}"; then
               nserial=$((nserial + 1))
-              script="$tmp/serial/$(printf '%02d' "$nserial").sh"
+              script="$tmp/serial/$(printf '%02d-%s.sh' "$nserial" "${file##*/}")"
               note=serial
             else
               nscripts=$((nscripts + 1))
-              script="$tmp/scripts/$(printf '%02d' "$nscripts").sh"
+              script="$tmp/scripts/$(printf '%02d-%s.sh' "$nscripts" "${file##*/}")"
               note=parallel
             fi
             {
@@ -404,12 +435,12 @@ jobs:
           done <"$tmp/shard-$SHARD.tsv"
           status=0
           if ((nscripts == 1)); then
-            bash "$tmp/scripts/01.sh" || status=1
+            bash "$tmp/scripts"/*.sh || status=1
           elif ((nscripts > 1)); then
             jobs=$JOBS
             ((jobs > nscripts)) && jobs=$nscripts
             set +e
-            parallel --group --jobs "$jobs" --joblog "$tmp/joblog" bash {} ::: "$tmp/scripts"/*.sh
+            parallel --line-buffer --tag --jobs "$jobs" --joblog "$tmp/joblog" bash {} ::: "$tmp/scripts"/*.sh
             status=$?
             set -e
             if [[ -f "$tmp/joblog" ]]; then
