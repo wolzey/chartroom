@@ -161,6 +161,15 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   [ "$(cr app snapshot --json | jq '[.needs[] | select(.permit == "p-3c4d")] | length')" -eq 0 ]
 }
 
+# Run outside this process tree, as a terminal/daemon would (a test run inside a crew worker
+# would otherwise be refused by permit_from_worker's process-tree check).
+as_commander() {
+  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
+  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
+  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+}
+
 @test "snapshot carries second_mate summary and escalated.by=second-mate for app rendering and Web Push" {
   has_broker || skip "needs the permission broker (chartroom permit)"
   app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
@@ -168,7 +177,7 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   export CHARTROOM_SECOND_MATE=on
   t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge")) | .id')"
   write_card "$CHARTROOM_HOME" "$t" p-9e8d true 600
-  cr permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
+  as_commander permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
   mkdir -p "$CHARTROOM_HOME/second-mate"
   jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$t" \
     '{ts:$ts, task:$t, wake_kind:"permit", mode:"on", tier:"fast-escalate", model:null, action:"escalate", ruling:null, ref:"p-9e8d", duration_ms:12, outcome:"ok", note:"push needs commander"}' \

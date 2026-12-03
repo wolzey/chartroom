@@ -58,11 +58,29 @@ second_mate_daemon_alive() {
   (( now_s - epoch <= CR_SECOND_MATE_STALE && now_s - epoch >= -30 ))
 }
 
-# 0 when second mate is enabled (CHARTROOM_SECOND_MATE=on) AND its daemon is alive and fresh.
+second_mate_heartbeat_mode() {
+  local f; f="$(second_mate_heartbeat_file)"
+  [[ -s "$f" ]] || return 0
+  jq -r '.mode // empty' "$f" 2>/dev/null || true
+}
+
+# Re-read CHARTROOM_SECOND_MATE from config (respecting explicit env override if set).
+second_mate_reload_mode() {
+  CR_HOME_CFG=()
+  load_home_config
+  local m=""
+  cfg_set m SECOND_MATE '' off
+  [[ "$m" =~ ^(off|shadow|on)$ ]] || m="off"
+  printf '%s' "$m"
+}
+
+# 0 when second mate is enabled (CHARTROOM_SECOND_MATE=on) AND its daemon is alive, fresh, AND
+# actually running in mode=on (a daemon still in shadow never causes the XO's watch to filter).
 # This is the single liveness predicate cmd_watch uses to decide filtered vs. full stream.
 second_mate_alive() {
   [[ "$CR_SECOND_MATE" == on ]] || return 1
-  second_mate_daemon_alive
+  second_mate_daemon_alive || return 1
+  [[ "$(second_mate_heartbeat_mode)" == on ]]
 }
 
 second_mate_heartbeat_pid() {
@@ -125,6 +143,23 @@ watch_unread_escalations() {
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
 }
 
+second_mate_task_in_scope() { # <target-id> -> prints resolved id if in wake scope; returns 1 otherwise
+  local raw="$1" resolved_t parent_t=""
+  resolved_t="$(cmd_resolve "$raw" 2>/dev/null || printf '%s' "$raw")"
+  if [[ -z "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+    printf '%s' "$resolved_t"
+    return 0
+  fi
+  if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
+    parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+  fi
+  if [[ "$resolved_t" == "$CHARTROOM_SECOND_MATE_TASK" || ( -n "$parent_t" && "$resolved_t" == "$parent_t" ) ]]; then
+    printf '%s' "$resolved_t"
+    return 0
+  fi
+  return 1
+}
+
 second_mate_emit_escalation() { # --reason R --summary S [--task ID] [--project P] [--ref REF] [--breaking] [--recommended REC]
   local task="" project="" reason="" ref="" breaking=false summary="" recommended=""
   while [[ $# -gt 0 ]]; do
@@ -141,6 +176,19 @@ second_mate_emit_escalation() { # --reason R --summary S [--task ID] [--project 
   done
   [[ "$reason" =~ ^(permit|decision|verified-done|blocked|review|stuck|schedule)$ ]] ||
     die "second-mate escalate: --reason must be permit, decision, verified-done, blocked, review, stuck or schedule"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+    if [[ -z "$task" ]]; then
+      task="$CHARTROOM_SECOND_MATE_TASK"
+    else
+      task="$(second_mate_task_in_scope "$task")" ||
+        die "second-mate authority fence: 'second-mate escalate --task $task' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+    fi
+    if [[ "$ref" =~ ^p-[0-9a-f]{4,16}$ ]] && declare -F permit_ref >/dev/null 2>&1 && permit_ref "$ref" 2>/dev/null; then
+      if [[ "$PR_TASK" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+        die "second-mate authority fence: 'second-mate escalate --ref $ref' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+      fi
+    fi
+  fi
   summary="$(printf '%s' "$summary" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '\n' ' ')"
   [[ -n "${summary//[[:space:]]/}" ]] || die "second-mate escalate: --summary cannot be empty"
   if [[ -n "$task" && -z "$project" ]] && task_exists "$task"; then
@@ -154,7 +202,7 @@ second_mate_emit_escalation() { # --reason R --summary S [--task ID] [--project 
     local existing
     existing="$(escalations_json | jq -r --arg r "$ref" '[.[] | select(.ref == $r)][0].id // empty' 2>/dev/null || true)"
     if [[ -n "$existing" ]]; then
-      second_mate_record_action escalate "$ref" "" "$summary"
+      second_mate_record_action escalate "$ref" "" "$summary" "$task"
       printf '%s\n' "$existing"
       return 0
     fi
@@ -179,7 +227,7 @@ second_mate_emit_escalation() { # --reason R --summary S [--task ID] [--project 
   mailbox_put "$CR_HOME" "$rec"
   stamp_changed
   bell_ring "" watch
-  second_mate_record_action escalate "${ref:-$id}" "" "$summary"
+  second_mate_record_action escalate "${ref:-$id}" "" "$summary" "$task"
   printf '%s\n' "$id"
 }
 
@@ -250,10 +298,13 @@ second_mate_escalation_line() {
 
 second_mate_status_line() {
   [[ "$CR_SECOND_MATE" != off ]] || return 0
-  local st pid age
+  local st pid age hb_mode mismatch=""
   if second_mate_daemon_alive; then
-    pid="$(second_mate_heartbeat_pid)"; age="$(second_mate_heartbeat_age)"
-    st="running (pid $pid, heartbeat ${age} ago)"
+    pid="$(second_mate_heartbeat_pid)"; age="$(second_mate_heartbeat_age)"; hb_mode="$(second_mate_heartbeat_mode)"
+    if [[ -n "$hb_mode" && "$hb_mode" != "$CR_SECOND_MATE" ]]; then
+      mismatch=" [mode mismatch: daemon=$hb_mode; XO on full stream]"
+    fi
+    st="running (pid $pid, heartbeat ${age} ago)${mismatch}"
   else
     st="stopped (watch using full stream fallback)"
   fi
@@ -262,10 +313,13 @@ second_mate_status_line() {
 
 second_mate_doctor_line() {
   [[ "$CR_SECOND_MATE" != off ]] || return 0
-  local st pid age
+  local st pid age hb_mode mismatch=""
   if second_mate_daemon_alive; then
-    pid="$(second_mate_heartbeat_pid)"; age="$(second_mate_heartbeat_age)"
-    st="running (pid $pid, heartbeat ${age} ago)"
+    pid="$(second_mate_heartbeat_pid)"; age="$(second_mate_heartbeat_age)"; hb_mode="$(second_mate_heartbeat_mode)"
+    if [[ -n "$hb_mode" && "$hb_mode" != "$CR_SECOND_MATE" ]]; then
+      mismatch=" (mode mismatch: daemon=$hb_mode; restart service or wait for reload)"
+    fi
+    st="running (pid $pid, heartbeat ${age} ago)${mismatch}"
   else
     st="not running (chartroom second-mate start | service on)"
   fi
@@ -274,18 +328,22 @@ second_mate_doctor_line() {
 
 # ---------------------------------------------------------------- action tracking & per-task memory
 
-second_mate_record_action() { # <action> <ref> <ruling> <note>
+second_mate_record_action() { # <action> <ref> <ruling> <note> [task]
   local f="${CHARTROOM_SECOND_MATE_ACTION_FILE:-}"
   [[ -n "$f" ]] || return 0
-  jq -cn --arg a "$1" --arg ref "${2:-}" --arg r "${3:-}" --arg n "${4:-}" --arg at "$(now)" \
+  jq -cn --arg a "$1" --arg ref "${2:-}" --arg r "${3:-}" --arg n "${4:-}" --arg t "${5:-}" --arg at "$(now)" \
     '{action: $a, ref: (if $ref == "" then null else $ref end), ruling: (if $r == "" then null else $r end),
-      note: (if $n == "" then null else $n end), at: $at}' >>"$f" 2>/dev/null || true
+      note: (if $n == "" then null else $n end), task: (if $t == "" then null else $t end), at: $at}' >>"$f" 2>/dev/null || true
 }
 
 second_mate_note_cmd() { # <id> <text...>
   local id="${1:-}"; shift || true
   [[ -n "$id" && $# -ge 1 ]] || die "usage: chartroom second-mate note <id> <text>"
   id="$(cmd_resolve "$id")" || exit 1; need_task "$id"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+    second_mate_task_in_scope "$id" >/dev/null ||
+      die "second-mate authority fence: 'second-mate note $id' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+  fi
   local text="$*" f
   text="${text//$'\n'/ }"
   f="$(second_mate_memory_file "$id")"
@@ -293,7 +351,7 @@ second_mate_note_cmd() { # <id> <text...>
   if [[ "$text" == "verified:"* || "$text" == "verified "* ]]; then
     log_event "$id" note "verified by second-mate: ${text#verified}"
   fi
-  second_mate_record_action note "$id" "" "$text"
+  second_mate_record_action note "$id" "" "$text" "$id"
   echo "noted on $id"
 }
 
@@ -347,48 +405,83 @@ second_mate_fence() { # <cmd> [args...]
         ls|list|show|grants|audit) return 0 ;;
         answer|escalate)
           [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'permit $sub' is forbidden (no writes in shadow mode)"
-          # Enforce --by second-mate (refuse attempts to impersonate commander/xo/app).
-          local a prev=""
-          for a in "$@"; do
-            if [[ "$prev" == --by && "$a" != second-mate ]]; then
-              die "second-mate authority fence: 'permit $sub' may only use --by second-mate (got --by $a)"
-            fi
-            prev="$a"
+          # Parse flags with value skipping so `--note --by` cannot spoof `--by second-mate`.
+          shift || true
+          local target_ref="${1:-}" seen_by=0 parsed_by=""
+          [[ -n "$target_ref" ]] || die "second-mate authority fence: 'permit $sub' requires a card id"
+          shift || true
+          [[ "$sub" == answer ]] && { shift || true; }
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --by)
+                [[ $# -ge 2 ]] || die "second-mate authority fence: 'permit $sub' --by requires 'second-mate'"
+                [[ "$2" == second-mate ]] || die "second-mate authority fence: 'permit $sub' may only use --by second-mate (got --by $2)"
+                seen_by=1; parsed_by="$2"; shift 2 ;;
+              --note|--via|--ruling)
+                [[ $# -ge 2 ]] || die "second-mate authority fence: 'permit $sub' $1 requires a value"
+                shift 2 ;;
+              *) shift ;;
+            esac
           done
-          if [[ "$sub" == answer ]]; then
-            local has_by=0
-            for a in "$@"; do [[ "$a" == --by ]] && has_by=1; done
-            [[ $has_by -eq 1 ]] || die "second-mate authority fence: 'permit answer' during a second-mate run requires --by second-mate --ruling <r-id>"
+          if [[ "$sub" == answer && ( $seen_by -ne 1 || "$parsed_by" != second-mate ) ]]; then
+            die "second-mate authority fence: 'permit answer' during a second-mate run requires --by second-mate --ruling <r-id>"
+          fi
+          if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+            local card_task="" resolved_ct=""
+            if [[ "$target_ref" == */* ]]; then
+              card_task="${target_ref%/*}"
+              resolved_ct="$(cmd_resolve "$card_task" 2>/dev/null || printf '%s' "$card_task")"
+            elif declare -F permit_ref >/dev/null 2>&1 && permit_ref "$target_ref" 2>/dev/null; then
+              resolved_ct="$PR_TASK"
+            fi
+            if [[ -n "$resolved_ct" && "$resolved_ct" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+              die "second-mate authority fence: 'permit $sub $target_ref' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+            fi
           fi
           return 0 ;;
         *) die "second-mate authority fence: 'permit $sub' is forbidden during a second-mate run" ;;
       esac ;;
     steer)
       [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'steer' is forbidden (no writes in shadow mode)"
-      local steer_target="${1:-}" a prev="" has_if_unchanged=0 if_val=""
+      local steer_target="${1:-}" has_if_unchanged=0 if_val="" resolved_t="" parent_t="" expected_off=""
       [[ -n "$steer_target" ]] || die "second-mate authority fence: 'steer' requires a target task id"
       shift || true
-      for a in "$@"; do
-        if [[ "$prev" == --by && "$a" != second-mate ]]; then
-          die "second-mate authority fence: 'steer' may only use --by second-mate (got --by $a)"
-        fi
-        if [[ "$prev" == --if-unchanged ]]; then
-          has_if_unchanged=1; if_val="$a"
-        fi
-        prev="$a"
+      # Parse flags strictly before the message, matching cmd_steer exactly (P2-3).
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --inbox) shift ;;
+          --by)
+            [[ $# -ge 2 ]] || die "second-mate authority fence: 'steer --by' requires a value"
+            [[ "$2" == second-mate ]] || die "second-mate authority fence: 'steer' may only use --by second-mate (got --by $2)"
+            shift 2 ;;
+          --if-unchanged)
+            [[ $# -ge 2 ]] || die "second-mate authority fence: 'steer --if-unchanged' requires a byte offset"
+            has_if_unchanged=1; if_val="$2"; shift 2 ;;
+          --) shift; break ;;
+          *) break ;;
+        esac
       done
+      [[ $# -ge 1 ]] || die "second-mate authority fence: 'steer' requires a message"
       if [[ $has_if_unchanged -ne 1 || ! "$if_val" =~ ^[0-9]+$ ]]; then
-        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes>"
+        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
       fi
+      resolved_t="$(cmd_resolve "$steer_target" 2>/dev/null || printf '%s' "$steer_target")"
       if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
-        local resolved_t parent_t=""
-        resolved_t="$(cmd_resolve "$steer_target" 2>/dev/null || printf '%s' "$steer_target")"
         if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
           parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
         fi
-        if [[ "$resolved_t" != "$CHARTROOM_SECOND_MATE_TASK" && ( -z "$parent_t" || "$resolved_t" != "$parent_t" ) ]]; then
+        if [[ "$resolved_t" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+          expected_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
+        elif [[ -n "$parent_t" && "$resolved_t" == "$parent_t" ]]; then
+          expected_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
+        else
           die "second-mate authority fence: 'steer $steer_target' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK${parent_t:+, $parent_t})"
         fi
+      elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
+        expected_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
+      fi
+      if [[ -n "$expected_off" && "$if_val" != "$expected_off" ]]; then
+        die "second-mate authority fence: 'steer --if-unchanged $if_val' does not match snapshot offset ($expected_off)"
       fi
       return 0 ;;
     stop)
@@ -410,10 +503,41 @@ second_mate_fence() { # <cmd> [args...]
       fi
       return 0 ;;
     second-mate)
+      shift || true
       case "$sub" in
         status|log|escalations|hook) return 0 ;;
-        note|escalate)
-          [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'second-mate $sub' is forbidden (no writes in shadow mode)"
+        note)
+          [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'second-mate note' is forbidden (no writes in shadow mode)"
+          local note_target="${1:-}"
+          [[ -n "$note_target" ]] || die "second-mate authority fence: 'second-mate note' requires a target task id"
+          if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+            second_mate_task_in_scope "$note_target" >/dev/null ||
+              die "second-mate authority fence: 'second-mate note $note_target' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+          fi
+          return 0 ;;
+        escalate)
+          [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" != 1 ]] || die "second-mate shadow mode: 'second-mate escalate' is forbidden (no writes in shadow mode)"
+          if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+            local esc_task="" esc_ref=""
+            while [[ $# -gt 0 ]]; do
+              case "$1" in
+                --task) [[ $# -ge 2 ]] || die "second-mate authority fence: '--task' requires a value"; esc_task="$2"; shift 2 ;;
+                --ref) [[ $# -ge 2 ]] || die "second-mate authority fence: '--ref' requires a value"; esc_ref="$2"; shift 2 ;;
+                --project|--reason|--summary|--recommended) shift 2 ;;
+                --breaking) shift ;;
+                *) shift ;;
+              esac
+            done
+            if [[ -n "$esc_task" ]]; then
+              second_mate_task_in_scope "$esc_task" >/dev/null ||
+                die "second-mate authority fence: 'second-mate escalate --task $esc_task' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+            fi
+            if [[ "$esc_ref" =~ ^p-[0-9a-f]{4,16}$ ]] && declare -F permit_ref >/dev/null 2>&1 && permit_ref "$esc_ref" 2>/dev/null; then
+              if [[ "$PR_TASK" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+                die "second-mate authority fence: 'second-mate escalate --ref $esc_ref' targets a task outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+              fi
+            fi
+          fi
           return 0 ;;
         *) die "second-mate authority fence: 'second-mate $sub' is forbidden during a second-mate run" ;;
       esac ;;
@@ -822,7 +946,9 @@ second_mate_snapshot_json() {
       --arg model "$CR_SECOND_MATE_MODEL" '
       [split("\n")[] | fromjson? | select(type == "object")] as $all
       | [$all[] | select((.ts // "") >= $since)] as $d
-      | {mode: $mode, alive: $alive, model: $model,
+      | ($hb.mode // null) as $dm
+      | {mode: $mode, daemon_mode: $dm, mode_mismatch: ($alive and $dm != null and $dm != $mode),
+         alive: $alive, model: $model,
          last_heartbeat: ($hb.at // null), pid: ($hb.pid // null), in_flight: ($hb.in_flight // 0),
          counts_24h: {
            answered: ([$d[] | select((.action // "") | test("^(permit_(once|always|deny)|would_answer)$"))] | length),
@@ -834,10 +960,12 @@ second_mate_snapshot_json() {
          recent: ($all | sort_by(.ts // "") | reverse | .[:25])}' "$f"
   else
     jq -cn --arg mode "$CR_SECOND_MATE" --argjson alive "$alive" --argjson hb "$hb" --arg model "$CR_SECOND_MATE_MODEL" '
-      {mode: $mode, alive: $alive, model: $model,
-       last_heartbeat: ($hb.at // null), pid: ($hb.pid // null), in_flight: ($hb.in_flight // 0),
-       counts_24h: {answered: 0, nudged: 0, verified: 0, escalated: 0, fast_escalated: 0},
-       recent: []}'
+      ($hb.mode // null) as $dm
+      | {mode: $mode, daemon_mode: $dm, mode_mismatch: ($alive and $dm != null and $dm != $mode),
+         alive: $alive, model: $model,
+         last_heartbeat: ($hb.at // null), pid: ($hb.pid // null), in_flight: ($hb.in_flight // 0),
+         counts_24h: {answered: 0, nudged: 0, verified: 0, escalated: 0, fast_escalated: 0},
+         recent: []}'
   fi
 }
 
@@ -852,7 +980,7 @@ second_mate_status_cmd() { # [--json]
     return 0
   fi
   jq -r --argjson esc "$esc_n" --arg age "$(second_mate_heartbeat_age)" '
-    "second-mate: \(.mode) · " + (if .alive then "running (pid \(.pid), heartbeat \($age) ago, in_flight=\(.in_flight))" else "stopped" end),
+    "second-mate: \(.mode) · " + (if .alive then "running (pid \(.pid), heartbeat \($age) ago, in_flight=\(.in_flight))" + (if .mode_mismatch then " [mode mismatch: config=\(.mode), daemon=\(.daemon_mode); XO on full stream]" else "" end) else "stopped" end),
     "  model: \(.model)",
     "  open escalations: \($esc)",
     "  last 24h: answered=\(.counts_24h.answered) nudged=\(.counts_24h.nudged) verified=\(.counts_24h.verified) escalated=\(.counts_24h.escalated) fast_escalated=\(.counts_24h.fast_escalated)"' <<<"$snap"
@@ -1283,13 +1411,15 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     return 0
   fi
 
-  # Live mode (non-permit wakes): check actions recorded in $act_file.
-  local primary_chosen="" any_chosen=""
+  # Live mode (non-permit wakes): check actions recorded in $act_file scoped to this task (or its review parent).
+  local scoped_acts="[]" primary_chosen="" any_chosen=""
   if [[ -s "$act_file" ]]; then
-    primary_chosen="$(jq -s -c '([.[] | select(.action != "note")] | last) // null' "$act_file" 2>/dev/null || true)"
-    any_chosen="$(jq -s -c 'last // null' "$act_file" 2>/dev/null || true)"
+    scoped_acts="$(jq -s -c --arg id "$id" --arg parent "$parent" '
+      [.[] | select((.task // "") == $id or ($parent != "" and (.task // "") == $parent))]' "$act_file" 2>/dev/null || echo '[]')"
+    primary_chosen="$(jq -c '([.[] | select(.action != "note")] | last) // null' <<<"$scoped_acts" 2>/dev/null || true)"
+    any_chosen="$(jq -c 'last // null' <<<"$scoped_acts" 2>/dev/null || true)"
     # Bump retry counters when a steer occurred on a stall / done bounce / review rework.
-    if jq -s -e 'any(.[]; .action == "steer")' "$act_file" >/dev/null 2>&1; then
+    if jq -e 'any(.[]; .action == "steer")' <<<"$scoped_acts" >/dev/null 2>&1; then
       case "$kind" in
         stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) second_mate_state_bump "$id" stall_nudges ;;
         done) second_mate_state_bump "$id" done_bounces ;;
@@ -1324,7 +1454,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       jq -r '(.action // ""), (.ruling // ""), (.ref // ""), (.note // "")' <<<"$chosen")
   fi
   # Detect verified-done escalation for clean audit accounting.
-  if [[ "$kind" == "done" && "$action" == escalate ]] && jq -s -e 'any(.[]; .action == "note" and ((.note // "") | test("^verified"; "i")))' "$act_file" >/dev/null 2>&1; then
+  if [[ "$kind" == "done" && "$action" == escalate ]] && jq -e 'any(.[]; .action == "note" and ((.note // "") | test("^verified"; "i")))' <<<"$scoped_acts" >/dev/null 2>&1; then
     action="verified-done"
   fi
 
@@ -1336,8 +1466,8 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     else outcome="noop-escalated"; fi
 
     local verified_note=""
-    if [[ $run_rc -eq 0 && -s "$act_file" ]]; then
-      verified_note="$(jq -s -r '[.[] | select(.action == "note" and ((.note // "") | test("^verified"; "i"))) | .note] | last // ""' "$act_file" 2>/dev/null || true)"
+    if [[ $run_rc -eq 0 && "$scoped_acts" != "[]" ]]; then
+      verified_note="$(jq -r '[.[] | select(.action == "note" and ((.note // "") | test("^verified"; "i"))) | .note] | last // ""' <<<"$scoped_acts" 2>/dev/null || true)"
     fi
 
     local esc_target="$id" ereason="decision" esc_summary=""
@@ -1400,7 +1530,55 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file>
     rm -f "$wfile"
     return 0
   fi
-  second_mate_task_lock "$id" 120 || { rm -f "$wfile"; return 1; }
+  local lock_wait="${CHARTROOM_SECOND_MATE_LOCK_TIMEOUT:-120}"
+  [[ "$lock_wait" =~ ^[0-9]+$ ]] || lock_wait=120
+  if ! second_mate_task_lock "$id" "$lock_wait"; then
+    local -a lt_pids=() lt_kinds=()
+    local -A lt_seen_pid=() lt_seen_kind=()
+    local lt_line lt_non_permit=0
+    if [[ -f "$wfile" ]]; then
+      while IFS= read -r lt_line; do
+        [[ -n "$lt_line" ]] || continue
+        second_mate_parse_wake "$lt_line" || continue
+        if [[ -z "${lt_seen_kind[$SM_WAKE_KIND]+x}" ]]; then
+          lt_seen_kind[$SM_WAKE_KIND]=1
+          lt_kinds+=("$SM_WAKE_KIND")
+        fi
+        if [[ "$SM_WAKE_KIND" == permit && -n "$SM_WAKE_PID" ]]; then
+          if [[ -z "${lt_seen_pid[$SM_WAKE_PID]+x}" ]]; then
+            lt_seen_pid[$SM_WAKE_PID]=1
+            lt_pids+=("$SM_WAKE_PID")
+          fi
+        else
+          lt_non_permit=1
+        fi
+      done <"$wfile"
+    fi
+    local lt_kinds_csv="" lt_pids_csv=""
+    (( ${#lt_kinds[@]} > 0 )) && lt_kinds_csv="$(IFS=,; printf '%s' "${lt_kinds[*]}")"
+    (( ${#lt_pids[@]} > 0 )) && lt_pids_csv="$(IFS=,; printf '%s' "${lt_pids[*]}")"
+    local lock_msg="Timed out waiting for second-mate task lock on $id; escalating wake batch"
+    [[ -n "$lt_kinds_csv" ]] && lock_msg+=" (kinds: $lt_kinds_csv"
+    [[ -n "$lt_pids_csv" ]] && lock_msg+="; cards: $lt_pids_csv"
+    [[ -n "$lt_kinds_csv" ]] && lock_msg+=")"
+    local lt_act="escalate"
+    [[ "$mode" == on ]] || lt_act="would_escalate"
+    if [[ "$mode" == on ]]; then
+      local lt_p
+      for lt_p in "${lt_pids[@]+"${lt_pids[@]}"}"; do
+        ( CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" permit_cmd_escalate "$id/$lt_p" --by second-mate --note "$lock_msg" ) >/dev/null 2>&1 || true
+      done
+      if (( lt_non_permit == 1 || ${#lt_pids[@]} == 0 )); then
+        second_mate_emit_escalation --task "$id" --reason stuck --summary "$lock_msg" >/dev/null || true
+      fi
+    fi
+    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg mode "$mode" \
+      --arg act "$lt_act" --arg ref "$lt_pids_csv" --arg note "$lock_msg" \
+      '{ts:$ts, task:$task, wake_kind:"other", mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+        ref:(if $ref == "" then null else $ref end), duration_ms:0, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"lock-timeout", note:$note}')"
+    rm -f "$wfile"
+    return 1
+  fi
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm.XXXXXX")"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp' '$wfile'; second_mate_task_unlock $(printf '%q' "$id")" EXIT
@@ -1587,9 +1765,15 @@ sm_cleanup() {
 
 second_mate_run_cmd() {
   brain_is_client && die "this home is a client of the brain ($(brain_target)): second-mate run only runs on the brain"
-  [[ "$CR_SECOND_MATE" != off ]] || die "second-mate is off for this home (set CHARTROOM_SECOND_MATE=on or shadow in $CR_HOME/config)"
+  # Exit 0 when off or already running so LaunchAgent KeepAlive(SuccessfulExit:false) and systemd
+  # Restart=on-failure do not spin-relaunch every 10s forever (P3-2).
+  if [[ "$CR_SECOND_MATE" == off ]]; then
+    warn "second-mate is off for this home (set CHARTROOM_SECOND_MATE=on or shadow in $CR_HOME/config); exiting cleanly"
+    return 0
+  fi
   if second_mate_daemon_alive; then
-    die "second-mate is already running for this home (pid $(second_mate_heartbeat_pid))"
+    warn "second-mate is already running for this home (pid $(second_mate_heartbeat_pid)); exiting cleanly"
+    return 0
   fi
   mkdir -p "$(second_mate_dir)" "$CR_HOME/tasks"
   second_mate_rotate_log
@@ -1634,10 +1818,14 @@ second_mate_run_cmd() {
   printf -v last_hb '%(%s)T' -1
   bell_ring "" watch
 
-  local line tid off_now p t
+  local line tid off_now p t drain_start drain_n cfg_mode i
   while (( SM_STOP == 0 )); do
-    # Read available wake lines (up to 1s timeout so heartbeats & reaps never stall).
-    while (( SM_STOP == 0 )) && IFS= read -r -t 1 -u "$SM_WFD" line; do
+    # Read available wake lines, bounded to <=1s wall-clock and <=50 lines per tick so a
+    # continuous wake burst never starves heartbeats, reaping, or handler launches (P2-6).
+    printf -v drain_start '%(%s)T' -1
+    drain_n=0
+    while (( SM_STOP == 0 && drain_n < 50 )) && IFS= read -r -t 1 -u "$SM_WFD" line; do
+      drain_n=$((drain_n + 1))
       [[ -n "$line" ]] || continue
       second_mate_parse_wake "$line" || continue
       tid="$SM_WAKE_TASK"
@@ -1661,7 +1849,32 @@ second_mate_run_cmd() {
       if [[ "$SM_WAKE_KIND" == "done" ]]; then
         second_mate_state_reset "$tid" stall_nudges 2>/dev/null || true
       fi
+      (( now_s - drain_start >= 1 )) && break
     done
+
+    # Re-read CHARTROOM_SECOND_MATE from config so shadow <-> on <-> off flips take effect
+    # without requiring a manual restart (P1-2).
+    cfg_mode="$(second_mate_reload_mode)"
+    if [[ "$cfg_mode" != "$CR_SECOND_MATE" ]]; then
+      if [[ "$cfg_mode" == off ]]; then
+        warn "second-mate: config changed from $CR_SECOND_MATE to off; stopping cleanly"
+        SM_STOP=1
+        break
+      fi
+      warn "second-mate: config changed from $CR_SECOND_MATE to $cfg_mode; switching mode"
+      CR_SECOND_MATE="$cfg_mode"
+      # Restart child watch so WATCH_PROBES switches cleanly between shadow (0) and on (1).
+      if [[ -n "$SM_WATCH_PID" ]]; then
+        kill_tree "$SM_WATCH_PID"
+        for i in $(seq 1 20); do pid_alive "$SM_WATCH_PID" || break; sleep 0.05; done
+        if pid_alive "$SM_WATCH_PID"; then kill -KILL "$SM_WATCH_PID" 2>/dev/null || true; fi
+        wait "$SM_WATCH_PID" 2>/dev/null || true
+      fi
+      sm_start_watch
+      second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"
+      printf -v last_hb '%(%s)T' -1
+      bell_ring "" watch
+    fi
 
     # Reap completed background handlers.
     for p in "${!SM_IN_FLIGHT[@]}"; do
@@ -1756,6 +1969,13 @@ PLIST
   mv "$f.tmp" "$f"
 }
 
+second_mate_systemd_esc() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
 second_mate_write_systemd_unit() {
   local f name log lp path_val
   name="$(second_mate_systemd_name)"
@@ -1771,9 +1991,9 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$CR_BIN second-mate run
-Environment=CHARTROOM_HOME=$CR_HOME
-Environment=PATH=$path_val
+ExecStart="$(second_mate_systemd_esc "$CR_BIN")" second-mate run
+Environment="CHARTROOM_HOME=$(second_mate_systemd_esc "$CR_HOME")"
+Environment="PATH=$(second_mate_systemd_esc "$path_val")"
 Restart=on-failure
 RestartSec=10
 StandardOutput=append:$log
@@ -1815,6 +2035,7 @@ second_mate_service_cmd() { # on|off|status
         second_mate_write_systemd_unit
         "$sc" --user daemon-reload || true
         "$sc" --user enable --now "$uname_s" || die "systemctl --user could not enable $uname_s"
+        "$sc" --user restart "$uname_s" || true
         echo "second-mate service on: systemd user unit $uname_s ($unit)"
       else
         die "second-mate service: neither launchctl (macOS) nor systemctl --user (Linux) is available; use 'chartroom second-mate start'"

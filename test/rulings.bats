@@ -258,11 +258,20 @@ as_commander() {
   [ "$status" -eq 0 ]
   [[ "$output" == "card commander:elsewhere"* ]]
 
-  # P2-1: Superseding a ruling with an active permit rule is refused without --force
+  # P2-1 & P3: Superseding or shadowing a ruling with an active permit rule is refused without --force
+  # regardless of --supersedes (auto, -, or another topic's ruling id)
   run cr rule add --topic review-checks "unrelated note on same topic"
   [ "$status" -ne 0 ]
   [[ "$output" == *"active permit rule on $r1"* ]]
   [[ "$output" == *"--force"* ]]
+  run cr rule add --topic review-checks --supersedes - "unrelated note with dash"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"active permit rule on $r1"* ]]
+  local rx
+  rx="$(cr rule add --topic other-topic "something else")"
+  run cr rule add --topic review-checks --supersedes "$rx" "unrelated note superseding other topic"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"active permit rule on $r1"* ]]
   [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r1" ]
 
   # With --force, superseding warns and immediately deactivates the old ruling's permit rule
@@ -308,12 +317,12 @@ as_commander() {
   # Dangerous, system, alias, config, or relative roots (P1-2)
   for root in "/" "~" '$HOME' "/etc" "/etc/ssl" "/private/etc" "/private/var" "/opt" "/opt/tools" \
               "$HOME/.ssh" "$HOME/.claude" "$HOME/.config" "$HOME/Library/LaunchAgents" "$HOME/.local" \
-              "$CHARTROOM_HOME/permits" "/tmp/../etc" "/tmp/a*" "relative/dir"; do
+              "$CHARTROOM_HOME" "$CHARTROOM_HOME/tasks" "$CHARTROOM_HOME/permits" "/tmp/../etc" "/tmp/a*" "relative/dir"; do
     run as_commander rule permit "$r1" --root "$root"
     [ "$status" -ne 0 ]
   done
   # Dangerous commands: shells, risky verbs, outward/infra CLIs, bare interpreters, inline code, operators (P1-2)
-  for cmd in "bash -c ls" "sudo pytest" "git push" "git remote" "gh api" "gh workflow run" "gh pr merge" \
+  for cmd in "bash -c ls" "sudo pytest" "git push" "git remote" "git -c" "git -C /tmp" "gh api" "gh workflow run" "gh pr merge" \
              "curl" "wget" "docker" "kubectl apply" "npm publish" "python3" "python3 -c foo" "node -e bar" \
              "pytest && rm -rf /" 'pytest $(id)'; do
     run as_commander rule permit "$r1" --cmd "$cmd"

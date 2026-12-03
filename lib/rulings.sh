@@ -199,7 +199,8 @@ cmd_rule() {
   local sub="${1:-}"; shift || true
   case "$sub" in
     add) # add --topic T [--supersedes r-x|-] [--src S] [--force] <text>
-      local topic="" sup=auto src=chat force=0 id sup_id=""
+      local topic="" sup=auto src=chat force=0 id topic_live="" c prules
+      local -a cand=() deactivated=()
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --topic) topic="$2"; shift 2 ;;
@@ -212,24 +213,28 @@ cmd_rule() {
         esac
       done
       [[ -n "$topic" && $# -ge 1 ]] || die "usage: chartroom rule add --topic <slug> [--supersedes r-xxxx|-] [--src <token>] [--force] <text>"
-      # Guard against silently deactivating an active permit rule attached to the ruling this would supersede.
-      if [[ "$sup" == auto ]]; then
-        sup_id="$(rules_live_json | jq -r --arg t "$topic" '[.[] | select(.topic == $t)] | first // {} | .id // ""')"
-      elif [[ "$sup" != "-" ]]; then
-        sup_id="$sup"
+      # Guard against silently deactivating an active permit rule attached to the topic's current
+      # live ruling (newest-in-topic wins regardless of --supersedes) or an explicit --supersedes target.
+      topic_live="$(rules_live_json | jq -r --arg t "$topic" '[.[] | select(.topic == $t)] | first // {} | .id // ""')"
+      [[ -n "$topic_live" ]] && cand+=("$topic_live")
+      if [[ "$sup" != auto && "$sup" != "-" && "$sup" != "$topic_live" ]]; then
+        cand+=("$sup")
       fi
-      if [[ -n "$sup_id" ]] && declare -F permit_ruling_rules_json >/dev/null 2>&1 &&
-         permit_ruling_rules_json | jq -e --arg r "$sup_id" 'any(.[]; .ruling == $r)' >/dev/null 2>&1; then
-        if [[ $force -ne 1 ]]; then
-          die "topic '$topic' has an active permit rule on $sup_id (chartroom rule permit ls): adding another ruling on '$topic' would deactivate that policy rule. Use a narrower --topic (such as ${topic}-<aspect>) for an unrelated ruling, or pass --force to supersede $sup_id and deactivate its permit rule"
-        fi
-      else
-        sup_id=""
+      if (( ${#cand[@]} > 0 )) && declare -F permit_ruling_rules_json >/dev/null 2>&1; then
+        prules="$(permit_ruling_rules_json)"
+        for c in "${cand[@]}"; do
+          if jq -e --arg r "$c" 'any(.[]; .ruling == $r)' >/dev/null 2>&1 <<<"$prules"; then
+            deactivated+=("$c")
+          fi
+        done
+      fi
+      if (( ${#deactivated[@]} > 0 && force != 1 )); then
+        die "topic '$topic' has an active permit rule on ${deactivated[*]} (chartroom rule permit ls): adding another ruling on '$topic' would deactivate that policy rule. Use a narrower --topic (such as ${topic}-<aspect>) for an unrelated ruling, or pass --force to supersede ${deactivated[*]} and deactivate its permit rule"
       fi
       id="$(rules_append "$(now)" "$topic" "$sup" "$src" "$*")"
       rules_render
-      if [[ -n "$sup_id" ]]; then
-        warn "warning: superseded $sup_id, which deactivated its permit rule (re-attach with: chartroom rule permit $id ...)"
+      if (( ${#deactivated[@]} > 0 )); then
+        warn "warning: superseded ${deactivated[*]}, which deactivated its permit rule (re-attach with: chartroom rule permit $id ...)"
       fi
       echo "$id"
       ;;

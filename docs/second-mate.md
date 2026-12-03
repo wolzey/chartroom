@@ -23,7 +23,7 @@ Recommended rollout sequence:
 
 1. Attach deterministic `chartroom rule permit` rules to high-frequency rulings first (`chartroom permit audit` highlights top candidates).
 2. Enable `CHARTROOM_SECOND_MATE=on` on a low-volume home and run `chartroom second-mate service on` (or `chartroom second-mate start`).
-3. On high-volume homes, run `CHARTROOM_SECOND_MATE=shadow` for 24–48 hours and compare `chartroom second-mate log` against what the XO did before flipping to `on`.
+3. On high-volume homes, run `CHARTROOM_SECOND_MATE=shadow` for 24–48 hours and compare `chartroom second-mate log` against what the XO did before flipping `CHARTROOM_SECOND_MATE=on` in `$CR_HOME/config`. The running daemon reloads mode changes automatically (or run `chartroom second-mate service on` / `chartroom second-mate stop && chartroom second-mate start` to apply immediately); until the daemon's heartbeat reports `mode: "on"`, the XO stays on the full stream and `chartroom second-mate status` flags any mode mismatch.
 
 ### Configuration Keys
 

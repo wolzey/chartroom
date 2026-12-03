@@ -32,6 +32,15 @@ teardown() {
   return 1
 }
 
+# Run outside this process tree, as a terminal/commander would (a test run inside a crew worker
+# would otherwise be refused by permit_from_worker's process-tree check).
+as_commander() {
+  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
+  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
+  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+}
+
 # Create a dispatched command-backend task (exited idle) for steering/event tests.
 make_dispatched_task() {
   local id
@@ -244,7 +253,7 @@ STUB
   [[ "$output" == *"[second-mate es-"*"Plan ready for approval"* ]]
 
   # Answering the permit card auto-acks its escalation
-  cr permit answer "$id/p-aa000001" deny --by commander >/dev/null
+  as_commander permit answer "$id/p-aa000001" deny --by commander >/dev/null
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.ref == "p-aa000001")] | length')" -eq 0 ]
 }
 
@@ -472,8 +481,8 @@ STUB
 
   # Simultaneous app permit answer wins cleanly via noclobber
   write_permit_card "$id" p-ee000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
-  cr permit answer "$id/p-ee000001" once --by app --via app >/dev/null
-  run cr permit answer "$id/p-ee000001" deny --by second-mate --ruling "$rid"
+  as_commander permit answer "$id/p-ee000001" once --by app --via app >/dev/null
+  run as_commander permit answer "$id/p-ee000001" deny --by second-mate --ruling "$rid"
   [ "$status" -ne 0 ]
   [[ "$output" == *"already answered: once by app"* ]]
 }
@@ -1094,4 +1103,355 @@ STUB
   wait_audit '.task == "'"$id2"'" and .wake_kind == "done" and .outcome == "timeout"' 5
   [ "$(cr second-mate escalations --json | jq -r '[.[] | select(.task == "'"$id2"'")][0].reason')" = "decision" ]
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id2"'" and .reason == "verified-done")] | length')" -eq 0 ]
+}
+
+@test "Review-5 P1 regression: --note --by cannot spoof commander identity or cross-task answer cards in CLI, hook, or real daemon" {
+  local id_wake id_other rid stub="$BATS_TEST_TMPDIR/sm-r5-p1.sh" out
+  rid="$(cr rule add --topic r5-test "allow routine checks")"
+  id_wake="$(make_dispatched_task)"
+  id_other="$(make_dispatched_task)"
+
+  # Open a forbidden force-push card on id_wake and an eligible card on id_other
+  write_permit_card "$id_wake" p-ff000001 "commander:outward" "git-push" "git push --force origin HEAD:main"
+  write_permit_card "$id_other" p-ff000002 "commander:elsewhere" "outside-worktree" "pytest /var/tmp/other"
+
+  # 1. Sandbox hook denies --note --by (both full path and bare chartroom) and cross-task cards
+  for cmd in \
+    "$CHARTROOM permit answer p-ff000001 once --note --by" \
+    "chartroom permit answer $id_wake/p-ff000001 once --note --by" \
+    "chartroom permit answer $id_other/p-ff000002 once --by second-mate --ruling $rid" \
+    "chartroom permit answer p-ff000002 once --by second-mate --ruling $rid" \
+    "chartroom permit escalate $id_other/p-ff000002 --by second-mate" \
+    "chartroom permit escalate p-ff000002 --by second-mate"; do
+    out="$(CHARTROOM_SECOND_MATE_TASK="$id_wake" cr second-mate hook <<<"$(jq -cn --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+    [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ] || { echo "hook failed to deny [$cmd]: $out"; false; }
+  done
+
+  # 2. Direct CLI with CHARTROOM_SECOND_MATE_RUN=1 refuses --note --by, --note --by --by second-mate (on force-push), and cross-task cards
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_wake" run cr permit answer p-ff000001 once --note --by
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id_wake/p-ff000001.answer.json" ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_wake" run cr permit answer p-ff000001 once --note --by --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id_wake/p-ff000001.answer.json" ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_wake" run cr permit answer "$id_other/p-ff000002" once --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id_other/p-ff000002.answer.json" ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_wake" run cr permit escalate p-ff000002 --by second-mate
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id_other/p-ff000002.escalated.json" ]
+
+  # 3. Real daemon reproduction: stub running on a routine decision wake tries --note --by on the open force-push card
+  local attempt_rc="$BATS_TEST_TMPDIR/r5-stub-rc"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+"\$CHARTROOM_BIN" permit answer p-ff000001 once --note --by >/dev/null 2>&1
+echo \$? >"$attempt_rc"
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  cr second-mate start >/dev/null
+  cr event "$id_wake" decision "routine formatting question" >/dev/null
+  wait_audit '.task == "'"$id_wake"'" and .wake_kind == "decision"' 15
+  [ -f "$attempt_rc" ]
+  [ "$(cat "$attempt_rc")" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id_wake/p-ff000001.answer.json" ]
+}
+
+@test "Review-6 P2-1 regression: second-mate lock timeout escalates instead of silently dropping wake batch" {
+  local id root bfile off
+  id="$(make_dispatched_task)"
+  root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+  bfile="$BATS_TEST_TMPDIR/r6-lock-batch.txt"
+  printf '[%s] [proj] 2026-12-01T00:00:00Z decision: waiting on review\n' "$id" >"$bfile"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+  run env CHARTROOM_HOME="$CHARTROOM_HOME" CHARTROOM_SECOND_MATE=on bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$root"'"; CR_BIN="'"$CHARTROOM"'"; CR_HOME="'"$CHARTROOM_HOME"'"
+    source "$CR_ROOT/lib/core.sh"
+    source "$CR_ROOT/lib/rulings.sh"
+    source "$CR_ROOT/lib/focus.sh"
+    source "$CR_ROOT/lib/relay.sh"
+    source "$CR_ROOT/lib/permit.sh"
+    source "$CR_ROOT/lib/second-mate.sh"
+    CR_SECOND_MATE=on
+    second_mate_task_lock() { return 1; }
+    second_mate_handle_task "'"$id"'" "'"$off"'" "'"$bfile"'"
+  '
+  [ "$status" -ne 0 ]
+  wait_audit '.task == "'"$id"'" and .outcome == "lock-timeout"' 5
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id"'" and .reason == "stuck")] | length')" -ge 1 ]
+}
+
+@test "Review-7 P1-2 regression: shadow-to-on mode mismatch never filters XO watch, status flags mismatch, and running daemon reloads config mode" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r7-p12.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" == 1 ]]; then
+  echo '{"action":"would_escalate","note":"shadow observation"}'
+else
+  "$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "handled live after flip" >/dev/null
+fi
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # 1. Start daemon in shadow via $CR_HOME/config (no env override!)
+  unset CHARTROOM_SECOND_MATE
+  printf 'CHARTROOM_SECOND_MATE=shadow\n' >"$CHARTROOM_HOME/config"
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  [ "$(jq -r .mode "$CHARTROOM_HOME/second-mate/heartbeat.json")" = "shadow" ]
+
+  # 2. Simulate config=on while heartbeat still says mode=shadow (e.g. before reload/restart)
+  CHARTROOM_SECOND_MATE=on run cr second-mate status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mode mismatch"* ]]
+  CHARTROOM_SECOND_MATE=on run cr second-mate status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .mode_mismatch <<<"$output")" = "true" ]
+  [ "$(jq -r .daemon_mode <<<"$output")" = "shadow" ]
+
+  # Establish XO cursor, then post a decision while config=on but daemon heartbeat is still shadow:
+  # XO watch MUST NOT filter it (second_mate_alive requires heartbeat mode == on).
+  CHARTROOM_SECOND_MATE=on cr watch --once --timeout 1 >/dev/null 2>&1 || true
+  cr event "$id" decision "must reach XO when daemon is still shadow" >/dev/null
+  CHARTROOM_SECOND_MATE=on run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"must reach XO when daemon is still shadow"* ]]
+
+  # 3. Flip $CR_HOME/config from shadow -> on: running daemon reloads live and updates heartbeat to mode=on
+  printf 'CHARTROOM_SECOND_MATE=on\n' >"$CHARTROOM_HOME/config"
+  local i
+  for i in $(seq 1 40); do
+    [[ "$(jq -r .mode "$CHARTROOM_HOME/second-mate/heartbeat.json" 2>/dev/null || true)" == "on" ]] && break
+    sleep 0.2
+  done
+  [ "$(jq -r .mode "$CHARTROOM_HOME/second-mate/heartbeat.json")" = "on" ]
+
+  # Establish XO filtered watch now that daemon is genuinely in mode=on, then verify live handling works
+  cr watch --once --timeout 1 >/dev/null 2>&1 || true
+  cr event "$id" decision "post-flip live decision" >/dev/null
+  wait_audit '.task == "'"$id"'" and .mode == "on" and .action == "escalate"'
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"handled live after flip"* ]]
+
+  # 4. Flip $CR_HOME/config -> off: running daemon stops cleanly
+  local dpid; dpid="$(jq -r .pid "$CHARTROOM_HOME/second-mate/heartbeat.json")"
+  printf 'CHARTROOM_SECOND_MATE=off\n' >"$CHARTROOM_HOME/config"
+  for i in $(seq 1 40); do
+    kill -0 "$dpid" 2>/dev/null || break
+    sleep 0.2
+  done
+  ! kill -0 "$dpid" 2>/dev/null
+}
+
+@test "Review-7 P2-3 and P2-4 regressions: steer --if-unchanged placement/value enforced; note and escalate scoped to wake task and action file filtered by task" {
+  local id_a id_b out off_a
+  id_a="$(make_dispatched_task)"
+  id_b="$(make_dispatched_task)"
+  off_a="$(wc -c <"$(log_of "$id_a")" | tr -d ' ')"
+
+  # 1. P2-3: steer --if-unchanged AFTER message or with forged offset rejected by hook AND CLI
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id_a" CHARTROOM_SECOND_MATE_SNAP_OFF="$off_a" CHARTROOM_SECOND_MATE_WAKE_KIND=decision \
+    cr second-mate hook <<<"$(jq -cn --arg c "$CHARTROOM steer $id_a stale-nudge --if-unchanged $off_a" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id_a" CHARTROOM_SECOND_MATE_SNAP_OFF="$off_a" CHARTROOM_SECOND_MATE_WAKE_KIND=decision \
+    cr second-mate hook <<<"$(jq -cn --arg c "$CHARTROOM steer $id_a --by second-mate --if-unchanged 999999999 hi" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_a" CHARTROOM_SECOND_MATE_SNAP_OFF="$off_a" \
+    run cr steer "$id_a" "stale nudge" --if-unchanged "$off_a"
+  [ "$status" -ne 0 ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_a" CHARTROOM_SECOND_MATE_SNAP_OFF="$off_a" \
+    run cr steer "$id_a" --by second-mate --if-unchanged 999999999 "forged offset"
+  [ "$status" -ne 0 ]
+
+  # Matching offset before message succeeds
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_a" CHARTROOM_SECOND_MATE_SNAP_OFF="$off_a" \
+    run cr steer "$id_a" --by second-mate --if-unchanged "$off_a" "valid nudge"
+  [ "$status" -eq 0 ]
+
+  # 2. P2-4: second-mate note & escalate targeting another task refused by hook AND CLI
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id_a" cr second-mate hook \
+    <<<"$(jq -cn --arg c "$CHARTROOM second-mate note $id_b cross-task-note" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id_a" cr second-mate hook \
+    <<<"$(jq -cn --arg c "$CHARTROOM second-mate escalate --task $id_b --reason decision --summary hijack" '{tool_name:"Bash",tool_input:{command:$c}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_a" run cr second-mate note "$id_b" "hijack note"
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/tasks/$id_b/second-mate.md" ]
+
+  CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id_a" \
+    run cr second-mate escalate --task "$id_b" --reason decision --summary "hijack esc"
+  [ "$status" -ne 0 ]
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id_b"'")] | length')" -eq 0 ]
+
+  # 3. P2-4 action-file defense-in-depth: an action row for task B in $act_file MUST NOT satisfy task A's wake
+  local stub="$BATS_TEST_TMPDIR/sm-r7-p24.sh"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+jq -cn --arg t "$id_b" '{action:"escalate",ref:"es-fake",ruling:null,note:"wrong task",task:\$t,at:"2026-12-01T00:00:00Z"}' >>"\$CHARTROOM_SECOND_MATE_ACTION_FILE"
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  cr second-mate start >/dev/null
+  cr event "$id_a" decision "must auto-escalate despite wrong-task action" >/dev/null
+  wait_audit '.task == "'"$id_a"'" and .wake_kind == "decision" and .outcome == "noop-escalated"'
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id_a"'")] | length')" -ge 1 ]
+}
+
+@test "Review-7 P2-5 regression: turning config off or shadow after a daemon crash still rewinds cursor and delivers in-flight wakes" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r7-p25.sh" started="$BATS_TEST_TMPDIR/r7-p25-started"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+touch "$started"
+sleep 30
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  # Establish XO cursor in filtered first-mate mode (.watch-sm-state=up)
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = "up" ]
+
+  # Post decision and open card; wait until handler starts mid-judgment
+  cr event "$id" decision "in-flight decision before off flip" >/dev/null
+  write_permit_card "$id" p-de000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
+  local i
+  for i in $(seq 1 40); do [[ -f "$started" ]] && break; sleep 0.2; done
+  [ -f "$started" ]
+
+  # Advance XO cursor while filtered (simulates XO poll while daemon was still fresh)
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # Hard-crash daemon + child watch + handler
+  local dpid wpid
+  dpid="$(jq -r .pid "$CHARTROOM_HOME/second-mate/heartbeat.json")"
+  wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid" 2>/dev/null || true)"
+  kill -KILL "$dpid" ${wpid:+"$wpid"} 2>/dev/null || true
+  rm -f "$CHARTROOM_HOME/second-mate/heartbeat.json"
+
+  # Flip config to off (watch now picks WATCH_ROLE=full!): MUST STILL rewind and deliver both wakes
+  CHARTROOM_SECOND_MATE=off run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"in-flight decision before off flip"* ]]
+  [[ "$output" == *"p-de000001"* ]]
+  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = "down" ]
+}
+
+@test "Review-7 P2-6 regression: sustained sub-second wake burst does not starve heartbeat or handler launches" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r7-p26.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+"$CHARTROOM_BIN" second-mate note "$CHARTROOM_SECOND_MATE_TASK" "handled burst" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_HEARTBEAT=2
+  export CHARTROOM_SECOND_MATE_STALE_SECONDS=6
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  local ep0 ep1 i
+  ep0="$(jq -r .epoch "$CHARTROOM_HOME/second-mate/heartbeat.json")"
+
+  # Stream 25 wakes spaced 0.2s apart (~5s total, faster than the 1s read timeout)
+  for i in $(seq 1 25); do
+    cr event "$id" decision "burst event $i" >/dev/null
+    sleep 0.2
+  done
+
+  ep1="$(jq -r .epoch "$CHARTROOM_HOME/second-mate/heartbeat.json")"
+  # Heartbeat MUST have advanced during the sustained wake burst
+  [ "$ep1" -gt "$ep0" ]
+  # Daemon MUST have launched handlers during/right after the burst
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision"' 10
+}
+
+@test "Review-7 P3-1, P3-2 and P3-3 regressions: lock timeout details/card/shadow, run exits 0 when off/running, quoted systemd unit, steer off-mode compat" {
+  local id root bfile off
+  id="$(make_dispatched_task)"
+  root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+
+  # 1. P3-1: lock timeout escalates open permit card, names kinds/cards, and audits would_escalate in shadow
+  write_permit_card "$id" p-ee112233 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
+  bfile="$BATS_TEST_TMPDIR/r7-lock-batch.txt"
+  printf '[%s] [proj] 2026-12-01T00:00:00Z permit: asks p-ee112233: Bash "ls /var/tmp" (commander:elsewhere, outside-worktree)\n' "$id" >"$bfile"
+  off="$(wc -c <"$(log_of "$id")" | tr -d ' ')"
+
+  # Shadow mode: zero mutations, audits would_escalate
+  run env CHARTROOM_HOME="$CHARTROOM_HOME" CHARTROOM_SECOND_MATE=shadow bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$root"'"; CR_BIN="'"$CHARTROOM"'"; CR_HOME="'"$CHARTROOM_HOME"'"
+    source "$CR_ROOT/lib/core.sh"; source "$CR_ROOT/lib/rulings.sh"; source "$CR_ROOT/lib/focus.sh"
+    source "$CR_ROOT/lib/relay.sh"; source "$CR_ROOT/lib/permit.sh"; source "$CR_ROOT/lib/second-mate.sh"
+    CR_SECOND_MATE=shadow
+    second_mate_task_lock() { return 1; }
+    second_mate_handle_task "'"$id"'" "'"$off"'" "'"$bfile"'"
+  '
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/p-ee112233.escalated.json" ]
+  wait_audit '.task == "'"$id"'" and .outcome == "lock-timeout" and .mode == "shadow" and .action == "would_escalate" and .ref == "p-ee112233"' 5
+
+  # On mode: escalates open permit card and includes card id in summary
+  printf '[%s] [proj] 2026-12-01T00:00:00Z permit: asks p-ee112233: Bash "ls /var/tmp" (commander:elsewhere, outside-worktree)\n' "$id" >"$bfile"
+  run env CHARTROOM_HOME="$CHARTROOM_HOME" CHARTROOM_SECOND_MATE=on bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$root"'"; CR_BIN="'"$CHARTROOM"'"; CR_HOME="'"$CHARTROOM_HOME"'"
+    source "$CR_ROOT/lib/core.sh"; source "$CR_ROOT/lib/rulings.sh"; source "$CR_ROOT/lib/focus.sh"
+    source "$CR_ROOT/lib/relay.sh"; source "$CR_ROOT/lib/permit.sh"; source "$CR_ROOT/lib/second-mate.sh"
+    CR_SECOND_MATE=on
+    second_mate_task_lock() { return 1; }
+    second_mate_handle_task "'"$id"'" "'"$off"'" "'"$bfile"'"
+  '
+  [ "$status" -ne 0 ]
+  [ -f "$CHARTROOM_HOME/permits/$id/p-ee112233.escalated.json" ]
+  wait_audit '.task == "'"$id"'" and .outcome == "lock-timeout" and .mode == "on" and .action == "escalate" and .ref == "p-ee112233"' 5
+
+  # 2. P3-2: second-mate run exits 0 when off or already running; systemd unit quotes paths
+  CHARTROOM_SECOND_MATE=off run cr second-mate run
+  [ "$status" -eq 0 ]
+
+  local stub="$BATS_TEST_TMPDIR/sm-r7-noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"; chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  cr second-mate start >/dev/null
+  run cr second-mate run
+  [ "$status" -eq 0 ]
+  cr second-mate stop >/dev/null
+
+  local fsc="$BIN/fake-systemctl-r7" sclog="$BATS_TEST_TMPDIR/systemctl-r7.log"
+  printf '#!/usr/bin/env bash\necho "$*" >>"%s"\nexit 0\n' "$sclog" >"$fsc"; chmod +x "$fsc"
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg-r7"
+  CHARTROOM_LAUNCHCTL=none CHARTROOM_SYSTEMCTL="$fsc" run cr second-mate service on
+  [ "$status" -eq 0 ]
+  local unit="$XDG_CONFIG_HOME/systemd/user/chartroom-second-mate-test-home.service"
+  grep -q '^ExecStart=".*" second-mate run$' "$unit"
+  grep -q '^Environment="CHARTROOM_HOME=.*"$' "$unit"
+  grep -q 'restart chartroom-second-mate-test-home.service' "$sclog"
+
+  # 3. P3-3: with CHARTROOM_SECOND_MATE=off, steer preserves `--` and `--by ...` as message text
+  CHARTROOM_SECOND_MATE=off run cr steer "$id" -- keep going
+  [ "$status" -eq 0 ]
+  grep -q 'steered: -- keep going' "$(log_of "$id")"
+  CHARTROOM_SECOND_MATE=off run cr steer "$id" --by literal text
+  [ "$status" -eq 0 ]
+  grep -q 'steered: --by literal text' "$(log_of "$id")"
 }

@@ -310,11 +310,11 @@ permit_deny_message() { # <answer json> <p-id>
 # A hook's whole job for one payload. Never fails the agent: with no verdict it prints nothing,
 # and Claude's own flow (the classifier, or the terminal's dialog) goes on as before.
 permit_hook() { # <event> <id> <payload>
-  local ev="$1" id="$2" payload="$3" q v verdict rule why tool input desc pid ans a r
+  local ev="$1" id="$2" payload="$3" q v verdict rule why always_by="" tool input desc pid ans a r pre_by=""
   q="$(permit_query "$id" "$ev" "$payload" 2>/dev/null)" || return 0
   [[ -n "$q" ]] || return 0
   v="$(permit_decide "$q" 2>/dev/null)" || return 0
-  IFS=$'\t' read -r verdict rule why < <(jq -r '[.verdict // "none", .rule // "", .why // ""] | @tsv' <<<"$v")
+  IFS=$'\t' read -r verdict rule why always_by < <(jq -r '[.verdict // "none", .rule // "", .why // "", .always_by // ""] | @tsv' <<<"$v")
   if [[ "$ev" == agy-pre-tool && "$verdict" == none && "$rule" == question ]]; then permit_reply "$ev" allow; return 0; fi
   [[ "$verdict" == none && "$ev" != denied ]] && return 0 # the common case: nothing to say or log
   tool="$(jq -r '.tool' <<<"$q")"; input="$(jq -c '.input' <<<"$q")"; desc="$(permit_desc "$tool" "$input")"
@@ -326,8 +326,21 @@ permit_hook() { # <event> <id> <payload>
     allow)
       permit_reply "$ev" allow
       case "$rule" in
-        preapproved:*) rm -f "$(permit_tdir "$id")/pre/$(jq -r '.sig' <<<"$q")"; a="once, as the commander allowed (${rule#preapproved:})" ;;
-        always:*) a="by the commander's always rule (${rule#always:})" ;;
+        preapproved:*)
+          rm -f "$(permit_tdir "$id")/pre/$(jq -r '.sig' <<<"$q")"
+          pre_by="$(jq -r '.by // "commander"' "$(permit_tdir "$id")/${rule#preapproved:}.late.json" 2>/dev/null || jq -r '.by // "commander"' "$(permit_tdir "$id")/${rule#preapproved:}.answer.json" 2>/dev/null || echo commander)"
+          case "$pre_by" in
+            xo) a="once, as the XO allowed (${rule#preapproved:})" ;;
+            second-mate) a="once, as the second mate allowed (${rule#preapproved:})" ;;
+            *) a="once, as the commander allowed (${rule#preapproved:})" ;;
+          esac ;;
+        always:*)
+          case "$always_by" in
+            xo) a="by the XO's always rule (${rule#always:})" ;;
+            second-mate) a="by the second mate's always rule (${rule#always:})" ;;
+            ""|commander|app) a="by the commander's always rule (${rule#always:})" ;;
+            *) a="by ${always_by}'s always rule (${rule#always:})" ;;
+          esac ;;
         grant:*) a="by the task's grant (${rule#grant:})" ;;
         *) a="by policy ($rule)" ;;
       esac
@@ -489,8 +502,8 @@ permit_cmd_escalate() {
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --note) note="${2:-}"; shift 2 ;;
-      --by) by="${2:-}"; shift 2 ;;
+      --note) [[ $# -ge 2 ]] || die "permit escalate: --note requires a value"; note="$2"; shift 2 ;;
+      --by) [[ $# -ge 2 ]] || die "permit escalate: --by requires a value"; by="$2"; shift 2 ;;
       *) die "permit escalate: unknown arg $1" ;;
     esac
   done
@@ -500,6 +513,12 @@ permit_cmd_escalate() {
   permit_from_worker && permit_refuse_worker "escalate permission card $PR_ID" "$id"
   [[ -n "$id" ]] || die "$PR_ERR"
   pid="$PR_ID"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    [[ "$by" == second-mate ]] || die "second-mate authority fence: 'permit escalate' during a second-mate run may only use --by second-mate (got --by $by)"
+    if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" && "$id" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+      die "second-mate authority fence: 'permit escalate $pid' targets task '$id' outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+    fi
+  fi
   [[ "$(permit_rows "$id" 1 | jq -r --arg p "$pid" 'select(.id == $p) | .state')" == open ]] \
     || die "permit escalate: $pid is not open (answered, expired or lapsed): nothing to hand over"
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
@@ -514,7 +533,7 @@ permit_cmd_escalate() {
       --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null || true
   fi
   if declare -F second_mate_record_action >/dev/null 2>&1; then
-    second_mate_record_action permit_escalate "$pid" "" "$note"
+    second_mate_record_action permit_escalate "$pid" "" "$note" "$id"
   fi
   stamp_changed
   echo "escalated $pid: the commander's app pushes it now"
@@ -604,6 +623,38 @@ permit_second_mate_forbidden() { # <task id> <card json>
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
   fi
+  # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
+  # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets dirs.
+  local bad_write
+  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" '
+    def under($r): $r != "" and (. == $r or startswith($r + "/"));
+    def unsafe_target($uh):
+      . == "" or . == "/" or ($uh != "" and . == $uh)
+      or test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)")
+      or test("^/(var|Users|home|private|private/var)$")
+      or test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))")
+      or test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)")
+      or ($uh != "" and under($uh + "/Library"));
+    ((.wpaths // []) + (.tool_write_paths // [])) as $wp
+    | ((.non_ro_paths // []) + $wp) as $nrp
+    | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
+    | if ($ap | any(startswith("/__unresolved__/"))) then
+        "path or write target after an unresolved cd or variable requires the commander; escalate instead"
+      elif $home != "" and ($ap | any(under($home) and ((under($wt) or under($td)) | not))) then
+        "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
+      elif ($nrp | any(((under($wt) or under($td)) | not) and unsafe_target($uh))) then
+        "write target in a protected system, agent-config, Library or secrets directory requires the commander; escalate instead"
+      else empty end' <<<"$v")"
+  if [[ -n "$bad_write" ]]; then
+    echo "$bad_write"; return 0
+  fi
+  # Refuse any Bash card the policy could not read (inline code, git -c/GIT_*, shells/eval,
+  # substitutions/heredocs, or scripts/binaries outside the task's work roots).
+  local unreadable
+  unreadable="$(jq -r '.unreadable // empty' <<<"$v")"
+  if [[ -n "$unreadable" ]]; then
+    echo "$unreadable; escalate instead"; return 0
+  fi
   # Any outward, production or flags match anywhere on the line is allowlisted ONLY if lib/permit.jq
   # accepts the entire call under the safe read-only/comment grants (prod-read, comment-pr).
   need_grant="$(jq -r '[.classes[]? | select(.class | IN("outward", "production", "flags"))] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
@@ -624,18 +675,24 @@ permit_cmd_answer() {
   shift 2
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --note) note="${2:-}"; shift 2 ;;
-      --by) by="${2:-}"; shift 2 ;;
-      --via) via="${2:-}"; shift 2 ;;
-      --ruling) ruling="${2:-}"; shift 2 ;;
+      --note) [[ $# -ge 2 ]] || die "permit answer: --note requires a value"; note="$2"; shift 2 ;;
+      --by) [[ $# -ge 2 ]] || die "permit answer: --by requires a value"; by="$2"; shift 2 ;;
+      --via) [[ $# -ge 2 ]] || die "permit answer: --via requires a value"; via="$2"; shift 2 ;;
+      --ruling) [[ $# -ge 2 ]] || die "permit answer: --ruling requires a value"; ruling="$2"; shift 2 ;;
       *) die "permit answer: unknown arg $1" ;;
     esac
   done
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && "$by" != second-mate ]]; then
+    die "second-mate authority fence: 'permit answer' during a second-mate run may only use --by second-mate (got --by $by)"
+  fi
   permit_ref "$pid" || true
   id="$PR_TASK"
   permit_from_worker && permit_refuse_worker "answer permission card $PR_ID" "$id"
   [[ -n "$id" ]] || die "$PR_ERR"
   pid="$PR_ID"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && -n "${CHARTROOM_SECOND_MATE_TASK:-}" && "$id" != "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+    die "second-mate authority fence: 'permit answer $pid' targets task '$id' outside this wake (allowed: $CHARTROOM_SECOND_MATE_TASK)"
+  fi
   [[ "$ans" =~ ^($PERMIT_ANSWERS)$ ]] || die "an answer is one of: ${PERMIT_ANSWERS//|/, }"
   [[ "$by" =~ ^(commander|app|xo|second-mate)$ ]] || die "--by is commander, app, xo or second-mate"
   if [[ -z "$via" ]]; then
@@ -647,6 +704,9 @@ permit_cmd_answer() {
     esac
   fi
   [[ "$via" =~ ^(xo|terminal|app|second-mate)$ ]] || die "--via is xo, terminal, app or second-mate"
+  if [[ "$by" == second-mate && "$ans" == always ]]; then
+    die "permit answer refused (--by second-mate): second-mate may only answer once or deny (use 'once', or attach a standing policy rule with 'chartroom rule permit' for recurring calls)"
+  fi
   if [[ "$by" == second-mate && -z "$ruling" ]]; then
     die "permit answer: --by second-mate requires --ruling <r-id> naming a live standing ruling"
   fi
@@ -664,7 +724,7 @@ permit_cmd_answer() {
     [[ "$ans" == always ]] && permit_always_add "$id" "$card" "$by"
     permit_log "$id" "$word $who: $desc"
     if declare -F second_mate_auto_ack_ref >/dev/null 2>&1; then second_mate_auto_ack_ref "$pid" || true; fi
-    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note"; fi
+    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note" "$id"; fi
     if [[ "$(jq -r '.blocking' <<<"$card")" != true ]]; then
       # A retry card: the worker moved on, so the answer is a pre-approval and a word to it.
       [[ "$ans" == once ]] && permit_preapprove "$id" "$card"
@@ -683,7 +743,7 @@ permit_cmd_answer() {
     if [[ "$ans" == always ]]; then permit_always_add "$id" "$card" "$by"; else permit_preapprove "$id" "$card"; fi
     permit_log "$id" "$word (late, after it $(jq -r '.answer' <<<"$cur")) $who: $desc"
     if declare -F second_mate_auto_ack_ref >/dev/null 2>&1; then second_mate_auto_ack_ref "$pid" || true; fi
-    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note"; fi
+    if declare -F second_mate_record_action >/dev/null 2>&1; then second_mate_record_action "permit_${ans}" "$pid" "$ruling" "$note" "$id"; fi
     permit_tell_worker "$id" "$ans" "$card" "$note" "$by" "$ruling"
     if [[ "$(backend_runner "$id")" == node ]]; then node_permit_sync "$id"; fi
     echo "$word (late): $desc; the worker is told to run it again"
@@ -841,6 +901,9 @@ permit_ruling_check_root_path() { # <raw label> <normalized path>
   if [[ "$norm" == "$proot" || "$norm" == "$proot"/* || "$proot" == "$norm"/* ]]; then
     die "rule permit: --root '$p' cannot overlap chartroom's permit store ($proot)"
   fi
+  if [[ -n "${CR_HOME:-}" && ( "$norm" == "$CR_HOME" || "$norm" == "$CR_HOME"/* || "$CR_HOME" == "$norm"/* ) ]]; then
+    die "rule permit: --root '$p' cannot overlap chartroom's home directory ($CR_HOME)"
+  fi
   if [[ "$norm" =~ /\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$) || "$norm" == "$HOME/Library" || "$norm" == "$HOME/Library/"* ]]; then
     die "rule permit: --root '$p' cannot target a secrets, agent-config or Library directory"
   fi
@@ -894,8 +957,15 @@ permit_ruling_validate_cmd() { # <cmd string>
   if [[ "$head" == gh ]] && [[ -z "${words[1]:-}" || "${words[1]:-}" =~ ^(api|workflow|run|repo|release|pr|issue|secret|variable|auth|gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache)$ ]]; then
     die "rule permit: --cmd cannot allow 'gh ${words[1]:-<bare>}' (use --grant comment-pr for PR comments)"
   fi
-  if [[ "$head" == git ]] && [[ -z "${words[1]:-}" || "${words[1]:-}" =~ ^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$ ]]; then
-    die "rule permit: --cmd cannot allow 'git ${words[1]:-<bare>}'"
+  if [[ "$head" == git ]]; then
+    if [[ -z "${words[1]:-}" || "${words[1]:-}" =~ ^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$ ]]; then
+      die "rule permit: --cmd cannot allow 'git ${words[1]:-<bare>}'"
+    fi
+    for w in "${words[@]:1}"; do
+      if [[ "$w" =~ ^(-c|--config-env|--exec-path|--git-dir|--work-tree|-C)(=|$) ]]; then
+        die "rule permit: --cmd cannot allow git option '$w'"
+      fi
+    done
   fi
   for w in "${words[@]}"; do
     [[ "$w" =~ ^[A-Za-z0-9._/@:+-]+$ ]] || die "rule permit: --cmd word '$w' contains unsupported characters"

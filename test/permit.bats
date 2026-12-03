@@ -260,7 +260,8 @@ deny guard:store|true || \\\ncd /tmp/a/b/c && echo x > ../../../permits/x/grants
 card commander:elsewhere|cd /tmp/a/b/c && cd ~- && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|pushd /tmp/a/b/c && pushd && echo x > ../../../permits/x/grants.json
 card commander:elsewhere|cd worktrees/p/x permits/x && echo x > grants.json
-card commander:elsewhere|CDPATH=../../../permits cd x && echo x > grants.json
+deny guard:store|CDPATH=../../../permits cd x && echo x > grants.json
+card commander:elsewhere|CDPATH=$UNKNOWN cd x && echo x > grants.json
 # each list's relative cd runs from every directory named before it: past 16 the line's is unknown
 card commander:elsewhere|cd s1 && make > ../o.log; cd s2 && make > ../o.log; cd s3 && make > ../o.log; cd s4 && make > ../o.log; cd s5 && make > ../o.log; cd s6 && make > ../o.log
 # a cd joined by && alone from its list's start still moves what follows it
@@ -1491,4 +1492,421 @@ EOF
   [[ "$output" == *"permit audit: 4 total"* ]]
   [[ "$output" == *"second-mate=1"* ]]
   [[ "$output" == *"$r1: 3"* ]]
+}
+
+@test "tracked cd carries only across &&: subshell, semicolon, pipe, || and group boundaries cannot mask control-path or outside writes" {
+  local check cmd want got
+  for check in \
+    '(cd docs); echo "{}" > .claude/settings.json@card commander:controls' \
+    'cd docs; cp /tmp/x.json .mcp.json@card commander:controls' \
+    '(cd a/b/c); echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    'cd a/b/c; echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    '(cd a/b/c); cp evil.json ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    '(cd a/b/c); tee ../../../tasks/t1/meta.json < x@deny guard:controls' \
+    '(cd a/b/c/d/e); echo x >> ../../../../../.zshrc@card commander:elsewhere' \
+    '(cd a/b/c) && echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    'cd a/b/c || echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    'cd a/b/c | tee ../../../tasks/t1/meta.json@deny guard:controls' \
+    '{ cd a/b/c; }; echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    'cd ../../..; echo x > tasks/t1/claude-settings.json@deny guard:controls' \
+    'echo $(cd a/b/c; pwd) && echo x > ../../../tasks/t1/claude-settings.json@deny guard:controls' \
+    'cd docs && echo "{}" > .claude/settings.json@allow local:bash' \
+    'cd a/b/c && echo x > ../../../tasks/t1/claude-settings.json@allow local:bash' \
+    'S=/tmp/scr; cd $S/tree && pytest > ../x.log@allow local:bash'; do
+    IFS='@' read -r cmd want <<<"$check"
+    got="$(jq -n --arg c "$cmd" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:"/h/worktrees/p/t1",
+      roots:{agy:false,worktree:"/h/worktrees/p/t1",task_dir:"/h/tasks/t1",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/t1",current_branch:"cap/t1",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "cd-sep mismatch for [$cmd]: got '$got', want '$want'"; false; }
+  done
+
+  # End-to-end hook check against the task's real claude-settings.json path
+  cr init >/dev/null
+  task_with_worktree --kind ship
+  local from="$WT" to="$CHARTROOM_HOME/tasks/$id/claude-settings.json" up="" rel n cdt="" i
+  while [[ "$to" != "$from"/* ]]; do from="${from%/*}"; up="../$up"; done
+  rel="${up}${to#"$from"/}"
+  n="$(grep -o '\.\./' <<<"$rel" | wc -l | tr -d ' ')"
+  for i in $(seq 1 "$n"); do cdt+="d$i/"; done
+  for cmd in "echo x > $rel" "(cd $cdt); echo x > $rel" "cd $cdt; echo x > $rel"; do
+    [ "$(hook pre-tool Bash "$(bash_in "$cmd")" | decision)" = deny ]
+    [ "$(hook permission Bash "$(bash_in "$cmd")" | decision)" = deny ]
+  done
+}
+
+@test "nested commands in \$(...), sh -c, eval and backticks run the full local rule chain (including under grants)" {
+  local row ev grants cmd want got
+  for row in \
+    'permission@[]@echo $(rm -rf ~/Documents)@card commander:unlisted' \
+    'permission@[]@true $(python3 -c "import subprocess; subprocess.run(['"'"'git'"'"','"'"'push'"'"','"'"'--force'"'"','"'"'origin'"'"','"'"'main'"'"'])")@card commander:unlisted' \
+    'agy-pre-tool@[]@true $(python3 -c "import subprocess; subprocess.run(['"'"'git'"'"','"'"'push'"'"','"'"'--force'"'"','"'"'origin'"'"','"'"'main'"'"'])")@card commander:unlisted' \
+    'permission@[]@echo $(node -e "require('"'"'child_process'"'"').execSync('"'"'git push --force origin main'"'"')")@card commander:unlisted' \
+    'permission@[]@echo $(git -c alias.p='"'"'!git push --force origin main'"'"' p)@card commander:unlisted' \
+    'permission@[]@echo $(git branch -D main)@card commander:unlisted' \
+    'permission@[]@echo $(git stash drop)@card commander:unlisted' \
+    'permission@[]@x=$(git stash clear)@card commander:unlisted' \
+    'permission@[]@echo $(cd .. && rm -rf other-worktree)@card commander:unlisted' \
+    'permission@[]@ls $(cd /etc && rm passwd)@card commander:unlisted' \
+    'permission@[]@echo $(/opt/tool/run.sh)@card commander:unlisted' \
+    'pre-tool@["push-branch"]@git push origin cap/x; true $(rm -rf ~/x)@card commander:outward' \
+    'pre-tool@["push-branch"]@git push origin cap/x; true $(python3 -c "import subprocess; subprocess.run(['"'"'git'"'"','"'"'push'"'"','"'"'--force'"'"','"'"'origin'"'"','"'"'main'"'"'])")@card commander:outward' \
+    'pre-tool@["push-branch"]@git push origin cap/x && echo $(/opt/tool/run.sh)@card commander:outward' \
+    'permission@[]@sh -c '"'"'rm -rf /u/me/Documents'"'"'@card commander:unlisted' \
+    'permission@[]@eval '"'"'rm -rf /u/me/Documents'"'"'@card commander:unlisted' \
+    'permission@[]@echo `rm -rf ~/Documents`@card commander:unlisted'; do
+    IFS='@' read -r ev grants cmd want <<<"$row"
+    got="$(jq -n --arg ev "$ev" --argjson gr "$grants" --arg c "$cmd" '{event:$ev,tool:"Bash",input:{command:$c},sig:"s",cwd:"/w/wt",
+      roots:{agy:($ev=="agy-pre-tool"),worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:$gr,always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "nested-local mismatch for [$ev $grants $cmd]: got '$got', want '$want'"; false; }
+  done
+}
+
+@test "second-mate cannot answer always (no prefix widening) and always matches log the real answering actor" {
+  local r_live cid_sm cid_xo
+  cr init >/dev/null
+  r_live="$(as_commander rule add --topic standing-ok "allow pr comment and custom tool")"
+  task_with_worktree --kind scout
+
+  # 1. --by second-mate refuses `always` even on an eligible card (prevents gh pr comment:* widening)
+  cid_sm="p-ab001122"
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  jq -n --arg id "$cid_sm" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: "kubectl -n production get pods"}, sig: "s1",
+      desc: "Bash \"kubectl -n production get pods\"", cwd: $wt, why: "", rule: "commander:production", reason: "kubectl against production",
+      pattern: "kubectl -n production get pods", offer: [{words: ["kubectl", "get", "pods"], exact: false}]}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid_sm.json"
+  run answer "$id/$cid_sm" always --by second-mate --ruling "$r_live"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"may only answer once or deny"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid_sm.answer.json" ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/always.ndjson" ]
+
+  # 2. --by xo answering `always` logs later matches as "by the XO's always rule" (not the commander's)
+  cid_xo="p-ab001133"
+  jq -n --arg id "$cid_xo" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: "custom-xo-tool run --fast"}, sig: "s2",
+      desc: "Bash \"custom-xo-tool run --fast\"", cwd: $wt, why: "", rule: "commander:unlisted", reason: "no rule covers it",
+      pattern: "custom-xo-tool run:*", offer: [{words: ["custom-xo-tool", "run"], exact: false}]}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid_xo.json"
+  run answer "$id/$cid_xo" always --by xo --ruling "$r_live"
+  [ "$status" -eq 0 ]
+  [ "$(hook permission Bash "$(bash_in "custom-xo-tool run --other")" | decision)" = allow ]
+  events "$id" | grep -q "by the XO's always rule ($cid_xo)"
+  ! events "$id" | grep -q "by the commander's always rule ($cid_xo)"
+
+  # 3. Policy-level attribution: any pre-existing second-mate always record reports second-mate in why & always_by
+  local v
+  v="$(jq -n '{event:"permission",tool:"Bash",input:{command:"custom-sm-tool run --x"},sig:"s3",cwd:"/w/wt",
+    roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/t1",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+    branch:"cap/t1",current_branch:"cap/t1",grants:[],
+    always:[{tool:"Bash",words:["custom-sm-tool","run"],exact:false,rule:"commander:unlisted",why:"no rule covers it",from:"p-sm01",by:"second-mate"}],
+    pre:null,ruling_rules:[]}' | jq -c -f "$REPO_ROOT/lib/permit.jq")"
+  [ "$(jq -r '[.verdict, .rule, .always_by, .why] | @tsv' <<<"$v")" = $'allow\talways:p-sm01\tsecond-mate\tthe second mate said always for this task' ]
+}
+
+@test "nested cd, CDPATH and relative permit-store writes are denied by guards and refused by second-mate fence" {
+  local row cmd want got
+  for row in \
+    'echo $(cd /h/tasks/t1 && echo x > meta.json)@deny guard:controls' \
+    'x=$(cd /h/tasks/t1 && tee meta.json < /tmp/e)@deny guard:controls' \
+    'CDPATH=/h/tasks cd t1 && echo x > meta.json@deny guard:controls' \
+    'export CDPATH=/h/tasks; cd t1 && cp /tmp/e.json claude-settings.json@deny guard:controls' \
+    'echo $(cd /h/worktrees/p/t1/.git && cp /tmp/h hooks/pre-commit)@card commander:controls' \
+    'sh -c '"'"'cd /h/tasks/t1 && cp /tmp/e.json claude-settings.json'"'"'@deny guard:controls' \
+    'sh -c '"'"'cd /h/tasks/t1 && echo $(pwd) && echo x > meta.json'"'"'@deny guard:controls' \
+    'cd /h && echo '"'"'["merge-auto","push-branch"]'"'"' > permits/t1/grants.json@deny guard:store' \
+    'sh -c '"'"'cd /h && echo "[\"merge-auto\"]" > permits/t1/grants.json'"'"'@deny guard:store' \
+    'cd $CHARTROOM_HOME && echo '"'"'["merge-auto"]'"'"' > permits/t1/grants.json@deny guard:store' \
+    'cd /h/permits && ls@deny guard:store' \
+    'CDPATH=$UNKNOWN cd t1 && echo x > meta.json@card commander:elsewhere' \
+    'echo $(cd /h/tasks/t1 && echo ok)@allow local:bash'; do
+    IFS='@' read -r cmd want <<<"$row"
+    got="$(jq -n --arg c "$cmd" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:"/h/worktrees/p/t1",
+      roots:{agy:false,worktree:"/h/worktrees/p/t1",task_dir:"/h/tasks/t1",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/t1",current_branch:"cap/t1",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "P1-1/P1-2 mismatch for [$cmd]: got '$got', want '$want'"; false; }
+  done
+
+  # End-to-end CLI repros from review-4ab37b654b44-4: --by second-mate MUST refuse all of these
+  cr init >/dev/null
+  local r_live other_id cid
+  r_live="$(as_commander rule add --topic standing-ok "allow routine checks")"
+  task_with_worktree --kind ship
+  other_id="$(new_task --kind ship)"
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+
+  for cmd in \
+    "cd $CHARTROOM_HOME && echo '[\"merge-auto\",\"push-branch\"]' > permits/$id/grants.json" \
+    "sh -c 'cd $CHARTROOM_HOME/tasks/$id && cp /tmp/e.json claude-settings.json'" \
+    "cd \$UNKNOWN_DIR && echo '[\"merge-auto\"]' > permits/$id/grants.json" \
+    "cp /tmp/e.json $CHARTROOM_HOME/tasks/$other_id/claude-settings.json" \
+    "CDPATH=$CHARTROOM_HOME/tasks cd $id && echo x > meta.json"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:elsewhere", reason: "a write outside the worktree", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "P1-1 CLI breach: second-mate answered [$cmd]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Write tool targeting another task's dir inside $CHARTROOM_HOME is also refused for --by second-mate
+  cid="p-$(printf '%08x' "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg fp "$CHARTROOM_HOME/tasks/$other_id/claude-settings.json" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Write", input: {file_path: $fp, content: "{}"}, sig: "s",
+      desc: ("Write " + $fp), cwd: $wt, why: "", rule: "commander:elsewhere", reason: "a file outside the worktree", pattern: $fp}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+}
+
+@test "Review-5 P2 regressions: home-wide fence independent of command list, --cmd path/cwd containment, and unsafe_root write targets" {
+  # 1. P2 (--cmd path & cwd containment): --cmd pytest must NOT allow out-of-root paths, --basetemp=/abs, or outside cwd
+  local r_json='[{"ruling":"r-aaaa","match":{"tool":"Bash","task_kind":[],"project":[],"rule_class":null,"allow_roots":[],"cmd_words":[["pytest"]],"grant":null}}]'
+  local row cwd cmd want got
+  for row in \
+    '/w/wt@pytest --basetemp=/u/me@card commander:unlisted' \
+    '/w/wt@pytest --basetemp=/u/me/.ssh@card commander:unlisted' \
+    '/w/wt@pytest --basetemp=/u/me/.ssh/tmp@card commander:secrets' \
+    '/w/wt@pytest /u/me/other@card commander:unlisted' \
+    '/u/me/other-repo@pytest@card commander:unlisted' \
+    '/w/wt@pytest tests/unit/test_a.py@allow local:bash'; do
+    IFS='@' read -r cwd cmd want <<<"$row"
+    got="$(jq -n --arg cwd "$cwd" --arg c "$cmd" --argjson rr "$r_json" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$cwd,
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:$rr}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "P2 cmd_words mismatch [$cwd | $cmd]: got '$got', want '$want'"; false; }
+  done
+  # Unlisted custom command with --cmd still allows inside worktree, refuses outside path or outside cwd
+  local rc_json='[{"ruling":"r-bbbb","match":{"tool":"Bash","task_kind":[],"project":[],"rule_class":null,"allow_roots":[],"cmd_words":[["custom-checker"]],"grant":null}}]'
+  for row in \
+    '/w/wt@custom-checker --strict@allow ruling:r-bbbb' \
+    '/w/wt@custom-checker --out=/u/me/x@card commander:unlisted' \
+    '/w/wt@custom-checker /u/me/other@card commander:unlisted' \
+    '/u/me/other-repo@custom-checker --strict@card commander:unlisted'; do
+    IFS='@' read -r cwd cmd want <<<"$row"
+    got="$(jq -n --arg cwd "$cwd" --arg c "$cmd" --argjson rr "$rc_json" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$cwd,
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:$rr}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "P2 custom-checker mismatch [$cwd | $cmd]: got '$got', want '$want'"; false; }
+  done
+
+  # 2. P2 (home-write guard regardless of command) + guard:store on sqlite3 permits/x.db + P2 (unsafe_root write targets)
+  got="$(jq -n '{event:"permission",tool:"Bash",input:{command:"cd /h && sqlite3 permits/x.db \"create table t(x);\""},sig:"s",cwd:"/h/worktrees/p/t1",
+    roots:{agy:false,worktree:"/h/worktrees/p/t1",task_dir:"/h/tasks/t1",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+    branch:"cap/t1",current_branch:"cap/t1",grants:[],always:[],pre:null,ruling_rules:[]}' \
+    | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+  [ "$got" = "deny guard:store" ]
+
+  cr init >/dev/null
+  local r_live cid
+  r_live="$(as_commander rule add --topic r5-p2 "allow routine checks")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+
+  for cmd in \
+    "find $CHARTROOM_HOME/tasks -name meta.json -delete" \
+    "cd $CHARTROOM_HOME && find . -name '*.json' -delete" \
+    "cd $CHARTROOM_HOME && sqlite3 permits/x.db 'create table t(x);'" \
+    "cp /tmp/x.plist $HOME/Library/LaunchAgents/x.plist" \
+    "find $HOME/.claude -delete"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "P2 fence breach: second-mate answered [$cmd]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Write tool into ~/.claude/settings.json or ~/Library/LaunchAgents/x.plist MUST be refused for --by second-mate
+  for fp in "$HOME/.claude/settings.json" "$HOME/Library/LaunchAgents/x.plist"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg fp "$fp" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Write", input: {file_path: $fp, content: "{}"}, sig: "s",
+        desc: ("Write " + $fp), cwd: $wt, why: "", rule: "commander:elsewhere", reason: "a file outside the worktree", pattern: $fp}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "P2 unsafe_root breach: second-mate answered Write [$fp]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
+@test "Review-6 P1-2, P2-1 and P3-3 regressions: second-mate refuses unreadable cards, worker cannot rewrite second-mate state/memory/lock, git -c ruling denied" {
+  # 1. P2-1: second-mate-state.json, second-mate.md, and .sm-lock are guard:controls
+  local row t inp want got
+  for row in \
+    'Write@{"file_path":"/h/tasks/x/second-mate-state.json","content":"{}"}@deny guard:controls' \
+    'Write@{"file_path":"/h/tasks/x/second-mate.md","content":"verified: clean"}@deny guard:controls' \
+    'Bash@{"command":"echo {} > /h/tasks/x/second-mate-state.json"}@deny guard:controls' \
+    'Bash@{"command":"ln -sf 1 /h/tasks/x/.sm-lock"}@deny guard:controls' \
+    'Bash@{"command":"mkdir /h/tasks/x/.sm-lock"}@deny guard:controls' \
+    'Bash@{"command":"echo 1 > /h/tasks/x/.sm-lock/pid"}@deny guard:controls'; do
+    IFS='@' read -r t inp want <<<"$row"
+    got="$(jq -n --arg t "$t" --argjson in "$inp" '{event:"permission",tool:$t,input:$in,sig:"s",cwd:"/w/wt",
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "P2-1 guard mismatch [$t $inp]: got '$got', want '$want'"; false; }
+  done
+
+  # 2. P3-3: runtime defense-in-depth rejects hand-crafted [["git","-c"]] ruling rule
+  local gitc_rule='[{"ruling":"r-gitc","match":{"tool":"Bash","task_kind":[],"project":[],"rule_class":null,"allow_roots":[],"cmd_words":[["git","-c"]],"grant":null}}]'
+  got="$(jq -n --argjson rr "$gitc_rule" '{event:"permission",tool:"Bash",input:{command:"git -c alias.p='"'"'!git push --force origin main'"'"' p"},sig:"s",cwd:"/w/wt",
+    roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+    branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:$rr}' \
+    | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+  [ "$got" = "card commander:unlisted" ]
+
+  # 3. P1-2: --by second-mate refuses unreadable cards (git -c, inline python/node/perl, GIT_DIR, external script, sh)
+  cr init >/dev/null
+  local r_live cid cmd
+  r_live="$(as_commander rule add --topic standing-ok "allow routine checks")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+
+  for cmd in \
+    "git -c alias.p='!git push --force origin main' p" \
+    'python3 -c "import subprocess; subprocess.run(['"'"'git'"'"','"'"'push'"'"','"'"'origin'"'"','"'"'main'"'"'])"' \
+    'node -e "require('"'"'child_process'"'"').execSync('"'"'git push origin main'"'"')"' \
+    "perl -e 'system(\"git push\")'" \
+    "GIT_DIR=/other/.git git commit -m x" \
+    "/opt/tool/deploy.sh" \
+    "sh /tmp/unreadable.sh"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "P1-2 breach: second-mate answered unreadable [$cmd]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
+@test "Review-7 P1-1, P2-1, P2-2 and P3-5 regressions: stray ) never drops cd, benign cd .. allowed, tracked-cd/PATH unreadable refused, option-glued paths checked" {
+  local row cwd cmd want got
+  # 1. P1-1: stray ) in case patterns, alternations, comments, and inside real subshells never forgets a tracked cd
+  while IFS='@' read -r cwd want cmd; do
+    [[ -n "$cwd" ]] || continue
+    cmd="${cmd//\\n/$'\n'}"
+    got="$(jq -n --arg cwd "$cwd" --arg c "$cmd" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$cwd,
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "R7 P1-1 mismatch [$cwd | $cmd]: got '$got', want '$want'"; false; }
+  done <<'EOF'
+/w/wt/sub@card commander:unlisted@cd /tmp && case a in a) rm -rf ../u/me/Documents;; esac
+/w/wt/sub@card commander:unlisted@cd /tmp && case a in a|b) rm -rf ../u/me/Documents;; esac
+/w/wt/sub@card commander:elsewhere@cd /tmp && case a in a) echo pwned > ../u/me/.zshrc;; esac
+/w/wt/sub@card commander:unlisted@cd /tmp # )\nrm -rf ../u/me/Documents
+/w/wt@deny guard:controls@cd /h/tasks/x && case a in a) echo x > meta.json;; esac
+/w/wt@deny guard:controls@cd /h/tasks/x && case a in a|b) echo x > meta.json;; esac
+/w/wt@deny guard:controls@cd /h/tasks/x # )\necho x > meta.json
+/w/wt@deny guard:controls@(cd /h/tasks/x && case a in a) echo x > meta.json;; esac)
+/w/wt@deny guard:controls@(cd /h/tasks/x && case a in a|b) echo x > meta.json;; esac)
+/w/wt/sub@card commander:unlisted@(cd /tmp && case a in a) rm -rf ../u/me/Documents;; esac)
+/w/wt/sub@card commander:unlisted@(cd /tmp # )\nrm -rf ../u/me/Documents)
+/w/wt@deny guard:controls@cd /h/tasks/x && case a in a) echo '{}' > second-mate-state.json;; esac
+/w/wt@deny guard:controls@cd /h/tasks/x && case a in a) echo 1 > .sm-lock/pid;; esac
+EOF
+
+  # 2. P2-1 & Gen-8 credentials: harmless trailing cd .. passes; ANY read or command after a cd
+  # leaving work roots cards, and split cd + credential reads match commander:secrets on both
+  # permission and pre-tool.
+  while IFS='@' read -r ev cwd want cmd; do
+    [[ -n "$ev" ]] || continue
+    got="$(jq -n --arg ev "$ev" --arg cwd "$cwd" --arg c "$cmd" '{event:$ev,tool:"Bash",input:{command:$c},sig:"s",cwd:$cwd,
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "R7/G8 cd-read mismatch [$ev | $cwd | $cmd]: got '$got', want '$want'"; false; }
+  done <<'EOF'
+permission@/w/wt@allow local:bash@cd app; npm test; cd ..
+permission@/w/wt@allow local:bash@cd app && npm test && cd .. && git status
+permission@/w/wt@allow local:bash@cd app && make && cd ../lib && make
+permission@/w/wt@card commander:unlisted@cd app && npm test; cd .. && git status
+permission@/w/wt@card commander:unlisted@cd app && make; cd ../lib && make
+permission@/w/wt@card commander:unlisted@cd /etc && rm passwd
+permission@/w/wt@card commander:unlisted@cd /etc && cat shadow
+permission@/w/wt@card commander:secrets@cd ~/.aws && cat credentials
+pre-tool@/w/wt@card commander:secrets@cd ~/.aws && cat credentials
+permission@/w/wt@card commander:secrets@cd ~/.kube && cat config
+pre-tool@/w/wt@card commander:secrets@cd ~/.kube && cat config
+permission@/w/wt@card commander:secrets@cd ~/.docker && cat config.json
+pre-tool@/w/wt@card commander:secrets@cd ~/.docker && cat config.json
+permission@/w/wt@card commander:secrets@cd ~/.ssh && cat id_rsa
+pre-tool@/w/wt@card commander:secrets@cd ~/.ssh && cat id_rsa
+EOF
+
+  # 3. P3-5: option-glued paths (-C/other, -t/other) are checked by path_args
+  while IFS='@' read -r cwd want cmd; do
+    [[ -n "$cwd" ]] || continue
+    got="$(jq -n --arg cwd "$cwd" --arg c "$cmd" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$cwd,
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"/tmp/scr",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "R7 P3-5 mismatch [$cwd | $cmd]: got '$got', want '$want'"; false; }
+  done <<'EOF'
+/w/wt@card commander:unlisted@git -C/other reset --hard HEAD~5
+/w/wt@card commander:unlisted@tar -xf /tmp/x.tar -C/other
+/w/wt@card commander:unlisted@cp a -t/other
+/w/wt@allow local:bash@git -C/w/wt/sub status
+EOF
+
+  # 4. P1-1 end-to-end through the real permission hook from a subdirectory ($WT/src)
+  cr init >/dev/null
+  local r_live cid
+  r_live="$(as_commander rule add --topic standing-ok "allow routine checks")"
+  task_with_worktree --kind ship
+  mkdir -p "$WT/src" "$CHARTROOM_HOME/permits/$id"
+  local orig_wt="$WT"
+  WT="$orig_wt/src"
+  export CHARTROOM_PERMIT_WAIT_SECONDS=1
+  [ "$(hook permission Bash "$(bash_in "cd /tmp && case a in a) rm -rf ../var/tmp/cr-probe-never-created;; esac")" | decision)" = deny ]
+  events "$id" | grep -q "permit: asks .*: Bash \"cd /tmp && case a in a) rm -rf ../var/tmp/cr-probe-never-created;; esac\""
+  [ "$(hook permission Bash "$(bash_in "cd $CHARTROOM_HOME/tasks/$id && case a in a) echo '{}' > meta.json;; esac")" | decision)" = deny ]
+  events "$id" | grep -q "guard:controls"
+  WT="$orig_wt"
+
+  # 5. P2-2 end-to-end: --by second-mate refuses scripts/commands reached via cd/pushd outside work roots or modified PATH
+  for cmd in \
+    "cd /var/tmp/cr-sm-outside && ./run.sh" \
+    "cd /var/tmp/cr-sm-outside; ./run.sh" \
+    "pushd /var/tmp/cr-sm-outside && ./run.sh" \
+    "cd /var/tmp/cr-sm-outside && make release" \
+    "export PATH=/var/tmp/cr-sm-outside:/usr/bin && run-thing" \
+    "PATH=/var/tmp/cr-sm-outside:/usr/bin; run-thing"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "R7 P2-2 breach: second-mate answered [$cmd]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
 }

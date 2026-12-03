@@ -88,7 +88,11 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   and checks every matched class (never just the card's headline rule): `guard:*`,
   `commander:secrets`, `commander:money`, `commander:controls`, `sudo`, remote machines (`ssh`/
   `scp`/`rsync`), and any `outward`, `production` or `flags` call not accepted by `prod-read` or
-  `comment-pr` are refused and must be escalated (`permit escalate --by second-mate`).
+  `comment-pr` are refused and must be escalated (`permit escalate --by second-mate`). `--by
+  second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer cannot
+  widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
+  Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always
+  rule`, etc.).
 - **`chartroom permit audit`.** Aggregates answered cards (across open tasks in `permits/` and
   closed tasks in `tasks/*/permits/`) alongside `by policy (ruling:r-xxxx)` allows from task
   events, grouped by actor (`commander`, `app`, `xo`, `second-mate`, `policy`) and by ruling id.
@@ -170,7 +174,7 @@ All the rules live in one file. **First match wins:**
 
 1. **`guard:*` → deny.**
    - `guard:store`: the permit store (`$CR_HOME/permits`).
-   - `guard:self-answer`: `permit answer|grant|revoke`.
+   - `guard:self-answer`: `permit answer|grant|revoke|escalate` and `rule permit|add|retire|import`.
    - `guard:controls`: the task's `meta.json`, `claude-settings.json` or `launch.sh`, or the machine's
      task store (`CHARTROOM_DB`); a Bash line that names the store is a `commander:controls` card.
 2. **Questions** (`AskUserQuestion`, `ExitPlanMode`) get no opinion. They are not permissions.

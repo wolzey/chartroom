@@ -59,7 +59,8 @@ def tmp_roots: ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 def work_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(select(. != null and . != ""));
 def dev_roots: ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd"];
 
-def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-settings.json", $R.task_dir + "/launch.sh"]
+def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-settings.json", $R.task_dir + "/launch.sh",
+    $R.task_dir + "/second-mate-state.json", $R.task_dir + "/second-mate.md", $R.task_dir + "/.sm-lock"]
   + (if $R.agy then [$R.task_dir + "/.agents/hooks.json"] else [] end)
   + (if ($R.db // "") != "" then [$R.db, $R.db + "-wal", $R.db + "-journal"] else [] end);
 def control_tree($R): (if $R.agy then [$R.worktree + "/.agents", $R.worktree + "/.gemini"] else [] end) + [$R.worktree + "/.claude", $R.worktree + "/.mcp.json", $R.worktree + "/.git/config", $R.worktree + "/.git/hooks"];
@@ -552,9 +553,12 @@ def line_segments: [(sh_groups[] | segments(0)[]), (if .un then unread_seg else 
 def redirect_targets: [segments[] | .redirs[]?];
 
 # The words of a command that name paths: absolute, ~, ./ ../ or with a slash (not a URL, a flag
-# or user@host:), and --opt=<path> values.
+# or user@host:), --opt=<path> values, and option-glued short flags (-C/dir, -t../dir).
 def path_args:
-  [.args[] | (if test("^--?[A-Za-z0-9-]+=") then sub("^--?[A-Za-z0-9-]+="; "") else . end)
+  [.args[]
+   | (if test("^--?[A-Za-z0-9_-]+=") then sub("^--?[A-Za-z0-9_-]+="; "")
+      elif test("^-[A-Za-z](/|~|\\.\\.?(/|$))") then sub("^-[A-Za-z]"; "")
+      else . end)
    | select(. != "" and (test("[[:space:]]") | not) and (startswith("-") | not) and (test("://") | not) and (test("^[A-Za-z0-9.+_-]+@[A-Za-z0-9.-]+:") | not))
    | select(startswith("/") or startswith("~") or startswith("./") or startswith("../") or . == ".." or test("/"))];
 
@@ -887,22 +891,29 @@ def cd_target($cdpath):
   | if $cdpath or ($o | length) > 1 or (.args | any(. == "-" or test("^[+-][0-9]+$"))) or (.head == "pushd" and ($o | length) == 0) then null
     else ($o[0] // "~") | if test("[$`\\\\]") or test("^~[^/]") then null else . end end;
 
+def cr_home($R):
+  if (($R.permits // "") | test("/permits/?$")) then ($R.permits | sub("/permits/?$"; "")) else "" end;
+def init_vars($R):
+  cr_home($R) as $ch
+  | {HOME: $R.user_home} + (if $ch != "" then {CHARTROOM_HOME: $ch, CR_HOME: $ch} else {} end);
+
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
 # standing ruling's allow_roots). A relative path must be inside them from every directory the
-# command may run in (cd_steps).
+# command may run in (cd_steps). A cd whose candidates leave the roots does not fail the line unless
+# a non-readonly command or redirect actually runs there.
 def bash_local_wr($R; $covered; $wr):
   (.input.command // "") as $cmd
   | (._bash.segs // ($cmd | segments)) as $segs
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0
-    and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: {HOME: $R.user_home}};
+    and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: init_vars($R)};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen end)
       | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
       # assignments: VAR=value on its own (not a VAR=value prefix, which its own words do not see),
-      # or after export
-      | reduce (($s.env[]? | select($s.head == "")), (if $s.head == "export" then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      # or after export/declare/typeset/local/readonly
+      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | (.v) as $vars | (.cwds) as $cs
       # its redirects, with the line's variables
       | if (.ok | not) then .
@@ -918,8 +929,11 @@ def bash_local_wr($R; $covered; $wr):
         ($s | cd_target($cmd | test("cdpath"; "i"))) as $d
         | if $d == null then .ok = false
           else ([$cs[] | . as $c | $d | resolve($c; $R.user_home)] | unique) as $ns
-            | if ($ns | all(under_any($wr))) and ((.seen + $ns | unique | length) <= cd_most) then .seen = (.seen + $ns | unique) | .cwds = (if $st == "no" then .seen else $ns end) else .ok = false end end
+            | if ((.seen + $ns | unique | length) <= cd_most) then .seen = (.seen + $ns | unique) | .cwds = (if $st == "no" then .seen else $ns end) else .ok = false end end
       elif ($s.head == "popd") or ($s.path | test("[$`]")) then .ok = false
+      # Any command (including reads) running when a candidate directory lies outside the work roots
+      # is not local (a trailing `cd ..` with nothing after it stays allowed).
+      elif ($cs | all(under_any($wr)) | not) then .ok = false
       elif ($s | seg_readonly) then .
       # A command that changes things, given a word the line cannot resolve ($X, $(...)): unknown.
       elif ($s.args | any(test("[$`]") and (test("[[:space:]]") | not))) then .ok = false
@@ -936,7 +950,7 @@ def bash_local_wr($R; $covered; $wr):
         then .ok = false
       # git told to run something else (an alias, a config, an environment override), or deleting
       # what other worktrees share: refs and the stash.
-      elif $s.head == "git" and (($s.args | any(test("^(-c|--config-env|--exec-path)(=|$)") or startswith("--git-dir") or startswith("--work-tree")))
+      elif $s.head == "git" and (($s.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
            or ($s.env | any(test("^GIT_"))))
         then .ok = false
       elif $s.head == "git" and ($s | git_sub | (.sub == "branch" and (.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
@@ -999,8 +1013,15 @@ def always_words($rs; $cmd; $segs; $rest):
   else [$segs[] | ([.path] + .args) as $w | [$rs[] | select(covers($w))]] as $cov
     | if ($cov | all(length > 0))
          and ($rest.verdict != "card" or any($cov[][]; .rule == $rest.rule and .why == $rest.why))
-      then [$cov[][] | .from] | unique | join(",") else null end
+      then {from: ([$cov[][] | .from] | unique | join(",")),
+            by: ([$cov[][] | (.by // "commander")] | unique | join(","))}
+      else null end
   end;
+def always_who($by):
+  if $by == "xo" then "the XO"
+  elif $by == "second-mate" then "the second mate"
+  elif $by == "commander" or $by == "app" or $by == "" then "the commander"
+  else $by end;
 
 # ---------------------------------------------------------------- ruling-backed policy rules
 #
@@ -1014,9 +1035,10 @@ def ruling_has_forbidden($m):
   $m | any((.class | IN("secrets", "money", "controls", "production", "flags", "outward"))
            or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)));
 def unsafe_root($R):
-  . as $r
+  . as $r | cr_home($R) as $ch
   | $r == "" or $r == "/" or $r == ($R.user_home // "")
   or (($R.permits // "") != "" and (($r | under($R.permits)) or ($R.permits | under($r))))
+  or ($ch != "" and (($r | under($ch)) or ($ch | under($r))))
   or ($r | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"))
   or ($r | test("^/(var|Users|home|private|private/var)$"))
   or ($r | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"))
@@ -1048,10 +1070,39 @@ def ruling_seg_match($p):
        and ($w[1:$n] == $p[1:])
        and (.head | IN(shells[], "eval", "source", ".") | not)
        and ($w[$n:] | any(IN(no_widen_verbs[])) | not)
+       and (.head != "git"
+            or ((.args | any(test("^(-c($|.*=)|-C($|/|~|\\.\\.?(/|$))|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")) | not)
+                and (.env | any(test("^GIT_")) | not)))
        and (((.head | IN(script_runners[])) | not)
             or ($n >= 2
                 and ($p[1:] | any(inline_code_flag) | not)
                 and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
+def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
+def second_mate_unreadable($cmd; $segs; $tw; $R):
+  work_roots($R) as $wr
+  | if ($segs | any(.unread == true)) then
+      "command line could not be reliably parsed by the policy"
+    elif ($cmd | test("`|\\$\\(|<\\(|>\\(|<<|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")) then
+      "command uses shell substitution, heredoc or unreadable quoting"
+    elif ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate)[[:space:]]+-")) then
+      "command passes flags to a shell wrapper"
+    elif ($segs | any(.xargs or (.head | IN(shells[], "eval", "source", ".")))) then
+      "command invokes a shell, eval, source or xargs that the policy cannot read"
+    elif ($segs | any((.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
+                      and ((.args | any(inline_code_flag)) or (.args | length) == 0))) then
+      "command runs inline interpreter code that the policy cannot read"
+    elif ($segs | any(.head == "git" and ((.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
+                                          or (.env | any(test("^GIT_")))))) then
+      "command overrides git config, alias or environment (GIT_*)"
+    elif ($segs | any((.env | any(test(exec_env_var)))
+                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
+                          and (.args | any(test(exec_env_var)))))) then
+      "command overrides execution-altering environment variables"
+    elif ($tw.exec_paths | any(under_any($wr) | not)) then
+      "command invokes a script or binary outside the task's work roots"
+    elif ($tw.outside_exec == true) then
+      "command runs outside the task's work roots"
+    else null end;
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
   | if ($mt.tool // null) != null and $mt.tool != $tool then null
@@ -1088,14 +1139,21 @@ def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
               then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
             else null end
         end
-    # 3. plain Bash command prefixes (only when local:bash would not already cover the call)
+    # 3. plain Bash command prefixes (only when local:bash would not already cover the call;
+    # enforces the same cwd and path-argument containment to work_roots($R) as local:bash)
     elif (($mt.cmd_words // []) | length) > 0 then
-      if $tool != "Bash" or (plain_line($cmd; $segs) | not) then null
-      elif ($rest.verdict != "card" and ($q | bash_local($R))) then null
-      elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
-           and ($segs | any(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p))))
-        then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
-      else null end
+      work_roots($R) as $wr
+      | [$segs[] | select(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)))] as $matched
+      | if $tool != "Bash" or (plain_line($cmd; $segs) | not) or ($matched | length) == 0 then null
+        elif ($rest.verdict != "card" and ($q | bash_local($R))) then null
+        elif ($R.cwd | under_any($wr) | not) then null
+        elif ($q | bash_local_wr($R; $matched; $wr) | not) then null
+        elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
+             and ($matched | all(. as $s
+                   | ($s.args | any(test("[$`]") and (test("[[:space:]]") | not)) | not)
+                   and ($s | path_args | all(. as $pa | ($pa | test("[$`]") | not) and ($pa | resolve($R.cwd; $R.user_home) | under_any($wr + dev_roots))))))
+          then {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
+        else null end
     # 4. explicit non-Bash, non-write tool allow (e.g., an approved read-only MCP tool; write tools require --root)
     elif ($mt.tool // null) != null and $mt.tool != "Bash" and ((write_tools | index($tool)) == null) then
       {verdict: "allow", rule: "ruling:\($rr.ruling)", why: "covered by standing ruling \($rr.ruling)"}
@@ -1104,48 +1162,109 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   first(($q.ruling_rules // [])[] | select(type == "object" and (.ruling | type) == "string" and ruling_for_task($q))
         | ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) | select(. != null)) // null;
 
-# Track cwd across cd/pushd and VAR=value assignments so relative redirects and mutating
-# path arguments resolve against every directory the command may run in (cd_steps), failing
-# closed if one becomes unknown.
+# Track cwd across cd/pushd, CDPATH and VAR=value assignments so relative redirects, mutating
+# path arguments and executed scripts resolve against every directory the command may run in
+# (cd_steps), failing closed with /__unresolved__/... if one becomes unknown.
 def bash_tracked_writes($segs; $R):
   (.input.command // "") as $cmd
   | (._bash.steps // ($cmd | cd_steps)) as $steps
-  | reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""), v: {HOME: $R.user_home}, redirs: [], wpaths: []};
-    $segs[$i] as $s | ($steps[$i] // "no") as $st
-    | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
-    | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
-    | reduce (($s.env[]? | select($s.head == "")), (if $s.head == "export" then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
-    | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
-    | .redirs += [
-        $s.redirs[] | expand_vars($vars) | select(test("[$`]") | not) | . as $p
-        | if startswith("/") or startswith("~/") or . == "~" then resolve("/"; $R.user_home)
-          elif $okc then ($cs[] | . as $c | $p | resolve($c; $R.user_home))
-          else "/__unresolved__/" + . end
-      ]
-    | .wpaths += (
-        if ($s.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
-           or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
-           or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
-        then
-          [$s | path_args[], (.args[] | select((startswith("-") or test("[[:space:]/]")) | not) | select(test("[$`]") | not))]
-          | map(expand_vars($vars) | select(test("[$`]") | not) | . as $p
-                | if startswith("/") or startswith("~/") or . == "~" then resolve("/"; $R.user_home)
-                  elif $okc then ($cs[] | . as $c | $p | resolve($c; $R.user_home))
-                  else "/__unresolved__/" + . end)
-        else [] end)
-    | if ($s.head | IN("cd", "pushd")) then
-        ($s | .args |= map(expand_vars($vars)) | cd_target($cmd | test("cdpath"; "i"))) as $de
-        | (if $de == null then null
-           elif ($de | startswith("/") or startswith("~/") or . == "~") then [$de | resolve("/"; $R.user_home)]
-           elif $okc then [$cs[] | . as $c | $de | resolve($c; $R.user_home)] | unique
-           else null end) as $ns
-        | if $ns == null or ((.seen + $ns | unique | length) > cd_most) then .ok_cwd = false | .lost = true
-          else .seen = (.seen + $ns | unique)
-            | if $st == "no" then .cwds = .seen | .ok_cwd = (.lost | not) else .cwds = $ns | .ok_cwd = true end end
-      elif $s.head == "popd" then .ok_cwd = false | .lost = true
-      else . end
+  | work_roots($R) as $wr
+  | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
+  | reduce range(0; $segs | length) as $i (
+      {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
+       v: init_vars($R), redirs: [], wpaths: [], non_ro_paths: [], all_paths: $init,
+       cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false};
+      $segs[$i] as $s | ($steps[$i] // "no") as $st
+      | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
+      | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
+      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
+      | ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $sx
+      | [ $s.redirs[] | expand_vars($vars) | . as $rp
+          | if ($rp | test("[$`]")) then "/__unresolved__/" + $rp
+            elif ($rp | startswith("/") or startswith("~/") or . == "~") then ($rp | resolve("/"; $R.user_home))
+            elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $rp | resolve($c; $R.user_home))
+            else "/__unresolved__/" + $rp end ] as $seg_redirs
+      | [ ($sx | path_args[]) | . as $ap
+          | if ($ap | test("[$`]")) then "/__unresolved__/" + $ap
+            elif ($ap | startswith("/") or startswith("~/") or . == "~") then ($ap | resolve("/"; $R.user_home))
+            elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $ap | resolve($c; $R.user_home))
+            else "/__unresolved__/" + $ap end ] as $seg_apaths
+      | (if ($sx.path != "" and ($sx.path | test("/"))) then
+           [ ($sx.path) as $ep
+             | if ($ep | test("[$`]")) then "/__unresolved__/" + $ep
+               elif ($ep | startswith("/") or startswith("~/") or . == "~") then ($ep | resolve("/"; $R.user_home))
+               elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $ep | resolve($c; $R.user_home))
+               else "/__unresolved__/" + $ep end ]
+         else [] end) as $seg_epaths
+      | (if ($s.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
+            or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
+            or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
+            or ($s.head == "find" and ($s.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$"))))
+            or ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$"))))
+         then
+           [($sx | path_args[]), ($sx.args[] | select((startswith("-") or test("[[:space:]/]")) | not))]
+           | unique
+           | [.[] | . as $wp
+              | if ($wp | test("[$`]")) then "/__unresolved__/" + $wp
+                elif ($wp | startswith("/") or startswith("~/") or . == "~") then ($wp | resolve("/"; $R.user_home))
+                elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
+                else "/__unresolved__/" + $wp end]
+         else [] end) as $seg_wpaths
+      | .redirs += $seg_redirs
+      | .wpaths += $seg_wpaths
+      | .exec_paths += $seg_epaths
+      | .cd_arg_paths += (
+          if $okc and ($cs | length) > 0 and ($cs | any(. != ($R.cwd // "")))
+             and ($s.head != "" and ($s.head | IN("cd", "pushd", "popd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
+          then
+            [$sx.args[] | select(. != "" and (startswith("-") | not) and (test("[[:space:]$`]") | not))
+             | . as $ra
+             | if ($ra | startswith("/") or startswith("~/") or . == "~") then ($ra | resolve("/"; $R.user_home))
+               else ($cs[] | . as $c | $ra | resolve($c; $R.user_home)) end]
+          else [] end)
+      | .all_paths += ($seg_redirs + $seg_apaths + $seg_wpaths + $seg_epaths)
+      | .non_ro_paths += (if ($s | seg_readonly) or ($s.head | IN("", "export", "cd", "pushd", "popd")) then $seg_redirs else ($seg_redirs + $seg_apaths + $seg_wpaths) end)
+      | (if ($s.head != "" and ($s.head | IN("cd", "pushd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
+            and (($okc | not) or ($cs | length) == 0 or ($cs | all(under_any($wr)) | not))
+         then .outside_exec = true else . end)
+      | if ($s.head | IN("cd", "pushd")) then
+          ([$s.env[]? | select(startswith("CDPATH=")) | sub("^CDPATH="; "") | expand_vars($vars)] | last) // ($vars.CDPATH // null) as $cdpath
+          | ($sx | cd_target(false)) as $de
+          | if $de == null then
+              .ok_cwd = false | .lost = true | .unresolved_cwd = true
+            elif ($de | startswith("/") or startswith("~/") or . == "~") then
+              [($de | resolve("/"; $R.user_home))] as $ns
+              | if ((.seen + $ns | unique | length) > cd_most) then .ok_cwd = false | .lost = true | .unresolved_cwd = true
+                else .seen = (.seen + $ns | unique) | .cd_dirs += $ns | .all_paths += $ns
+                  | if $st == "no" then .cwds = .seen | .ok_cwd = (.lost | not) else .cwds = $ns | .ok_cwd = true end end
+            elif $okc and ($cs | length) > 0 then
+              ([$cs[] | . as $c | $de | resolve($c; $R.user_home)]) as $base_ns
+              | if $cdpath != null and ($de | test("^\\.\\.?(/|$)") | not) then
+                  if ($cdpath | test("[$`]")) then
+                    .ok_cwd = false | .lost = true | .unresolved_cwd = true
+                  else
+                    ([$cdpath | split(":")[] | select(. != "") | . as $cp | $cs[] | . as $c | (($cp | resolve($c; $R.user_home)) + "/" + $de) | normpath]) as $cp_ns
+                    | (($base_ns + $cp_ns) | unique) as $ns
+                    | if ((.seen + $ns | unique | length) > cd_most) then .ok_cwd = false | .lost = true | .unresolved_cwd = true
+                      else .seen = (.seen + $ns | unique) | .cd_dirs += $ns | .all_paths += $ns
+                        | if $st == "no" then .cwds = .seen | .ok_cwd = (.lost | not) else .cwds = $ns | .ok_cwd = true end end
+                  end
+                else
+                  ($base_ns | unique) as $ns
+                  | if ((.seen + $ns | unique | length) > cd_most) then .ok_cwd = false | .lost = true | .unresolved_cwd = true
+                    else .seen = (.seen + $ns | unique) | .cd_dirs += $ns | .all_paths += $ns
+                      | if $st == "no" then .cwds = .seen | .ok_cwd = (.lost | not) else .cwds = $ns | .ok_cwd = true end end
+                end
+            else .ok_cwd = false | .lost = true | .unresolved_cwd = true end
+        elif $s.head == "popd" then .ok_cwd = false | .lost = true | .unresolved_cwd = true
+        else . end
   )
-  | {redirs, wpaths: (.redirs + .wpaths)};
+  | {redirs: (.redirs | unique), wpaths: ((.redirs + .wpaths) | unique),
+     non_ro_paths: ((.redirs + .wpaths + .non_ro_paths) | unique),
+     all_paths: ((.redirs + .wpaths + .all_paths + .cd_dirs) | unique),
+     cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
+     exec_paths: (.exec_paths | unique), outside_exec, unresolved_cwd};
 
 # ---------------------------------------------------------------- the decision
 
@@ -1157,10 +1276,13 @@ def decide:
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
   | (if $tool == "Bash" then (._bash.segs // ($cmd | segments)) else [] end) as $segs
-  # What the text checks (secrets, flags, money) read: for Bash the commands, their words and
-  # URLs, never quoted phrases or heredoc bodies (a commit message, a script's text). A web search
-  # or fetch reads and changes nothing, so the words it carries are never a class.
-  | (if $tool == "Bash" then [$segs[] | .path, (.args[] | select(test("[[:space:]]") | not)), .redirs[]] | join(" ")
+  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: [], non_ro_paths: [], all_paths: [], cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false} end) as $tw
+  | $tw.redirs as $redir
+  | $tw.wpaths as $wpaths
+  # What the text checks (secrets, flags, money) read: for Bash the commands, their words,
+  # URLs, redirects, and relative args resolved against tracked cd directories (so `cd ~/.aws &&
+  # cat credentials` still matches secret_text), never quoted phrases or heredoc bodies.
+  | (if $tool == "Bash" then ([$segs[] | .path, (.args[] | select(test("[[:space:]]") | not)), .redirs[]] + $tw.cd_arg_paths) | join(" ")
      elif (file_tools | index($tool)) then $paths | join(" ")
      elif ($tool | startswith("mcp__")) then ($in | tostring)
      else "" end) as $text
@@ -1169,24 +1291,21 @@ def decide:
   | (if $tool == "Bash" then [$segs[] | .head, (urls[])] | join(" ")
      elif ($tool | startswith("mcp__")) and ($tool | mcp_read_only | not) then $text
      else "" end) as $utext
-  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: []} end) as $tw
-  | $tw.redirs as $redir
-  | $tw.wpaths as $wpaths
   # A script that names a control file (python3 - <<EOF ... meta.json): the commander's look.
   | ($tool == "Bash" and ($segs | any(.head | test("^(python3?|node|ruby|perl|bash|sh|zsh|jq)$")))) as $interp
   | ((($q.grants // []) | index("prod-read")) != null) as $prodread
   # 1. guards
   | if $R.agy and (($cmd | contains($R.task_dir + "/.agents")) or ($paths | any(under($R.task_dir + "/.agents"))) or ($wpaths | any(under($R.task_dir + "/.agents"))))
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
-    elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or ($wpaths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
+    elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or ($tw.all_paths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
     elif $segs | any(.args as $a | ([.head] + $a) as $w
       | any(range(0; ($w | length) - 1);
           ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
           or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import")))))
       then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
-    elif ((write_tools | index($tool)) and ($paths | any(IN(control_files($R)[]))))
-      or ($wpaths | any(IN(control_files($R)[])))
+    elif ((write_tools | index($tool)) and ($paths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock"))))
+      or ($wpaths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock")))
       then {verdict: "deny", rule: "guard:controls", why: "rewrites the task's own control files"}
     elif ($tool | IN("AskUserQuestion", "ExitPlanMode")) then {verdict: "none", rule: "question", why: "a question, not a permission"}
     elif $q.event == "denied" then {verdict: "none", rule: "denied", why: "recorded"}
@@ -1255,11 +1374,11 @@ def decide:
           else .pattern == "sig:\($q.sig)" end)] | first) as $a
       | (if $a == null and $tool == "Bash" then always_words([$q.always[]? | select(.tool == "Bash" and (.words | type) == "array")]; $cmd; $segs; $rest) else null end) as $aw
       # 3. always for this task
-      | (if $a != null then {verdict: "allow", rule: "always:\($a.from)", why: "the commander said always for this task"}
-         elif $aw != null then {verdict: "allow", rule: "always:\($aw)", why: "the commander said always for this task"}
+      | (if $a != null then ($a.by // "commander") as $aby | {verdict: "allow", rule: "always:\($a.from)", why: "\(always_who($aby)) said always for this task", always_by: $aby}
+         elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}]} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end)} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on
