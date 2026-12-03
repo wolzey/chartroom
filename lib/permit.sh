@@ -639,13 +639,16 @@ permit_require_live_ruling() { # <r-id>
   die "no such ruling: $rid"
 }
 
-# Mechanical fence for --by second-mate, an allowlist: re-evaluates the card's actual call through
+# Mechanical fence for --by second-mate: re-evaluates the card's actual call through
 # lib/permit.jq (with inspect_classes=true) so EVERY matched class across the entire command line is
-# checked, never just the card's headline rule, and then answers it only when chartroom's own policy
-# positively allows the call: as local work or a verified production read, or under the permit
-# rule the cited ruling carries. Anything else (a call no rule covers, a program the policy does
-# not know, a command behind a precommand wrapper) escalates. Prints the refusal reason and returns
-# 0 when forbidden; returns 1 only when the entire call is verified eligible.
+# checked, never just the card's headline rule. Allows answering when chartroom's policy positively
+# allows the call (local:*, grant:prod-read, or the cited ruling's own permit rule) OR when the
+# call falls in commander:unlisted or commander:elsewhere (safe outside-worktree reads/writes) with
+# no forbidden class anywhere on the line, so a live standing ruling can cover it by judgment
+# (plan Decision 2). Every other class (guard:*, secrets, money, controls, outward, production and
+# flags writes, sudo/remote hosts, unsafe write targets, unreadable lines/scripts, precommand
+# wrappers) is forbidden. Prints the refusal reason and returns 0 when forbidden; returns 1 when
+# eligible.
 permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   local id="$1" card="$2" ruling="${3:-}" card_rule wt="" branch="" base="" project="" kind="" review_of="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
   card_rule="$(jq -r '.rule // ""' <<<"$card")"
@@ -731,10 +734,14 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$wrapped" ]]; then
     echo "the call runs a command behind the precommand wrapper '$wrapped'; escalate instead"; return 0
   fi
-  # The allowlist. The call as a prompt the worker would show, with only the read-only prod-read
-  # grant and the cited ruling's own permit rules: eligible when chartroom's policy allows it as
-  # local work (local:*), a verified production read (grant:prod-read) or under that ruling.
-  local tproj="${project%/}" rr qa va vrule
+  # Eligibility check: re-evaluate the call as a permission prompt with only the read-only
+  # prod-read grant and the cited ruling's own permit rules. Eligible when:
+  #   1. chartroom's policy allows it as local work (local:*), a verified production read
+  #      (grant:prod-read), or under the cited ruling's own permit rule; OR
+  #   2. the call is commander:unlisted or commander:elsewhere (safe outside-worktree file/write)
+  #      with no forbidden class (outward, production, flags, secrets, money, controls) anywhere on
+  #      the line, so a live standing ruling may cover it by judgment (plan Decision 2).
+  local tproj="${project%/}" rr qa va vrule vverdict non_eligible
   tproj="${tproj##*/}"
   # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)
   rr="$(permit_ruling_rules_json 2>/dev/null | jq -c --arg r "$ruling" '[.[]? | select($r == "" or .ruling == $r)]' 2>/dev/null)" || rr='[]'
@@ -743,16 +750,19 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     .event = "permission" | .grants = ["prod-read"] | .always = [] | .pre = null | .ruling_rules = $rr
     | .task_kind = $tkind | .is_review = $is_review | .task_project = $tproj | del(.inspect_classes)' <<<"$q")" || { echo "could not build policy query"; return 0; }
   va="$(permit_decide "$qa" 2>/dev/null)" || va='{}'
+  vverdict="$(jq -r '.verdict // ""' <<<"$va" 2>/dev/null || true)"
   vrule="$(jq -r '.rule // ""' <<<"$va" 2>/dev/null || true)"
-  if [[ "$(jq -r '.verdict // ""' <<<"$va" 2>/dev/null || true)" == allow ]] && [[ "$vrule" == local:* || "$vrule" == grant:prod-read || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
+  if [[ "$vverdict" == allow ]] && [[ "$vrule" == local:* || "$vrule" == grant:prod-read || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
     return 1
   fi
-  local unknown
-  unknown="$(jq -r '[.unknown[]?] | first // empty' <<<"$v")"
-  if [[ -n "$unknown" ]]; then
-    echo "the call runs '$unknown', a program chartroom's policy does not know, and ruling ${ruling:-?} carries no permit rule that covers it; escalate instead"; return 0
+  non_eligible="$(jq -r '[.classes[]? | select(.class != "elsewhere")] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
+  if [[ -n "$non_eligible" ]]; then
+    echo "commander:$non_eligible requires the commander; escalate instead"; return 0
   fi
-  echo "$(jq -r '"\(.rule // "commander:unlisted") (\(.why // "no rule covers it"))"' <<<"$va" 2>/dev/null || echo "commander:unlisted") is not local work or a verified production read, and ruling ${ruling:-?} carries no permit rule that covers it; escalate instead"
+  if [[ "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ]]; then
+    return 1
+  fi
+  echo "$(jq -r '"\(.rule // "commander:unlisted") (\(.why // "no rule covers it"))"' <<<"$va" 2>/dev/null || echo "commander:unlisted") requires the commander; escalate instead"
   return 0
 }
 

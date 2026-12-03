@@ -993,13 +993,13 @@ second_mate_reconcile_cursors() {
 }
 
 # On first-ever start (no .committed yet), seed both .watch-cursor.second-mate and .committed
-# from min(max(recent active XO cursors), EOF) per open task:
-#   - Uses max across recent XO cursors (never min across abandoned client cursors) so a stale
-#     laptop cursor never drags a home back over already-handled history (Review-11 P2-2).
-#   - Ignores cursors older than CHARTROOM_SECOND_MATE_SEED_MAX_AGE (default 600s) so an
-#     abandoned client cursor alone also leaves tasks at EOF.
-#   - Still rewinds from EOF to the most-advanced recent XO cursor so mid-turn wakes arriving
-#     after the XO's last poll before first start are caught (Review-6 P2-1).
+# from min(max(eligible XO cursors), EOF) per open task:
+#   - Always includes the home's own .watch-cursor regardless of mtime so wakes logged after
+#     an idle XO's last poll before first start are never dropped (Review-6 P2-1, Review-12 P2-1).
+#   - Age-filters only client cursors (.watch-cursor.client-*) older than
+#     CHARTROOM_SECOND_MATE_SEED_MAX_AGE (default 600s) and uses max across eligible cursors
+#     so a stale or lagging laptop cursor never drags a home back over already-handled history
+#     (Review-11 P2-2).
 second_mate_seed_from_xo_cursors() {
   local cursor committed xc id a eof out="" max_age now_s mt
   cursor="$(second_mate_cursor_file)"
@@ -1019,9 +1019,11 @@ second_mate_seed_from_xo_cursors() {
     [[ -n "$xc" ]] && xo_files+=("$xc")
   done < <(second_mate_xo_cursor_files)
   for xc in "${xo_files[@]+"${xo_files[@]}"}"; do
-    mt="$(second_mate_file_mtime "$xc")"
-    if (( max_age > 0 && mt > 0 && now_s - mt > max_age )); then
-      continue
+    if [[ "$xc" != "$CURSOR_FILE" ]]; then
+      mt="$(second_mate_file_mtime "$xc")"
+      if (( max_age > 0 && mt > 0 && now_s - mt > max_age )); then
+        continue
+      fi
     fi
     while IFS=$'\t' read -r id a _; do
       [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue

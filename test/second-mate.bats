@@ -19,6 +19,14 @@ setup() {
 
 teardown() {
   cr second-mate stop >/dev/null 2>&1 || true
+  # Reap any orphaned in-flight handler subshell left behind by kill -9 crash tests so it cannot
+  # write into $BATS_TEST_TMPDIR during bats cleanup.
+  local lf lpid
+  for lf in "$CHARTROOM_HOME"/tasks/*/.sm-lock; do
+    [[ -L "$lf" ]] || continue
+    lpid="$(readlink "$lf" 2>/dev/null || true)"
+    [[ "$lpid" =~ ^[0-9]+$ ]] && kill -KILL "$lpid" 2>/dev/null || true
+  done
   # Verify no watcher or daemon pointing at this test's tmpdir survives teardown.
   local i survivors=""
   for i in $(seq 1 30); do
@@ -315,9 +323,8 @@ STUB
 
 @test "judgment outcomes: ruling-covered card, stall retry cap, done verify/bounce, cold-review Clean vs Rework" {
   local rid id stub="$BATS_TEST_TMPDIR/sm-judge.sh"
+  # Plan Decision 2: a live standing prose ruling suffices for commander:unlisted / commander:elsewhere cards (no rule permit needed).
   rid="$(cr rule add --topic custom-checker "Allow running the project's custom checker")"
-  # (the ruling's own permit rule is what lets the second mate answer the card: prose alone never does)
-  as_commander rule permit "$rid" --cmd "custom-checker" >/dev/null
 
   cat >"$stub" <<STUB
 #!/usr/bin/env bash
@@ -1929,8 +1936,13 @@ STUB
   cr second-mate start >/dev/null
   wait_audit '.task == "'"$id2"'" and .wake_kind == "decision"' 15
 
-  local committed_off
-  committed_off="$(awk -F'\t' -v id="$id2" '$1==id{print $2}' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")"
+  # Wait briefly for second_mate_commit_offset to land right after audit_append returns.
+  local committed_off=0 _i
+  for _i in $(seq 1 50); do
+    committed_off="$(awk -F'\t' -v id="$id2" '$1==id{print $2}' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed" 2>/dev/null || echo 0)"
+    [[ "$committed_off" =~ ^[0-9]+$ && "$committed_off" -eq "$off_wake" ]] && break
+    sleep 0.1
+  done
   [ "$committed_off" -eq "$off_wake" ]
   [ "$committed_off" -lt "$off_trail" ]
 
@@ -2566,5 +2578,95 @@ STUB
   printf 'CHARTROOM_SECOND_MATE=shadow\n' >"$CHARTROOM_HOME/config"
   wait_audit '.task == "'"$id_pend"'" and .outcome == "mode-flip-escalated"' 15
   cr second-mate escalations --json | jq -e --arg id "$id_pend" 'any(.[]; .task == $id and (.summary | contains("MARKER-pending-on-to-shadow")))'
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-12 P2-1 regression: first start honours idle home .watch-cursor regardless of mtime while still ignoring ancient client cursors" {
+  local id wakes="$BATS_TEST_TMPDIR/r12-p21-wakes.log" stub="$BATS_TEST_TMPDIR/sm-r12-p21.sh"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+wtext="\$(jq -r '.wake_text // ""' "\$CHARTROOM_SECOND_MATE_CONTEXT_FILE")"
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\$wtext" >>"$wakes"
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "idle-xo wake: \$wtext" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # 1. XO catches up with second mate off (old decision already handled).
+  id="$(make_dispatched_task)"
+  cr event "$id" decision "OLD-HANDLED-DECISION" >/dev/null
+  CHARTROOM_SECOND_MATE=off run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"OLD-HANDLED-DECISION"* ]]
+
+  # 2. Simulate an idle XO (.watch-cursor mtime far in the past) alongside an ancient laptop cursor at byte 0.
+  touch -t 202001010000 "$CHARTROOM_HOME/.watch-cursor"
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.client-ancient"
+  touch -t 202001010000 "$CHARTROOM_HOME/.watch-cursor.client-ancient"
+
+  # 3. A pending decision arrives after the idle XO's last poll, then second mate starts for the first time.
+  cr event "$id" decision "PENDING-IDLE-XO-DECISION" >/dev/null
+  : >"$wakes"
+  cr second-mate start >/dev/null
+
+  # 4. Second mate must judge & escalate the pending wake (and NOT replay OLD-HANDLED-DECISION).
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision"' 15
+  grep -q "PENDING-IDLE-XO-DECISION" "$wakes"
+  ! grep -q "OLD-HANDLED-DECISION" "$wakes"
+
+  # 5. XO's next watch receives the escalation instead of dropping the wake.
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PENDING-IDLE-XO-DECISION"* ]]
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-12 P2-2 regression: prose ruling covers commander:unlisted and commander:elsewhere by judgment while outward and production stay refused and fast-escalated" {
+  local rid id calls="$BATS_TEST_TMPDIR/r12-p22-calls.log" stub="$BATS_TEST_TMPDIR/sm-r12-p22.sh"
+  rid="$(cr rule add --topic r12-prose "Allow custom-checker and /var/tmp output for verification")"
+
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\${CHARTROOM_SECOND_MATE_PERMIT_ID:-}" >>"$calls"
+"\$CHARTROOM_BIN" permit answer "\$CHARTROOM_SECOND_MATE_TASK/\$CHARTROOM_SECOND_MATE_PERMIT_ID" once --by second-mate --ruling "$rid" --note "covered by prose ruling $rid" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  : >"$calls"
+  cr second-mate start >/dev/null
+
+  # 1. commander:unlisted and commander:elsewhere reach judgment (NOT fast-escalated) and are answered under prose ruling $rid.
+  write_permit_card "$id" p-cc000001 "commander:unlisted" "no rule covers it" "custom-checker --all"
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000001" and .action == "permit_once"' 15
+  [ "$(cr permit show "$id/p-cc000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+
+  write_permit_card "$id" p-cc000002 "commander:elsewhere" "a write outside the worktree" "echo ok > /var/tmp/sm-r12-p22-out.txt"
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000002" and .action == "permit_once"' 15
+  [ "$(cr permit show "$id/p-cc000002" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+
+  # 2. Outward, production write, and mixed elsewhere+outward under the SAME live ruling are fast-escalated (0 stub calls) AND refused by CLI.
+  write_permit_card "$id" p-cc000003 "commander:outward" "git-push" "git push origin main"
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000003" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-cc000003$' "$calls"
+  run cr permit answer "$id/p-cc000003" once --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  write_permit_card "$id" p-cc000004 "commander:production" "aws change" "aws s3 cp a s3://prod-bucket/b"
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000004" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-cc000004$' "$calls"
+  run cr permit answer "$id/p-cc000004" once --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  write_permit_card "$id" p-cc000005 "commander:elsewhere" "a write outside the worktree" "echo ok > /var/tmp/sm-r12-p22-out.txt && git push origin main"
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000005" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-cc000005$' "$calls"
+  run cr permit answer "$id/p-cc000005" once --by second-mate --ruling "$rid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
   cr second-mate stop >/dev/null
 }
