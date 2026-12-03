@@ -19,10 +19,14 @@
 # queued has no source until initiatives hold stories (slice 4) or remote dispatch places work.
 #
 # Needs me groups: decide (worker decisions, posted cards, inbox questions), approve (plan
-# approvals, inbox approvals), unblock (blocked, failed, a prompt nothing answers), read (a done
-# report or PR to review, drafts to send or run). An item answered from the app (or the terminal)
-# leaves the list for "sent" until the XO acts on it; a snoozed item leaves it until its time; an
-# item focus mode holds is counted, not listed.
+# approvals, proposed initiative stories), unblock (blocked, failed), read (a done report or PR to
+# review, unowned drafts to send or run). What reaches Needs me is decided by lib/route.jq (shared
+# with lanes.jq and todo.jq): cold reviews (B1), recorded chat approvals (E3), awaiting-input (A5)
+# and drafts owned by an open ask (F1, kept on the ask's .artifacts) stay off the desk. An item
+# answered from the app (or the terminal) leaves the list for "sent" until the XO acts on it; a
+# snoozed item leaves it until its time; an item focus mode holds is counted, not listed.
+
+include "route" {search: ".."};
 
 def status7:
   {"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
@@ -60,7 +64,8 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
      has_report, breaking: (.breaking // false), in_focus: (.in_focus != false), held: (.held // false),
      ask: (.ask // null), intent: (.intent // null), artifacts: arts_of("task"; .id),
      links: (.links // []), priority: (.priority // null), labels: (.labels // []),
-     initiative: (.initiative // null), milestone: (.milestone // null), machine: (.machine // null)}] as $tasks
+     initiative: (.initiative // null), milestone: (.milestone // null),
+     review_of: (.review_of // null), machine: (.machine // null)}] as $tasks
 
 # Permission cards (lib/permit.sh): a worker's tool call waiting on the commander (blocking), or a
 # retry auto mode refused. A card stays while open, and for an hour after it expired or lapsed
@@ -70,6 +75,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
 | [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
    | select($t != null and ($t.status | IN("done", "closed") | not))
+   | select(({surface: "permit"} | route).route == "desk")
    | {id: $p.id, type: "permit", kind: "permission", group: "decide", ref: null, permit: $p.id,
       task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
       at: $p.created, expires_epoch: $p.expires_epoch, blocking: ($p.blocking == true), missed: ($p.state != "open"),
@@ -77,14 +83,15 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
       input: (if $p.tool == "Bash" then null else ($p.input | tojson | cut(4000)) end),
       desc: $p.desc, why: ($p.why // ""), cwd: ($p.cwd // ""), rule: $p.rule, reason: $p.reason, pattern: $p.pattern,
       reason_denied: ($p.reason_denied // null), summary: $p.desc, live: $t.live, state: $t.state,
+      artifacts: $t.artifacts,
       # the XO handed it over (permit escalate): pushed at once, and the card says so. (The second
       # mate hands cards to the XO, never to the commander: an old record of its own is no hand-over.)
       escalated: (if $p.escalated and ($p.escalated.by // "xo") != "second-mate" then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
       breaking: false, held: $t.held}] as $permits
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
-| ([$tasks[] | select(.status == "needs" or .status == "review")
-    | select(.status == "review" or .state != "decision" or (.id | IN($permit_tasks[]) | not))
+| [$tasks[] | select((route_task).route == "desk")
+    | select(.state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
     | ($t.ask) as $ask
     | (if $t.status == "review" then
@@ -102,30 +109,36 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | $it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
              at: ($it.asked_at // $t.last_at), breaking: $t.breaking, held: $t.held,
              prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent, artifacts: $t.artifacts,
-             live: $t.live, state: $t.state}]
-  + [$in.cards[]? | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
-     | {id, type: "card", kind: (if (.questions | length) > 1 then "round" else "decide" end), group: "decide",
+             live: $t.live, state: $t.state}] as $desk_tasks
+| [$in.cards[]? | select(({surface: "card"} | route).route == "desk")
+    | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
+    | {id, type: "card", kind: (if (.questions | length) > 1 then "round" else "decide" end), group: "decide",
        ref: .id, card: .id, title, project, task, initiative, at: .asked_at, round, context, questions,
        summary: (.context // (if (.questions | length) == 1 then .questions[0].context else null end)),
-       breaking: false, held: false}]
-  + [$in.inbox.waiting[]? | select(.short_id != null)
-     | {id: .short_id, type: "inbox", kind: "inbox", group: "decide", ref: .short_id, card: .short_id,
-        title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
-        breaking: (.text | startswith("[breaking] ")), held: (.held // false), artifacts: arts_of("inbox"; .short_id)}]
-  + [$in.inbox.approvals[]?
-     | {id: ("approval-" + (.text | @base64 | gsub("[^A-Za-z0-9]"; "") | .[0:20])), type: "approval", kind: "approval", group: "approve",
-        ref: null, title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
-        breaking: false, held: false}]
-  # stories the XO proposed for an initiative: the commander approves them on its page
-  + [$in.initiatives[]? | select((.progress.proposed // 0) > 0)
-     | {id: ("stories-" + .id), type: "initiative", kind: "stories", group: "approve", ref: ("stories-" + .id), initiative: .id,
-        title: ("Approve the stories of " + .name), summary: "The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them.",
-        project: null, at: .created, breaking: false, held: false}]
-  + $permits
-  + [$arts[] | select(.kind == "message" or .kind == "runbook")
-     | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title, project: null,
-        owner_type, owner, slug, at: .updated, breaking: false, held: false}]
-  ) as $all
+       breaking: false, held: false}] as $desk_cards
+| [$in.inbox.waiting[]? | select(.short_id != null)
+    | select((route_inbox).route == "desk")
+    | {id: .short_id, type: "inbox", kind: "inbox", group: "decide", ref: .short_id, card: .short_id,
+       title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
+       breaking: (.text | startswith("[breaking] ")), held: (.held // false), artifacts: arts_of("inbox"; .short_id)}] as $desk_inbox
+| [$in.inbox.approvals[]? | select((route_approval).route == "desk")
+    | {id: ("approval-" + (.text | @base64 | gsub("[^A-Za-z0-9]"; "") | .[0:20])), type: "approval", kind: "approval", group: "approve",
+       ref: null, title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
+       breaking: false, held: false}] as $desk_approvals
+# stories the XO proposed for an initiative: the commander approves them on its page
+| [$in.initiatives[]? | select((.progress.proposed // 0) > 0)
+    | select(({surface: "stories"} | route).route == "desk")
+    | {id: ("stories-" + .id), type: "initiative", kind: "stories", group: "approve", ref: ("stories-" + .id), initiative: .id,
+       title: ("Approve the stories of " + .name), summary: "The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them.",
+       project: null, at: .created, breaking: false, held: false}] as $desk_stories
+| (([$desk_tasks[] | {key: ask_key("task"; .task), value: true}]
+    + [$permit_tasks[] | {key: ask_key("task"; .), value: true}]
+    + [$desk_inbox[] | {key: ask_key("inbox"; .id), value: true}])
+   | map(select(.key != null)) | from_entries) as $open_asks
+| [$arts[] | select((route_artifact($open_asks)).route == "desk")
+    | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title, project: null,
+       owner_type, owner, slug, at: .updated, breaking: false, held: false}] as $desk_artifacts
+| ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
 | ($all | map(. + {sent: (if .card then sent(.card) else null end),
                    snoozed_until: (if .ref and $snoozes[.ref] then $snoozes[.ref] else null end)})) as $all
 | {schema: 1, home: $in.home_name, path: $in.home, machine: $in.machine, version: $in.version,

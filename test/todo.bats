@@ -42,14 +42,15 @@ task() {
 EOF
   cr artifact add t-ready --kind message --title "Reply to the review" - <<<"thanks" >/dev/null
   cr artifact add i-0a01 --kind runbook --title "Merge steps" - <<<"git merge" >/dev/null
+  cr artifact add t-working --kind message --title "Status update" - <<<"halfway" >/dev/null
   cr artifact add t-ready --kind note --title "Just a note" - <<<"fyi" >/dev/null
-  # the runbook is older than the ready task's last event, the message newer
-  local m="$CHARTROOM_HOME/inbox/i-0a01/artifacts/merge-steps.json"
+  # the unowned message on t-working (not an open ask) is older than t-ready; the folded drafts stay on their asks
+  local m="$CHARTROOM_HOME/tasks/t-working/artifacts/status-update.json"
   jq '.created = "2026-01-03T00:00:00Z"' "$m" >"$m.tmp" && mv "$m.tmp" "$m"
   run cr todo --json
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.items[].ref] | join(" ")' <<<"$output")" = \
-    "i-0a02 t-blocked i-0a03 t-decision i-0a01 i-0a01/merge-steps i-0a04 t-ready t-ready/reply-to-the-review" ]
+    "i-0a02 t-blocked i-0a03 t-decision i-0a01 t-working/status-update i-0a04 t-ready t-failed" ]
   [ "$(jq -c '[.count, .held, .focus]' <<<"$output")" = '[9,0,null]' ]
   [ "$(jq -c '[.items[] | [.kind, .label]][0:4]' <<<"$output")" = \
     '[["inbox","renew the cert asap"],["blocked","blocked: prod is down, need the DB password"],["inbox","sign the NDA, not before 2026-10-22 09:00Z"],["decision","decide: pick A or B before '"$due"' (recommend A)"]]' ]
@@ -57,15 +58,22 @@ EOF
     '[["i-0a03","2026-10-22T09:00:00Z"],["t-decision","'"$due"'T00:00:00Z"]]' ]
   [ "$(jq -c '[.items[] | select(.breaking) | .ref]' <<<"$output")" = '["i-0a02","t-blocked"]' ]
   [ "$(jq -c '[.items[] | select(.type != "inbox") | [.ref, .owner, .tickable]]' <<<"$output")" = \
-    '[["t-blocked","t-blocked",false],["t-decision","t-decision",false],["i-0a01/merge-steps","i-0a01",true],["t-ready","t-ready",false],["t-ready/reply-to-the-review","t-ready",true]]' ]
+    '[["t-blocked","t-blocked",false],["t-decision","t-decision",false],["t-working/status-update","t-working",true],["t-ready","t-ready",false],["t-failed","t-failed",false]]' ]
+  # F1: drafts owned by open asks fold inside those asks instead of duplicating top-level lines
+  [ "$(jq -c '.items[] | select(.ref == "i-0a01") | .artifacts | map(.ref)' <<<"$output")" = '["i-0a01/merge-steps"]' ]
+  [ "$(jq -c '.items[] | select(.ref == "t-ready") | .artifacts | map(.ref)' <<<"$output")" = '["t-ready/reply-to-the-review"]' ]
   [ "$(jq -r '.items[] | select(.kind == "ready") | .label' <<<"$output")" = "PR to review: Task t-ready" ]
+  [ "$(jq -r '.items[] | select(.ref == "t-failed") | .label' <<<"$output")" = "failed: tests do not build" ]
   # the board carries the same list, for the crew views and the dashboard
   [ "$(cr board --json | jq -c '[.todo.items[].ref]')" = "$(jq -c '[.items[].ref]' <<<"$output")" ]
   run cr todo --no-color
   [ "$status" -eq 0 ]
-  [ "${#lines[@]}" -eq 9 ]
+  # 9 desk items + 2 folded draft sub-lines
+  [ "${#lines[@]}" -eq 11 ]
   [[ "${lines[0]}" == "☐ i-0a02 "*" renew the cert asap  breaking  "* ]]
   [[ "${lines[2]}" == "☐ i-0a03 "*"[legal] sign the NDA, not before 2026-10-22 09:00Z  due 2026-10-22 09:00Z  "* ]]
+  [[ "$output" == *"  ↳ i-0a01/merge-steps  run: Merge steps"* ]]
+  [[ "$output" == *"  ↳ t-ready/reply-to-the-review  send: Reply to the review"* ]]
 }
 
 @test "todo done removes an inbox line or marks an artifact done; a task is never ticked; add" {
@@ -77,12 +85,15 @@ EOF
   [[ "$a" =~ ^i-[0-9a-f]{4}$ ]]
   grep -qE "^- \[$a\] [0-9-]{10} — \[shop\] renew the cert$" "$CHARTROOM_HOME/inbox.md"
   ref="$(cr artifact add "$b" --kind message --title "Note to the bank" - <<<"hello")"
-  [ "$(cr todo --json | jq -c '[.items[].ref] | sort')" = "$(jq -nc --arg a "$a" --arg b "$b" --arg r "$ref" '[$a, $b, $r, "t-decision"] | sort')" ]
+  # $ref folds inside open inbox ask $b, not a separate top-level item
+  [ "$(cr todo --json | jq -c '[.items[].ref] | sort')" = "$(jq -nc --arg a "$a" --arg b "$b" '[$a, $b, "t-decision"] | sort')" ]
+  [ "$(cr todo --json | jq -c --arg b "$b" '.items[] | select(.ref == $b) | .artifacts | map(.ref)')" = "[\"$ref\"]" ]
 
   run cr todo done "$a"
   [ "$status" -eq 0 ]; [ "$output" = "done $a: [shop] renew the cert" ]
   run cr todo done "$ref"
   [ "$status" -eq 0 ]; [ "$output" = "done $ref: Note to the bank" ]
+  [ "$(cr todo --json | jq -c --arg b "$b" '.items[] | select(.ref == $b) | .artifacts')" = '[]' ]
   # the last Waiting line gone, the section reads "(none)" again, as the template has it
   run cr todo done "$b"
   [ "$status" -eq 0 ]
@@ -109,17 +120,20 @@ EOF
        "last_event": "blocked: [breaking] prod down", "last_at": "2026-10-19T11:00:00Z", "in_focus": true, "held": false, "breaking": true},
       {"type": "inbox", "id": "inbox-0", "short_id": "i-0b01", "project": "legal", "title": "sign the NDA",
        "last_at": "2026-10-18T00:00:00Z", "in_focus": false, "held": true}],
-    "in_progress": [], "on_hold": [], "ready": [], "recent": []}}'
+    "in_progress": [
+      {"type": "task", "id": "t-work-out", "short_id": "t-work-out", "project": "api", "title": "Background sync", "state": "working",
+       "in_focus": false, "held": false}],
+    "on_hold": [], "ready": [], "recent": []}}'
   artifacts='[
     {"ref": "i-0b01/reply", "owner_type": "inbox", "owner": "i-0b01", "slug": "reply", "title": "Reply to legal", "kind": "message", "project": "legal", "created": "2026-10-18T12:00:00Z", "path": "/x/reply.md"},
     {"ref": "t-in/steps", "owner_type": "task", "owner": "t-in", "slug": "steps", "title": "Rollback steps", "kind": "runbook", "project": "shop", "created": "2026-10-19T10:30:00Z", "path": "/x/steps.md"},
+    {"ref": "t-work-out/note", "owner_type": "task", "owner": "t-work-out", "slug": "note", "title": "Sync notice", "kind": "message", "project": "api", "created": "2026-10-17T00:00:02Z", "path": "/x/note.md"},
     {"ref": "t-gone/a", "owner_type": "task", "owner": "t-gone", "slug": "a", "title": "IR-6 status note", "kind": "message", "project": "shop", "created": "2026-10-17T00:00:00Z", "path": "/x/a.md"},
     {"ref": "t-gone/b", "owner_type": "task", "owner": "t-gone", "slug": "b", "title": "Unrelated", "kind": "message", "project": "shop", "created": "2026-10-17T00:00:01Z", "path": "/x/b.md"}]'
-  # focus_item as focus mode defines it, cut down: the project, and a scope word in the title
-  out="$(jq -c --argjson artifacts "$artifacts" "$(printf '%s\n%s' \
-    'def focus_item($f): (.project == $f.projects[0]) and ((.title // "") | test($f.scope[0])); ' \
-    "$(cat "$REPO_ROOT/lib/todo.jq")")" <<<"$board" | jq -c '.todo')"
-  [ "$(jq -c '[.count, .held, .focus.projects]' <<<"$out")" = '[4,4,["shop"]]' ]
+  out="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board" | jq -c '.todo')"
+  [ "$(jq -c '[.count, .held, .focus.projects]' <<<"$out")" = '[3,4,["shop"]]' ]
   [ "$(jq -c '[.items[] | [.ref, .held]]' <<<"$out")" = \
-    '[["t-brk",false],["t-gone/a",false],["t-gone/b",true],["i-0b01",true],["i-0b01/reply",true],["t-out",true],["t-in",false],["t-in/steps",false]]' ]
+    '[["t-brk",false],["t-gone/a",false],["t-gone/b",true],["t-work-out/note",true],["i-0b01",true],["t-out",true],["t-in",false]]' ]
+  [ "$(jq -c '.items[] | select(.ref == "i-0b01") | .artifacts | map(.ref)' <<<"$out")" = '["i-0b01/reply"]' ]
+  [ "$(jq -c '.items[] | select(.ref == "t-in") | .artifacts | map(.ref)' <<<"$out")" = '["t-in/steps"]' ]
 }

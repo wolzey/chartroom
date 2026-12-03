@@ -1101,7 +1101,7 @@ status_file_rows() {
       --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" \
       "$FOCUS_JQ"'{id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
        | . + focus_marks($focus; "task"; $brk)' "$m"
@@ -1140,7 +1140,7 @@ status_store_rows() {
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),mentions:$c.mentions,has_report:$c.has_report,
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_marks($focus; "task"; $brk)

@@ -99,7 +99,8 @@ app_snapshot_json() {
       '(. + (._extra // {}) | del(._extra)) + $x + {ask: $ask, intent: (if $intent == "" then null else $intent end),
         prs: ([$links[] | select(.kind == "pr") | .url]), links: $links,
         priority: ($meta[0].priority // null), labels: ($meta[0].labels // []),
-        initiative: ($meta[0].initiative // null), milestone: ($meta[0].milestone // null)}' <<<"$row")")
+        initiative: ($meta[0].initiative // null), milestone: ($meta[0].milestone // null),
+        review_of: ($meta[0].review_of // .review_of // null)}' <<<"$row")")
   done <<<"$all_rows"
   local answers f
   answers="$(answers_json)" || exit 1
@@ -119,7 +120,7 @@ app_snapshot_json() {
   _agents="$(spread_summary)"
   _usage="$(usage_rows_json "$(jq -c '.rows // []' "$f")")"
   _sm="$(second_mate_snapshot_json)"
-  jq -c -f "$CR_ROOT/lib/app/snapshot.jq" "$f" | jq -c --argjson agents "$_agents" --argjson usage "$_usage" --argjson second_mate "$_sm" '. + {agents:$agents, usage:$usage, second_mate:$second_mate}'
+  jq -c -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/app/snapshot.jq" "$f" | jq -c --argjson agents "$_agents" --argjson usage "$_usage" --argjson second_mate "$_sm" '. + {agents:$agents, usage:$usage, second_mate:$second_mate}'
   rm -f "$f"
 }
 

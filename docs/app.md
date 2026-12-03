@@ -143,7 +143,7 @@ On the brain itself, before Serve is set up, `chartroom app serve --daemon --no-
 ## What it reads, and how
 
 - **Which homes.** The server reads every registered home on the machine (`chartroom homes --json`) and leaves out client homes, whose records live on their brain. A home registered later appears within a minute.
-- **How each home is read.** Each home has its own background thread running `chartroom app snapshot --json` in it. That is `lib/app.sh` plus `lib/app/snapshot.jq`: the task rows `status` builds, the inbox, open artifacts, cards and their answers, snoozes and the told messages, classified there and never in the server.
+- **How each home is read.** Each home has its own background thread running `chartroom app snapshot --json` in it. That is `lib/app.sh` plus `lib/app/snapshot.jq` (including `lib/route.jq`, the shared desk router also used by `lib/lanes.jq` and `lib/todo.jq`): the task rows `status` builds, the inbox, open artifacts, cards and their answers, snoozes and the told messages, classified there and never in the server. Cold reviews (`review_of` set), recorded chat approvals, `awaiting-input` tasks and drafts owned by an open ask (which fold onto their ask's card) stay off Needs me.
 - **When.** A thread looks every 2 s at the home's change stamp and the few files the app writes. It reads again when one moves, and at least every 20 s, because a worker's live state changes with no record written.
 - **Usage.** Each home's snapshot carries its subscription readings as `usage` (`lib/usage.sh`).
   Every home keeps its own, so one agent on one machine may be read in several homes; `app/src/model.js`
@@ -263,6 +263,7 @@ app/styles/             tokens, base and layout from the approved prototypes; ap
 app/vendor/             react 18.3.1, react-dom 18.3.1, htm 3.1.1 (LICENSES.md)
 lib/app.sh              chartroom app: serve, open, stop, status, doctor, snapshot
 lib/app/server.py       the server
+lib/route.jq            shared desk router (included by snapshot.jq, lanes.jq and todo.jq)
 lib/app/snapshot.jq     Needs me and the seven statuses
 lib/app/fleet.jq        each machine's health, and its failed sign-ins as Needs me items
 lib/tell.sh, lib/ask.sh, lib/snooze.sh, lib/initiative.sh

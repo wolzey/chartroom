@@ -11,14 +11,8 @@
 # an artifact done. A task's decision is never ticked here; it clears when the XO relays the
 # answer.
 
-# Focus mode's jq defs (lib/focus.sh) when it is there; without it focus_item is never reached
-# (no card carries focus marks and the board has no .focus), but the program must still compile.
-TODO_NO_FOCUS_JQ='def focus_item($f): true;'
-
-todo_program() { printf '%s\n%s' "${FOCUS_JQ:-$TODO_NO_FOCUS_JQ}" "$(<"$CR_ROOT/lib/todo.jq")"; }
-
 # The board on stdin, plus .todo. <artifacts> is artifacts_json --open.
-todo_attach() { jq --argjson artifacts "$1" "$(todo_program)"; } # <artifacts json>
+todo_attach() { jq -L "$CR_ROOT/lib" --argjson artifacts "$1" -f "$CR_ROOT/lib/todo.jq"; } # <artifacts json>
 
 # Remove an open "Waiting" line by its tag; prints its text. When it was the last one, the
 # section reads "- (none)" again, as the template has it.
@@ -67,6 +61,7 @@ todo_done() { # <ref>
   case "$st" in
     decision) die "$sid waits on your decision: it clears when the XO relays your answer (/continue $sid), not from the list" ;;
     blocked) die "$sid is blocked on you: it clears when the XO relays your answer (/continue $sid), not from the list" ;;
+    failed) die "$sid failed and waits on you: it clears when the XO relays your answer (/continue $sid), not from the list" ;;
     review) die "$sid is finished work awaiting your review: it clears when you accept or close it (chartroom accept $sid, /continue $sid)" ;;
     *) die "$sid is a task in $st, not something on your list (open artifacts are ticked as <id>/<slug>: chartroom todo)" ;;
   esac
@@ -89,12 +84,15 @@ todo_print() { # <todo json> <all 0|1> <color 0|1>
        else empty end),
       (if ($shown | length) == 0 then "nothing waiting on you" | c("2")
        else $shown[]
-         | "☐ " + ((.ref // "-") | pad($w) | c("1")) + "  "
-           + (if .project then ("[" + .project + "]" | c("1")) + " " else "" end) + .label
-           + (if .breaking then "  " + ("breaking" | c("1;31")) else "" end)
-           + (if .due then "  " + ("due " + (.due | due) | c("33")) else "" end)
-           + (if .held then "  " + ("held" | c("2")) else "" end)
-           + (if .since then "  " + (.since | ago | c("2")) else "" end) end)' <<<"$1"
+         | ("☐ " + ((.ref // "-") | pad($w) | c("1")) + "  "
+            + (if .project then ("[" + .project + "]" | c("1")) + " " else "" end) + .label
+            + (if .breaking then "  " + ("breaking" | c("1;31")) else "" end)
+            + (if .due then "  " + ("due " + (.due | due) | c("33")) else "" end)
+            + (if .held then "  " + ("held" | c("2")) else "" end)
+            + (if .since then "  " + (.since | ago | c("2")) else "" end)),
+           ((.artifacts // [])[]
+            | "  " + ("↳" | c("2")) + " " + (.ref | c("1")) + "  "
+              + (if .kind == "message" then "send: " elif .kind == "runbook" then "run: " else "" end) + .title) end)' <<<"$1"
 }
 
 cmd_todo() {

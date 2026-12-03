@@ -1,0 +1,134 @@
+#!/usr/bin/env bats
+# The shared desk router (lib/route.jq) across all three surfaces: lib/app/snapshot.jq,
+# lib/lanes.jq and lib/todo.jq. Invented data only.
+
+load test_helper
+
+setup() {
+  common_setup
+  cr init >/dev/null
+}
+
+@test "route.jq: B1, E3, A5, F1 and F2 return the expected destination, rule and fold target" {
+  out="$(jq -nc -L "$REPO_ROOT/lib" '
+    include "route";
+    {"task:t-ask": true, "inbox:i-10a1": true} as $open
+    | [
+        ({surface: "task", id: "r1", state: "review", review_of: "t-ask"} | route({open_asks: $open})),
+        ({surface: "task", id: "r2", state: "failed", review_of: "t-ask"} | route({open_asks: $open})),
+        ({surface: "task", id: "r3", state: "stopped-silent", review_of: "t-ask"} | route({open_asks: $open})),
+        ({surface: "approval"} | route({open_asks: $open})),
+        ({surface: "task", id: "t-p", state: "awaiting-input"} | route({open_asks: $open})),
+        ({surface: "artifact", kind: "message", owner_type: "inbox", owner: "i-10a1"} | route({open_asks: $open})),
+        ({surface: "artifact", kind: "runbook", owner_type: "task", owner: "t-ask"} | route({open_asks: $open})),
+        ({surface: "artifact", kind: "message", owner_type: "task", owner: "t-work"} | route({open_asks: $open})),
+        ({surface: "artifact", kind: "page", owner_type: "task", owner: "t-ask"} | route({open_asks: $open})),
+        ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
+      ]
+    | map([.rule, .route, (.into // null)])')"
+  [ "$out" = '[["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+}
+
+@test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
+  local rows inbox artifacts snap_in snap board todo
+  rows='[
+    {"id":"t-decide","short_id":"t-decide","title":"Pick cache","project":"shop","kind":"ship","backend":"subagent","state":"decision","live":"working","created":"2026-01-01T00:00:00Z","last":"decision: LRU or Redis?","last_at":"2026-01-02T00:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-blocked","short_id":"t-blocked","title":"Need sandbox key","project":"shop","kind":"ship","backend":"subagent","state":"blocked","live":"stopped","created":"2026-01-01T00:00:00Z","last":"blocked: sandbox key expired","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-failed","short_id":"t-failed","title":"Migration failed","project":"api","kind":"ship","backend":"subagent","state":"failed","live":"stopped","created":"2026-01-01T00:00:00Z","last":"failed: schema mismatch","last_at":"2026-01-02T02:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-review","short_id":"t-review","title":"Stock badge fix","project":"shop","kind":"ship","backend":"subagent","state":"review","live":"done","created":"2026-01-01T00:00:00Z","last":"done: PR ready","last_at":"2026-01-02T03:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-prompt","short_id":"t-prompt","title":"At a prompt","project":"shop","kind":"ship","backend":"hc:codex","state":"awaiting-input","live":"blocked","created":"2026-01-01T00:00:00Z","last":"agent: awaiting-input: allow edit?","last_at":"2026-01-02T04:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-working","short_id":"t-working","title":"Indexing","project":"shop","kind":"ship","backend":"subagent","state":"working","live":"working","created":"2026-01-01T00:00:00Z","last":"progress: halfway","last_at":"2026-01-02T05:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-silent","short_id":"t-silent","title":"Quiet worker","project":"shop","kind":"ship","backend":"command","state":"stopped-silent","live":"stopped","created":"2026-01-01T00:00:00Z","last":"progress: started","last_at":"2026-01-02T06:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-rev","short_id":"r-rev","title":"Review 1 of badge","project":"shop","kind":"scout","backend":"headless","state":"review","live":"done","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"done: Rework","last_at":"2026-01-02T07:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-fail","short_id":"r-fail","title":"Review 2 of badge","project":"shop","kind":"scout","backend":"headless","state":"failed","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"failed: runner timed out","last_at":"2026-01-02T08:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-silent","short_id":"r-silent","title":"Review 3 of badge","project":"shop","kind":"scout","backend":"headless","state":"stopped-silent","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"progress: reading diff","last_at":"2026-01-02T09:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false}
+  ]'
+  inbox='{
+    "waiting": [{"short_id":"i-10a1","date":"2026-01-02","project":"shop","text":"Start the sale on Monday?","in_focus":true,"held":false}],
+    "approvals": [{"short_id":null,"date":"2026-01-03","project":"shop","text":"ok to rotate the staging key"}],
+    "relays": []
+  }'
+  artifacts='[
+    {"ref":"i-10a1/launch-note","owner_type":"inbox","owner":"i-10a1","slug":"launch-note","title":"Launch note","kind":"message","project":"shop","created":"2026-01-02T01:00:00Z","updated":"2026-01-02T01:00:00Z","path":"/x/launch-note.md"},
+    {"ref":"t-review/deploy-steps","owner_type":"task","owner":"t-review","slug":"deploy-steps","title":"Deploy steps","kind":"runbook","project":"shop","created":"2026-01-02T02:00:00Z","updated":"2026-01-02T02:00:00Z","path":"/x/deploy-steps.md"},
+    {"ref":"t-working/standalone-msg","owner_type":"task","owner":"t-working","slug":"standalone-msg","title":"Status update to send","kind":"message","project":"shop","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/standalone-msg.md"},
+    {"ref":"t-gone/orphan-runbook","owner_type":"task","owner":"t-gone","slug":"orphan-runbook","title":"Cleanup steps","kind":"runbook","project":"api","created":"2026-01-02T04:00:00Z","updated":"2026-01-02T04:00:00Z","path":"/x/orphan-runbook.md"},
+    {"ref":"t-review/summary-page","owner_type":"task","owner":"t-review","slug":"summary-page","title":"Summary page","kind":"page","project":"shop","created":"2026-01-02T05:00:00Z","updated":"2026-01-02T05:00:00Z","path":"/x/summary-page.html"},
+    {"ref":"t-review/scratch-note","owner_type":"task","owner":"t-review","slug":"scratch-note","title":"Scratch note","kind":"note","project":"shop","created":"2026-01-02T06:00:00Z","updated":"2026-01-02T06:00:00Z","path":"/x/scratch-note.md"}
+  ]'
+
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:[]}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":6,"message":2,"runbook":2,"note":1,"page":1}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+
+  local want='["i-10a1","t-blocked","t-decide","t-failed","t-gone/orphan-runbook","t-review","t-working/standalone-msg"]'
+  local snap_desk board_desk todo_desk
+  snap_desk="$(jq -c '[.needs[] | if .type == "task" then .task else .id end] | sort' <<<"$snap")"
+  board_desk="$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end] | sort' <<<"$board")"
+  todo_desk="$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")"
+
+  [ "$snap_desk" = "$want" ]
+  [ "$board_desk" = "$want" ]
+  [ "$todo_desk" = "$want" ]
+
+  # B1: cold reviews stay in snapshot.tasks with review_of intact (never closed, never on desk)
+  [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-fail","r-rev","r-silent"]' ]
+  # A5: awaiting-input leaves needs_you for in_progress on the board and working in the app
+  [ "$(jq -r '.lanes.in_progress[] | select(.id == "t-prompt") | .reason' <<<"$board")" = "at a prompt (XO)" ]
+  [ "$(jq -r '.tasks[] | select(.id == "t-prompt") | .status' <<<"$snap")" = "working" ]
+  # E3: approvals stay off the desk while remaining in board.inbox.approvals
+  [ "$(jq -r '.inbox.approvals | length' <<<"$board")" -eq 1 ]
+  [ "$(jq '[.needs[] | select(.type == "approval")] | length' <<<"$snap")" -eq 0 ]
+  # F1: drafts owned by open asks fold inside those asks on every surface
+  [ "$(jq -c '.needs[] | select(.id == "i-10a1") | .artifacts | map(.ref)' <<<"$snap")" = '["i-10a1/launch-note"]' ]
+  [ "$(jq -c '.lanes.needs_you[] | select(.short_id == "i-10a1") | .artifacts | map(.ref)' <<<"$board")" = '["i-10a1/launch-note"]' ]
+  [ "$(jq -c '.todo.items[] | select(.ref == "i-10a1") | .artifacts | map(.ref)' <<<"$todo")" = '["i-10a1/launch-note"]' ]
+  [ "$(jq -c '.todo.items[] | select(.ref == "t-review") | .artifacts | map(.ref)' <<<"$todo")" = '["t-review/deploy-steps"]' ]
+}
+
+@test "end-to-end: status_rows carries review_of and CLI snapshot, board and todo agree" {
+  local parent rev_done rev_fail work tag snap board todo
+  parent="$(TITLE="Ship badge" new_task --backend command --command true)"
+  set_meta "$parent" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$parent" done "PR ready" >/dev/null
+
+  rev_done="$(TITLE="Cold review 1" new_task --kind scout --backend command --command true)"
+  set_meta "$rev_done" ".dispatched = \"2026-01-01T00:00:00Z\" | .review_of = \"$parent\""
+  cr event "$rev_done" done "Verdict: Rework" >/dev/null
+
+  rev_fail="$(TITLE="Cold review 2" new_task --kind scout --backend command --command true)"
+  set_meta "$rev_fail" ".dispatched = \"2026-01-01T00:00:00Z\" | .review_of = \"$parent\""
+  cr event "$rev_fail" failed "runner failed" >/dev/null
+
+  work="$(TITLE="Background job" new_task --backend command --command true)"
+  set_meta "$work" '.dispatched = "2026-01-01T00:00:00Z"'
+
+  tag="$(cr inbox add --project shop "Send the release note?")"
+  printf '\n## Approvals given in chat, not yet in a brief\n- 2026-01-03 — ok to ship patch releases\n' >>"$CHARTROOM_HOME/inbox.md"
+  cr artifact add "$tag" --kind message --title "Release note" - <<<"hello" >/dev/null
+  cr artifact add "$work" --kind runbook --title "Cleanup steps" - <<<"make clean" >/dev/null
+
+  local psid wsid
+  psid="$(cr status --json | jq -r --arg id "$parent" '.[] | select(.id == $id) | .short_id')"
+  wsid="$(cr status --json | jq -r --arg id "$work" '.[] | select(.id == $id) | .short_id')"
+  [ "$(cr status --json | jq -r --arg id "$rev_done" '.[] | select(.id == $id) | .review_of')" = "$parent" ]
+
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+
+  local want_snap want_todo
+  want_snap="$(jq -nc --arg p "$parent" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $t, $a] | sort')"
+  want_todo="$(jq -nc --arg p "$psid" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $t, $a] | sort')"
+
+  [ "$(jq -c '[.needs[] | if .type == "task" then .task else .id end] | sort' <<<"$snap")" = "$want_snap" ]
+  [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end] | sort' <<<"$board")" = "$want_snap" ]
+  [ "$(jq -c '[.items[] | .ref] | sort' <<<"$todo")" = "$want_todo" ]
+  [ "$(jq -c --arg t "$tag" '.items[] | select(.ref == $t) | .artifacts | map(.ref)' <<<"$todo")" = "[\"$tag/release-note\"]" ]
+}

@@ -269,6 +269,8 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
       <p class="a-detail-sum qv-ask"><${Linked} text=${q.text} /></p>
       ${blocks.length ? html`<div class="qv-blocks">${blocks.map((b, k) => html`<p key=${k}>${b.label ? html`<b>${b.label}: </b>` : null}<${Linked} text=${b.text} /></p>`)}</div>` : null}
       ${it.files && it.files.includes("plan.md") ? html`<button class="link" onClick=${() => onDetails(it, "plan")}>Read the plan</button>` : null}
+      ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
+        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
       ${noteBox("A note for the worker, or what to change")}
       <div class="a-detail-actions">
         <button class="btn primary" disabled=${busy} onClick=${() => onAct(it, { type: "approve" })}>Approve <kbd>↵</kbd></button>
@@ -291,6 +293,8 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
         ${q.context ? html`<p class="muted"><${Linked} text=${M.plain(q.context, null, it.project)} /></p>` : null}
         ${blocks.length ? html`<div class="qv-blocks">${blocks.map((b, k) => html`<p key=${k}>${b.label ? html`<b>${b.label}: </b>` : null}<${Linked} text=${M.plain(b.text)} /></p>`)}</div>` : null}`}
       ${q.options.length ? html`<${Options} options=${q.options} picked=${picks && picks[1]} onPick=${(l) => setPick(1, l)} />` : null}
+      ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
+        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
       <${Why} text=${q.why} />
       ${noteBox(q.options.length ? "Add a note, or answer in your own words" : "Your answer, in your own words")}
       <div class="a-detail-actions">

@@ -48,8 +48,8 @@ every registered home.
 
 | Lane | What lands there |
 |---|---|
-| **Needs you** | tasks in `decision`, `blocked`, `failed`, `awaiting-input` or `review` (in that order; `review` is a worker's finished work awaiting your look: a PR to review, a merged PR or a report to read), then the "Waiting on ..." items in `inbox.md` with their question text; every item leads with its project |
-| **In progress** | `working` and `drafting` tasks, and `waiting` ones: a worker that ended its turn right after a `waiting` event, inside its window (the item shows what it waits on and until when) |
+| **Needs you** | routed by `lib/route.jq` (shared with `todo.jq` and `lib/app/snapshot.jq`): non-review tasks in `decision`, `blocked`, `failed` or `review` (in that order; `review` is a worker's finished work awaiting your look: a PR to review, a merged PR or a report to read), the "Waiting on ..." items in `inbox.md`, and open message/runbook drafts whose owner has no open ask; cold reviews (`review_of` set), `awaiting-input`, recorded chat approvals and drafts owned by an open ask stay off the desk |
+| **In progress** | `working`, `drafting` and `awaiting-input` tasks (a prompt for the second mate or XO to handle), and `waiting` ones: a worker that ended its turn right after a `waiting` event, inside its window (the item shows what it waits on and until when) |
 | **On hold** | `stopped-silent` and `waiting-overdue` tasks; tasks whose last event (other than their own `waiting` event) says they wait on a person ("waiting on/for", "awaiting review", "pending approval", "on hold"); done tasks whose open PR still needs someone's review |
 | **Ready for you** | `done` tasks (ones you accepted) that are not closed yet |
 | **Recently finished** | tasks closed in the last 48 hours (`CHARTROOM_DASHBOARD_RECENT_HOURS`), and done tasks whose PRs are all merged |

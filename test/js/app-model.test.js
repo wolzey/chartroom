@@ -546,4 +546,24 @@ test("usageSummary: who is out, who is near (by machine when split), else all wi
   assert.strictEqual(M.untilText(iso(20), NOW), "in 1m");
 });
 
+test("folded drafts: a draft owned by an open ask stays on its card (not a second Read item); an unowned draft stays in Read", () => {
+  const folded = { ref: "i-4a1b/note-to-team", owner_type: "inbox", owner: "i-4a1b", slug: "note-to-team", title: "Note to the team", kind: "message", updated: ago(120) };
+  const st = { homes: [{ name: "acme", snapshot: {
+    tasks: [],
+    needs: [
+      { id: "i-4a1b", card: "i-4a1b", ref: "i-4a1b", type: "inbox", kind: "inbox", group: "decide", title: "Send the launch note?", text: "Send the launch note?", at: ago(300), artifacts: [folded] },
+      { id: "old1/steps", ref: "old1/steps", type: "artifact", kind: "artifact", group: "read", sub: "runbook", owner_type: "task", owner: "old-task-old1", slug: "steps", title: "Migration steps", at: ago(60) },
+    ],
+  } }] };
+  const all = M.items(st);
+  const c = M.counts(all, {});
+  assert.deepStrictEqual([c.all, c.decide, c.read], [2, 1, 1]);
+  const ask = all.find((x) => x.id === "i-4a1b");
+  assert.deepStrictEqual(ask.artifacts.map((a) => a.ref), ["i-4a1b/note-to-team"]);
+  assert.strictEqual(M.artifactOf(st, "acme", "inbox", "i-4a1b", "note-to-team").title, "Note to the team");
+  assert.strictEqual(M.openPages(st).length, 0);
+  const lone = all.find((x) => x.id === "old1/steps");
+  assert.strictEqual(M.primary(lone, EF).type, "done");
+});
+
 run();

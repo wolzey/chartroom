@@ -310,7 +310,7 @@ ticket_json() { # <id>
        waiting_on: $row.waiting_on, waiting_until: $row.waiting_until, branch: ($meta.branch // null), base: ($meta.base // null),
        worktree: ($meta.worktree // null), machine: null, attempt: 1,
        priority: ($meta.priority // null), labels: ($meta.labels // []), initiative: ($meta.initiative // null), milestone: ($meta.milestone // null),
-       plan_gate: (($meta.plan_gate // "") | tostring == "1"),
+       review_of: ($meta.review_of // null), plan_gate: (($meta.plan_gate // "") | tostring == "1"),
        sections: $sections, ask: (if $ask == null or ($s | test("^(decision|blocked|failed)$") | not) then null else $ask end),
        answer: $answer, plan: (if $plan == "" then null else $plan end), files: $extra.files,
        attachments: $attachments, artifacts: $artifacts, links: $links, tells: $tells, decisions: $decisions,
