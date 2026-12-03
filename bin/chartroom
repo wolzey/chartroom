@@ -2035,19 +2035,43 @@ watch_hc_stream() {
   clock_ms; HCS_RETRY=$((NOW_MS + back))
 }
 
-# Rewind XO's task offsets to min(OFF[id], SM_COMMITTED_OFF[id]) on second-mate fallback so
+# Rewind XO's task offsets to min(OFF[id], floor[id]) on second-mate fallback so
 # any event the second mate consumed before crashing mid-judgment is replayed to the XO.
-# Any open task absent from .committed was created after the daemon started and has never had
-# a wake committed yet, so its committed watermark is 0 (or migrated_log_bytes).
-watch_sm_rewind() {
-  local cf id sm_off m
-  local -A committed=()
+# When called with `fresh` (a brand-new / streaming / recreated cursor with no prior `@sm` state
+# while another persisted XO cursor already took over the outage), floor[id] is
+# max(.committed[id], persisted full-stream XO cursors, xo-consumed floor) so already-delivered
+# outage wakes are never replayed.
+watch_sm_rewind() { # [fresh]
+  local mode="${1:-}" cf id sm_off m xc xc_sm a ffloor
+  local -A committed=() xo_floor=()
   cf="$(second_mate_committed_file)"
   if [[ -f "$cf" ]]; then
     while IFS=$'\t' read -r id sm_off _; do
       [[ -n "$id" && "$id" != @* && "$sm_off" =~ ^[0-9]+$ ]] || continue
       committed[$id]="$sm_off"
     done <"$cf"
+  fi
+  if [[ "$mode" == fresh ]]; then
+    ffloor="$(second_mate_xo_floor_file)"
+    if [[ -f "$ffloor" ]]; then
+      while IFS=$'\t' read -r id a _; do
+        [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+        if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
+      done <"$ffloor"
+    fi
+    while IFS= read -r xc; do
+      [[ -n "$xc" && -f "$xc" ]] || continue
+      xc_sm=""
+      while IFS=$'\t' read -r id a _; do
+        [[ "$id" == "@sm" ]] && xc_sm="$a"
+      done <"$xc"
+      if [[ "$xc_sm" == down || "$xc_sm" == off || "$xc_sm" == full ]]; then
+        while IFS=$'\t' read -r id a _; do
+          [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+          if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
+        done <"$xc"
+      fi
+    done < <(second_mate_xo_cursor_files)
   fi
   task_meta_files
   for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
@@ -2063,6 +2087,9 @@ watch_sm_rewind() {
         mj="$(<"$META_PATH")"
         [[ "$mj" =~ \"migrated_log_bytes\":[[:space:]]*\"([0-9]+)\" ]] && sm_off="${BASH_REMATCH[1]}"
       fi
+    fi
+    if [[ "$mode" == fresh && -n "${xo_floor[$id]+x}" ]] && (( xo_floor[$id] > sm_off )); then
+      sm_off="${xo_floor[$id]}"
     fi
     if [[ -z "${OFF[$id]+x}" ]] || (( OFF[$id] > sm_off )); then
       OFF[$id]="$sm_off"
@@ -2114,11 +2141,22 @@ watch_sm_check() {
     WATCH_FILTERED=0
     WATCH_PROBES=1
     WATCH_SM_STATE="down"
-    if [[ "$sm_prev" == up ]] || [[ -z "$sm_prev" && ( -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ) ]]; then
+    if [[ "$sm_prev" == up ]]; then
       printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
       WOKE=1
       watch_sm_rewind
       SM_FALLBACK_SCAN=1
+    elif [[ -z "$sm_prev" && ( -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ) ]]; then
+      if second_mate_xo_already_down; then
+        # Another persisted XO cursor already took over this outage: rewind only past bytes no
+        # full-stream XO has consumed yet, without repeating [second-mate down] or replaying wakes.
+        watch_sm_rewind fresh
+      else
+        printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
+        WOKE=1
+        watch_sm_rewind
+        SM_FALLBACK_SCAN=1
+      fi
     fi
   fi
 }
@@ -2358,7 +2396,16 @@ cmd_watch() {
         cur+="@sm"$'\t'"off"$'\n'
       fi
       # (a temp file of its own: two watches of one cursor must not take each other's)
-      if [[ "$cur" != "$last_cur" ]]; then printf '%s' "$cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor" && last_cur="$cur"; fi
+      if [[ "$cur" != "$last_cur" ]]; then
+        printf '%s' "$cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor" && last_cur="$cur"
+        # Record monotonic XO full-stream consumption for persisted non-gate cursors so fresh
+        # streams or recreated cursors during an outage never replay already-delivered wakes.
+        if [[ "$WATCH_ROLE" != second-mate && "$cursor" != *.gate.* && "$cursor" != *.tmp.* ]]; then
+          if [[ "$WATCH_SM_STATE" == down || "$WATCH_SM_STATE" == off || ( "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ) ]]; then
+            second_mate_record_xo_floor "$cursor" || true
+          fi
+        fi
+      fi
     fi
     clock_ms
     if [[ $once -eq 1 ]]; then

@@ -825,6 +825,60 @@ second_mate_xo_cursor_files() {
   done
 }
 
+second_mate_xo_floor_file() { printf '%s/xo-consumed.tsv' "$(second_mate_dir)"; }
+second_mate_started_epoch_file() { printf '%s/.started-epoch' "$(second_mate_dir)"; }
+
+second_mate_file_mtime() { # <path> -> epoch seconds or 0
+  local m
+  m="$(stat -c %Y "$1" 2>/dev/null)" || m="$(stat -f %m "$1" 2>/dev/null)" || m=0
+  [[ "$m" =~ ^[0-9]+$ ]] || m=0
+  printf '%s' "$m"
+}
+
+# Persist monotonic max per-task offsets consumed by a persisted (non-gate) full-stream XO cursor
+# during an outage or off period so fresh streams / recreated cursors never replay handled wakes.
+second_mate_record_xo_floor() { # <cursor-file>
+  local src="$1" f tmp
+  local -a inputs=()
+  [[ -f "$src" ]] || return 0
+  f="$(second_mate_xo_floor_file)"
+  [[ -f "$(second_mate_committed_file)" || -f "$(second_mate_heartbeat_file)" || -f "$f" ]] || return 0
+  mkdir -p "$(second_mate_dir)"
+  [[ -f "$f" ]] && inputs+=("$f")
+  inputs+=("$src")
+  tmp="$f.tmp.$$"
+  awk -F'\t' '
+    $1 == "" || substr($1, 1, 1) == "@" || $2 !~ /^[0-9]+$/ { next }
+    { if (!($1 in max) || ($2 + 0) > max[$1]) max[$1] = $2 + 0 }
+    END { for (id in max) printf "%s\t%d\n", id, max[id] }
+  ' "${inputs[@]}" >"$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
+}
+
+# True when a persisted full-stream XO cursor has already taken over since the daemon last started
+# (so a fresh stream or recreated cursor must not spam [second-mate down] or replay outage wakes).
+second_mate_xo_already_down() {
+  local ffloor sf start_ep=0 xc xc_sm id a mt
+  ffloor="$(second_mate_xo_floor_file)"
+  [[ -f "$ffloor" ]] && return 0
+  sf="$(second_mate_started_epoch_file)"
+  [[ -f "$sf" ]] && start_ep="$(cat "$sf" 2>/dev/null || echo 0)"
+  [[ "$start_ep" =~ ^[0-9]+$ ]] || start_ep=0
+  while IFS= read -r xc; do
+    [[ -n "$xc" && -f "$xc" ]] || continue
+    xc_sm=""
+    while IFS=$'\t' read -r id a _; do
+      [[ "$id" == "@sm" ]] && xc_sm="$a"
+    done <"$xc"
+    if [[ "$xc_sm" == down || "$xc_sm" == off || "$xc_sm" == full ]]; then
+      mt="$(second_mate_file_mtime "$xc")"
+      if (( start_ep == 0 || mt >= start_ep )); then
+        return 0
+      fi
+    fi
+  done < <(second_mate_xo_cursor_files)
+  return 1
+}
+
 # Reconcile .watch-cursor.second-mate and .committed on service restart:
 #   - Scan every XO cursor (.watch-cursor and .watch-cursor.client-*) and inspect its per-cursor
 #     `@sm` state. For every XO cursor whose `@sm` is `down`, `off`, or `full` (XO ran on the full
@@ -887,6 +941,18 @@ second_mate_reconcile_cursors() {
     fi
   done
 
+  # Also fold persisted xo-consumed floor (survives .watch-cursor deletion during an outage).
+  local ffloor; ffloor="$(second_mate_xo_floor_file)"
+  if [[ -f "$ffloor" ]]; then
+    while IFS=$'\t' read -r id a _; do
+      [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+      all_ids[$id]=1
+      if [[ -z "${xo_down_max[$id]+x}" ]] || (( a > xo_down_max[$id] )); then
+        xo_down_max[$id]="$a"
+      fi
+    done <"$ffloor"
+  fi
+
   # One-time backward-compatibility fallback if upgrading from legacy home-wide .watch-sm-state.
   if (( any_per_cursor_sm == 0 )) && [[ "$legacy_sm" == down && -f "$CURSOR_FILE" ]]; then
     while IFS=$'\t' read -r id a _; do
@@ -897,7 +963,7 @@ second_mate_reconcile_cursors() {
       fi
     done <"$CURSOR_FILE"
   fi
-  rm -f "$legacy_sf" 2>/dev/null || true
+  rm -f "$legacy_sf" "$ffloor" 2>/dev/null || true
 
   local out_cur="" out_com="" com_dirty=0
   for id in "${!all_ids[@]}"; do
@@ -927,13 +993,21 @@ second_mate_reconcile_cursors() {
 }
 
 # On first-ever start (no .committed yet), seed both .watch-cursor.second-mate and .committed
-# from min(xo_cursor, EOF) per open task so wakes that arrived while the XO was mid-turn before
-# second-mate started are picked up instead of silently dropped (Review-6 P2-1).
+# from min(max(recent active XO cursors), EOF) per open task:
+#   - Uses max across recent XO cursors (never min across abandoned client cursors) so a stale
+#     laptop cursor never drags a home back over already-handled history (Review-11 P2-2).
+#   - Ignores cursors older than CHARTROOM_SECOND_MATE_SEED_MAX_AGE (default 600s) so an
+#     abandoned client cursor alone also leaves tasks at EOF.
+#   - Still rewinds from EOF to the most-advanced recent XO cursor so mid-turn wakes arriving
+#     after the XO's last poll before first start are caught (Review-6 P2-1).
 second_mate_seed_from_xo_cursors() {
-  local cursor committed xc id a eof out=""
+  local cursor committed xc id a eof out="" max_age now_s mt
   cursor="$(second_mate_cursor_file)"
   committed="$(second_mate_committed_file)"
-  local -A cur_off=()
+  max_age="$(cfg SECOND_MATE_SEED_MAX_AGE '' 600)"
+  [[ "$max_age" =~ ^[0-9]+$ ]] || max_age=600
+  printf -v now_s '%(%s)T' -1
+  local -A cur_off=() xo_max=()
   if [[ -f "$cursor" ]]; then
     while IFS=$'\t' read -r id a _; do
       [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
@@ -945,23 +1019,34 @@ second_mate_seed_from_xo_cursors() {
     [[ -n "$xc" ]] && xo_files+=("$xc")
   done < <(second_mate_xo_cursor_files)
   for xc in "${xo_files[@]+"${xo_files[@]}"}"; do
+    mt="$(second_mate_file_mtime "$xc")"
+    if (( max_age > 0 && mt > 0 && now_s - mt > max_age )); then
+      continue
+    fi
     while IFS=$'\t' read -r id a _; do
       [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
-      if [[ -n "${cur_off[$id]+x}" ]]; then
-        (( a < cur_off[$id] )) && cur_off[$id]="$a"
-      elif task_exists "$id" && [[ -z "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
-        eof=0
-        events_path_fresh "$id"
-        [[ -f "$EVENTS_PATH" ]] && eof=$(($(wc -c <"$EVENTS_PATH")))
-        cur_off[$id]="$(( a < eof ? a : eof ))"
+      if [[ -z "${xo_max[$id]+x}" ]] || (( a > xo_max[$id] )); then
+        xo_max[$id]="$a"
       fi
     done <"$xc"
+  done
+  for id in "${!xo_max[@]}"; do
+    a="${xo_max[$id]}"
+    if [[ -n "${cur_off[$id]+x}" ]]; then
+      (( a < cur_off[$id] )) && cur_off[$id]="$a"
+    elif task_exists "$id" && [[ -z "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
+      eof=0
+      events_path_fresh "$id"
+      [[ -f "$EVENTS_PATH" ]] && eof=$(($(wc -c <"$EVENTS_PATH")))
+      cur_off[$id]="$(( a < eof ? a : eof ))"
+    fi
   done
   for id in "${!cur_off[@]}"; do
     out+="$id"$'\t'"${cur_off[$id]}"$'\n'
   done
   printf '%s' "$out" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor"
   cp -- "$cursor" "$committed"
+  rm -f "$(second_mate_xo_floor_file)" 2>/dev/null || true
 }
 
 second_mate_commit_offset() { # <task-id> <byte-offset>
@@ -1793,7 +1878,7 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
   local mode="$CR_SECOND_MATE"
   task_exists "$id" || { rm -f "$wfile"; return 0; }
   if [[ -n "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
-    [[ "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
+    [[ "$mode" == on && "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
     rm -f "$wfile"
     return 0
   fi
@@ -1854,7 +1939,7 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
   # own host session: fast-escalate every wake instead of judging/steering them.
   if second_mate_task_is_host_steered "$id"; then
     second_mate_escalate_batch "$id" "$wfile" "host-backend" "backend steer mode is host (subagent); only the XO session can steer/stop it"
-    [[ "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
+    [[ "$mode" == on && "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
     return 0
   fi
 
@@ -2017,7 +2102,9 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
     second_mate_run_judgment "$id" "$snap_off" "$gkind" "$gfile" "" "$gtext" "$tmp" "g${tag_idx}" "$parent_snap_in"
   done
 
-  [[ "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
+  # Only live `on` mode advances .committed; shadow runs never handle wakes and must never
+  # advance .committed past wakes an XO filtered stream skipped before an on -> shadow flip.
+  [[ "$mode" == on && "$commit_off" =~ ^[0-9]+$ ]] && second_mate_commit_offset "$id" "$commit_off"
   return 0
 }
 
@@ -2135,9 +2222,10 @@ second_mate_run_cmd() {
   echo $$ >"$(second_mate_pidfile)"
   second_mate_write_heartbeat "$started" 0 ""
   printf -v last_hb '%(%s)T' -1
+  printf '%s\n' "$last_hb" >"$(second_mate_started_epoch_file)"
   bell_ring "" watch
 
-  local line tid off_now p_of poff_now p t drain_start drain_n cfg_mode i rc_job
+  local line tid off_now p_of poff_now p t drain_start drain_n cfg_mode i rc_job fline drained ptid pf
   while (( SM_STOP == 0 )); do
     # Read available wake lines, bounded to <=1s wall-clock and <=20 lines per tick so a
     # continuous wake burst never starves heartbeats, reaping, or handler launches.
@@ -2148,13 +2236,14 @@ second_mate_run_cmd() {
       if [[ "$line" =~ ^\[@commit:([A-Za-z0-9][A-Za-z0-9_.-]*):([0-9]+)\]$ ]]; then
         tid="${BASH_REMATCH[1]}"
         off_now="${BASH_REMATCH[2]}"
-        # Advance .committed for non-wake log ranges (e.g. [breaking]/progress/probe notes)
-        # only when no pending or in-flight batch exists for this task; otherwise defer until
-        # the active/waiting batches succeed so crashes or lock timeouts never skip unhandled wakes.
-        if [[ -z "${SM_PENDING_FILE[$tid]:-}" && -z "${TASK_ACTIVE[$tid]:-}" ]]; then
-          second_mate_commit_offset "$tid" "$off_now" || true
-        elif [[ -z "${SM_DEFERRED_COMMIT[$tid]:-}" ]] || (( off_now > SM_DEFERRED_COMMIT[$tid] )); then
-          SM_DEFERRED_COMMIT[$tid]="$off_now"
+        # Advance .committed for non-wake log ranges ONLY in live `on` mode (never in shadow),
+        # and only when no pending or in-flight batch exists; otherwise defer until batches succeed.
+        if [[ "$CR_SECOND_MATE" == on ]]; then
+          if [[ -z "${SM_PENDING_FILE[$tid]:-}" && -z "${TASK_ACTIVE[$tid]:-}" ]]; then
+            second_mate_commit_offset "$tid" "$off_now" || true
+          elif [[ -z "${SM_DEFERRED_COMMIT[$tid]:-}" ]] || (( off_now > SM_DEFERRED_COMMIT[$tid] )); then
+            SM_DEFERRED_COMMIT[$tid]="$off_now"
+          fi
         fi
       elif [[ -n "$line" ]] && second_mate_parse_wake "$line"; then
         tid="$SM_WAKE_TASK"
@@ -2214,17 +2303,54 @@ second_mate_run_cmd() {
         break
       fi
       warn "second-mate: config changed from $CR_SECOND_MATE to $cfg_mode; switching mode"
-      CR_SECOND_MATE="$cfg_mode"
-      # Restart child watch so WATCH_PROBES switches cleanly between shadow (0) and on (1).
+      # Stop old child watch first so no new lines enter the FIFO under the old mode.
       if [[ -n "$SM_WATCH_PID" ]]; then
         kill_tree "$SM_WATCH_PID"
         for i in $(seq 1 20); do pid_alive "$SM_WATCH_PID" || break; sleep 0.05; done
         if pid_alive "$SM_WATCH_PID"; then kill -KILL "$SM_WATCH_PID" 2>/dev/null || true; fi
         wait "$SM_WATCH_PID" 2>/dev/null || true
       fi
+      if [[ "$CR_SECOND_MATE" == on ]]; then
+        # Switching on -> shadow: drain unread FIFO wakes and escalate every pending batch
+        # buffered while in `on` mode so no wake skipped by the XO's filtered stream is dropped.
+        drained=0
+        while (( drained < 200 )) && IFS= read -r -t 0.05 -u "$SM_WFD" fline; do
+          drained=$((drained + 1))
+          [[ -n "$fline" && "$fline" != "[@commit:"* ]] || continue
+          if second_mate_parse_wake "$fline"; then
+            ptid="$SM_WAKE_TASK"
+            if [[ -z "${SM_PENDING_FILE[$ptid]:-}" ]]; then
+              SM_PENDING_FILE[$ptid]="$SM_RUNTMP/q-${ptid}-$$-$RANDOM.txt"
+            fi
+            printf '%s\n' "$SM_WAKE_LINE" >>"${SM_PENDING_FILE[$ptid]}"
+          fi
+        done
+        for ptid in "${!SM_PENDING_FILE[@]}"; do
+          pf="${SM_PENDING_FILE[$ptid]:-}"
+          if [[ -n "$pf" && -s "$pf" ]]; then
+            second_mate_escalate_batch "$ptid" "$pf" "mode-flip-escalated" "second-mate switched from on to shadow with pending wake"
+          fi
+          rm -f "$pf" 2>/dev/null || true
+        done
+        SM_PENDING_FILE=(); SM_PENDING_AT=(); SM_PENDING_SNAP_OFF=(); SM_PENDING_COMMIT_OFF=(); SM_PENDING_PARENT_OFF=(); SM_DEFERRED_COMMIT=()
+      else
+        # Switching shadow -> on: discard queued shadow lines and reconcile cursors/committed
+        # against XO's full-stream cursors before going live.
+        drained=0
+        while (( drained < 200 )) && IFS= read -r -t 0.05 -u "$SM_WFD" fline; do
+          drained=$((drained + 1))
+        done
+        for ptid in "${!SM_PENDING_FILE[@]}"; do
+          rm -f "${SM_PENDING_FILE[$ptid]:-}" 2>/dev/null || true
+        done
+        SM_PENDING_FILE=(); SM_PENDING_AT=(); SM_PENDING_SNAP_OFF=(); SM_PENDING_COMMIT_OFF=(); SM_PENDING_PARENT_OFF=(); SM_DEFERRED_COMMIT=()
+        second_mate_reconcile_cursors
+      fi
+      CR_SECOND_MATE="$cfg_mode"
       sm_start_watch
       second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"
       printf -v last_hb '%(%s)T' -1
+      [[ "$CR_SECOND_MATE" == on ]] && printf '%s\n' "$last_hb" >"$(second_mate_started_epoch_file)"
       bell_ring "" watch
     fi
     # Reap completed background handlers.
@@ -2236,7 +2362,7 @@ second_mate_run_cmd() {
         unset "SM_IN_FLIGHT[$p]"
         [[ "${TASK_ACTIVE[$t]:-}" == "$p" ]] && unset "TASK_ACTIVE[$t]"
         if (( rc_job == 0 )); then
-          if [[ -z "${SM_PENDING_FILE[$t]:-}" && -n "${SM_DEFERRED_COMMIT[$t]:-}" ]]; then
+          if [[ "$CR_SECOND_MATE" == on && -z "${SM_PENDING_FILE[$t]:-}" && -n "${SM_DEFERRED_COMMIT[$t]:-}" ]]; then
             second_mate_commit_offset "$t" "${SM_DEFERRED_COMMIT[$t]}" || true
             unset "SM_DEFERRED_COMMIT[$t]"
           fi
