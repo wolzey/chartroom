@@ -1400,16 +1400,15 @@ EOF
 }
 
 @test "audit stamp & mechanical fence: --by second-mate checks every matched class across mixed lines and requires live --ruling" {
-  local r_live r_dead r_rule out pid card_id_ok root="/var/tmp/chartroom-sm-$RANDOM"
+  local r_live r_dead out pid card_id_ok root="/var/tmp/chartroom-sm-$RANDOM"
   cr init >/dev/null
   r_live="$(as_commander rule add --topic standing-ok "allow temp external write")"
-  r_rule="$(as_commander rule add --topic sm-root "allow writes in $root")"
   r_dead="$(as_commander rule add --topic old-rule "old")"
   as_commander rule retire "$r_dead" "retired" >/dev/null
 
   task_with_worktree --kind scout
-  # 1. A card outside the worktree (commander:elsewhere), eligible only under a ruling whose own
-  # permit rule covers it
+  # 1. A safe card outside the worktree (commander:elsewhere) is eligible under a live standing
+  # ruling (plan Decision 2), while missing/retired/nonexistent rulings are still refused
   out="$BATS_TEST_TMPDIR/hook-sm.out"
   payload Write "$(jq -cn --arg f "$root/out.txt" '{file_path: $f, content: "hi"}')" | cr hook "$id" permission >"$out" &
   pid=$!
@@ -1425,22 +1424,15 @@ EOF
   # Nonexistent ruling fails
   run answer "$card_id_ok" once --by second-mate --ruling r-9999
   [ "$status" -ne 0 ]; [[ "$output" == *"no such ruling"* ]]
-  # A live ruling of prose alone does not cover the call: refused, so it escalates
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_live"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
-  # Nor does a live ruling other than the one whose permit rule covers it
-  as_commander rule permit "$r_rule" --root "$root" >/dev/null
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_live"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
   [ ! -f "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json" ]
 
-  # Citing the covering ruling succeeds, stamps answer JSON & event log, clears decision state
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_rule" --note "covered by standing ruling"
+  # Citing a live standing ruling succeeds, stamps answer JSON & event log, clears decision state
+  run answer "$card_id_ok" once --by second-mate --ruling "$r_live" --note "covered by standing ruling"
   [ "$status" -eq 0 ]
   wait "$pid"
   [ "$(decision <"$out")" = allow ]
-  [ "$(jq -r '[.by, .via, .ruling] | @tsv' "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json")" = $'second-mate\tsecond-mate\t'"$r_rule" ]
-  events "$id" | grep -q "permit: allowed $card_id_ok once by second-mate (via second-mate, ruling $r_rule)"
+  [ "$(jq -r '[.by, .via, .ruling] | @tsv' "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json")" = $'second-mate\tsecond-mate\t'"$r_live" ]
+  events "$id" | grep -q "permit: allowed $card_id_ok once by second-mate (via second-mate, ruling $r_live)"
   [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
 
   # 2. P1-1: Forbidden cards AND mixed lines whose headline is commander:elsewhere MUST ALL be refused for --by second-mate
@@ -2170,7 +2162,7 @@ EOF
   [ "$(cr rule permit ls --json | jq length)" -eq 1 ]
 }
 
-@test "Review-9 P1-2 regressions: --by second-mate answers only local work, a verified read, or what the cited ruling's own rule covers" {
+@test "Review-9 P1-2 & Review-12 P2-2 regressions: --by second-mate refuses wrappers/outward/production and allows unlisted/elsewhere under a live ruling" {
   local r_text r_cmd cid c
   cr init >/dev/null
   r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
@@ -2187,27 +2179,33 @@ EOF
       >"$CHARTROOM_HOME/permits/$id/$cid.json"
     printf '%s' "$cid"
   }
-  # 1. Refused under any live ruling: wrappers, publish/merge CLIs, unknown programs, unlisted calls
+  # 1. Refused under any live prose ruling: wrappers, publish/merge/deploy CLIs, outward, production writes, mixed elsewhere+outward
   for c in "noglob git push --force origin main" "stdbuf -oL git push --force origin main" \
            "command git push --force origin main" "builtin cd /u && git push origin main" "nice -n 5 git push origin main" \
            "nohup git push origin main" "time git push origin main" "env FOO=1 npm test" "exec npm test" \
            "twine upload dist/*" "gem push foo-1.0.gem" "glab mr merge 5" "cargo publish" "poetry publish" "mvn deploy" \
-           "./gradlew publish" "dotnet nuget push x.nupkg" "make deploy" "npm run deploy" "custom-checker --all"; do
+           "./gradlew publish" "dotnet nuget push x.nupkg" "make deploy" "npm run deploy" \
+           "gh pr comment 5 --body ok" "aws s3 cp a s3://prod-bucket/b" \
+           "echo ok > /var/tmp/sm-r12-mix && git push origin main"; do
     cid="$(write_card commander:unlisted "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
-  # 2. A ruling's permit rule covers its call, but only when that ruling is the one cited
-  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  # 2. Plan Decision 2: commander:unlisted and safe commander:elsewhere are eligible under a live prose ruling
   cid="$(write_card commander:unlisted "custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
-  run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -eq 0 ]
-  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_cmd" ]
-  # ... and never a publish its words reach
+  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
+
+  cid="$(write_card commander:elsewhere "echo ok > /var/tmp/sm-r12-elsewhere")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
+
+  # ... and never behind a precommand wrapper, even with a ruling permit rule
+  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
   cid="$(write_card commander:unlisted "noglob custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -ne 0 ]; [[ "$output" == *"precommand wrapper 'noglob'"* ]]

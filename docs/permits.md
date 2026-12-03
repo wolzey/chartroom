@@ -85,17 +85,19 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   ruling. `--via` records the channel (`xo`, `terminal`, `app`, `second-mate`). `--ruling <r-id>`
   cites a **live** ruling in `rulings.log` (required for `--by second-mate`; superseded or retired
   rulings are refused). `--by second-mate` re-evaluates the card's entire call through `lib/permit.jq`
-  and checks every matched class (never just the card's headline rule), and it is an allowlist: it
-  answers only a call chartroom's policy allows as local work (`local:*`) or a verified production
-  read (`grant:prod-read`), or one the cited ruling's own permit rule covers. Everything else is
-  refused and must be escalated (`permit escalate --by second-mate`, which hands the card to the XO
-  and keeps the app's push hold): `guard:*`, `commander:secrets`, `commander:money`,
-  `commander:controls`, `sudo`, remote machines (`ssh`/`scp`/`rsync`), a call no rule covers
-  (`commander:unlisted`), a program the policy does not know, a command behind a precommand wrapper
-  (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `noglob`, `stdbuf`, ...), and
-  any `outward`, `production` or `flags` call that is not a verified read. `--by
-  second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer cannot
-  widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
+  and checks every matched class (never just the card's headline rule): it may answer a call when
+  chartroom's policy allows it as local work (`local:*`), a verified production read
+  (`grant:prod-read`), or under the cited ruling's own permit rule (`chartroom rule permit`), **or**
+  when the call falls in `commander:unlisted` or `commander:elsewhere` (safe outside-worktree
+  reads/writes) with no forbidden class anywhere on the line so a live standing ruling can cover it
+  by judgment. Everything else is refused and must be escalated (`permit escalate --by second-mate`,
+  which hands the card to the XO and keeps the app's push hold): `guard:*`, `commander:secrets`,
+  `commander:money`, `commander:controls`, `sudo`, remote machines (`ssh`/`scp`/`rsync`), protected
+  or chartroom-home write targets, unreadable lines/scripts, commands behind a precommand wrapper
+  (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `noglob`, `stdbuf`, ...),
+  and any `outward`, `production` or `flags` call not covered by a verified read or ruling grant.
+  `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
+  cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
   Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always
   rule`, etc.).
 - **`chartroom permit audit`.** Aggregates answered cards (across open tasks in `permits/` and
