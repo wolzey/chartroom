@@ -493,8 +493,11 @@ cmd_permit() {
   esac
 }
 
-# The XO (or second mate) hands an open card to the commander: the app pushes it at once (not after
-# its hold) and the card says who left it to them, with their note. Never a worker.
+# The XO hands an open card to the commander: the app pushes it at once (not after its hold) and
+# the card says the XO left it to them, with its note. The second mate never addresses the
+# commander: its escalation hands the card to the XO (an es- record in the XO's stream) and the
+# card keeps the app's usual hold, like any other card; only the XO's own escalate skips it.
+# Never a worker.
 permit_cmd_escalate() {
   local pid="${1:-}" note="" by="xo" id d rec desc
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
@@ -524,19 +527,23 @@ permit_cmd_escalate() {
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"
   desc="$(jq -r '.desc // .tool // ""' "$d/$pid.json" 2>/dev/null || true)"
-  rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
-  printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
-  local by_tag=""; [[ "$by" == xo ]] || by_tag=" (by $by)"
-  permit_log "$id" "escalated $pid to the commander${by_tag}${note:+: \"$note\"}"
-  if [[ "$by" == second-mate ]] && declare -F second_mate_emit_escalation >/dev/null 2>&1; then
-    second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
-      --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null || true
+  if [[ "$by" == second-mate ]]; then
+    permit_log "$id" "handed $pid to the XO (by second-mate)${note:+: \"$note\"}"
+    if declare -F second_mate_emit_escalation >/dev/null 2>&1; then
+      second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
+        --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null || true
+    fi
+  else
+    rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
+    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
+    permit_log "$id" "escalated $pid to the commander${note:+: \"$note\"}"
   fi
   if declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action permit_escalate "$pid" "" "$note" "$id"
   fi
   stamp_changed
-  echo "escalated $pid: the commander's app pushes it now"
+  if [[ "$by" == second-mate ]]; then echo "handed $pid to the XO: the app keeps its usual hold"
+  else echo "escalated $pid: the commander's app pushes it now"; fi
 }
 
 permit_cmd_ls() {
@@ -573,19 +580,22 @@ permit_require_live_ruling() { # <r-id>
   die "no such ruling: $rid"
 }
 
-# Mechanical fence for --by second-mate: re-evaluates the card's actual call through lib/permit.jq
-# (with inspect_classes=true) so EVERY matched class across the entire command line is checked,
-# never just the card's headline rule. Prints the refusal reason and returns 0 when forbidden;
-# returns 1 only when the entire call is verified eligible under a standing ruling.
-permit_second_mate_forbidden() { # <task id> <card json>
-  local id="$1" card="$2" card_rule wt="" branch="" base="" project="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
+# Mechanical fence for --by second-mate, an allowlist: re-evaluates the card's actual call through
+# lib/permit.jq (with inspect_classes=true) so EVERY matched class across the entire command line is
+# checked, never just the card's headline rule, and then answers it only when chartroom's own policy
+# positively allows the call: as local work or a verified production read, or under the permit
+# rule the cited ruling carries. Anything else (a call no rule covers, a program the policy does
+# not know, a command behind a precommand wrapper) escalates. Prints the refusal reason and returns
+# 0 when forbidden; returns 1 only when the entire call is verified eligible.
+permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
+  local id="$1" card="$2" ruling="${3:-}" card_rule wt="" branch="" base="" project="" kind="" review_of="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
   card_rule="$(jq -r '.rule // ""' <<<"$card")"
   if [[ "$card_rule" == guard:* || "$card_rule" =~ ^commander:(secrets|money|controls)$ ]]; then
     echo "$card_rule requires the commander; escalate instead"; return 0
   fi
   meta_path "$id"
   if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
-    { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // "")' "$META_PATH" 2>/dev/null) || true
+    { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // "")' "$META_PATH" 2>/dev/null) || true
   fi
   { IFS= read -r tool; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
   if [[ "$tool" == Bash && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
@@ -602,7 +612,7 @@ permit_second_mate_forbidden() { # <task id> <card json>
     else repo=""; fi
   fi
   store_uid_of
-  local q v bad need_grant
+  local q v bad
   q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
     --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" '
     {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (if (.cwd // "") != "" then .cwd else $wt end),
@@ -655,18 +665,36 @@ permit_second_mate_forbidden() { # <task id> <card json>
   if [[ -n "$unreadable" ]]; then
     echo "$unreadable; escalate instead"; return 0
   fi
-  # Any outward, production or flags match anywhere on the line is allowlisted ONLY if lib/permit.jq
-  # accepts the entire call under the safe read-only/comment grants (prod-read, comment-pr).
-  need_grant="$(jq -r '[.classes[]? | select(.class | IN("outward", "production", "flags"))] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
-  if [[ -n "$need_grant" ]]; then
-    local qg vg
-    qg="$(jq -c '.grants = ["prod-read", "comment-pr"] | del(.inspect_classes)' <<<"$q")"
-    vg="$(permit_decide "$qg" 2>/dev/null || echo '{}')"
-    if [[ "$(jq -r '.verdict // ""' <<<"$vg")" != allow || "$(jq -r '.rule // ""' <<<"$vg")" != grant:* ]]; then
-      echo "commander:$need_grant is outside the second mate's allowlist (only verified prod-read or comment-pr is eligible); escalate instead"; return 0
-    fi
+  # A command behind a precommand wrapper or modifier (sudo, env, exec, command, builtin, nice,
+  # nohup, time, timeout, xargs, noglob, stdbuf, ...): what runs is the commander's to judge.
+  local wrapped
+  wrapped="$(jq -r '[.wrappers[]?] | first // empty' <<<"$v")"
+  if [[ -n "$wrapped" ]]; then
+    echo "the call runs a command behind the precommand wrapper '$wrapped'; escalate instead"; return 0
   fi
-  return 1
+  # The allowlist. The call as a prompt the worker would show, with only the read-only prod-read
+  # grant and the cited ruling's own permit rules: eligible when chartroom's policy allows it as
+  # local work (local:*), a verified production read (grant:prod-read) or under that ruling.
+  local tproj="${project%/}" rr qa va vrule
+  tproj="${tproj##*/}"
+  # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)
+  rr="$(permit_ruling_rules_json 2>/dev/null | jq -c --arg r "$ruling" '[.[]? | select($r == "" or .ruling == $r)]' 2>/dev/null)" || rr='[]'
+  [[ -n "$rr" ]] || rr='[]'
+  qa="$(jq -c --argjson rr "$rr" --arg tkind "$kind" --argjson is_review "$([[ -n "$review_of" ]] && echo true || echo false)" --arg tproj "$tproj" '
+    .event = "permission" | .grants = ["prod-read"] | .always = [] | .pre = null | .ruling_rules = $rr
+    | .task_kind = $tkind | .is_review = $is_review | .task_project = $tproj | del(.inspect_classes)' <<<"$q")" || { echo "could not build policy query"; return 0; }
+  va="$(permit_decide "$qa" 2>/dev/null)" || va='{}'
+  vrule="$(jq -r '.rule // ""' <<<"$va" 2>/dev/null || true)"
+  if [[ "$(jq -r '.verdict // ""' <<<"$va" 2>/dev/null || true)" == allow ]] && [[ "$vrule" == local:* || "$vrule" == grant:prod-read || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
+    return 1
+  fi
+  local unknown
+  unknown="$(jq -r '[.unknown[]?] | first // empty' <<<"$v")"
+  if [[ -n "$unknown" ]]; then
+    echo "the call runs '$unknown', a program chartroom's policy does not know, and ruling ${ruling:-?} carries no permit rule that covers it; escalate instead"; return 0
+  fi
+  echo "$(jq -r '"\(.rule // "commander:unlisted") (\(.why // "no rule covers it"))"' <<<"$va" 2>/dev/null || echo "commander:unlisted") is not local work or a verified production read, and ruling ${ruling:-?} carries no permit rule that covers it; escalate instead"
+  return 0
 }
 
 permit_cmd_answer() {
@@ -713,7 +741,7 @@ permit_cmd_answer() {
   if [[ -n "$ruling" ]]; then permit_require_live_ruling "$ruling"; fi
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"; card="$(cat "$d/$pid.json")"; desc="$(jq -r '.desc' <<<"$card")"
-  if [[ "$by" == second-mate ]] && why="$(permit_second_mate_forbidden "$id" "$card")"; then
+  if [[ "$by" == second-mate ]] && why="$(permit_second_mate_forbidden "$id" "$card" "$ruling")"; then
     die "permit answer refused (--by second-mate): $why"
   fi
   rec="$(jq -cn --arg a "$ans" --arg by "$by" --arg via "$via" --arg n "$note" --arg r "$ruling" \
@@ -951,6 +979,10 @@ permit_ruling_validate_cmd() { # <cmd string>
   if [[ "$head" =~ ^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$ ]]; then
     die "rule permit: --cmd cannot allow deploy CLI '$head'"
   fi
+  # Publishing and forge CLIs: what they upload, release or merge leaves the machine like a push.
+  if [[ "$head" =~ ^(twine|glab|nuget|goreleaser|semantic-release|release-it)$ ]]; then
+    die "rule permit: --cmd cannot allow publish, release or forge CLI '$head'"
+  fi
   if [[ "$head" =~ ^(curl|wget|http|https|xh|httpie|docker|kubectl|helm|terraform|tofu|pulumi|argocd|ansible|ansible-playbook|gcloud|az|aws|gsutil|doctl|bq|psql|mysql|sqlcmd|pg_dump|pg_restore|redis-cli|mongosh|mongo|slack|gog|mail|mailx|mutt|sendmail|msmtp|twilio|jira|acli|linear|osascript|terminal-notifier)$ ]]; then
     die "rule permit: --cmd cannot allow outward/infra/network CLI '$head' (use --grant prod-read for read-only production access)"
   fi
@@ -969,8 +1001,15 @@ permit_ruling_validate_cmd() { # <cmd string>
   fi
   for w in "${words[@]}"; do
     [[ "$w" =~ ^[A-Za-z0-9._/@:+-]+$ ]] || die "rule permit: --cmd word '$w' contains unsupported characters"
-    if [[ "$w" =~ ^(push|api|delete|destroy|drop|rm|remove|merge|publish|unpublish|deploy|apply|release|secret|auth|reset|purge|terminate|revoke|rotate|force)$ ]]; then
+    if [[ "$w" =~ ^(push|api|delete|destroy|drop|rm|remove|merge|publish|unpublish|deploy|apply|release|secret|auth|reset|purge|terminate|revoke|rotate|force|upload|register|yank|owner|login|signin|ship)$ ]]; then
       die "rule permit: --cmd cannot include forbidden verb '$w'"
+    fi
+    if [[ "${w##*/}" =~ ^(twine|glab|nuget|goreleaser|semantic-release|release-it|np|vercel|netlify|wrangler|firebase|firebase-tools)$ ]]; then
+      die "rule permit: --cmd cannot reach publish, release, deploy or forge CLI '$w'"
+    fi
+    # (a task or script named for one: deploy:prod, release-patch, :lib:publish, publishToX)
+    if [[ "$w" =~ ^(deploy|publish|release|upload|ship)[:_.-] || "$w" =~ (^|:)(deploy|publish|upload) ]]; then
+      die "rule permit: --cmd cannot include '$w', a task that deploys, publishes or uploads"
     fi
   done
   if [[ "$head" =~ ^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|npx|bunx|pnpx)$ ]]; then

@@ -259,6 +259,13 @@ second_mate_auto_ack_ref() { # <ref> (e.g., p-xxxx)
   done
 }
 
+# 0 when the second mate already handed permission card <p-id> to the XO: an escalation names it,
+# acked or not. (Its hand-over leaves the card itself unmarked, so the app keeps its usual hold.)
+second_mate_card_handed() ( # <p-id> (a subshell: the mailbox readers exit on a broken store)
+  [[ -n "${1:-}" ]] && mailbox_any || exit 1
+  escalations_json --all 2>/dev/null | jq -e --arg r "$1" 'any(.[]; .ref == $r)' >/dev/null 2>&1
+)
+
 second_mate_auto_ack_task() { # <task-id>
   local tid="$1" ids id
   [[ -n "$tid" ]] || return 0
@@ -1380,6 +1387,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       card_row="$(permit_rows "$id" 1 | jq -c --arg p "$jp" 'select(.id == $p)' 2>/dev/null || true)"
       st="$(jq -r '.state // "missing"' <<<"${card_row:-"{}"}")"
       esc="$(jq -r '.escalated // ""' <<<"${card_row:-"{}"}")"
+      if [[ -z "$esc" ]] && second_mate_card_handed "$jp"; then esc="handed to the XO"; fi
       chosen=""
       if [[ -s "$act_file" ]]; then
         chosen="$(jq -s -c --arg p "$jp" '([.[] | select(.action != "note" and .ref == $p)] | last) // null' "$act_file" 2>/dev/null || true)"
@@ -2131,6 +2139,29 @@ second_mate_stop_cmd() {
 }
 
 # ---------------------------------------------------------------- CLI dispatcher
+
+# A worker never acts as the second mate: not in a second-mate run's environment, not signing a
+# steer or an answer --by second-mate, not through the second mate's notes, escalations, acks or
+# service. (Its own runs come from its service, which no worker starts: bin/chartroom asks this
+# of every command before the second mate's fence.) Dies when a worker claims it.
+second_mate_refuse_worker() { # <cmd> [args...]
+  local cmd="${1:-}" sub="${2:-}" claim="" a prev=""
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then claim="run chartroom as the second mate"
+  elif [[ "$cmd" == second-mate && "$sub" =~ ^(ack|note|escalate|stop|start|run|service)$ ]]; then claim="use 'chartroom second-mate $sub'"
+  elif [[ ! ( "$cmd" == permit && "$sub" == audit ) ]]; then # (audit's --by is only a filter)
+    for a in "${@:2}"; do
+      if [[ "$prev" == --by && "$a" == second-mate ]]; then claim="sign '$cmd' as the second mate"; break; fi
+      prev="$a"
+    done
+  fi
+  [[ -n "$claim" ]] || return 0
+  declare -F permit_from_worker >/dev/null 2>&1 || return 0
+  permit_from_worker || return 0
+  if [[ -n "${CHARTROOM_TASK:-}" ]] && task_exists "$CHARTROOM_TASK"; then
+    log_event "$CHARTROOM_TASK" decision "[breaking] a worker tried to $claim; chartroom refused it. Need: the commander's look at what the worker was doing (chartroom peek $CHARTROOM_TASK)" >/dev/null 2>&1 || true
+  fi
+  die "a worker may not $claim: only chartroom's second-mate service acts as the second mate"
+}
 
 second_mate_usage() {
   cat <<'EOF'

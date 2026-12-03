@@ -244,7 +244,9 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 - `[second-mate <es-id>] [<project>] [<task>] (<reason>) <summary>`: the Second Mate service
   escalated an item that needs you or the commander (`permit`, `decision`, `verified-done`,
   `blocked`, `review`, `stuck`, `schedule`; `[held]` if out of focus unless breaking). Handle it
-  (relay `verified-done` outcomes, put `permit`/`decision` calls to the commander), then
+  (relay `verified-done` outcomes; a `permit` card is yours to answer like any other card, and
+  only one that needs the commander goes to them with `chartroom permit escalate <p-id>`; put
+  `decision` calls that need the commander to them), then
   `chartroom second-mate ack <es-id>` (permit answers, `accept`, and `close` also auto-ack).
 - `[second-mate down]` / `[second-mate back]`: the Second Mate service stopped (or went stale)
   and your watch automatically rewound and fell back to the full unfiltered stream until it comes

@@ -63,16 +63,21 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   # no bare "decision" item for t-push, and nothing for a closed task
   [ "$(jq -r '[.needs[] | select(.type == "task")] | length' <<<"$s")" -eq 0 ]
   [ "$(jq -r '.counts.needs' <<<"$s")" -eq 4 ]
-  # escalated.by is preserved (second-mate vs default xo)
-  se="$(jq -n --argjson now "$now" '
+  # escalated: the XO's hand-over (by defaults to xo) is kept; a second-mate record is no hand-over
+  # to the commander (the second mate hands cards to the XO), so the card shows none
+  local esc
+  for esc in '{"at": "2026-01-01T00:00:05Z", "by": "second-mate", "note": "needs commander"}@null' \
+             '{"at": "2026-01-01T00:00:05Z", "note": "needs you"}@xo needs you'; do
+  se="$(jq -n --argjson now "$now" --argjson esc "${esc%@*}" '
     {home: "/h/acme", home_name: "acme", machine: "m", version: "x", inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
      snoozes: {}, focus: null, requests: [], initiatives: [],
      rows: [{id: "t-push", short_id: "abcd", title: "Ship gift cards", project: "shop", state: "decision", live: "working", prs: []}],
      permits: [{id: "p-sm11", task: "t-push", created: "2026-01-01T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 600),
                 blocking: true, tool: "Bash", input: {command: "git push origin main"}, desc: "Bash \"git push origin main\"", cwd: "/w", why: "Push it",
                 rule: "commander:outward", reason: "git-push", pattern: "git push:*", reason_denied: null, state: "open", answer: null, late: null,
-                escalated: {at: "2026-01-01T00:00:05Z", by: "second-mate", note: "needs commander"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  [ "$(jq -r '.needs[0].escalated | "\(.by) \(.note)"' <<<"$se")" = "second-mate needs commander" ]
+                escalated: $esc}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -r '.needs[0].escalated | if . == null then "null" else "\(.by) \(.note)" end' <<<"$se")" = "${esc#*@}" ]
+  done
 }
 
 @test "snapshot: without the broker, no permission items and nothing breaks" {
@@ -170,7 +175,7 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 
-@test "snapshot carries second_mate summary and escalated.by=second-mate for app rendering and Web Push" {
+@test "a second-mate escalation keeps the app's push hold; only the XO's own escalate pushes a card at once" {
   has_broker || skip "needs the permission broker (chartroom permit)"
   app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
   export CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/acme"
@@ -178,22 +183,40 @@ as_commander() {
   t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge")) | .id')"
   write_card "$CHARTROOM_HOME" "$t" p-9e8d true 600
   as_commander permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
+  [ ! -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json" ]
   mkdir -p "$CHARTROOM_HOME/second-mate"
   jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$t" \
     '{ts:$ts, task:$t, wake_kind:"permit", mode:"on", tier:"fast-escalate", model:null, action:"escalate", ruling:null, ref:"p-9e8d", duration_ms:12, outcome:"ok", note:"push needs commander"}' \
     >>"$CHARTROOM_HOME/second-mate/audit.ndjson"
   local snap; snap="$(cr app snapshot --json)"
-  [ "$(jq -r '.needs[] | select(.permit == "p-9e8d") | "\(.escalated.by) \(.escalated.note)"' <<<"$snap")" = "second-mate push needs commander" ]
+  # the card is the XO's: nothing on it says it was handed to the commander
+  [ "$(jq -r '.needs[] | select(.permit == "p-9e8d") | .escalated' <<<"$snap")" = null ]
   [ "$(jq -r '.second_mate | "\(.mode) \(.counts_24h.fast_escalated) \(.recent | length)"' <<<"$snap")" = "on 1 1" ]
-  # Verify server.py push payload wording distinguishes second-mate from XO
-  local body
-  body="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
-import sys; sys.path.insert(0, sys.argv[1])
+  # an escalated record of the second mate's own (as older versions wrote) is no hand-over either
+  printf '%s\n' '{"by":"second-mate","note":"old","at":"2026-12-01T00:00:00Z"}' >"$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
+  [ "$(cr app snapshot --json | jq -r '.needs[] | select(.permit == "p-9e8d") | .escalated')" = null ]
+  rm -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
+  # The push: the second mate's card waits out the hold; the XO's hand-over and a breaking card go at once
+  local out
+  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
+import sys, time; sys.path.insert(0, sys.argv[1])
 import server
 p = server.Pusher.__new__(server.Pusher)
-it = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "escalated": {"by": "second-mate", "note": "push needs commander"}}
-print(p.payload("acme:p-9e8d", "acme", it)["body"])
+p.hold = 120
+far = time.time() + 600
+card = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "blocking": True, "expires_epoch": far}
+sm = dict(card, escalated={"by": "second-mate", "note": "push needs commander"})
+xo = dict(card, escalated={"by": "xo", "note": "needs you"})
+brk = dict(card, breaking=True)
+print(p.due(card, 1000) - 1000, p.due(sm, 1000) - 1000, p.due(xo, 1000) - 1000, p.due(brk, 1000) - 1000)
+print(p.payload("acme:p-9e8d", "acme", sm)["body"])
+print(p.payload("acme:p-9e8d", "acme", xo)["body"])
 PY
 )"
-  [[ "$body" == *"the second mate left this one to you: push needs commander"* ]]
+  [ "$(sed -n 1p <<<"$out")" = "120 120 0 0" ]
+  [[ "$(sed -n 2p <<<"$out")" != *"left this one to you"* ]]
+  [[ "$(sed -n 3p <<<"$out")" == *"the XO left this one to you: needs you"* ]]
+  # the XO's own escalate still marks the card and pushes it at once
+  as_commander permit escalate "$t/p-9e8d" --note "needs you" >/dev/null
+  [ "$(cr app snapshot --json | jq -r '.needs[] | select(.permit == "p-9e8d") | "\(.escalated.by) \(.escalated.note)"')" = "xo needs you" ]
 }

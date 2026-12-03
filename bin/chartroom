@@ -2762,6 +2762,8 @@ EOF
 }
 
 cmd="${1:-help}"; shift || true
+# A worker never acts as the second mate (lib/second-mate.sh).
+second_mate_refuse_worker "$cmd" "$@"
 # Mechanical authority fence during second-mate judgment runs (lib/second-mate.sh).
 if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
   second_mate_fence "$cmd" "$@"

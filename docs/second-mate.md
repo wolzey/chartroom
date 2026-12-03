@@ -67,7 +67,7 @@ Escalations are written via `mailbox_put` as `kind: "escalation"` records (`es-<
 - Wake line format: `[second-mate es-xxxx] [<project>] [<task>] ([held] )?(<reason>) <summary>` (respects `focus` mode unless `breaking: true`).
 - Unacked escalations replay on a fresh XO watch start and appear in `chartroom status`.
 - Ack explicitly with `chartroom second-mate ack <es-id>...`. Escalations are also auto-acked when their referenced permit card is answered or when the task is accepted or closed.
-- Calling `chartroom permit escalate <p-id> --by second-mate` writes `p-xxxx.escalated.json` (releasing the app's Web Push hold immediately) and emits an `es-xxxx` escalation to the XO mailbox.
+- Calling `chartroom permit escalate <p-id> --by second-mate` hands the card to the XO: it emits an `es-xxxx` escalation to the XO mailbox and logs `handed <p-id> to the XO (by second-mate)`. It writes no `p-xxxx.escalated.json`, so the app keeps its usual Web Push hold (`CHARTROOM_APP_PUSH_HOLD`) on the card, like any other card. The second mate never addresses the commander: only the XO's own `chartroom permit escalate <p-id>` pushes a card to them at once (breaking cards still push at once).
 
 ## Liveness & Fail-Open Fallback (Zero Silent Drops)
 
@@ -91,7 +91,8 @@ Escalations are written via `mailbox_put` as `kind: "escalation"` records (`es-<
   - Permission cards remain atomic first-answer-wins via `noclobber`.
 - **Mechanical fence (`CHARTROOM_SECOND_MATE_RUN=1`):**
   - `bin/chartroom` refuses `accept`, `close`, `remove`, `new`, `dispatch`, `tell`, `relay`, `focus`, `permit grant|revoke`, `rule add|retire|permit`, `node`, `migrate-home`, and any attempt to impersonate `--by commander|xo|app`.
-  - `permit answer --by second-mate` requires a currently live `--ruling <r-id>` and hard-refuses `guard:*`, `commander:secrets`, `commander:money`, `commander:controls`, production writes, `git push`, `gh pr merge`, deploys, and publishes.
+  - `permit answer --by second-mate` requires a currently live `--ruling <r-id>` and is an allowlist: it answers a card only when chartroom's own policy allows the whole call as local work (`local:*`) or a verified production read (`grant:prod-read`), or when the cited ruling's own permit rule (`chartroom rule permit`) covers it. Everything else escalates: a call no rule covers (`commander:unlisted`), a program the policy does not know, any command behind a precommand wrapper or modifier (`sudo`, `env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `timeout`, `xargs`, `noglob`, `stdbuf`, ...), and always `guard:*`, `commander:secrets`, `commander:money`, `commander:controls`, production writes, pushes, merges, deploys and publishes.
+  - A worker can never act as the second mate: `bin/chartroom` refuses a worker that runs with `CHARTROOM_SECOND_MATE_RUN=1`, signs a steer or an answer `--by second-mate`, or calls `second-mate ack|note|escalate|stop|start|run|service`, and the worker's permission hook denies those calls (`guard:self-answer`).
   - In `shadow` mode (`CHARTROOM_SECOND_MATE_SHADOW=1`), **all** CLI write commands are refused.
   - Judgment runs use a `PreToolUse` sandbox (`second-mate/sm-settings.json` -> `chartroom second-mate hook`) allowing only read-only `Read`/`Glob`/`Grep` under the task dir/worktree (never `permits/` or `.env`) and plain `$CR_BIN` invocations (no shell chaining, pipes, or redirects).
   - If a judgment run errors, times out, hits Claude usage limits, or records no action on an actionable wake, the daemon **auto-escalates** so no wake is ever silently dropped.
@@ -125,4 +126,4 @@ chartroom second-mate ack <es-id>...
 
 - Every processed wake writes a JSON record to `$CR_HOME/second-mate/audit.ndjson` (timestamp, task, wake kind, mode, tier, model, action, cited ruling, ref, duration, token usage, cost, outcome, note).
 - Per-task memory lives in `tasks/<id>/second-mate.md` and retry counters in `tasks/<id>/second-mate-state.json`.
-- The chartroom app shows a **Second Mate** view (`#/second-mate`) with per-home live status, 24h counts, and recent decisions/rulings; tickets distinguish `The second mate` steers and `second-mate · ruling r-xxxx` permit answers from commander approvals; and escalated permission cards state `"The second mate left this one to you."`
+- The chartroom app shows a **Second Mate** view (`#/second-mate`) with per-home live status, 24h counts, and recent decisions/rulings; tickets distinguish `The second mate` steers and `second-mate · ruling r-xxxx` permit answers from commander approvals; and a permission card the XO hands over states `"The XO left this one to you."` (the second mate's hand-overs go to the XO, not to the commander)

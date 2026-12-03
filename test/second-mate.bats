@@ -41,6 +41,14 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 
+# The second mate handed permission card <p-id> to the XO: an es- escalation names it, the task's
+# log says so, and the card carries no escalated.json, so the app keeps its usual push hold.
+handed_to_xo() { # <task> <p-id>
+  [ ! -f "$CHARTROOM_HOME/permits/$1/$2.escalated.json" ]
+  [ "$(cr second-mate escalations --json --all | jq --arg r "$2" '[.[] | select(.ref == $r)] | length')" -ge 1 ]
+  grep -qF "handed $2 to the XO (by second-mate)" "$(log_of "$1")"
+}
+
 # Create a dispatched command-backend task (exited idle) for steering/event tests.
 make_dispatched_task() {
   local id
@@ -111,6 +119,44 @@ wait_audit() { # <jq-filter> [timeout-s]
   # Shadow mode blocks ALL writes
   CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW=1 run cr second-mate note "$id" "nope"
   [ "$status" -ne 0 ]; [[ "$output" == *"shadow mode"* ]]
+}
+
+@test "Review-9 P1-3 regression: a worker cannot act as the second mate (escalate, note, ack, stop, start, steer or answer in its name)" {
+  local id es wt rid cid out cmd
+  id="$(make_dispatched_task)"
+  wt="$(meta_of "$id" worktree)"
+  rid="$(cr rule add --topic standing-ok "routine checks are fine")"
+  cr second-mate escalate --task "$id" --reason blocked --summary "a real blocker" >/dev/null
+  es="$(cr second-mate escalations --json | jq -r '.[0].id')"
+  [[ "$es" == es-* ]]
+  write_permit_card "$id" p-dd000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp/x"
+  # 1. From the worker's environment, every way of acting as the second mate is refused
+  for cmd in "second-mate escalate --task $id --reason verified-done --summary forged-done" \
+             "second-mate note $id verified:-forged" "second-mate ack $es" "second-mate stop" "second-mate start" "second-mate run" \
+             "steer $id --by second-mate --if-unchanged 0 forged" "permit answer $id/p-dd000001 once --by second-mate --ruling $rid" \
+             "permit escalate $id/p-dd000001 --by second-mate"; do
+    read -ra words <<<"$cmd"
+    run env CHARTROOM_TASK="$id" "$CHARTROOM" "${words[@]}"
+    [ "$status" -ne 0 ] || { echo "worker acted as the second mate: $cmd"; false; }
+    [[ "$output" == *"a worker may not"* ]] || { echo "[$cmd] $output"; false; }
+  done
+  run env CHARTROOM_TASK="$id" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" "$CHARTROOM" second-mate note "$id" "verified: forged"
+  [ "$status" -ne 0 ]; [[ "$output" == *"a worker may not run chartroom as the second mate"* ]]
+  # nothing it tried landed: the real escalation is unacked, no forged one exists, no note, card open
+  [ "$(cr second-mate escalations --json | jq -r '[.[] | .id] | join(" ")')" = "$es" ]
+  ! grep -q "forged" "$(log_of "$id")" || false
+  [ "$(cr permit show "$id/p-dd000001" | jq -r .state)" = open ]
+  grep -qF "a worker tried to use 'chartroom second-mate escalate'; chartroom refused it" "$(log_of "$id")"
+  # 2. Reading the second mate's state stays open to a worker
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" second-mate escalations --json
+  [ "$status" -eq 0 ]
+  # 3. The worker's own permission hook denies the same calls before they run
+  for cmd in "chartroom second-mate escalate --task $id --reason verified-done --summary x" \
+             "npm test && chartroom second-mate ack $es" "chartroom steer $id --by second-mate --if-unchanged 0 hi" \
+             "bin/chartroom second-mate note $id verified"; do
+    out="$(jq -cn --arg c "$cmd" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $cwd, session_id: "s-1"}' | cr hook "$id" pre-tool)"
+    [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = deny ] || { echo "hook let through [$cmd]: $out"; false; }
+  done
 }
 
 @test "tool sandbox hook: allows read-only inside task/worktree and plain chartroom Bash, denies writes and escapes" {
@@ -233,7 +279,7 @@ STUB
   write_permit_card "$id" p-aa000001 "commander:secrets" "secret-read" "cat ~/.ssh/id_rsa"
   wait_audit '.task == "'"$id"'" and .ref == "p-aa000001" and .tier == "fast-escalate"'
   [ ! -e "$marker" ]
-  [ "$(jq -r .by "$CHARTROOM_HOME/permits/$id/p-aa000001.escalated.json")" = "second-mate" ]
+  handed_to_xo "$id" p-aa000001
 
   # 2. Forbidden git-push card -> fast-escalate
   write_permit_card "$id" p-aa000002 "commander:outward" "git-push" "git push origin main"
@@ -259,7 +305,9 @@ STUB
 
 @test "judgment outcomes: ruling-covered card, stall retry cap, done verify/bounce, cold-review Clean vs Rework" {
   local rid id stub="$BATS_TEST_TMPDIR/sm-judge.sh"
-  rid="$(cr rule add --topic review-tmp "Allow running pytest in /var/tmp")"
+  rid="$(cr rule add --topic custom-checker "Allow running the project's custom checker")"
+  # (the ruling's own permit rule is what lets the second mate answer the card: prose alone never does)
+  as_commander rule permit "$rid" --cmd "custom-checker" >/dev/null
 
   cat >"$stub" <<STUB
 #!/usr/bin/env bash
@@ -305,7 +353,7 @@ STUB
   cr second-mate start >/dev/null
 
   # 1. Ruling-covered card -> answered by second-mate with live ruling
-  write_permit_card "$id" p-bb000001 "commander:elsewhere" "outside-worktree" "pytest /var/tmp/check"
+  write_permit_card "$id" p-bb000001 "commander:unlisted" "no rule covers it" "custom-checker --all"
   wait_audit '.task == "'"$id"'" and .ref == "p-bb000001" and .action == "permit_once"'
   [ "$(cr permit show "$id/p-bb000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
 
@@ -390,7 +438,7 @@ STUB
   echo crash >"$mode_file"
   write_permit_card "$id1" p-cc000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp"
   wait_audit '.task == "'"$id1"'" and .outcome == "error"'
-  [ -f "$CHARTROOM_HOME/permits/$id1/p-cc000001.escalated.json" ]
+  handed_to_xo "$id1" p-cc000001
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.ref == "p-cc000001")] | length')" -eq 1 ]
 
   # 2. No-op on decision -> auto-escalates
@@ -819,8 +867,8 @@ STUB
   write_permit_card "$id1" p-11000002 "commander:secrets" "secret-read" "cat ~/.aws/credentials"
   wait_audit '.task == "'"$id1"'" and .ref == "p-11000001" and .tier == "fast-escalate"' 15
   wait_audit '.task == "'"$id1"'" and .ref == "p-11000002" and .tier == "fast-escalate"' 15
-  [ -f "$CHARTROOM_HOME/permits/$id1/p-11000001.escalated.json" ]
-  [ -f "$CHARTROOM_HOME/permits/$id1/p-11000002.escalated.json" ]
+  handed_to_xo "$id1" p-11000001
+  handed_to_xo "$id1" p-11000002
 
   # Subtest B (probe1b): mixed done + forbidden git-push card in one coalesce window -> BOTH handled
   printf '# Report\nAll tests passed.\n' >"$CHARTROOM_HOME/tasks/$id2/report.md"
@@ -836,7 +884,7 @@ STUB
   wait_audit '.task == "'"$id3"'" and .ref == "p-11000004" and .action == "permit_once"' 15
   wait_audit '.task == "'"$id3"'" and .ref == "p-11000005" and .action == "permit_escalate"' 15
   [ "$(cr permit show "$id3/p-11000004" | jq -r .state)" = "answered" ]
-  [ -f "$CHARTROOM_HOME/permits/$id3/p-11000005.escalated.json" ]
+  handed_to_xo "$id3" p-11000005
 }
 
 @test "Review-2 P1-3 regression: shadow mode does not run side-effecting probes or hide lost workers from XO" {
@@ -888,7 +936,7 @@ STUB
   # 2. Permit wake with note-only stub -> card still open -> MUST auto-escalate card
   write_permit_card "$id2" p-22000001 "commander:elsewhere" "outside-worktree" "ls /var/tmp/noteonly"
   wait_audit '.task == "'"$id2"'" and .ref == "p-22000001" and .action == "permit_escalate" and .outcome == "noop-escalated"' 15
-  [ -f "$CHARTROOM_HOME/permits/$id2/p-22000001.escalated.json" ]
+  handed_to_xo "$id2" p-22000001
 }
 
 @test "Review-3 P1-1 regression: hc/herdr turn-end wakes classify as turn-ended, coalesce with agent: turn-ended, prefetch peek, and hit stall retry cap" {
@@ -1422,7 +1470,7 @@ STUB
     second_mate_handle_task "'"$id"'" "'"$off"'" "'"$bfile"'"
   '
   [ "$status" -ne 0 ]
-  [ -f "$CHARTROOM_HOME/permits/$id/p-ee112233.escalated.json" ]
+  handed_to_xo "$id" p-ee112233
   wait_audit '.task == "'"$id"'" and .outcome == "lock-timeout" and .mode == "on" and .action == "escalate" and .ref == "p-ee112233"' 5
 
   # 2. P3-2: second-mate run exits 0 when off or already running; systemd unit quotes paths

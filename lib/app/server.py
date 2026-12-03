@@ -772,9 +772,17 @@ class Pusher:
         """A worker's call or question the XO may answer before the commander sees it."""
         return it.get("kind") == "permission" or (it.get("type") == "task" and it.get("kind") in ("decide", "approve"))
 
+    @staticmethod
+    def handed_on(it):
+        """The XO's hand-over of a card to the commander, or None. The second mate never addresses
+        the commander: a record of its own (from before it handed cards to the XO instead) keeps
+        the card on the usual hold, like any other."""
+        e = it.get("escalated")
+        return e if isinstance(e, dict) and e.get("by") != "second-mate" else None
+
     def due(self, it, first):
         """When an item seen first at `first` is pushed (epoch seconds)."""
-        if not self.xo_first(it) or it.get("breaking") or it.get("escalated"):
+        if not self.xo_first(it) or it.get("breaking") or self.handed_on(it):
             return first
         if it.get("kind") == "permission" and it.get("blocking") and not it.get("missed"):
             try:
@@ -833,9 +841,9 @@ class Pusher:
     def payload(self, key, home, it):
         if it.get("kind") == "permission":  # a worker's call, waiting on the commander
             body = "%s · %s" % (home, it.get("title") or "")
-            if it.get("escalated"):
-                who = "the second mate" if it["escalated"].get("by") == "second-mate" else "the XO"
-                body += " · " + who + " left this one to you" + (": " + it["escalated"]["note"] if it["escalated"].get("note") else "")
+            e = self.handed_on(it)
+            if e:
+                body += " · the XO left this one to you" + (": " + e["note"] if e.get("note") else "")
             return {"title": ("Allow %s?" % (it.get("desc") or "a call"))[:100], "body": body[:180],
                     "tag": key, "url": "/#/n/" + quote(key, safe="")}
         title = str(it.get("title") or "Chartroom")

@@ -165,6 +165,23 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
+  worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
+  now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.
+- The Bash reader missed three hidden writes: a `$(...)` inside single quotes in `$(( ))` or `(( ))` (bash and zsh both run
+  it), a redirect-only command such as `>.zshrc` after a `cd`, and a brace-expanded redirect target such as
+  `> /h/tasks/x/{notes,meta.json}` (zsh writes every word). Each now gets the verdict of the plain form.
+- Publishing, deploying and merging through a package or forge tool was local work: `cargo publish`, `poetry`/`uv`
+  `publish`, `mvn deploy`, `gradle publish`, `dotnet nuget push`, `make deploy`, `npm run deploy`, `twine upload`,
+  `gem push`, `glab mr merge` and the like now card as outward calls, and `chartroom rule permit --cmd` refuses them.
+- The second mate's fence is an allowlist: `permit answer --by second-mate` answers only a call chartroom's policy allows
+  as local work or a verified production read, or one the cited ruling's own permit rule covers. A call no rule covers,
+  an unknown program, or a command behind a wrapper such as `noglob`, `stdbuf`, `env` or `exec` escalates.
+- The second mate's escalation of a permission card pushed it to the commander's phone at once. It now hands the card to
+  the XO (an `es-` record) and the app keeps its usual push hold; only the XO's own `permit escalate` pushes a card at
+  once.
+- A worker could act as the second mate: forge its escalations and notes, ack real escalations, stop or start it, or sign
+  a steer or an answer `--by second-mate`. chartroom refuses each from a worker, and the worker's hook denies them.
 - Once the commander answered a file edit or write "always" (one file outside the worktree), the permission policy
   failed on every later call of that tool: it read the always rule's path from the wrong value. agy workers were refused
   every edit, in the worktree too, with "chartroom could not evaluate this call", and nothing reached the task's events.

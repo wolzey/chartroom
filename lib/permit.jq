@@ -176,7 +176,12 @@ def lx_flushw:
     (.w | sh_braces) as $ws | (.wv | sh_braces) as $vs
     | (if $ws == null or $vs == null or ($ws | length) != ($vs | length) then .un = true else . end)
     | (if $ws == null or $vs == null or ($ws | length) != ($vs | length) then {w: [.w | lit], v: [.wv | lit]} else {w: $ws, v: $vs} end) as $x
-    | reduce range(0; $x.w | length) as $i (.; .o[.o | length] = $x.w[$i] | .v[.v | length] = $x.v[$i] | .n[.n | length] = (if $i == 0 then .nw else [] end))
+    # A redirection's target that expands to several words (`> d/{a,b}`): zsh writes each one
+    # (MULTIOS), so each is a target of the same operator.
+    | ((.o[-1] // null) | if type == "string" and test("^[0-9]*[<>]+$") then . else null end) as $rd
+    | reduce range(0; $x.w | length) as $i (.;
+        (if $rd != null and $i > 0 then .o[.o | length] = $rd | .v[.v | length] = $rd | .n[.n | length] = [] else . end)
+        | .o[.o | length] = $x.w[$i] | .v[.v | length] = $x.v[$i] | .n[.n | length] = (if $i == 0 then .nw else [] end))
     | .w = null | .wv = null | .nw = []
   end;
 def lx_flushs: if .s != null then .o[.o | length] = .s | .v[.v | length] = .s | .n[.n | length] = [] | .s = null else . end;
@@ -206,8 +211,20 @@ def dq_val:
           elif $s[0:1] | IN("\"", "$", "`") then .out[.out | length] = $s
           else .out[.out | length] = "\\" + $s end)
     | .out | join("") end;
+# Whether a text's ( ) or [ ] do not pair up.
+def sh_unpaired:
+  explode | reduce .[] as $ch ({p: 0, b: 0, bad: false};
+    if .bad then .
+    elif $ch == 40 then .p += 1 elif $ch == 91 then .b += 1
+    elif $ch == 41 then (if .p == 0 then .bad = true else .p -= 1 end)
+    elif $ch == 93 then (if .b == 0 then .bad = true else .b -= 1 end)
+    else . end)
+  | .bad or .p != 0 or .b != 0;
 def lx_close($cl):
   .st[-1] as $c | .st |= .[:-1]
+  # Inside arithmetic zsh pairs ( ) and [ ] whatever quotes or expansions hold them: text in one
+  # whose brackets do not pair could end the arithmetic elsewhere than bash would.
+  | (if (.st[-1].k // "") == "arith" and ($c.raw | sh_unpaired) then .un = true else . end)
   | (if $c.k == "sq" then "'" + $c.raw + "'"
      elif $c.k == "dq" then "\"" + $c.o + "\""
      elif $c.k == "ansi" then $c.raw | ansi_val | sh_quote
@@ -333,9 +350,12 @@ def lx_sq($x):
   elif $x == "\\'" then .st[-1].raw += "\\" | lx_close("'")
   else .st[-1].raw += $x end;
 # Inside "...", and in an unquoted heredoc's body (where a " is plain text).
+# (A '...' inside arithmetic reads as "..." does, and ends at its own quote.)
 def lx_dq($x):
-  (.st[-1].k == "dq") as $dq
-  | if $dq and $x == "\"" then lx_close("\"")
+  (.st[-1].k == "dq") as $dq | (.st[-1].sq == true) as $sq
+  | if $sq and ($x == "'" or $x == "$'" or $x == "\\'") then (if $x == "'" then . else .st[-1].raw += $x[0:1] | .st[-1].o += $x[0:1] end) | lx_close("'")
+    elif $sq and ($x == "\"" or $x == "$\"") then .st[-1].raw += $x | .st[-1].o += $x
+    elif $dq and $x == "\"" then lx_close("\"")
     elif $dq and $x == "$\"" then .st[-1].raw += "$" | .st[-1].o += "$" | lx_close("\"")
     elif $x == "\\\n" then .st[-1].raw += $x
     elif $x == "$(" then lx_push("cmd"; $x)
@@ -373,9 +393,12 @@ def lx_arith($x; $n):
       (if $c.d > 0 then .st[-1].d -= 1 | .st[-1].raw += $x | .st[-1].o += $x
        elif $n == ")" then lx_close("))") | .skip = true
        else .st[-1] |= (.k = "cmd" | .op = (if .op == "$((" then "$(" else "(" end) | .raw = "(" + .raw + ")" | .d = 0 | .cs = 0) | .ws = true end)
-    elif $x == "'" then lx_push("sq"; $x)
+    # A quote hides nothing here: bash and zsh expand $(...), `...` and ${...} inside '...' and
+    # $'...' as inside "...". No arithmetic holds a single quote (both shells refuse one), and
+    # zsh matches the parentheses without regard to quotes, so a quoted ( or ) can turn the rest
+    # into commands (`$(( ')' ; cmd ; ')' ))`): the commander's look, with what it holds read.
+    elif $x == "'" or $x == "$'" then .un = true | lx_push("dq"; $x) | .st[-1].sq = true
     elif $x == "\"" or $x == "$\"" then lx_push("dq"; $x)
-    elif $x == "$'" then lx_push("ansi"; $x)
     elif $x == "$(" then lx_push("cmd"; $x)
     elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
     elif $x == "${" then lx_push("param"; $x)
@@ -458,20 +481,24 @@ def unq: gsub("[\"']"; "");
 def shells: ["bash", "sh", "zsh", "dash", "ksh"];
 def is_redirect: test("^[0-9]*[<>]");
 
-def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","timeout","setsid","xargs","do","then","else","elif","if","while","until","!","caffeinate","gtimeout"];
+# Precommand wrappers and modifiers (zsh's noglob and nocorrect among them), and the shell's
+# words that a command follows; the command is the first word past them and their flags.
+def keyword_heads: ["do","then","else","elif","if","while","until","!"];
+def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","timeout","setsid","xargs","caffeinate","gtimeout","noglob","nocorrect","stdbuf"] + keyword_heads;
 def strip_wrappers:
   if (.w | length) == 0 then .
   elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .env += [.w[0]] | .w |= .[1:] | strip_wrappers
   elif (.w[0] | split("/") | last) as $h0 | wrappers | index($h0) then
     (.w[0] | split("/") | last) as $h
     | .sudo = (.sudo or ($h | IN("sudo", "doas"))) | .xargs = (.xargs or $h == "xargs")
+    | (if ($h | IN(keyword_heads[])) then . else .wrapped += [$h] end)
     | .w |= .[1:]
     | .w |= until(length == 0 or (((.[0] | startswith("-")) or ($h | IN("timeout", "gtimeout")) and (.[0] | test("^[0-9.]+[smhd]?$"))) | not); .[1:])
     | strip_wrappers
   else . end;
 
-# The commands of a command line: [{env, sudo, xargs, path, head, args, redirs}], each followed
-# by the commands nested in it.
+# The commands of a command line: [{env, sudo, xargs, wrappers, path, head, args, redirs}], each
+# followed by the commands nested in it.
 def fdredirs: gsub("[0-9]*>&[0-9-]+"; " ") | gsub("&>>?"; ">");
 # (An empty {} is a word, as in `xargs -I{} cmd {}` or `find -exec cmd {} \;`, not a group.)
 def sh_read($all): fdredirs | gsub("\\{\\}"; "%braces%") | sh_lex([]; $all);
@@ -485,7 +512,8 @@ def sh_groups:
           (if (.cur | length) > 0 then .g[.g | length] = {t: .cur, v: .cv, n: [.nn[][]], sep: .sep} | .cur = [] | .cv = [] | .nn = [] | .sep = $t else .sep += $t end)
         else .cur[.cur | length] = $t | .cv[.cv | length] = ($l.vals[$i] // $t) | .nn[.nn | length] = $l.nest[$i] end)
   | .g;
-# One command from its tokens; none when it has no words (only redirects).
+# One command from its tokens; none when it has no words and writes nothing. (A line of redirects
+# alone still writes: `>f` truncates f, and zsh's `>>f <g` copies g into it.)
 def seg_cmd:
   . as $toks
   # Redirects come from unquoted tokens only: an arrow inside quoted text is not one.
@@ -496,10 +524,11 @@ def seg_cmd:
        elif ($toks[$i] | test("^[0-9]*<+$")) then .skip = true
        elif ($toks[$i] | test("^[0-9]*<[^<]")) then .
        else .w[.w | length] = ($toks[$i] | unq) end)) as $parts
-  | {w: $parts.w, env: [], sudo: false, xargs: false} | strip_wrappers
-  | select((.w | length) > 0 or (.env | length) > 0)
-  | {env, sudo, xargs, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
-     redirs: [$parts.r[] | select(. != "" and (startswith("&") | not))]};
+  | [$parts.r[] | select(. != "" and (startswith("&") | not))] as $redirs
+  | {w: $parts.w, env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers
+  | select((.w | length) > 0 or (.env | length) > 0 or ($redirs | length) > 0)
+  | {env, sudo, xargs, wrappers: .wrapped, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
+     redirs: $redirs};
 # The scripts a group of tokens (sh_groups) hands a shell, as the shell gets them (the words'
 # values, not their quoted text): a shell's -c script, wherever the shell is named (`find -exec
 # sh -c '...'`, `docker exec x bash -c '...'`), its <<< string, and eval's words.
@@ -526,7 +555,7 @@ def sh_scripts:
 # How deep the reader follows nested commands. Past it, and wherever the reader could not be
 # sure of the line, it adds an unread command: the commander's look (seg_classes).
 def sh_cap: 8;
-def unread_seg: {env: [], sudo: false, xargs: false, path: "", head: "", args: [], redirs: [], unread: true};
+def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], unread: true};
 # A line, or one group of its tokens (sh_groups): each command, then the commands nested in it.
 # With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
 # body that runs nowhere on its line: its commands count, its unread marks do not.
@@ -584,6 +613,45 @@ def money_text: test("sk_live_|rk_live_|api\\.stripe\\.com|dashboard\\.stripe\\.
 def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway"];
 def cloud_mutation: test("^(create|delete|update|set|add|remove|deploy|assign|grant|revoke|patch|put|start|stop|restart|swap|import|attach|detach|rotate|enable|disable|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|assign-roles|reset|rm|cp|mv|sync|publish|ssh|scp|apply|destroy|up|scale|resize|upgrade|rollback|purge|terminate|reboot|modify|tag|untag|execute|exec|run)$");
 def publish_verbs: "^(publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|team|org|star)$";
+# A make target or package script named for shipping (deploy, publish, release, upload, ship, and
+# deploy:prod, release-patch and the like).
+def ship_target: test("^(deploy|publish|release|upload|ship)([:_.-][A-Za-z0-9:_.-]*)?$");
+# What a package, build or forge tool is told to publish, upload, deploy or merge, as "<tool> <verb>",
+# or null. These leave the machine as a push does: no grant, ruling or local rule covers them.
+def publish_kind:
+  .head as $h | .args as $a
+  | [$a[] | select((startswith("-") or test("[[:space:]]") or test("^[A-Za-z_][A-Za-z0-9_]*=")) | not)] as $p
+  | ($p[0] // "") as $p0 | ($p[1] // "") as $p1
+  | ($a | index("-m")) as $mi
+  | (if $mi == null then "" else ($a[$mi + 1] // "") end) as $mod
+  | (if ($h | IN("npx", "bunx", "pnpx")) then $p0 elif (($h | IN("yarn", "pnpm")) and $p0 == "dlx") or ($h == "bun" and $p0 == "x") then $p1 else "" end
+     | sub("^@[^/]+/"; "") | sub("@[^@]*$"; "")) as $pkg
+  | if $h == "cargo" and ($p0 | IN("publish", "yank", "owner", "login")) then "cargo \($p0)"
+    elif ($h | IN("poetry", "uv", "deno", "hatch", "pdm", "flit", "jsr", "vsce", "ovsx", "twine", "lerna", "changeset")) and ($p0 | IN("publish", "upload", "register", "yank")) then "\($h) \($p0)"
+    elif $h == "gem" and ($p0 | IN("push", "yank", "owner", "signin")) then "gem \($p0)"
+    elif $h == "nuget" and ($p0 | IN("push", "delete")) then "nuget \($p0)"
+    elif $h == "dotnet" and $p0 == "nuget" and ($p1 | IN("push", "delete")) then "dotnet nuget \($p1)"
+    elif $h == "pod" and $p0 == "trunk" and ($p1 | IN("push", "delete", "add-owner", "remove-owner", "deprecate")) then "pod trunk \($p1)"
+    elif ($h | IN("dart", "flutter")) and $p0 == "pub" and $p1 == "publish" then "\($h) pub publish"
+    elif $h == "swift" and $p0 == "package-registry" and $p1 == "publish" then "swift package-registry publish"
+    elif $h == "mix" and ($p | any(test("^hex\\.(publish|retire|owner)$"))) then "mix hex.publish"
+    elif ($h | IN("mvn", "mvnw")) and ($p | any(test("(^|:)deploy($|[:-])|^release:|site-deploy"))) then "\($h) deploy"
+    elif ($h | IN("gradle", "gradlew")) and ($p | any(test("(^|:)(publish|upload)") and (test("ToMavenLocal$") | not))) then "\($h) publish"
+    elif ($h | IN("sbt", "lein")) and ($p | any(IN("publish", "publishSigned", "deploy", "release"))) then "\($h) publish"
+    elif ($h | IN("make", "gmake")) and ($p | any(ship_target or . == "push")) then "\($h) \([$p[] | select(ship_target or . == "push")][0])"
+    elif ($h | IN("npm", "pnpm", "yarn", "bun")) and ($p0 | IN("run", "run-script")) and ($p1 | ship_target) then "\($h) run \($p1)"
+    elif ($h | IN("yarn", "pnpm")) and ($p0 | ship_target) then "\($h) \($p0)"
+    elif $h == "rake" and ($p | any(test("^release(\\[|:|$)"))) then "rake release"
+    elif $h == "bundle" and $p0 == "exec" and $p1 == "rake" and ($p[2:] | any(test("^release(\\[|:|$)"))) then "rake release"
+    elif ($h | test("^python[0-9.]*$")) and ($mod | IN("twine", "poetry", "hatch", "flit", "pdm")) and ($a[($mi + 2):] | any(IN("upload", "publish", "register"))) then "\($mod) upload"
+    elif $pkg != "" and (($pkg | IN("semantic-release", "release-it", "np", "goreleaser")) or ($pkg | test("^(vercel|netlify|netlify-cli|wrangler|firebase|firebase-tools|railway|serverless|aws-cdk|cdk)$"))
+           or ($p | any(IN("publish", "deploy", "upload")))) then "\($h) \($pkg)"
+    elif $h == "goreleaser" and ($p0 | IN("release", "publish")) then "goreleaser \($p0)"
+    elif $h == "glab" and ($p0 | IN("", "help", "version", "completion", "check-update", "alias") | not)
+         and (if $p0 == "api" then ((($a | join(" ")) | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($a | any(test("^(-f|-F|--field|--raw-field|--input)(=|$)"))))
+              else ($p1 | test("^(view|list|ls|diff|status|show|get|search|checkout|trace|lint|issues|ci-view)$") | not) end)
+      then "glab \($p0) \($p1)"
+    else null end;
 
 # Each commander match of one command, as {class, kind, seg}.
 def seg_classes:
@@ -615,6 +683,7 @@ def seg_classes:
         elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test("^(-f|-F|--field|--raw-field|--input)$|^--(field|raw-field|input)=")))) then {class: "outward", kind: "gh api write"}
         else empty end else empty end),
       (if ($h | test("^(npm|pnpm|yarn|bun)$")) and ($a0 | test(publish_verbs)) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
+      ($s | publish_kind | if . != null then {class: "outward", kind: .} else empty end),
       (if $h == "docker" and (($a0 | test("^(push|login|logout)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "docker push"} else empty end),
       (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
       (if ($h | test("^(slack|gog|mail|mailx|mutt|sendmail|msmtp|twilio|jira|acli|linear|osascript|terminal-notifier)$")) then {class: "outward", kind: "message (\($h))"} else empty end),
@@ -836,6 +905,8 @@ def seg_readonly:
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
   and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
 
+# Programs the policy knows beyond the read-only and local lists: the shell's own words.
+def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
 # Commands that change only their own paths, which must be inside the work roots.
 def rw_heads: ["mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zip","unzip","gzip","gunzip","bzip2","xz","zcat","patch","mktemp","sed","awk","gawk","base64","sqlite3","kill","git","node","npx","bunx","bun","npm","pnpm","yarn","deno","tsx","ts-node","tsc","python","python3","pip","pip3","uv","uvx","poetry","pytest","ruby","bundle","rake","go","cargo","rustc","make","cmake","ninja","bats","shellcheck","shfmt","eslint","prettier","vitest","jest","playwright","dotnet","java","javac","mvn","gradle","swift","perl","curl","wget","open","pbcopy","pbpaste","yes","envsubst"];
 def mutating: ["rm","mv","cp","ln","chmod","tee","touch","mkdir","rmdir","patch","sed","perl"];
@@ -919,9 +990,13 @@ def bash_local_wr($R; $covered; $wr):
       | if (.ok | not) then .
         elif ($s.redirs | any(expand_vars($vars) as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
-        # A command a grant covers: only the files it writes are still checked (curl -o).
+        # A command a grant covers runs where the task works, from every directory it may run in:
+        # git and gh act on the repository there (push-branch, open-pr, merge-auto, comment-pr), so
+        # only in the task's worktree; a production read in the work roots. Then only the files it
+        # writes are still checked (curl -o).
         elif any($covered[]; . == $s) then
-          (if ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
+          (if (($s.head | IN("git", "gh")) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
+           elif ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
           ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $s
           | if false then .
@@ -979,9 +1054,9 @@ def bash_local($R): bash_local($R; []);
 # a quote escaped outside quotes, ${...} other than a plain name, a wrapper given flags (env -S).
 def plain_line($cmd; $segs):
   ($cmd | test("`|\\$\\(|<|>\\(|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})") | not)
-  and ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate)[[:space:]]+-") | not)
+  and ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate|stdbuf|noglob|nocorrect)[[:space:]]+-") | not)
   and ($segs | length) > 0
-  and ($segs | all(.unread != true and (.env | length) == 0 and (.sudo | not) and (.xargs | not)
+  and ($segs | all(.unread != true and (.env | length) == 0 and (.sudo | not) and (.xargs | not) and .head != ""
                    and (.head | IN(shells[], "eval", "source", ".") | not)
                    and (.redirs | all(IN(dev_roots[]) or startswith("/dev/fd/")))));
 # Read-only filters a pipe ends in: their name alone is the pattern (`grep:*`).
@@ -1084,7 +1159,7 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
       "command line could not be reliably parsed by the policy"
     elif ($cmd | test("`|\\$\\(|<\\(|>\\(|<<|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")) then
       "command uses shell substitution, heredoc or unreadable quoting"
-    elif ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate)[[:space:]]+-")) then
+    elif ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate|stdbuf|noglob|nocorrect)[[:space:]]+-")) then
       "command passes flags to a shell wrapper"
     elif ($segs | any(.xargs or (.head | IN(shells[], "eval", "source", ".")))) then
       "command invokes a shell, eval, source or xargs that the policy cannot read"
@@ -1304,6 +1379,14 @@ def decide:
           ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
           or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import")))))
       then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
+    # Only the second mate acts as the second mate: a worker never writes its notes, escalations or
+    # acks, starts or stops it, or signs a steer or an answer with its name.
+    elif $segs | any(([.head] + .args) as $w
+      | any(range(0; ($w | length) - 1);
+          ($w[.] == "second-mate" and ($w[. + 1] | IN("ack", "note", "escalate", "stop", "start", "run", "service")))
+          or ($w[.] == "--by" and $w[. + 1] == "second-mate"
+              and (any(range(0; ($w | length) - 1); $w[.] == "permit" and $w[. + 1] == "audit") | not))))
+      then {verdict: "deny", rule: "guard:self-answer", why: "acts as chartroom's second mate"}
     elif ((write_tools | index($tool)) and ($paths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock"))))
       or ($wpaths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock")))
       then {verdict: "deny", rule: "guard:controls", why: "rewrites the task's own control files"}
@@ -1378,7 +1461,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on
