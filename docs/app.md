@@ -60,7 +60,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`): the snapshot stamps each item's
   `cold_at` with it, and `chartroom todo` lists the same items last, under "gone cold".
 - **Question cards.** A worker's `decision` (its options parsed from its own words), an inbox
-  question, and a card the XO posts with `chartroom ask` are all cards. Only an explicit
+  question, and a card the XO posts with `chartroom ask` are all cards. A typed ask
+  (`chartroom ask <task|--inbox> do|choose|approve|read|open`) names its controls: Done it /
+  Couldn't do it, one button per option, Yes / No, Got it, or a text box. The snapshot carries
+  that type, the options (recommended first) and whether the ask returns output. An older event
+  with no type is still shown, and marked guessed. Only an explicit
   marker (`(1) RECOMMENDED: ...`) recommends an option, one per question at most. An ask with
   several questions is a grilling round, answered on its own page and submitted together. The
   first answer wins, from the app or the terminal (`chartroom ask answer`).

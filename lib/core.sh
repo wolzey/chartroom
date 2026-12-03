@@ -929,9 +929,12 @@ waiting_info() { # <id>
     | ([range($i) | select($ev[.] | .kind == "steered" or (.kind == "note" and (.text | startswith("dispatched"))))] | last // -1) as $r
     | select([$ev[$r + 1:$i][] | select(.kind | test("^(decision|blocked|failed|done)$"))] | length == 0)
     | $ev[$i] as $w
-    | ([$w.text | match("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]+)?Z"; "g").string] | first | if . then epoch else null end) as $until
+    # A flag token ([on:ci], and the same shape for the other kinds) rides in the text. The
+    # sentence after it is what status and the board say the wait is on.
+    | ($w.text | sub("^\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "")) as $on
+    | ([$on | match("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]+)?Z"; "g").string] | first | if . then epoch else null end) as $until
     | (if $until != null then $until + $grace * 60 else (($w.ts | epoch) // now) + $max * 60 end) as $deadline
-    | {on: $w.text, since: $w.ts, until: (if $until != null then ($until | todate) else null end),
+    | {on: $on, since: $w.ts, until: (if $until != null then ($until | todate) else null end),
        deadline: ($deadline | todate), overdue: (now > $deadline),
        announced: ($ev[$i + 1:] | any(.kind == "note" and (.text | startswith("waiting overdue"))))}
   ' "$EVENTS_PATH"

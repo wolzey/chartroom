@@ -57,6 +57,11 @@ home does not exist, say so in one line and stop.
 4. **Report and carry on.** Send one `progress` event saying you joined and where things
    stand, then continue the work under the brief's worker protocol: events (`progress`,
    `waiting`, `decision`, `blocked`, `done`, `failed`), `report.md` before `done`/`failed`,
-   stop at decisions, never push or open a PR without a decision.
+   stop at decisions, never push or open a PR without a decision. Before an event that asks
+   the commander something, declare how it is answered on this task only:
+   `chartroom ask <id> do "Replug the sensor straight into the Mac"` then
+   `chartroom event <id> blocked --needs human "..."`. `choose` needs two `--option`s,
+   `open` needs `--why`. Flags stay in the text: `decision --class`, `blocked|failed --needs`,
+   `waiting --on`, `progress --phase`.
 5. Tell the user in one or two lines: the task id, that the XO now supervises this session,
    and how messages reach you (woken in the background, or between steps).

@@ -496,6 +496,11 @@ brief_report_steps() { # <id>
    is needed. Details follow under labels the app shows as blocks: \`Cause:\`,
    \`Options: (1) ... (2) ...\` (mark one RECOMMENDED), \`Need:\`, \`Report:\`; or pass them as
    \`--detail "<the rest>"\`, before the headline. Anything longer than a few lines goes in report.md.
+   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, declare how it is answered, one command per ask:
+     CHARTROOM_HOME=$CR_HOME $CR_BIN ask $id do|choose|approve|read|open "<the ask>"
+   For example: \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\` then \`$CR_BIN event $id blocked --needs human "..."\`.
+   \`choose\` needs at least two \`--option\` labels (mark one \`--recommended\`; \`--note\` on an option asks for a short note). \`open\` needs \`--why "<reason>"\`. \`--returns output\` asks them to paste a result after Done it. A worker asks only on its own task.
+   Flags on the event, after the kind: \`decision --class plan|product|scope|authority|risk|technical\`, \`blocked\` or \`failed --needs human|crew\`, \`waiting --on ci|review|release|outside|crew\`, \`progress --phase <phase>\` (shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating, report-ready). The line format is unchanged.
    The commander reads your headline as a card in their app, often on a phone. Write it as one
    plain sentence a person would say: what happened, or what you need from them and why it
    matters. No task ids, file paths or rule codes in it. One question per \`decision\`. A \`done\`
@@ -853,12 +858,18 @@ cmd_dispatch() {
 
 # --breaking (a production outage, an active security exposure, data loss) starts the text
 # with "[breaking] ", which focus mode never holds (lib/focus.sh). --detail "<the rest>" keeps the
-# text a headline and appends the rest as its "Details:" part, on the same line: the line format
-# is unchanged either way, so every reader of events.log reads it as before.
+# text a headline and appends the rest as its "Details:" part, on the same line.
+# --class, --needs, --on and --phase ride in the text too, as one token after [breaking] when
+# that is present ([class:plan], [needs:human], [on:ci], [phase:verifying]). The line is still
+# "<time> <kind>: <text>", so a reader that only splits on the kind keeps working.
 cmd_event() {
-  local usage="usage: chartroom event <id> <kind> [--breaking] [--detail <details>] <text>"
+  local usage="usage: chartroom event <id> <kind> [--breaking] [--detail <details>] <text>
+       chartroom event <id> decision --class plan|product|scope|authority|risk|technical <text>
+       chartroom event <id> blocked|failed --needs human|crew <text>
+       chartroom event <id> waiting --on ci|review|release|outside|crew <text>
+       chartroom event <id> progress --phase shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready <text>"
   [[ $# -ge 3 ]] || die "$usage"
-  local id="$1" kind="$2" mark="" detail="" text; shift 2
+  local id="$1" kind="$2" mark="" detail="" class="" needs="" on="" phase="" text; shift 2
   need_task "$id"
   [[ "$kind" =~ ^($EVENT_KINDS)$ ]] || die "event kind must be one of: ${EVENT_KINDS//|/, }"
   [[ "$kind" != permit ]] || die "permit lines are written by chartroom's permission hooks and \`permit answer\` only"
@@ -870,6 +881,26 @@ cmd_event() {
       --detail)
         [[ $# -ge 2 && -n "$2" ]] || die "--detail needs its text"
         detail="$2"; shift 2 ;;
+      --class)
+        [[ "$kind" == decision ]] || die "--class goes with decision"
+        [[ $# -ge 2 && "$2" =~ ^(plan|product|scope|authority|risk|technical)$ ]] || die "--class is plan, product, scope, authority, risk or technical"
+        [[ -z "$class" ]] || die "--class given twice"
+        class="$2"; shift 2 ;;
+      --needs)
+        [[ "$kind" =~ ^(blocked|failed)$ ]] || die "--needs goes with blocked or failed"
+        [[ $# -ge 2 && "$2" =~ ^(human|crew)$ ]] || die "--needs is human or crew"
+        [[ -z "$needs" ]] || die "--needs given twice"
+        needs="$2"; shift 2 ;;
+      --on)
+        [[ "$kind" == waiting ]] || die "--on goes with waiting"
+        [[ $# -ge 2 && "$2" =~ ^(ci|review|release|outside|crew)$ ]] || die "--on is ci, review, release, outside or crew"
+        [[ -z "$on" ]] || die "--on given twice"
+        on="$2"; shift 2 ;;
+      --phase)
+        [[ "$kind" == progress ]] || die "--phase goes with progress"
+        [[ $# -ge 2 && "$2" =~ ^(shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready)$ ]] || die "--phase is shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating or report-ready"
+        [[ -z "$phase" ]] || die "--phase given twice"
+        phase="$2"; shift 2 ;;
       *) break ;;
     esac
   done
@@ -880,7 +911,12 @@ cmd_event() {
     [[ "$text" =~ [.!?]$ ]] || text+="."
     text+=" Details: $detail"
   fi
-  log_event "$id" "$kind" "$mark$text"
+  local flag=""
+  [[ -n "$class" ]] && flag="[class:$class] "
+  [[ -n "$needs" ]] && flag="[needs:$needs] "
+  [[ -n "$on" ]] && flag="[on:$on] "
+  [[ -n "$phase" ]] && flag="[phase:$phase] "
+  log_event "$id" "$kind" "$mark$flag$text"
 }
 
 # Agent-native signals -> events. Called by Claude Code hooks (JSON on stdin) and by
@@ -2831,7 +2867,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           (decision, blocked, failed; a production outage, an
                                           active security exposure, data loss) is never held by
                                           focus mode. --detail keeps <text> a headline and adds the
-                                          rest as its "Details:" part, on the same line
+                                          rest as its "Details:" part, on the same line. Flags,
+                                          carried in the text so the line format is unchanged:
+                                          decision --class plan|product|scope|authority|risk|technical;
+                                          blocked|failed --needs human|crew; waiting --on
+                                          ci|review|release|outside|crew; progress --phase
+                                          shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready
   chartroom status [--json] [--all] [--spread]
                                           fleet view; --spread shows agent counts and review tally
   chartroom store doctor|check|legacy|events <id>
@@ -2881,6 +2922,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           "[commander <cm-id>] [via app] [<project>] [re <ref>]
                                           <text>". tell ack <cm-id> marks one read; tell list
                                           [--all] [--json] shows them
+  chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
+                                          [--option "<label>" [--recommended] [--note]]...
+                                          [--returns output] [--why "<reason>"] [--attach <ref>]
+                                          declare how an ask is answered (a card; prints its
+                                          q-id). choose needs two options; open needs --why. A
+                                          worker posts only on its own task; --inbox is the XO's
   chartroom ask <card.json|-> | ask --title T [--context C] [--option O]... [--recommend N]
                                           post a question card for the commander (a grilling
                                           round, or one multiple-choice question) to the app's

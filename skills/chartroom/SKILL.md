@@ -401,7 +401,11 @@ it too, since the ticket's activity shows them): a headline first, at most ~140
 characters, saying what happened and what is needed. Details follow under labels the app
 reads as blocks: `Cause:`, `Options: (1) ... (2) ...` with one marked RECOMMENDED, `Need:`,
 `Report:`. A worker whose events are walls of text gets one steer asking for the headline and
-labels, with the long part in report.md.
+labels, with the long part in report.md. Flags ride in the same line: `decision --class
+plan|product|scope|authority|risk|technical`, `blocked` or `failed --needs human|crew`,
+`waiting --on ci|review|release|outside|crew`, `progress --phase <phase>` (shaping, building,
+in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating,
+report-ready).
 
 **Parked workers.** An hc:claude worker whose agent has been at rest for an hour
 (`CHARTROOM_PARK_AFTER_MINUTES`) is parked by the watch: its process ends, its session is kept,
@@ -495,8 +499,13 @@ others read between steps. `close` only marks it closed; its directory is never 
   ends the worker first, only on the commander's word. `chartroom done <ref>...` marks inbox
   items and artifacts done in bulk. Each ref succeeds or fails on its own; say which failed.
 - **Questions in the app.** The commander answers in the chartroom app as often as in this
-  session. Every multiple-choice question you ask them, and every grilling round, also goes there
-  as a card: `chartroom ask --title "<question>" --option "<a>" --option "<b>" --recommend 1
+  session. Declare how a new ask is answered, on the task it belongs to:
+  `chartroom ask <task> do|choose|approve|read|open "<the ask>"`. `--inbox` is a question that
+  belongs to no task (`chartroom ask --inbox read "The sale moved to Wednesday"`). That replaces
+  a second inbox line for the same ask. `choose` needs at least two `--option` labels, one
+  `--recommended`; `open` needs `--why`. For example a step only they can take is
+  `chartroom ask <task> do "Replug the sensor straight into the Mac"`. The title form still
+  works for an older card: `chartroom ask --title "<question>" --option "<a>" --option "<b>" --recommend 1
   --project <project>` for one question, or `chartroom ask <card.json>` for a round (its format is
   in `chartroom ask --help`); then ask it here too. When the question is about a task, name it
   (`--task <id>`, or `"task"` in the card's JSON). The answers then stay on that task's page in

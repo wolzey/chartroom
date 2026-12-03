@@ -33,18 +33,27 @@ CR_ASK_MAX=65536 # bytes of a card or an answer as given
 ask_dir() { printf '%s/questions' "$CR_HOME"; }
 ask_usage() {
   cat <<'EOF'
-usage: chartroom ask <file|->                       post a card (JSON); prints its id
+usage: chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
+           [--option "<label>" [--recommended] [--note]]... [--returns output]
+           [--why "<reason>"] [--attach <owner/slug>]
+                                                    declare how an ask is answered; prints its id
+       chartroom ask <file|->                       post a card (JSON); prints its id
        chartroom ask --title T [--context C] [--option O]... [--recommend N] [--project P] [--task ID]
                                                     post a one-question card
        chartroom ask answer <id> [--via app|terminal] (<file|-> | --pick N [--note T] | --note T)
        chartroom ask withdraw <q-id> [reason]       the XO no longer needs it
        chartroom ask list [--all] [--json]          open cards (--all: answered ones too)
        chartroom ask show <id> [--json]
+A typed ask is a card whose question carries a type. choose needs at least two --option labels
+(one of them --recommended; --note on an option asks for a short note with that button). open
+needs --why. --returns output asks for a paste after Done it. A worker posts only on its own
+task; the XO may also use --inbox for a question that belongs to no task.
 A card (JSON):
-  {"title": "...", "context": "...", "project": "...", "task": "<id>", "round": {"n": 1, "of": 3},
-   "questions": [{"text": "...", "context": "...", "why": "...",
-                  "options": ["a", {"label": "b", "detail": "..."}], "recommended": 0}]}
-  (recommended: an option's 0-based index or its label; a question with no options is free text)
+  {"title": "...", "context": "...", "project": "...", "task": "<id>", "type": "do|choose|approve|read|open",
+   "returns": "output", "round": {"n": 1, "of": 3},
+   "questions": [{"text": "...", "type": "...", "context": "...", "why": "...",
+                  "options": ["a", {"label": "b", "detail": "...", "note": true}], "recommended": 0}]}
+  (recommended: an option's 0-based index or its label; a question with no type is the older free-text card)
 An answer (JSON): {"answers": [{"q": 1, "choice": "<option label>", "note": "..."}]}
   or, for a plan approval: {"action": "approve"|"changes", "note": "..."}
 EOF
@@ -76,37 +85,169 @@ ask_event_at() { # <task> <offset>
 }
 
 # Normalize a posted card (JSON on stdin) or die with what is wrong.
+# A question's type (do|choose|approve|read|open), when set, is how that question is answered.
+# Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 ask_normalize() { # <id> <at>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" '
     def s: if type == "string" then gsub("(?![\\n\\t])[[:cntrl:]]"; "") else null end;
     def nonempty: type == "string" and (gsub("\\s"; "") | length) > 0;
+    def atype($t):
+      if $t == null then null
+      elif ($t | type) == "string" and ($t | test("^(do|choose|approve|read|open)$")) then $t
+      else error("type is do, choose, approve, read or open") end;
     if type != "object" then error("a card is a JSON object")
     elif (.questions | type) != "array" or (.questions | length) == 0 then error("a card needs at least one question in .questions")
     elif (.questions | length) > 20 then error("a card holds at most 20 questions; ask the rest in the next round")
     elif (.title | nonempty | not) and (.questions | length) > 1 then error("a card of several questions needs a .title")
     else . end
+    | . as $card
     | {schema: 1, id: $id, kind: (if (.kind | type) == "string" and (.kind | test("^(grill|choice)$")) then .kind
                                   elif (.questions | length) > 1 then "grill" else "choice" end),
        title: ((.title | s) // .questions[0].text), context: (.context | s),
        project: (.project | s), task: (.task | s), initiative: (.initiative | s),
        round: (if (.round | type) == "object" then {n: (.round.n | numbers? // null), of: (.round.of | numbers? // null)} else null end),
-       asked_at: $at, asked_by: "xo",
+       asked_at: $at, asked_by: (if (.asked_by | type) == "string" and (.asked_by | test("^(xo|worker)$")) then .asked_by else "xo" end),
+       returns: .returns, inbox: (if .inbox == true then true else null end), attach: .attach,
        questions: [.questions | to_entries[] | .key as $k | .value
          | if type != "object" or (.text | nonempty | not) then error("question \($k + 1) needs .text") else . end
          | (.options // []) as $o
          | if ($o | type) != "array" or ($o | length) > 9 then error("question \($k + 1): .options is a list of at most 9") else . end
-         | [$o[] | if type == "string" then {label: .} elif type == "object" and (.label | nonempty) then {label: .label, detail: (.detail | s)}
+         | [$o[] | if type == "string" then {label: ., note: false}
+                   elif type == "object" and (.label | nonempty) then {label: .label, detail: (.detail | s), note: (.note == true)}
                    else error("question \($k + 1): each option is a string or {label, detail}") end
              | .label |= s] as $opts
          | (.recommended) as $r
          | (if $r == null then null
             elif ($r | type) == "number" then (if $r >= 0 and $r < ($opts | length) then $r else error("question \($k + 1): .recommended \($r) is not an option index (0-based)") end)
             else ([$opts | to_entries[] | select(.value.label == $r) | .key] | first // error("question \($k + 1): .recommended names no option")) end) as $ri
+         | (atype(.type // $card.type)) as $ty
+         | if $ty == "choose" and ($opts | length) < 2 then error("question \($k + 1): choose needs at least two options")
+           elif $ty == "open" and ((.why | s) // "" | gsub("\\s"; "") | length) == 0 then error("question \($k + 1): open needs why")
+           else . end
          | {id: ($k + 1), text: (.text | s), context: (.context | s), why: (.why | s),
-            options: [$opts | to_entries[] | .value + {rec: (.key == $ri)}]}]}' 2>&1)" ||
+            options: [$opts | to_entries[] | .value + {rec: (.key == $ri)}
+              | if .note then . else del(.note) end]}
+         | if $ty == null then . else . + {type: $ty} end]}
+    | ([.questions[].type // empty] | unique) as $ts
+    | (if ($ts | length) == 1 then $ts[0] else atype($card.type) end) as $ct
+    | if $ct == null then . else . + {type: $ct} end
+    | if (.returns == null or .returns == false) then del(.returns)
+      elif .returns == "output" then .
+      else error("returns is output") end
+    | if .inbox == true then . else del(.inbox) end
+    | if .attach == null then del(.attach)
+      elif (.attach | type) == "array" and all(.attach[]; type == "string" and test("^[^[:space:]/]+/[^[:space:]/]+$")) then .
+      else error("attach is a list of artifact refs (owner/slug)") end' 2>&1)" ||
     die "ask: $(sed -E 's/^jq: error \(at [^)]*\): //' <<<"$out")"
   printf '%s\n' "$out"
+}
+
+# Keep a normalized card and print its id. ask_post and the typed front end share this.
+ask_commit() { # <json>
+  local json="$1" d id card kind
+  jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
+  d="$(ask_dir)"
+  while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
+  card="$(ask_normalize "$id" "$(now)" <<<"$json")"
+  if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
+  if store_on; then
+    store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
+  else
+    mkdir -p "$d"
+    printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
+  fi
+  stamp_changed
+  printf '%s\n' "$id"
+}
+
+# The positional form: first word a task or --inbox, second a type. A path, a .json name, "-"
+# or an existing file stays the card-file form.
+ask_typed_form() {
+  local a1="${1:-}" a2="${2:-}"
+  [[ "$a2" =~ ^(do|choose|approve|read|open)$ ]] || return 1
+  [[ "$a1" == --inbox || "$a1" != -* ]] || return 1
+  [[ "$a1" == - || "$a1" == *.json || "$a1" == */* ]] && return 1
+  [[ -e "$a1" ]] && return 1
+  return 0
+}
+
+# A worker (CHARTROOM_TASK set) posts a typed ask only on that task. Unset is the XO.
+ask_worker_fence() { # <task or empty> <1 when --inbox>
+  [[ -n "${CHARTROOM_TASK:-}" ]] || return 0
+  if [[ "$2" == 1 ]]; then die "ask: a worker may not post --inbox"; fi
+  [[ -n "$1" && "$1" == "$CHARTROOM_TASK" ]] || die "ask: a worker may post a typed ask only on its own task"
+}
+
+# chartroom ask <task|--inbox> <type> "<the ask>" [flags]
+ask_typed() {
+  local target="$1" atype="$2" inbox=0 task="" text="" why="" returns="" by="xo" o
+  shift 2
+  local -a opt_json=() attach=()
+  if [[ "$target" == --inbox ]]; then inbox=1
+  else
+    task="$(cmd_resolve "$target")" || exit 1
+    task_exists "$task" || die "ask: $target is not a task"
+  fi
+  ask_worker_fence "$task" "$inbox"
+  [[ $# -ge 1 && "$1" != -* && -n "$1" ]] || die "ask: a typed ask needs its text"$'\n'"$(ask_usage)"
+  text="$1"; shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --option)
+        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "ask: --option needs a label"
+        opt_json+=("$(jq -nc --arg l "$2" '{label: $l, rec: false, note: false}')")
+        shift 2 ;;
+      --recommended)
+        (( ${#opt_json[@]} > 0 )) || die "ask: --recommended follows an --option"
+        for o in "${opt_json[@]}"; do
+          [[ "$(jq -r .rec <<<"$o")" == true ]] && die "ask: only one option is --recommended"
+        done
+        opt_json[-1]="$(jq -c '.rec = true' <<<"${opt_json[-1]}")"
+        shift ;;
+      --note)
+        (( ${#opt_json[@]} > 0 )) || die "ask: --note follows an --option"
+        opt_json[-1]="$(jq -c '.note = true' <<<"${opt_json[-1]}")"
+        shift ;;
+      --returns)
+        [[ $# -ge 2 && "$2" == output ]] || die "ask: --returns output is the only form"
+        returns=output; shift 2 ;;
+      --why)
+        [[ $# -ge 2 && -n "$2" ]] || die "ask: --why needs its reason"
+        why="$2"; shift 2 ;;
+      --attach)
+        [[ $# -ge 2 && "$2" =~ ^[^[:space:]/]+/[^[:space:]/]+$ ]] || die "ask: --attach takes an artifact ref (owner/slug)"
+        attach+=("$2"); shift 2 ;;
+      -*) die "ask: unknown flag $1"$'\n'"$(ask_usage)" ;;
+      *) die "ask: unexpected argument $1"$'\n'"$(ask_usage)" ;;
+    esac
+  done
+  if [[ "$atype" == choose ]]; then
+    (( ${#opt_json[@]} >= 2 )) || die "ask: choose needs at least two options"
+  elif (( ${#opt_json[@]} > 0 )); then
+    die "ask: --option is for choose"
+  fi
+  if [[ "$atype" == open && -z "$why" ]]; then die "ask: open needs --why"; fi
+  [[ -n "${CHARTROOM_TASK:-}" ]] && by=worker
+  local opts_json='[]' attach_json='[]' rec="" json
+  if (( ${#opt_json[@]} > 0 )); then
+    opts_json="$(printf '%s\n' "${opt_json[@]}" | jq -s -c .)"
+    rec="$(jq -r '[to_entries[] | select(.value.rec) | .key] | first // empty' <<<"$opts_json")"
+  fi
+  if (( ${#attach[@]} > 0 )); then
+    attach_json="$(printf '%s\n' "${attach[@]}" | jq -R . | jq -s -c .)"
+  fi
+  json="$(jq -n -c --arg t "$text" --arg type "$atype" --arg why "$why" --arg returns "$returns" \
+    --arg task "$task" --arg by "$by" --arg rec "$rec" --argjson inbox "$inbox" \
+    --argjson opts "$opts_json" --argjson attach "$attach_json" \
+    '{title: $t, type: $type, asked_by: $by,
+      returns: (if $returns == "output" then "output" else null end),
+      inbox: (if $inbox == 1 then true else null end),
+      task: (if $task == "" then null else $task end),
+      attach: (if ($attach | length) == 0 then null else $attach end),
+      questions: [{text: $t, type: $type, why: (if $why == "" then null else $why end),
+        options: $opts, recommended: (if $rec == "" then null else ($rec | tonumber) end)}]}')"
+  ask_commit "$json"
 }
 
 ask_post() { # <file|-> | quick flags
@@ -140,19 +281,7 @@ ask_post() { # <file|-> | quick flags
                recommended: (if $r == "" then null else ($r | tonumber) - 1 end)}],
                project: (if $p == "" then null else $p end), task: (if $task == "" then null else $task end)}' "${opts[@]+"${opts[@]}"}")"
   fi
-  jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
-  local d id card kind; d="$(ask_dir)"
-  while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
-  card="$(ask_normalize "$id" "$(now)" <<<"$json")"
-  if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
-  if store_on; then
-    store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
-  else
-    mkdir -p "$d"
-    printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
-  fi
-  stamp_changed
-  printf '%s\n' "$id"
+  ask_commit "$json"
 }
 
 # The card behind an id, as JSON: a posted card as stored; a worker's ask as {id, kind: "event",
@@ -477,8 +606,8 @@ ask_show() {
   jq -r --argjson a "$ans" '
     if .kind == "event" then "\(.id): \(.task)'"'"'s \(.event_kind)\n  \(.text)"
     elif .kind == "inbox" then "\(.id): \(.text)"
-    else "\(.id): \(.title)" + (if .context then "\n  " + .context else "" end)
-      + ([.questions[] | "\n\(.id). \(.text)" + ([.options | to_entries[] | "\n   (\(.key + 1)) \(.value.label)" + (if .value.rec then "  RECOMMENDED" else "" end)] | join(""))] | join("")) end
+    else "\(.id): \(.title)" + (if .type then " [\(.type)]" else "" end) + (if .context then "\n  " + .context else "" end)
+      + ([.questions[] | "\n\(.id). \(.text)" + (if .type then " [\(.type)]" else "" end) + ([.options | to_entries[] | "\n   (\(.key + 1)) \(.value.label)" + (if .value.rec then "  RECOMMENDED" else "" end) + (if .value.note then "  (note)" else "" end)] | join(""))] | join("")) end
     + (if $a == null then "\nopen" else "\nanswered via \($a.via) at \($a.at)" + (if $a.words then ":\n" + $a.words else "" end) end)' <<<"$card"
 }
 
@@ -490,6 +619,6 @@ cmd_ask() {
     withdraw) shift; ask_withdraw "$@" ;;
     list) shift; ask_list "$@" ;;
     show) shift; ask_show "$@" ;;
-    *) ask_post "$@" ;;
+    *) if ask_typed_form "$@"; then ask_typed "$@"; else ask_post "$@"; fi ;;
   esac
 }

@@ -115,6 +115,13 @@ are stable from 0.1.0.
   that hold is running; once the hold is over, a failed confirming read can still send it. An
   item with no route is still a desk item (a fleet sign-in has none). Landed ship work can
   route to FYI.
+- Typed asks. `chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"` posts a
+  question card that says how it is answered (Done it / Couldn't do it, one button per option,
+  Yes / No, Got it, or a text box). `choose` needs two options; `open` needs `--why`. A worker
+  posts only on its own task. Event flags ride in the same line as before: `decision --class`,
+  `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
+  ask's type, options and whether it returns output; an old untyped event is still read, and
+  marked guessed.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown

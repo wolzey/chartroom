@@ -43,6 +43,125 @@ def desk_order:
 def headline: if . == null then null elif length > 100 then (.[0:100] | sub("[\\s,;:(]+[^\\s]*$"; "")) + "…" else . end;
 def plan_ask: test("plan (is )?ready for (your )?approval|approve the plan|plan.md (is )?ready"; "i");
 def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
+# A flag token sits after the kind (and after [breaking] when that leads). Readers that
+# only split "<time> <kind>: <text>" never see it; the desk text drops it.
+def strip_flag:
+  if type != "string" then .
+  elif test("^\\[breaking\\] \\[(class|needs|on|phase):[a-z0-9-]+\\] ") then sub("\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "")
+  else sub("^\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "") end;
+# Display only. The event line keeps the token. Kind and an optional [breaking] stay.
+def strip_flag_display:
+  sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
+# Only a token right after the kind (and after [breaking] when that leads). The same
+# token later in the sentence is words, not a flag.
+def flag_of($text; $name):
+  if ($text | type) != "string" then null
+  else ($text | capture("^(?:\\[breaking\\] )?\\[" + $name + ":(?<v>[a-z0-9-]+)\\]")? | .v) // null
+  end;
+def paren_depth($s; $i):
+  reduce range(0; $i) as $j (0;
+    if $s[$j:$j+1] == "(" then . + 1
+    elif $s[$j:$j+1] == ")" then . - 1
+    else . end);
+def marker_v($n):
+  if $n | test("^[0-9]+$") then ($n | tonumber)
+  else ($n | explode[0]) as $c
+    | if $c >= 65 and $c <= 90 then $c - 64
+      elif $c >= 97 and $c <= 122 then $c - 96
+      else 0 end
+  end;
+def same_style($a; $b):
+  (($a | test("^[0-9]+$")) and ($b | test("^[0-9]+$")))
+  or (($a | test("^[A-Z]$")) and ($b | test("^[A-Z]$")))
+  or (($a | test("^[a-z]$")) and ($b | test("^[a-z]$")));
+# The brief's "Options: (1) RECOMMENDED ..." list. One run of markers, in order, from 1 or A.
+# A word in parentheses inside an option stays in that option. Recommended first.
+def choose_options($text):
+  if ($text | test("(?i)(^|\\s)Options:")) | not then []
+  else
+    ($text | sub("(?s)^.*?(?i)Options:\\s*"; "") | sub("(?i)\\s+(Need|Report|Details|Cause|Storage):.*$"; "")) as $body
+    | [ $body | match("\\((?<n>[0-9]{1,2}|[A-Za-z])(?:\\)|, *(?<w>recommended|preferred|default)\\))"; "gi")
+        | select(paren_depth($body; .offset) == 0)
+        | {n: .captures[0].string, w: .captures[1].string, v: marker_v(.captures[0].string), at: .offset, end: (.offset + .length)} ] as $marks
+    | (reduce range(0; ($marks | length)) as $s ({best: null};
+        if ($marks[$s].v != 1) then .
+        else
+          ([ $marks[$s] ] | . as $run
+            | reduce range($s + 1; ($marks | length)) as $k ($run;
+                if length >= 12 then .
+                else (.[length - 1]) as $last
+                  | if same_style($marks[$k].n; $last.n) and ($marks[$k].v == ($last.v + 1))
+                    then . + [ $marks[$k] ] else . end
+                end)) as $run
+          | if ($run | length) < 2 then .
+            elif .best == null
+              or ($run | length) > (.best | length)
+              or (($run | length) == (.best | length) and $run[0].at < .best[0].at)
+            then .best = $run else . end
+        end
+      ) | .best) as $run
+    | if $run == null then []
+      else
+        [ range(0; ($run | length)) as $k
+          | $body[$run[$k].end : (if $k + 1 < ($run | length) then $run[$k + 1].at else ($body | length) end)]
+          | gsub("^\\s+|\\s+$"; "") | sub("[;,.]\\s*$"; "") | sub("[.\\s]+$"; "")
+          | select(length > 0)
+          | . as $raw
+          | ($run[$k].w != null) as $markrec
+          | ($raw | test("(?i)^\\(?(?:RECOMMENDED|recommended|preferred)\\)?[:,]?\\s+")) as $lead
+          | ($raw | test("(?i)\\s+\\((?:RECOMMENDED|recommended|preferred)\\)\\s*$|\\s+(?:RECOMMENDED|recommended|preferred)\\s*$")) as $trail
+          | ($raw | sub("(?i)^\\(?(?:RECOMMENDED|recommended|preferred)\\)?[:,]?\\s+"; "")
+                  | sub("(?i)\\s+\\((?:RECOMMENDED|recommended|preferred)\\)\\s*$"; "")
+                  | sub("(?i)\\s+(?:RECOMMENDED|recommended|preferred)\\s*$"; "")) as $label
+          | {label: $label, rec: ($markrec or $lead or $trail), note: false} ]
+        | sort_by(if .rec then 0 else 1 end)
+      end
+  end;
+def group_of($type):
+  if $type == "do" then "unblock"
+  elif $type == "approve" then "approve"
+  elif $type == "read" then "read"
+  else "decide" end;
+def controls($type; $options):
+  if $type == "do" then ["Done it", "Couldn't do it"]
+  elif $type == "choose" then [$options[].label]
+  elif $type == "approve" then ["Yes", "No"]
+  elif $type == "read" then ["Got it"]
+  else [] end;
+def answer_obj($type; $options; $returns; $guessed; $why):
+  {type: $type, options: $options,
+   returns: (if $returns == "output" then "output" else false end),
+   guessed: $guessed, why: $why, controls: controls($type; $options)};
+def opt_pub: map({label, rec: (.rec == true), note: (.note == true)}) | sort_by(if .rec then 0 else 1 end);
+# Old events, with no typed ask. Never a text box: type stays null when none of these match.
+# Blocked and failed are a do first, even when the words look like a plan. Plan wording is a
+# guessed approve only on a decision. An explicit [class:plan] is an approve and not a guess.
+# An explicit [needs:human] is not a guess. An explicit class other than plan wins over wording.
+def guess_answer($kind; $text):
+  (flag_of($text; "class")) as $class
+  | (flag_of($text; "needs")) as $needs
+  | (choose_options($text)) as $opts
+  | if $class == "plan" then answer_obj("approve"; []; false; false; null)
+    elif $kind == "blocked" or $kind == "failed" then answer_obj("do"; []; false; ($needs != "human"); null)
+    elif $kind == "decision" and $class == null and ($text | plan_ask) then answer_obj("approve"; []; false; ($needs != "human"); null)
+    elif ($opts | length) >= 2 then answer_obj("choose"; $opts; false; ($needs != "human"); null)
+    elif $kind == "review" and ($text | test("(?i)(^|\\s)Need:")) then answer_obj("do"; []; false; ($needs != "human"); null)
+    else {type: null, options: [], returns: false, guessed: true, why: null, controls: []} end;
+def declared_answer($card):
+  ($card.questions[0] // {}) as $q
+  | answer_obj($q.type // $card.type; (($q.options // []) | opt_pub); $card.returns; false; ($q.why // null));
+# A card already answered does not offer live controls. answered_at and sent say so.
+def with_answered($card):
+  if ($card.answer.at // null) == null then .
+  else .answered_at = $card.answer.at | .controls = [] | .sent = true end;
+# Oldest unanswered card, or the last one when every card is answered.
+def primary_card:
+  (sort_by([.asked_at // "", .id // ""])) as $cs
+  | ([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1];
+def fold_questions:
+  [.[] | . as $c | ($c.questions // [])[]
+    | . + {card: $c.id}
+    | if ($c.answer.at // null) == null then . else .answered_at = $c.answer.at end];
 
 . as $in
 | ($in.answers // {}) as $answers
@@ -66,11 +185,12 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
         else {at: $d.at, via: $d.via, withdrawn: false, told: $d.told, dropped: true,
               read_by_xo: (if $d.told then ($tells[$d.told].acked // false) else null end), words: ($d.words | cut(600))} end
     else null end;
-  # each Needs me (and holding) item's own records: its answer (or its drop), its snooze, its keep,
-  # and when it goes cold (lib/route.jq cold_at: 14 days from the later of asked and kept; null if
-  # it never does)
+  # A review row stays until it is accepted. A permission card stays until it is answered there:
+  # a typed card folded onto either must not mark it sent. A drop still does. Each item also
+  # carries its snooze, its keep, and when it goes cold.
   def marked:
-    . + {sent: ((if .card then sent(.card) else null end) // dropped),
+    . + {sent: (if .kind == "review" or .kind == "permission" then dropped
+                else ((if .card then sent(.card) else null end) // dropped) end),
          snoozed_until: (if .ref and $snoozes[.ref] then $snoozes[.ref] else null end),
          kept_at: kept_at_of($kept; [.ref]; (if .type == "task" then .task else null end))}
     | .cold_at = (if cold_eligible then cold_at(.at; .kept_at) else null end);
@@ -79,7 +199,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
   | {id, short_id: (.short_id // .id), title, project, kind, backend, state, live,
      status: ($t | app_task_status), warning: ($t | app_task_warning),
      created, dispatched: (.dispatched // null), closed: (.closed // null),
-     last_event: (.last_event // .last), last_at: (.last_event_at // .last_at // .dispatched // .created),
+     last_event: ((.last_event // .last) | if type == "string" then strip_flag_display else . end), last_at: (.last_event_at // .last_at // .dispatched // .created),
      waiting_on, waiting_until, branch: (.branch // null), prs: (.prs // []), files: (.files // []),
      has_report, breaking: (.breaking // false), in_focus: (.in_focus != false), held: (.held // false),
      landed: (.landed // false),
@@ -130,34 +250,99 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # and a breaking task stays even when its card is listed.
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
+# A typed card folds onto the ask it was posted for, including a finished task's review row
+# and including after it is answered. Every non-withdrawn card linked to that ask is one desk
+# item. Answering a live row marks it sent. Answering the card on a review row does not:
+# Accept stays until the task is accepted, and the answered card does not offer live controls.
+# The row keeps its kind. A card that belongs to a task is never its own desk item.
+# When a listed permission card replaces that row, the same cards fold onto the permission
+# card, and answering them leaves the permission listed. Only an inbox card, or a card with
+# no task, is its own desk item.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
     | ($t.ask) as $ask
+    | (if $t.status == "review" then ($t.last_event // "")
+       elif $ask == null then ($t.last_event // "")
+       else ($ask.line | askline) end) as $raw
+    | (if $ask == null then null else $ask.id end) as $ask_id
+    | ([$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and $ask_id != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
+       | sort_by([.asked_at // "", .id // ""])) as $typed
+    | (if ($typed | length) > 0 then
+         ($typed | primary_card) as $card
+         | {decl: true, card: $card, cards: $typed, ty: ($card.questions[0].type // $card.type)}
+       else {decl: false, card: null, cards: [], ty: null} end) as $decl
     | (if $t.status == "review" then
          {kind: "review", group: "read",
           sub: (if ($t.prs | length) > 0 then "PR to review" elif $t.has_report then "report to read" else "awaiting review" end),
-          ref: $t.id, summary: ($t.last_event | cut(900))}
+          ref: $t.id, summary: ($t.last_event | strip_flag | cut(900))}
        elif $ask == null then
-         {kind: (if $t.state == "decision" then "decide" else $t.state end),
-          group: (if $t.state == "decision" then "decide" else "unblock" end), ref: $t.id, summary: ($t.last_event | cut(900))}
-       else ($ask.line | askline) as $text
-         | {kind: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end)
-                   elif $ask.kind == "awaiting-input" then "input"
-                   else $ask.kind end),
-            group: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end) else "unblock" end),
+         {kind: (if $t.state == "decision" then "decide" elif $t.state == "awaiting-input" then "input" else $t.state end),
+          group: (if $t.state == "decision" then "decide" else "unblock" end), ref: $t.id, summary: ($t.last_event | strip_flag | cut(900))}
+       else ($raw | strip_flag) as $text
+         | (flag_of($raw; "class")) as $class
+         | (if $ask.kind == "decision" and ($class == "plan" or ($class == null and ($text | plan_ask))) then "approve"
+            elif $ask.kind == "decision" then "decide"
+            elif $ask.kind == "awaiting-input" then "input" else $ask.kind end) as $k
+         | {kind: $k, group: (if $k == "approve" then "approve" elif $ask.kind == "decision" then "decide" else "unblock" end),
             ref: $ask.id, card: $ask.id, text: $text, summary: ($text | cut(4000)), asked_at: $ask.line[0:20]} end) as $it
-    | $it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
+    | (if $decl.decl then
+         (if $it.kind == "approve" and $decl.ty != "approve"
+             and (flag_of($raw; "class") == null) and (($raw | strip_flag) | plan_ask)
+          then $it | .kind = "decide" | .group = "decide" else $it end)
+         + {questions: ($decl.cards | fold_questions),
+            answer: (declared_answer($decl.card) | with_answered($decl.card)),
+            card: $decl.card.id}
+       else $it + {answer: guess_answer(if $t.status == "review" then "review" else ($ask.kind // $t.state) end; $raw)}
+         | if .answer.type == "approve" and .kind == "decide" then .kind = "approve" | .group = "approve" else . end end) as $it
+    | {row: ($it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
              at: ($it.asked_at // $t.last_at), breaking: $t.breaking, held: $t.held,
              prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent,
              artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route != "desk")],
-             live: $t.live, state: $t.state}] as $desk_tasks
-| [$in.cards[]? | select(({surface: "card"} | route).route == "desk")
+             live: $t.live, state: $t.state}),
+       fold: ($decl.cards | map(.id))}] as $desk_built
+# A listed permission card that replaced the task row carries that ask's typed cards.
+# A card still in holding does not, and neither does a permit beside a task row that is
+# already on the desk: the row has them. A missed card does not replace the decision.
+| ([$desk_built[].row.task]) as $on_desk
+| [$permits[] | . as $p
+    | if (($on_desk | index($p.task)) != null or ($p.blocking | not) or $p.missed) then {item: $p, fold: []}
+      else
+        (($by_id[$p.task].ask.id) // null) as $ask_id
+        | (if $ask_id == null then []
+           else [$in.cards[]?
+             | select(.inbox != true and .task == $p.task and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
+             | sort_by([.asked_at // "", .id // ""])
+           end) as $typed
+        | if ($typed | length) == 0 then {item: $p, fold: []}
+          else
+            ($typed | primary_card) as $card
+            | {item: ($p
+                + {questions: ($typed | fold_questions),
+                   answer: (declared_answer($card) | with_answered($card)),
+                   card: $card.id}),
+               fold: ($typed | map(.id))}
+          end
+      end] as $permit_built
+| [$permit_built[].item] as $permits
+| ([$desk_built[].fold[]] + [$permit_built[].fold[]]) as $folded
+| ([$desk_built[].row]) as $desk_tasks
+| [$in.cards[]?
+    | select((.inbox == true) or ((.task // "") == ""))
+    | select(({surface: "card"} | route).route == "desk")
     | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
-    | {id, type: "card", kind: (if (.questions | length) > 1 then "round" else "decide" end), group: "decide",
+    | .id as $cid | select(($folded | index($cid)) | not)
+    | . as $c
+    | (if ($c.questions | length) > 1 then "round"
+       elif $c.type == "approve" then "approve"
+       else "decide" end) as $k
+    | {id, type: "card", kind: $k,
+       group: (if $c.type == null or $k == "round" then "decide" else group_of($c.type) end),
        ref: .id, card: .id, title, project, task, initiative, at: .asked_at, round, context, questions,
        summary: (.context // (if (.questions | length) == 1 then .questions[0].context else null end)),
-       breaking: false, held: false}] as $desk_cards
+       breaking: false, held: false,
+       answer: (if $c.type == null then null else (declared_answer($c) | with_answered($c)) end)}
+    | if .answer == null then del(.answer) else . end] as $desk_cards
 | [$in.inbox.waiting[]? | select(.short_id != null)
     | select((route_inbox).route == "desk")
     | {id: .short_id, type: "inbox", kind: "inbox", group: "decide", ref: .short_id, card: .short_id,

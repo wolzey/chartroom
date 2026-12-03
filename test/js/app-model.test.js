@@ -98,8 +98,19 @@ test("finished work: what got done first, its parts one a line; one that still a
   assert.deepStrictEqual(v.list, ["no schema change", "4 of 5 new tests fail on old code, 5 of 5 pass", "build 33991 green"]);
   assert.strictEqual(v.asks, false);
   for (const t of ["done: PR open. Needs a call: the date rule", "done: drafted; 11 decisions for the commander", "done: merged. Please confirm the portal rule", "done: ready, go?"]) {
-    assert.strictEqual(M.view({ type: "task", kind: "review", title: "T", summary: t }).asks, true, t);
+    const v = M.view({ type: "task", kind: "review", title: "T", summary: t });
+    assert.strictEqual(v.asks, true, t);
+    assert.strictEqual(v.guessed, true, t);
   }
+  // a declared answer is the ask; ASKS does not invent another, and a read is not a question
+  const declared = M.view({ type: "task", kind: "review", title: "T", summary: "done: Needs a call",
+    answer: { type: "read", guessed: false } });
+  assert.strictEqual(declared.asks, false);
+  assert.strictEqual(declared.guessed, false);
+  const typed = M.view({ type: "task", kind: "review", title: "T", summary: "done: shipped",
+    answer: { type: "do", guessed: false } });
+  assert.strictEqual(typed.asks, true);
+  assert.strictEqual(typed.guessed, false);
   // the notification's body never repeats its title
   const n = M.notice(Object.assign({ key: "acme:i-1", home: "acme", group: "decide", summary: "Ship it? Also: the date" },
     { view: M.view({ type: "inbox", kind: "inbox", title: "Ship it? Also…", text: "Ship it? Also: the date" }) }));
