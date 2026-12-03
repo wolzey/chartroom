@@ -31,6 +31,14 @@ var EventFmt = (function () {
     const b = /^\[breaking\]\s*/i.exec(ev.text);
     ev.breaking = !!b;
     if (b) ev.text = ev.text.slice(b[0].length);
+    // Flags ride after [breaking] as one token. An old reader that only strips [breaking]
+    // still has a kind and a text; this one lifts the token off so the headline stays the words.
+    ev.class = null; ev.needs = null; ev.on = null; ev.phase = null;
+    const f = /^\[(class|needs|on|phase):([a-z0-9-]+)\]\s*/.exec(ev.text);
+    if (f) {
+      ev[f[1]] = f[2];
+      ev.text = ev.text.slice(f[0].length);
+    }
     return ev;
   }
 

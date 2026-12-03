@@ -131,6 +131,22 @@ test("garbage in: never throws, never loses or invents a word", () => {
   }
   assert.deepStrictEqual(E.parseLine("not an event"), null);
 });
+test("flag tokens ride in the text; the new reader lifts them off and the kind stays", () => {
+  const line = "2026-12-03T12:00:00Z blocked: [breaking] [needs:human] Plug the lead back in.";
+  const ev = E.parseLine(line);
+  assert.strictEqual(ev.kind, "blocked");
+  assert.strictEqual(ev.breaking, true);
+  assert.strictEqual(ev.needs, "human");
+  assert.strictEqual(ev.class, null);
+  assert.strictEqual(ev.text, "Plug the lead back in.");
+  const p = E.parseEvent(ev.kind, ev.text, ev.breaking);
+  assert.strictEqual(p.headline, "Plug the lead back in.");
+  assert.strictEqual(words(E.plain(p)), words("[breaking] " + ev.text));
+  const phase = E.parseLine("2026-12-03T12:00:00Z progress: [phase:verifying] Live checks after the deploy.");
+  assert.deepStrictEqual([phase.kind, phase.phase, phase.text], ["progress", "verifying", "Live checks after the deploy."]);
+  const wait = E.parseLine("2026-12-03T12:00:00Z waiting: [on:ci] CI on PR 12 until 2026-01-05T15:30:00Z");
+  assert.deepStrictEqual([wait.kind, wait.on, wait.text], ["waiting", "ci", "CI on PR 12 until 2026-01-05T15:30:00Z"]);
+});
 test("parseLog: a line without a timestamp continues the event before it", () => {
   const evs = E.parseLog("orphan line\n2026-10-29T10:00:00Z progress: one\nsecond line\n\n2026-10-29T10:01:00Z note: created\n");
   assert.deepStrictEqual(evs.map((e) => [e.kind, e.text]), [[null, "orphan line"], ["progress", "one\nsecond line"], ["note", "created"]]);
