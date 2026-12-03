@@ -864,7 +864,11 @@ permit_tell_worker() { # <task id> <answer> <card json> <note> [by] [ruling]
   esac
   [[ -n "$note" ]] && msg+=" Their note: $note"
   [[ -n "$(meta "$id" dispatched)" && -z "$(meta "$id" closed)" ]] || return 0
-  ( cmd_steer "$id" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" =~ ^[0-9]+$ ]]; then
+    ( cmd_steer "$id" --by second-mate --if-unchanged "$CHARTROOM_SECOND_MATE_SNAP_OFF" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+  else
+    ( cmd_steer "$id" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+  fi
 }
 
 # ---------------------------------------------------------------- audit
