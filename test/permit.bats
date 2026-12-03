@@ -2019,6 +2019,11 @@ permission|[]|allow local:bash|./gradlew build publishToMavenLocal
 permission|[]|allow local:bash|make && make test
 permission|[]|allow local:bash|npm run build && npm run test:unit
 permission|[]|allow local:bash|python3 -m build
+permission|[]|allow local:bash|mvn -pl deploy-tools test
+permission|[]|allow local:bash|./gradlew :publisher:test
+permission|[]|allow local:bash|./gradlew build -x publish
+permission|[]|allow local:bash|make -f release.mk
+permission|[]|allow local:bash|make release
 EOF
   [ "$bad" -eq 0 ]
 

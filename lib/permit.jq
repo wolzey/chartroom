@@ -613,14 +613,27 @@ def money_text: test("sk_live_|rk_live_|api\\.stripe\\.com|dashboard\\.stripe\\.
 def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway"];
 def cloud_mutation: test("^(create|delete|update|set|add|remove|deploy|assign|grant|revoke|patch|put|start|stop|restart|swap|import|attach|detach|rotate|enable|disable|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|assign-roles|reset|rm|cp|mv|sync|publish|ssh|scp|apply|destroy|up|scale|resize|upgrade|rollback|purge|terminate|reboot|modify|tag|untag|execute|exec|run)$");
 def publish_verbs: "^(publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|team|org|star)$";
-# A make target or package script named for shipping (deploy, publish, release, upload, ship, and
-# deploy:prod, release-patch and the like).
+# A package script named for shipping (deploy, publish, release, upload, ship, and deploy:prod,
+# release-patch and the like). A make target the same, but release: `make release` often only builds.
 def ship_target: test("^(deploy|publish|release|upload|ship)([:_.-][A-Za-z0-9:_.-]*)?$");
+def make_ship_target: test("^(deploy|publish|upload|ship|push)([:_.-][A-Za-z0-9:_.-]*)?$");
+# A command's positional words: no options, no NAME=value, and not the value of an option in
+# $vopts (make -f release.mk, mvn -pl deploy-tools, gradle -x publish).
+def positional($vopts):
+  reduce .args[] as $a ({p: [], skip: false};
+    if .skip then .skip = false
+    elif ($a | IN($vopts[])) then .skip = true
+    elif ($a | startswith("-")) or ($a | test("[[:space:]]")) or ($a | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .
+    else .p += [$a] end) | .p;
 # What a package, build or forge tool is told to publish, upload, deploy or merge, as "<tool> <verb>",
 # or null. These leave the machine as a push does: no grant, ruling or local rule covers them.
 def publish_kind:
   .head as $h | .args as $a
-  | [$a[] | select((startswith("-") or test("[[:space:]]") or test("^[A-Za-z_][A-Za-z0-9_]*=")) | not)] as $p
+  | positional(
+      if ($h | IN("make", "gmake")) then ["-f", "--file", "--makefile", "-C", "--directory", "-I", "--include-dir", "-o", "--old-file", "--assume-old", "-W", "--what-if", "--new-file", "--assume-new", "-j", "--jobs", "-l", "--load-average"]
+      elif ($h | IN("mvn", "mvnw")) then ["-pl", "--projects", "-P", "--activate-profiles", "-f", "--file", "-s", "--settings", "-gs", "--global-settings", "-rf", "--resume-from", "-T", "--threads", "-l", "--log-file", "-t", "--toolchains", "-b", "--builder", "-D", "--define"]
+      elif ($h | IN("gradle", "gradlew")) then ["-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-I", "--init-script", "-g", "--gradle-user-home", "-D", "-P", "--console"]
+      else [] end) as $p
   | ($p[0] // "") as $p0 | ($p[1] // "") as $p1
   | ($a | index("-m")) as $mi
   | (if $mi == null then "" else ($a[$mi + 1] // "") end) as $mod
@@ -635,10 +648,10 @@ def publish_kind:
     elif ($h | IN("dart", "flutter")) and $p0 == "pub" and $p1 == "publish" then "\($h) pub publish"
     elif $h == "swift" and $p0 == "package-registry" and $p1 == "publish" then "swift package-registry publish"
     elif $h == "mix" and ($p | any(test("^hex\\.(publish|retire|owner)$"))) then "mix hex.publish"
-    elif ($h | IN("mvn", "mvnw")) and ($p | any(test("(^|:)deploy($|[:-])|^release:|site-deploy"))) then "\($h) deploy"
-    elif ($h | IN("gradle", "gradlew")) and ($p | any(test("(^|:)(publish|upload)") and (test("ToMavenLocal$") | not))) then "\($h) publish"
+    elif ($h | IN("mvn", "mvnw")) and ($p | any(test("^(deploy|site-deploy)$|^(deploy|release):"))) then "\($h) deploy"
+    elif ($h | IN("gradle", "gradlew")) and ($p | any(test("(^|:)(publish|upload)[A-Za-z0-9]*$") and (test("ToMavenLocal$") | not))) then "\($h) publish"
     elif ($h | IN("sbt", "lein")) and ($p | any(IN("publish", "publishSigned", "deploy", "release"))) then "\($h) publish"
-    elif ($h | IN("make", "gmake")) and ($p | any(ship_target or . == "push")) then "\($h) \([$p[] | select(ship_target or . == "push")][0])"
+    elif ($h | IN("make", "gmake")) and ($p | any(make_ship_target)) then "\($h) \([$p[] | select(make_ship_target)][0])"
     elif ($h | IN("npm", "pnpm", "yarn", "bun")) and ($p0 | IN("run", "run-script")) and ($p1 | ship_target) then "\($h) run \($p1)"
     elif ($h | IN("yarn", "pnpm")) and ($p0 | ship_target) then "\($h) \($p0)"
     elif $h == "rake" and ($p | any(test("^release(\\[|:|$)"))) then "rake release"
