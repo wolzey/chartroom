@@ -68,15 +68,16 @@ grep -F -x '::warning title=Flaky test::flake-once.sh failed then passed on retr
 grep -F -x -- '- flake-once.sh failed then passed on retry' "$summary" >/dev/null \
   || fail "passing retry did not list the file in the summary"
 echo "ok flake warning"
-# A leading :: is a workflow command. Indent it so the log still shows the
-# text and this step does not record a Flaky test annotation.
-sed 's/^::/  ::/' "$tmp/out" >"$tmp/shown"
-if grep -q '^::' "$tmp/shown"; then
-  fail "shown log still starts a workflow command"
+# Indenting :: does not stop this runner from recording a warning. Stop
+# command processing while the captured warning is printed, then resume.
+# The marker is new each run so it cannot appear inside the replay.
+stop_marker=$(uuidgen)
+if grep -F -q -- "$stop_marker" "$tmp/out"; then
+  fail "stop marker appeared in the replay"
 fi
-grep -F -x '  ::warning title=Flaky test::flake-once.sh failed then passed on retry' "$tmp/shown" >/dev/null \
-  || fail "shown log hid the warning text"
-cat "$tmp/shown"
+echo "::stop-commands::${stop_marker}"
+cat "$tmp/out"
+echo "::${stop_marker}::"
 
 # The same file fails again. The shard stays red and emits no warning.
 tmp=$work/twice
