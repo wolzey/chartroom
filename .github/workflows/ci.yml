@@ -523,10 +523,12 @@ jobs:
             } >"$script"
             echo "  ${w}s ${file} (${expect} tests, ${note})"
           done <"$tmp/shard-$SHARD.tsv"
-          # A pool script that fails runs once more by itself. The shard
-          # fails only if that script fails again. A script that then passes
-          # is a flake, and the log names it. One script, run alone, is not
-          # a pool, so it is not retried.
+          # A pool script that fails runs once more by itself when the job
+          # log has one row per pool script and the pool exit equals that
+          # failure count, from 1 to 101. A shorter log, or any other exit,
+          # keeps the pool's own status. The shard fails only if a retried
+          # script fails again. One script, run alone, is not a pool, so it
+          # is not retried.
           retry_pool() {
             local seq exitval signal command
             local script name bad
@@ -535,6 +537,8 @@ jobs:
             local eof=0
             local noted=0
             local safe
+            local data_rows=0
+            local bad_rows=0
 
             if [[ ! -f "$tmp/joblog" ]]; then
               if ((status != 0)); then
@@ -550,12 +554,14 @@ jobs:
               seq=""
               IFS=$'\t' read -r seq _ _ _ _ _ exitval signal command || eof=1
               [[ -z "${seq:-}" || "$seq" == "Seq" ]] && continue
+              data_rows=$((data_rows + 1))
               bad=0
               [[ "${exitval:-}" != "0" ]] && bad=1
               [[ -n "${signal:-}" && "$signal" != "0" ]] && bad=1
               if ((bad == 0)); then
                 continue
               fi
+              bad_rows=$((bad_rows + 1))
               script="${command##* }"
               if [[ "$script" != *.sh || ! -f "$script" ]]; then
                 echo "========== POOL FAIL: job log names no script file (${command:-empty}) =========="
@@ -565,43 +571,43 @@ jobs:
               failed_scripts+=("$script")
             done <"$tmp/joblog"
 
-            if ((${#failed_scripts[@]} == 0)); then
-              if ((unparsed != 0)); then
-                status=1
-              elif ((status != 0)); then
-                echo "========== POOL FAIL: the pool exited ${status} and the job log lists no failed script =========="
-              fi
-              return 0
-            fi
-
-            status=0
-            for script in "${failed_scripts[@]}"; do
-              name="${script##*/}"
-              echo "========== POOL FLAKE: ${name} failed in the pool; running it alone =========="
-              if bash "$script"; then
-                echo "========== POOL FLAKE: ${name} failed in the pool and passed alone =========="
-                # A pass here used to leave only a log line, so the green
-                # run hid the flake. The warning shows on the check, and
-                # the summary lists every file that failed then passed.
-                safe=$name
-                safe=${safe//'%'/'%25'}
-                safe=${safe//$'\r'/'%0D'}
-                safe=${safe//$'\n'/'%0A'}
-                printf '::warning title=Flaky test::%s failed then passed on retry\n' "$safe"
-                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-                  if ((noted == 0)); then
-                    printf '\n### Flaky tests\n\n' >> "$GITHUB_STEP_SUMMARY"
-                    noted=1
+            # GNU parallel's exit is the number of failed jobs, 1 to 101.
+            # A shorter log means some scripts never ran. Do not clear that
+            # failure just because one script passes alone.
+            if ((data_rows == nscripts && unparsed == 0 && bad_rows >= 1 && bad_rows <= 101 && status == bad_rows)); then
+              status=0
+              for script in "${failed_scripts[@]}"; do
+                name="${script##*/}"
+                echo "========== POOL FLAKE: ${name} failed in the pool; running it alone =========="
+                if bash "$script"; then
+                  echo "========== POOL FLAKE: ${name} failed in the pool and passed alone =========="
+                  # A pass here used to leave only a log line, so the green
+                  # run hid the flake. The warning shows on the check, and
+                  # the summary lists every file that failed then passed.
+                  safe=$name
+                  safe=${safe//'%'/'%25'}
+                  safe=${safe//$'\r'/'%0D'}
+                  safe=${safe//$'\n'/'%0A'}
+                  printf '::warning title=Flaky test::%s failed then passed on retry\n' "$safe"
+                  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                    if ((noted == 0)); then
+                      printf '\n### Flaky tests\n\n' >> "$GITHUB_STEP_SUMMARY"
+                      noted=1
+                    fi
+                    printf -- '- %s failed then passed on retry\n' "$name" >> "$GITHUB_STEP_SUMMARY"
                   fi
-                  printf -- '- %s failed then passed on retry\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo "========== POOL FAIL: ${name} failed in the pool and failed again =========="
+                  status=1
                 fi
-              else
-                echo "========== POOL FAIL: ${name} failed in the pool and failed again =========="
+              done
+            else
+              if ((unparsed != 0 && status == 0)); then
                 status=1
               fi
-            done
-            if ((unparsed != 0)); then
-              status=1
+              if ((status != 0)); then
+                echo "========== POOL FAIL: pool exited ${status} with ${data_rows} job log rows for ${nscripts} scripts and ${bad_rows} failures; not retrying =========="
+              fi
             fi
           }
           status=0
