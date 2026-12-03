@@ -168,7 +168,7 @@ def sh_braces:
 # A word read at the top level ends: its brace expansion's words, the first with its nested
 # commands, each with its value (wv: what the shell passes, quotes removed). One that would make
 # too many is the commander's to look at.
-def lx_flushw:
+def lx_flushw0:
   if .w == null then .
   elif .w + .wv | test("[\u0001\u0002\u0003]") | not then .o[.o | length] = .w | .v[.v | length] = .wv | .n[.n | length] = .nw | .w = null | .wv = null | .nw = []
   else
@@ -183,6 +183,19 @@ def lx_flushw:
         (if $rd != null and $i > 0 then .o[.o | length] = $rd | .v[.v | length] = $rd | .n[.n | length] = [] else . end)
         | .o[.o | length] = $x.w[$i] | .v[.v | length] = $x.v[$i] | .n[.n | length] = (if $i == 0 then .nw else [] end))
     | .w = null | .wv = null | .nw = []
+  end;
+# A target after zsh's >! or >>! (<bang>: the operator): bash writes the !-named file, zsh the
+# rest, so the word goes out twice, bash's spelling first (with no nested commands, read once).
+# A blank after the ! (`>! f`) leaves the shells apart on what follows (bash: the file `!`, and f
+# an argument; zsh: f the target), and one reading cannot hold both: the line is not read.
+def lx_flushw:
+  if (.bang // null) == null then lx_flushw0
+  else .bang as $op | .w as $w | .wv as $wv | .nw as $nw | .bang = null
+    | (if $w == $op then .un = true else . end)
+    | if $w != null and ($w | startswith($op)) and (($wv // "") | startswith($op)) then
+        .w = $op + "!" + $w[($op | length):] | .wv = $op + "!" + $wv[($op | length):] | .nw = []
+        | lx_flushw0 | .w = $w | .wv = $wv | .nw = $nw | lx_flushw0
+      else lx_flushw0 end
   end;
 def lx_flushs: if .s != null then .o[.o | length] = .s | .v[.v | length] = .s | .n[.n | length] = [] | .s = null else . end;
 # Text of a word: <raw> as written, <out> as it reads, <val> as the shell passes it.
@@ -281,6 +294,10 @@ def lx_code($x; $n):
     else .st[-1].raw += $x | .st[-1].o += $x | .ws = false end
   # (>| and >&file write a file like >; <&3 reads like <)
   elif ($x == "|" or $x == "&") and lx_redirop then .ln[.ln | length] = $x
+  # zsh's >! and >>! write like >| (past noclobber); bash reads the ! as the start of the target's
+  # name. Both: lx_flushw writes the !-named file (bash) and the rest of the word (zsh).
+  elif ($x | startswith("!")) and lx_redirop and (.w | test(">$")) then
+    .bang = .w | lx_word($x; $x[1:])
   elif $x == "\n" then lx_newline
   # { opens a group only as a word of its own; } closes one at a word's start. Elsewhere they,
   # and a comma, are a word's text, marked for brace expansion (lx_flushw).
@@ -512,23 +529,26 @@ def sh_groups:
           (if (.cur | length) > 0 then .g[.g | length] = {t: .cur, v: .cv, n: [.nn[][]], sep: .sep} | .cur = [] | .cv = [] | .nn = [] | .sep = $t else .sep += $t end)
         else .cur[.cur | length] = $t | .cv[.cv | length] = ($l.vals[$i] // $t) | .nn[.nn | length] = $l.nest[$i] end)
   | .g;
-# One command from its tokens; none when it has no words and writes nothing. (A line of redirects
-# alone still writes: `>f` truncates f, and zsh's `>>f <g` copies g into it.)
+# One command from its tokens; none when it has no words and redirects nothing. (A line of
+# redirects alone still writes or reads: `>f` truncates f, zsh's `>>f <g` copies g into it, and
+# zsh's `<f` prints f.) <ins>: the files it reads by `<` (never a <<< string or a heredoc).
 def seg_cmd:
   . as $toks
   # Redirects come from unquoted tokens only: an arrow inside quoted text is not one.
-  | (reduce range(0; $toks | length) as $i ({w: [], r: [], skip: false};
+  | (reduce range(0; $toks | length) as $i ({w: [], r: [], in: [], skip: false};
        if .skip then .skip = false
        elif ($toks[$i] | test("^[0-9]*>>?$")) then .r[.r | length] = (($toks[$i + 1] // "") | unq) | .skip = true
        elif ($toks[$i] | test("^[0-9]*>>?[^>]")) then .r[.r | length] = ($toks[$i] | sub("^[0-9]*>>?"; "") | unq)
+       elif ($toks[$i] | test("^[0-9]*<$")) then .in[.in | length] = (($toks[$i + 1] // "") | unq) | .skip = true
        elif ($toks[$i] | test("^[0-9]*<+$")) then .skip = true
-       elif ($toks[$i] | test("^[0-9]*<[^<]")) then .
+       elif ($toks[$i] | test("^[0-9]*<[^<]")) then .in[.in | length] = ($toks[$i] | sub("^[0-9]*<"; "") | unq)
        else .w[.w | length] = ($toks[$i] | unq) end)) as $parts
   | [$parts.r[] | select(. != "" and (startswith("&") | not))] as $redirs
+  | [$parts.in[] | select(. != "" and (startswith("&") | not) and (test("^[0-9-]+$") | not))] as $ins
   | {w: $parts.w, env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers
-  | select((.w | length) > 0 or (.env | length) > 0 or ($redirs | length) > 0)
+  | select((.w | length) > 0 or (.env | length) > 0 or ($redirs | length) > 0 or ($ins | length) > 0)
   | {env, sudo, xargs, wrappers: .wrapped, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
-     redirs: $redirs};
+     redirs: $redirs, ins: $ins};
 # The scripts a group of tokens (sh_groups) hands a shell, as the shell gets them (the words'
 # values, not their quoted text): a shell's -c script, wherever the shell is named (`find -exec
 # sh -c '...'`, `docker exec x bash -c '...'`), its <<< string, and eval's words.
@@ -555,7 +575,7 @@ def sh_scripts:
 # How deep the reader follows nested commands. Past it, and wherever the reader could not be
 # sure of the line, it adds an unread command: the commander's look (seg_classes).
 def sh_cap: 8;
-def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], unread: true};
+def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], ins: [], unread: true};
 # A line, or one group of its tokens (sh_groups): each command, then the commands nested in it.
 # With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
 # body that runs nowhere on its line: its commands count, its unread marks do not.
@@ -667,6 +687,17 @@ def publish_kind:
     else null end;
 
 # Each commander match of one command, as {class, kind, seg}.
+# gh's words past its repository flag (-R/--repo <[HOST/]OWNER/REPO>, anywhere on the line: gh
+# reads it before or after the subcommand), and the repositories that flag names.
+def gh_words: reduce .args[] as $w ({out: [], skip: false};
+  if .skip then .skip = false
+  elif ($w | IN("-R", "--repo")) then .skip = true
+  elif ($w | test("^(--repo=|-R.)")) then .
+  else .out += [$w] end) | .out;
+def gh_repos: [range(0; .args | length) as $i | .args[$i] as $w
+  | if ($w | IN("-R", "--repo")) then (.args[$i + 1] // "") elif ($w | startswith("--repo=")) then ($w | ltrimstr("--repo="))
+    elif ($w | test("^-R.")) then ($w | ltrimstr("-R")) else empty end];
+def repo_norm: ascii_downcase | sub("^https?://"; "") | sub("^(www\\.)?github\\.com/"; "") | sub("\\.git$"; "") | sub("/+$"; "");
 def seg_classes:
   . as $s | (.args | join(" ")) as $line | .head as $h | (.args[0] // "") as $a0 | (.args[1] // "") as $a1
   # the words that name things (a quoted phrase with spaces is text, not a target)
@@ -684,8 +715,14 @@ def seg_classes:
           elif $g.sub == "config" and ($g.sargs | any(test("^--?(get|get-all|get-regexp|list|l|show-origin|show-scope|name-only)$")) | not) and (($g.sargs | map(select(startswith("-") | not)) | length) > 1 or ($g.sargs | any(test("^--(unset|unset-all|add|replace-all|edit|e|remove-section|rename-section)$"))))
             then {class: "controls", kind: "git config"}
           else empty end) else empty end),
-      (if $h == "gh" then
-        if $a0 == "pr" and ($a1 | test("^(create|merge|comment|review|close|edit|ready|reopen|lock|unlock)$")) then {class: "outward", kind: "gh-pr-\($a1)"}
+      (if $h == "gh" then ($s | gh_words) as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
+        # A flag before the command's words (`gh --squash --auto pr merge`, `gh pr --x y merge`):
+        # gh still finds the command past it, but which words are its values cannot be told here.
+        | if (($a0 | startswith("-")) and ($gw[1:] | any(startswith("-") | not)))
+             or (($a0 | test("^(pr|issue|release|repo|workflow|run|secret|variable|gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache|auth|extension|alias|config)$"))
+                 and ($a1 | startswith("-")) and ($gw[2:] | any(startswith("-") | not)))
+          then {class: "outward", kind: "gh with a flag before its command"}
+        elif $a0 == "pr" and ($a1 | test("^(create|merge|comment|review|close|edit|ready|reopen|lock|unlock)$")) then {class: "outward", kind: "gh-pr-\($a1)"}
         elif $a0 == "issue" and ($a1 | test("^(create|comment|close|edit|reopen|delete|transfer|lock|unlock|pin|unpin|develop)$")) then {class: "outward", kind: "gh issue \($a1)"}
         elif $a0 == "release" and ($a1 | test("^(create|delete|edit|upload|delete-asset)$")) then {class: "outward", kind: "gh release \($a1)"}
         elif $a0 == "repo" and ($a1 | test("^(create|delete|fork|edit|rename|archive|unarchive|sync|set-default|deploy-key)$")) then {class: "outward", kind: "gh repo \($a1)"}
@@ -758,9 +795,10 @@ def positionals: reduce .[] as $w ({out: [], skip: false};
   if .skip then .skip = false
   elif ($w | startswith("-")) then (if (value_flags | index($w)) then .skip = true else . end)
   else .out += [$w] end) | .out;
-def no_repo_flag: .args | any(test("^(-R|--repo)(=|$)")) | not;
-# gh pr <verb> [<the task's branch>] without -R: no target means the current branch's PR.
-def gh_target_ok($b; $cur): (.args[2:] | positionals | first // "") as $t | no_repo_flag and $b != "" and (($t == "" and $cur == $b) or $t == $b);
+# A repository flag, if any, names only the task's own repo: a grant never reaches another one.
+def own_repo_only($repo): gh_repos | all(repo_norm as $r | $r != "" and $r == ($repo // "" | repo_norm));
+# gh pr <verb> [<the task's branch>] on the task's own repo: no target means the current branch's PR.
+def gh_target_ok($b; $cur; $repo): (gh_words[2:] | positionals | first // "") as $t | own_repo_only($repo) and $b != "" and (($t == "" and $cur == $b) or $t == $b);
 
 # A branch the task may push with push-branch: its own, one stacked on it (<branch>-2, <branch>/part), or
 # any other it made, but never a shared one (main, master, develop, staging, production, trunk, release*,
@@ -810,19 +848,30 @@ def api_resolve_ok:
     and ([$a[] | select(startswith("query="))] | length == 1 and (.[0] | sub("^query="; "") | test("^\\s*mutation\\s*[A-Za-z_]*\\s*\\{\\s*resolveReviewThread\\s*\\(\\s*input\\s*:\\s*\\{\\s*threadId\\s*:\\s*\"?[A-Za-z0-9_=+/-]+\"?\\s*\\}\\s*\\)\\s*\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*\\}\\s*$")));
 # A command's environment prefix that changes nothing a grant cares about: the ssh command git uses.
 def env_ok: (.env // []) | all(test("^GIT_SSH_COMMAND="));
+# A command that sets a variable that can point gh or git at another repository, host, account or
+# config (GH_REPO, GH_HOST, GH_TOKEN, GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*, HOME...) for what runs
+# after it: `export GH_REPO=o/r &&`, `GIT_DIR=/o/.git; export GIT_DIR;`, `read GH_REPO`,
+# `printf -v GH_REPO`, or under `set -a`. Pagers, editors, tracing and the author's name are not.
+def sets_repo_env:
+  ((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray")) then .args else [] end))
+  | any(test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([+]?=|$)")
+        and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)([+]?=|$)") | not));
 
-def grant_for($R; $grants): # one outward match -> the grant that covers it, or null
+def grant_for($R; $grants; $segs): # one outward match -> the grant that covers it, or null
   . as $m | $R.branch as $b | $R.current_branch as $cur | .seg as $s
-  | if ($s | env_ok | not) then null
+  # (a line that sets such a variable anywhere gets no grant: it may aim the call elsewhere; nor a gh
+  # PR call with bundled short flags, where -dR <repo> or -dH <branch> would pass unseen)
+  | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) then null
+    elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
-    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur)) then "open-pr"
-    elif $m.kind == "gh-pr-create" and ($grants | index("open-pr")) and ($s | no_repo_flag) and $b != ""
+    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo)) then "open-pr"
+    elif $m.kind == "gh-pr-create" and ($grants | index("open-pr")) and ($s | own_repo_only($R.repo)) and $b != ""
          and (($s.args | join(" ")) as $l | if ($l | test("(^|[[:space:]])(-H|--head)([[:space:]=]|$)")) then ($l | test("(^|[[:space:]])(-H|--head)[[:space:]=]+" + ($b | esc) + "([[:space:]]|$)")) else $cur == $b end)
       then "open-pr"
     elif $m.kind == "gh-pr-merge" and ($grants | index("merge-auto")) and ($s.args | index("--auto")) and ($s.args | any(IN("--squash", "-s")))
-         and ($s.args | any(test("^(--admin|--merge|-m|--rebase|-r|--delete-branch|-d|--body|-b|--body-file|-F|--subject|-t)(=|$)")) | not) and ($s | gh_target_ok($b; $cur))
+         and ($s.args | any(test("^(--admin|--merge|-m|--rebase|-r|--delete-branch|-d|--body|-b|--body-file|-F|--subject|-t)(=|$)")) | not) and ($s | gh_target_ok($b; $cur; $R.repo))
       then "merge-auto"
-    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur)) then "comment-pr"
+    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo)) then "comment-pr"
     elif $m.kind == "gh api write" and ($grants | index("comment-pr")) and (($s | api_reply_ok($R)) or ($s | api_resolve_ok)) then "comment-pr"
     else null end;
 
@@ -912,7 +961,7 @@ def seg_readonly:
   and (.head != "sed" or (.args | any(test("^-[a-zA-Z]*i|^--in-place")) | not))
   and (((.head | IN("awk", "gawk")) | not) or (.args | any(test("inplace|system")) | not))
   and (.head != "git" or git_readonly)
-  and (.head != "gh" or ((.args[0] // "") as $a0 | (.args[1] // "") as $a1
+  and (.head != "gh" or (gh_words as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
        | (($a0 | test("^(pr|issue|run|release|repo|workflow|search|status|label|cache|ruleset|project|gist)$")) and ($a1 | test("^(view|list|checks|diff|status|watch|download|ls)$")))
          or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
@@ -1198,7 +1247,7 @@ def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
     elif ($mt.grant // null) | IN("prod-read", "comment-pr") then
       $mt.grant as $g
       | if ($m | length) > 0 then
-          [$m[] | if .class == "outward" then {g: grant_for($R; [$g]), segs: [.seg]}
+          [$m[] | if .class == "outward" then {g: grant_for($R; [$g]; $segs), segs: [.seg]}
             elif $tool == "Bash" and $g == "prod-read" and (.class | IN("production", "flags"))
                  and (match_segs($segs) as $ms | ($ms | length) > 0 and ($ms | all(seg_reads)))
               then {g: "prod-read", segs: match_segs($segs)}
@@ -1304,9 +1353,11 @@ def bash_tracked_writes($segs; $R):
       | .exec_paths += $seg_epaths
       | .cd_arg_paths += (
           if $okc and ($cs | length) > 0 and ($cs | any(. != ($R.cwd // "")))
-             and ($s.head != "" and ($s.head | IN("cd", "pushd", "popd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
           then
-            [$sx.args[] | select(. != "" and (startswith("-") | not) and (test("[[:space:]$`]") | not))
+            # the files it reads with < (any command, a bare `<f` too), and its arguments
+            [(($s.ins // []) | map(expand_vars($vars)))[],
+             (if $s.head != "" and ($s.head | IN("cd", "pushd", "popd", "export", "declare", "typeset", "local", "readonly", "unset") | not) then $sx.args[] else empty end)
+             | select(. != "" and (startswith("-") | not) and (test("[[:space:]$`]") | not))
              | . as $ra
              | if ($ra | startswith("/") or startswith("~/") or . == "~") then ($ra | resolve("/"; $R.user_home))
                else ($cs[] | . as $c | $ra | resolve($c; $R.user_home)) end]
@@ -1370,7 +1421,7 @@ def decide:
   # What the text checks (secrets, flags, money) read: for Bash the commands, their words,
   # URLs, redirects, and relative args resolved against tracked cd directories (so `cd ~/.aws &&
   # cat credentials` still matches secret_text), never quoted phrases or heredoc bodies.
-  | (if $tool == "Bash" then ([$segs[] | .path, (.args[] | select(test("[[:space:]]") | not)), .redirs[]] + $tw.cd_arg_paths) | join(" ")
+  | (if $tool == "Bash" then ([$segs[] | .path, (.args[] | select(test("[[:space:]]") | not)), .redirs[], (.ins // [])[]] + $tw.cd_arg_paths) | join(" ")
      elif (file_tools | index($tool)) then $paths | join(" ")
      elif ($tool | startswith("mcp__")) then ($in | tostring)
      else "" end) as $text
@@ -1431,7 +1482,7 @@ def decide:
               # or flags one by prod-read when its commands only read. Then the line's other
               # commands must be ones the local rule would pass, so a grant never carries an
               # unread command along (`git push origin <branch>; rm -rf ~/x`).
-              [$m[] | if .class == "outward" then {g: grant_for($R; $q.grants // []), segs: [.seg]}
+              [$m[] | if .class == "outward" then {g: grant_for($R; $q.grants // []; $segs), segs: [.seg]}
                 elif $tool == "Bash" and (.class | IN("production", "flags")) and (($q.grants // []) | index("prod-read"))
                      and (match_segs($segs) as $ms | ($ms | length) > 0 and ($ms | all(seg_reads)))
                   then {g: "prod-read", segs: match_segs($segs)}

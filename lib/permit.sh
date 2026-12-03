@@ -162,8 +162,10 @@ permit_query() { # <id> <event> <payload>
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
     base="${base#origin/}"; base="${base#refs/heads/}"; [[ "$base" =~ ^[0-9a-f]{40}$ ]] && base=""
   fi
-  # The task's repo and the pull requests its record names, only for a GitHub API write a grant could cover.
-  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ]]; then
+  # The task's repo and the pull requests its record names, only for a GitHub API write a grant could
+  # cover, or a gh call that names a repository (-R/--repo): a grant covers only the task's own.
+  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ||
+        ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]] && "$cmd" =~ (^|[[:space:]])(-R|--repo) ) ) ]]; then
     repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
     if [[ "$repo" == github.com/*/* ]]; then
       repo="${repo#github.com/}"

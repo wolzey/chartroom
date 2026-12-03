@@ -171,6 +171,19 @@ are stable from 0.1.0.
 - The Bash reader missed three hidden writes: a `$(...)` inside single quotes in `$(( ))` or `(( ))` (bash and zsh both run
   it), a redirect-only command such as `>.zshrc` after a `cd`, and a brace-expanded redirect target such as
   `> /h/tasks/x/{notes,meta.json}` (zsh writes every word). Each now gets the verdict of the plain form.
+- zsh's clobber redirects `>!` and `>>!` (also `2>!`, `&>!`, `>&!`) were not read as writes: `echo x >!~/.zshrc` was
+  local work. The reader now records the target as both shells spell it (bash writes `!name`, zsh `name`). With a blank
+  after the `!` (`>! f`), bash and zsh disagree about which word is the target, so the line is not read and gets a card.
+- An input redirect from a secret was not read as a secret's path: `cat < ~/.ssh/id_rsa`, zsh's bare `<~/.aws/credentials`,
+  `$(< ~/.ssh/id_ed25519)` and `cd ~/.ssh && <id_rsa` were local work. Each is now a `commander:secrets` card, and a
+  bare `< README.md` in the worktree is local work instead of an unlisted card.
+- gh's `-R/--repo` before the subcommand (`gh -R other/repo pr merge`), or any flag there (`gh --squash --auto pr
+  merge 5`), hid the call from the outward rules; a bundled `-dR other/repo` rode the task's grants; and so did a
+  `GH_REPO`, `GH_HOST`, `GH_TOKEN`, `GIT_DIR`, `GIT_CONFIG_*` or `HOME` set earlier on the line. Outward gh calls are now
+  classified past `-R/--repo`, a flag before the command's words makes the call outward, a grant covers `-R/--repo`
+  only when it names the task's own repository and never a gh PR call with bundled short flags, and a line that sets a
+  `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or `XDG_CONFIG_HOME` gets no grant (a pager, editor, tracing,
+  author or `GIT_SSH_COMMAND` setting still does).
 - Publishing, deploying and merging through a package or forge tool was local work: `cargo publish`, `poetry`/`uv`
   `publish`, `mvn deploy`, `gradle publish`, `dotnet nuget push`, `make deploy`, `npm run deploy`, `twine upload`,
   `gem push`, `glab mr merge` and the like now card as outward calls, and `chartroom rule permit --cmd` refuses them.

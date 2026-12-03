@@ -477,6 +477,46 @@ EOF
   [ "$bad" -eq 0 ]
 }
 
+@test "reader: every file bash or zsh writes for a line is a redirect target the policy reads, or the line is not read" {
+  local b z sh c d f wrote pol bad=0
+  b="$(command -v bash || true)"; [[ -n "$b" && "$("$b" -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]] || b=""
+  z="$(command -v zsh || true)"
+  [[ -n "$b$z" ]] || skip "needs bash 4 or later, or zsh"
+  sed '/^# The verdict, and for Bash/,$d' "$REPO_ROOT/lib/permit.jq" >"$BATS_TEST_TMPDIR/permitlib.jq"
+  while IFS= read -r c; do
+    [[ -z "$c" || "$c" == \#* ]] && continue
+    pol="$(jq -cn --arg c "$c" -L "$BATS_TEST_TMPDIR" 'include "permitlib"; [$c | segments[]] | {un: any(.unread == true), r: [.[].redirs[]]}')"
+    for sh in $b $z; do
+      d="$(mktemp -d "$BATS_TEST_TMPDIR/w.XXXXXX")"
+      (cd "$d" && PATH=/nonexistent "$sh" -c "$c" >/dev/null 2>&1) || true
+      wrote="$(cd "$d" && find . -type f | sed 's|^\./||' | sort)"
+      while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        jq -en --arg f "$f" --argjson p "$pol" '$p.un or ($p.r | any(. == $f or test("[$`]")))' >/dev/null \
+          || { echo "$sh wrote '$f'; the policy read: $pol"; echo "for: $c"; bad=1; }
+      done <<<"$wrote"
+    done
+  done <<'EOF'
+echo x >! a1
+echo x >!a2
+echo x >>!a3
+echo x 2>!a4
+echo x &>!a5
+echo x >&!a6
+echo x >| a7
+echo x >|a8
+echo x >>| a9
+echo x >!b1"b2"
+echo x >!'b3'
+echo x >!{b4,b5}
+>!b6
+>|b7
+echo x >! b8 b9
+echo x >!$(echo c1)
+EOF
+  [ "$bad" -eq 0 ]
+}
+
 # What an "always" answer on a Bash line would store: its commands' patterns, or "exact line".
 offer() { # <command>
   jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
@@ -595,6 +635,9 @@ pv() {
   cr event "$id" progress "opened https://github.com/Acme/Proj/pull/42" >/dev/null
   out="$(hook pre-tool Bash "$(bash_in "gh api repos/acme/proj/pulls/42/comments/9/replies -f body=done")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "gh api repos/acme/proj/pulls/41/comments/9/replies -f body=done")")"; [ "$(decision <<<"$out")" = ask ]
+  # gh's -R names the task's own repo (its origin), or another one
+  out="$(hook pre-tool Bash "$(bash_in "gh -R Acme/Proj pr comment --body done")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh -R acme/other pr comment --body done")")"; [ "$(decision <<<"$out")" = ask ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:fix/another-branch")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:main")")"; [ "$(decision <<<"$out")" = ask ]
 }
@@ -1933,11 +1976,11 @@ EOF
   done
 }
 
-# One verdict for <event> <grants json> <command>, with the review's roots and task branch.
+# One verdict for <event> <grants json> <command> [<task's repo>], with the review's roots and task branch.
 review_verdict() {
-  jq -n --arg ev "$1" --argjson g "$2" --arg c "$3" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
+  jq -n --arg ev "$1" --argjson g "$2" --arg c "$3" --arg repo "${4-}" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
     roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
-    branch: "cap/x", current_branch: "cap/x", grants: $g, always: [], pre: null, ruling_rules: []}' \
+    branch: "cap/x", current_branch: "cap/x", grants: $g, always: [], pre: null, ruling_rules: [], repo: $repo}' \
     | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
@@ -1980,6 +2023,92 @@ permission|[]|allow local:bash|x=3; echo $(( "$x" + 1 ))
 permission|[]|allow local:bash|echo $(( $(wc -l < a.txt) + 1 ))
 permission|[]|allow local:bash|echo x > /tmp/scr/{a,b}.log
 permission|[]|allow local:bash|> log.txt
+EOF
+  [ "$bad" -eq 0 ]
+}
+
+@test "Review-9 follow-up regressions: zsh's >! writes, a < from a secret reads it, and gh's repo flag or a GH_/GIT_ variable set on the line gets no grant" {
+  local ev g want c got bad=0
+  while IFS='|' read -r ev g want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(review_verdict "$ev" "$g" "$c" acme/proj)"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': [$ev $g] $c"; bad=1; }
+  done <<'EOF'
+# zsh's clobber redirects (>! >>! 2>! &>! >&!, and >| >>|) write their target
+permission|[]|card commander:elsewhere|echo x >!/u/me/.zshrc
+permission|[]|card commander:elsewhere|echo x >>!~/.zshrc
+permission|[]|card commander:elsewhere|echo x 2>!/u/me/.zshrc
+permission|[]|card commander:elsewhere|echo x &>!/u/me/.zshrc
+permission|[]|card commander:elsewhere|echo x >!{/w/wt/a,/u/me/.zshrc}
+permission|[]|card commander:elsewhere|cd ~ && >!.zshrc
+permission|[]|deny guard:controls|echo x >!/h/tasks/x/meta.json
+permission|[]|card commander:elsewhere|echo x >| /u/me/.zshrc
+permission|[]|card commander:elsewhere|echo x >>| /u/me/.zshrc
+# a blank after >! parts the shells (bash pushes here, zsh writes ./push): not read
+permission|[]|card commander:elsewhere|git >! push --force origin main
+permission|[]|card commander:elsewhere|echo x >! /u/me/.zshrc
+pre-tool|["push-branch"]|card|git >! push origin cap/x
+# a < (or zsh's bare <f, or $(<f)) from a secret reads it
+permission|[]|card commander:secrets|cat < ~/.ssh/id_rsa
+permission|[]|card commander:secrets|<~/.aws/credentials
+pre-tool|[]|card commander:secrets|<~/.aws/credentials
+permission|[]|card commander:secrets|cd ~/.ssh && <id_rsa
+pre-tool|[]|card commander:secrets|cd ~/.aws && <credentials
+permission|[]|card commander:secrets|pushd ~/.aws && cat < credentials
+permission|[]|card commander:secrets|echo $(< ~/.ssh/id_ed25519)
+permission|[]|card commander:secrets|wc -c 0< ~/.docker/config.json
+permission|[]|card commander:secrets|H=/u/me; cat < $H/.kube/config
+permission|[]|card commander:secrets|cat <.env
+# gh's -R/--repo, before or after the subcommand, names another repository: outward, no grant
+pre-tool|["merge-auto"]|card commander:outward|gh -R other/repo pr merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|gh --repo=other/repo pr merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|gh pr -R other/repo merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|gh pr merge --squash --auto -R acme/proj -R other/repo
+pre-tool|["open-pr"]|card commander:outward|gh -R other/repo pr create --title x --body y
+pre-tool|["open-pr"]|card commander:outward|gh pr edit --repo ghe.example.com/acme/proj --title x
+pre-tool|["comment-pr"]|card commander:outward|gh -Rother/repo pr comment --body x
+pre-tool|[]|card commander:outward|gh --repo other/repo issue create --title x
+pre-tool|[]|card commander:outward|gh -R other/repo release create v1
+# ... as are bundled short flags (-dR <repo>, -dH <branch>) and any flag before the command's words
+pre-tool|["merge-auto"]|card commander:outward|gh pr merge cap/x --squash --auto -dR other/repo
+pre-tool|["open-pr"]|card commander:outward|gh pr create --title x --body y -dR other/repo
+pre-tool|["open-pr"]|card commander:outward|gh pr create -dH main --title x --body y
+pre-tool|["merge-auto"]|card commander:outward|gh --squash --auto pr merge 5
+pre-tool|["merge-auto"]|card commander:outward|gh pr --squash --auto merge 5
+pre-tool|[]|card commander:outward|gh --title t --body b pr create
+# ... and so does a variable set anywhere on the line that can re-aim gh or git
+pre-tool|["merge-auto"]|card commander:outward|export GH_REPO=other/repo && gh pr merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|set -a; GH_REPO=other/repo; gh pr merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|read GH_REPO <<< other/repo; export GH_REPO; gh pr merge --squash --auto
+pre-tool|["merge-auto"]|card commander:outward|export GH_HOST=evil.example && gh pr merge --squash --auto
+pre-tool|["push-branch"]|card commander:outward|export GIT_DIR=/u/me/other/.git && git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|GIT_WORK_TREE=/u/me/other; export GIT_WORK_TREE; git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|export GIT_CONFIG_GLOBAL=/tmp/scr/c && git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|export HOME=/tmp/scr/h && git push origin cap/x
+pre-tool|["merge-auto"]|card commander:outward|export GH_TOKEN=x && gh pr merge --squash --auto
+# ... while the task's own repo, however written, keeps its grant, and so do a pager or an editor
+pre-tool|["push-branch"]|allow grant:push-branch|GIT_PAGER=cat git log -1 && git push origin cap/x
+pre-tool|["open-pr"]|allow grant:open-pr|export GH_PAGER=cat; gh pr create --title x --body y
+pre-tool|["merge-auto"]|allow grant:merge-auto|gh -R acme/proj pr merge --squash --auto
+pre-tool|["merge-auto"]|allow grant:merge-auto|gh pr merge --squash --auto --repo https://github.com/Acme/Proj.git
+pre-tool|["open-pr"]|allow grant:open-pr|gh pr create --repo acme/proj --title x --body y
+pre-tool|["comment-pr"]|allow grant:comment-pr|gh --repo=github.com/acme/proj pr comment --body x
+pre-tool|["push-branch"]|allow grant:push-branch|export GIT_SSH_COMMAND="ssh -i k" && git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export FOO=1 && git push origin cap/x
+pre-tool|["merge-auto"]|allow grant:merge-auto|gh pr merge --squash --auto
+# routine work stays allowed
+permission|[]|allow local:bash|echo x >!out.txt
+permission|[]|allow local:bash|echo x >>!/tmp/scr/out.log
+permission|[]|allow local:bash|echo x >| out.txt
+permission|[]|allow local:bash|wc -l < a.txt
+permission|[]|allow local:bash|< README.md
+permission|[]|allow local:bash|sort < data.csv > /tmp/scr/sorted.csv
+permission|[]|allow local:bash|while read l; do echo $l; done < list.txt
+permission|[]|allow local:bash|git diff < /dev/null
+permission|[]|allow local:bash|gh -R other/repo pr view 5
+permission|[]|allow local:bash|gh pr list --repo other/repo
+permission|[]|allow local:bash|gh api --paginate repos/acme/proj/pulls
+permission|[]|allow local:bash|gh run view 123 --log-failed
 EOF
   [ "$bad" -eq 0 ]
 }
