@@ -5,16 +5,20 @@ on:
   pull_request:
 
 # A new push to the same pull request cancels the run it replaces.
-# A push to main is keyed on the branch, so it does not cancel a pull request.
+# A push to main does not cancel another run. Cancelling the main run
+# would drop the only suite a commit gets when its pull request did not
+# run one. The group still keeps a push from cancelling a pull request.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
 # waited about 41 minutes for a runner and then failed in bats (signal 9) after
 # about 85 minutes, so it does not earn a slot. A push to main runs the suite
-# unless a pull request run of this workflow already finished the bats jobs
-# for that same commit. A run that skipped the suite does not count.
+# unless a successful pull request already finished the bats jobs, or
+# skipped them because the change was docs-only. The filtered runs list
+# lags after a pull request goes green, so the decision reads check runs
+# and then the run itself. Nothing found runs the suite.
 jobs:
   gate:
     name: privacy and shellcheck
@@ -39,13 +43,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # gh reads GH_TOKEN, not the Actions token, unless this is set.
-    # The runs API requires actions: read. pull-requests: read is the
-    # token's pull request scope. Setting any permission clears the rest,
-    # so checkout keeps contents: read.
+    # Check runs need checks: read. Every candidate run is read back,
+    # which needs actions: read, and counts only when it is a successful
+    # pull request. Setting any permission clears the rest, so checkout
+    # keeps contents: read.
     permissions:
       actions: read
+      checks: read
       contents: read
-      pull-requests: read
     outputs:
       bats: ${{ steps.d.outputs.bats }}
     steps:
@@ -64,50 +69,92 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -n "${GH_TOKEN:-}" ]]; then
-            echo "gh token is set"
-          else
-            echo "gh token is missing"
-          fi
-          # On main, skip the suite only when a pull request run already
-          # finished the bats jobs for this commit. A green run that skipped
-          # the suite does not count. A missing token or a lookup failure
-          # runs the suite.
+          # On main, skip the suite when a successful pull request already
+          # finished the bats jobs, or skipped them for a docs-only change.
+          # Check runs are grouped by workflow run. The run itself must be
+          # a pull request whose conclusion is success. A push that ran the
+          # suite, or a pull request that failed another job, does not count.
+          # Anything else runs the suite.
           if [[ "$EVENT_NAME" == "push" ]]; then
             tested=false
             lookup=fail
-            detail="no request"
-            if [[ -n "${GH_TOKEN:-}" ]] && ids="$(gh api --paginate --jq '.workflow_runs[].id' \
-                "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=pull_request&status=success&per_page=20")"; then
-              lookup=ok
-              detail="no pull request run finished the suite for ${SHA}"
-              while IFS= read -r id; do
-                [[ -z "$id" ]] && continue
-                if ! conclusions="$(gh api --paginate --jq '.jobs[] | select(.name | startswith("bats")) | .conclusion' \
-                    "repos/${REPO}/actions/runs/${id}/jobs?per_page=100")"; then
-                  lookup=fail
-                  detail="jobs lookup failed for ${id}"
-                  break
+            detail="no token"
+            if [[ -n "${GH_TOKEN:-}" ]]; then
+              if lines="$(gh api --paginate --jq '.check_runs[] | select(.app.slug == "github-actions") | select(.name | startswith("bats")) | [(.details_url // ""), (.conclusion // "none")] | @tsv' \
+                  "repos/${REPO}/commits/${SHA}/check-runs?per_page=100")"; then
+                lookup=ok
+                detail="no finished bats jobs for ${SHA}"
+                declare -A run_ok run_bad run_skip
+                run_ids=""
+                while IFS=$'\t' read -r url conclusion; do
+                  [[ -n "$url" && "$url" == *"/runs/"* ]] || continue
+                  run=${url#*/runs/}
+                  run=${run%%/*}
+                  [[ -n "$run" && "$run" != "${GITHUB_RUN_ID:-}" ]] || continue
+                  case ",${run_ids}," in
+                    *,"$run",*) ;;
+                    *) run_ids="${run_ids:+$run_ids,}$run" ;;
+                  esac
+                  case "$conclusion" in
+                    success) run_ok[$run]=$(( ${run_ok[$run]:-0} + 1 )) ;;
+                    skipped) run_skip[$run]=$(( ${run_skip[$run]:-0} + 1 )) ;;
+                    *) run_bad[$run]=$(( ${run_bad[$run]:-0} + 1 )) ;;
+                  esac
+                done <<< "$lines"
+                proof_list=()
+                docs_list=()
+                if [[ -n "$run_ids" ]]; then
+                  IFS=',' read -r -a run_list <<< "$run_ids"
+                  for run in "${run_list[@]}"; do
+                    o=${run_ok[$run]:-0}
+                    b=${run_bad[$run]:-0}
+                    s=${run_skip[$run]:-0}
+                    if (( o > 0 && b == 0 && s == 0 )); then
+                      proof_list+=("$run")
+                    elif (( s > 0 && o == 0 && b == 0 )); then
+                      docs_list+=("$run")
+                    fi
+                  done
                 fi
-                ok=0
-                bad=0
-                while IFS= read -r c; do
-                  [[ -z "$c" ]] && continue
-                  if [[ "$c" == "success" ]]; then
-                    ok=$((ok + 1))
-                  else
-                    bad=$((bad + 1))
-                  fi
-                done <<< "$conclusions"
-                if ((ok > 0 && bad == 0)); then
-                  tested=true
-                  detail="pull request run ${id} finished ${ok} bats jobs for ${SHA}"
-                  break
+                # Bats jobs can pass while the run failed another job. Read
+                # the run and keep it only when the pull request succeeded.
+                if ((${#proof_list[@]} > 0)); then
+                  for run in "${proof_list[@]}"; do
+                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                      lookup=fail
+                      detail="run lookup failed for ${run}"
+                      break
+                    fi
+                    event=${meta%%$'\t'*}
+                    conc=${meta#*$'\t'}
+                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                      tested=true
+                      o=${run_ok[$run]:-0}
+                      detail="pull request run ${run} finished ${o} bats jobs for ${SHA}"
+                      break
+                    fi
+                    detail="run ${run} finished bats jobs but is ${event} ${conc}"
+                  done
                 fi
-                detail="pull request run ${id} did not finish the suite (bats success ${ok}, other ${bad})"
-              done <<< "$ids"
-            else
-              detail="runs lookup failed for ${SHA}"
+                if [[ "$lookup" == "ok" && "$tested" == false ]] && ((${#docs_list[@]} > 0)); then
+                  for run in "${docs_list[@]}"; do
+                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                      lookup=fail
+                      detail="run lookup failed for ${run}"
+                      break
+                    fi
+                    event=${meta%%$'\t'*}
+                    conc=${meta#*$'\t'}
+                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                      tested=true
+                      detail="pull request run ${run} skipped bats as docs-only for ${SHA}"
+                      break
+                    fi
+                  done
+                fi
+              else
+                detail="check run lookup failed for ${SHA}"
+              fi
             fi
             if [[ "$lookup" == "ok" && "$tested" == true ]]; then
               echo "bats=false" >> "$GITHUB_OUTPUT"
@@ -117,12 +164,6 @@ jobs:
               echo "${detail}; running the suite"
             fi
             exit 0
-          fi
-          if [[ -n "${GH_TOKEN:-}" ]] && gh api --jq '.total_count' \
-              "repos/${REPO}/actions/workflows/ci.yml/runs?per_page=1" >/dev/null; then
-            echo "actions lookup: ok"
-          else
-            echo "actions lookup: denied"
           fi
           base="$BASE"
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -199,7 +240,7 @@ jobs:
       # zero-based job index and reads job-total. Dropping an entry
       # still runs every test.
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -228,12 +269,14 @@ jobs:
           # more is cut into pieces of 10 tests so one file cannot hold a runner
           # for the whole measured 619s of device.bats. Tests inside one piece
           # stay serial. Pieces and files share four GNU parallel slots.
-          # usage.bats stays out of that pool: on the first sharded run its
-          # re-dispatch test failed (status not 0) while other files ran beside
-          # it, and the same test passed in the serial baseline.
+          # These stay out of that pool. Each failed while other files ran
+          # beside it and passed when run alone: usage.bats (re-dispatch
+          # status), stuck.bats (a busy loop measured as idle),
+          # second-mate.bats (a stub missed its wait), and brain.bats (an
+          # upload tar the gate could not read). They run after the pool.
           serial_file() {
             case "$1" in
-              usage.bats) return 0 ;;
+              usage.bats | stuck.bats | second-mate.bats | brain.bats) return 0 ;;
               *) return 1 ;;
             esac
           }
@@ -337,6 +380,13 @@ jobs:
             read_names "$file"
             n=${#names[@]}
             if ((n == 0)); then
+              # bats accepts an indented @test. A file of only those parses
+              # as empty here, so do not skip it unless bats -c agrees.
+              got=$(bats -c "$file" | tail -n 1 | tr -d '[:space:]')
+              [[ "$got" == "0" ]] || {
+                echo "skip $file parsed no tests, bats -c is $got" >&2
+                exit 1
+              }
               echo "skip $file (no tests)"
               continue
             fi
@@ -344,6 +394,7 @@ jobs:
               pieces=$(((n + 9) / 10))
               base_w=$((w / pieces))
               rem=$((w % pieces))
+              covered=0
               for ((p = 0; p < pieces; p++)); do
                 start=$((p * 10))
                 chunk=("${names[@]:start:10}")
@@ -355,26 +406,66 @@ jobs:
                   filter+=$(ere_escape "${chunk[k]}")
                 done
                 filter+=')$'
+                covered=$((covered + ${#chunk[@]}))
                 add_unit "$pw" "$file" "$filter" "${chunk[@]}"
               done
+              # A name the planner did not parse is in no piece. bats -c
+              # counts it, so the piece total must match that count.
+              got=$(bats -c "$file" | tail -n 1 | tr -d '[:space:]')
+              [[ "$got" == "$covered" ]] || {
+                echo "split $file covers $covered tests, bats -c is $got" >&2
+                exit 1
+              }
             else
               add_unit "$w" "$file" "-" "${names[@]}"
             fi
           done
-          declare -a load
-          for ((s = 1; s <= SHARDS; s++)); do load[s]=0; done
+          declare -a load serial_load
+          for ((s = 1; s <= SHARDS; s++)); do
+            load[s]=0
+            serial_load[s]=0
+          done
           : >"$tmp/shard-$SHARD.tsv"
+          sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv" >"$tmp/sorted.tsv"
+          # Serial files are reserved first. They run after the pool, so each
+          # second counts JOBS times in the load. A file joins a shard that
+          # already has serial work when the wall stays within 8 minutes.
           while IFS=$'\t' read -r w id file filter; do
+            serial_file "${file##*/}" || continue
+            best=0
+            pack_wall=0
+            for ((s = 1; s <= SHARDS; s++)); do
+              ((serial_load[s] == 0)) && continue
+              wall=$((load[s] / JOBS + w))
+              if ((wall <= 480 && (best == 0 || wall < pack_wall))); then
+                best=$s
+                pack_wall=$wall
+              fi
+            done
+            if ((best == 0)); then
+              best=1
+              for ((s = 2; s <= SHARDS; s++)); do
+                ((serial_load[s] < serial_load[best] || (serial_load[s] == serial_load[best] && load[s] < load[best]))) && best=$s
+              done
+            fi
+            if ((best == SHARD)); then
+              printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
+            fi
+            serial_load[best]=$((serial_load[best] + w))
+            load[best]=$((load[best] + w * JOBS))
+          done <"$tmp/sorted.tsv"
+          while IFS=$'\t' read -r w id file filter; do
+            serial_file "${file##*/}" && continue
             best=1
             for ((s = 2; s <= SHARDS; s++)); do
-              ((load[s] < load[best])) && best=$s
+              ((load[s] < load[best] || (load[s] == load[best] && serial_load[s] < serial_load[best]))) && best=$s
             done
             if ((best == SHARD)); then
               printf '%s\t%s\t%s\t%s\n' "$w" "$id" "$file" "$filter" >>"$tmp/shard-$SHARD.tsv"
             fi
             load[best]=$((load[best] + w))
-          done < <(sort -t $'\t' -k1,1nr -k3,3 -k4,4 "$tmp/units.tsv")
-          echo "shard $SHARD/$SHARDS balanced-weight ${load[$SHARD]}s"
+          done <"$tmp/sorted.tsv"
+          echo "shard $SHARD/$SHARDS planned-wall $((load[SHARD] / JOBS))s"
           [[ -s "$tmp/shard-$SHARD.tsv" ]] || {
             echo "shard $SHARD has no tests" >&2
             exit 1
@@ -385,11 +476,11 @@ jobs:
             expect=$(wc -l <"$tmp/names/$id" | tr -d ' ')
             if serial_file "${file##*/}"; then
               nserial=$((nserial + 1))
-              script="$tmp/serial/$(printf '%02d' "$nserial").sh"
+              script="$tmp/serial/$(printf '%02d-%s.sh' "$nserial" "${file##*/}")"
               note=serial
             else
               nscripts=$((nscripts + 1))
-              script="$tmp/scripts/$(printf '%02d' "$nscripts").sh"
+              script="$tmp/scripts/$(printf '%02d-%s.sh' "$nscripts" "${file##*/}")"
               note=parallel
             fi
             {
@@ -408,12 +499,12 @@ jobs:
           done <"$tmp/shard-$SHARD.tsv"
           status=0
           if ((nscripts == 1)); then
-            bash "$tmp/scripts/01.sh" || status=1
+            bash "$tmp/scripts"/*.sh || status=1
           elif ((nscripts > 1)); then
             jobs=$JOBS
             ((jobs > nscripts)) && jobs=$nscripts
             set +e
-            parallel --group --jobs "$jobs" --joblog "$tmp/joblog" bash {} ::: "$tmp/scripts"/*.sh
+            parallel --line-buffer --tag --jobs "$jobs" --joblog "$tmp/joblog" bash {} ::: "$tmp/scripts"/*.sh
             status=$?
             set -e
             if [[ -f "$tmp/joblog" ]]; then
