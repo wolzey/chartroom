@@ -2397,3 +2397,174 @@ STUB
   done
   [ "$com_off" -ge "$off_trail" ]
 }
+
+@test "Review-11 P2-1 regression: fresh XO watch stream or recreated cursor while second-mate is down never replays already-handled outage wakes" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r11-p21.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+"$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "handled D1" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  # 1. Second mate handles one decision, XO acks its escalation, then daemon stops cleanly.
+  cr event "$id" decision "D1 handled while up" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision"' 15
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"handled D1"* ]]
+  local es_id; es_id="$(cr second-mate escalations --json | jq -r '.[0].id')"
+  cr second-mate ack "$es_id" >/dev/null
+
+  cr second-mate stop >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate down]"* ]]
+
+  # 2. During the outage, XO consumes question A and question B on the full stream.
+  cr event "$id" decision "question A during outage" >/dev/null
+  cr event "$id" decision "question B during outage" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"question A during outage"* ]]
+  [[ "$output" == *"question B during outage"* ]]
+
+  # 3. Start a fresh streaming watch (no cursor file): must NOT repeat [second-mate down] or replay A/B!
+  local sout="$BATS_TEST_TMPDIR/fresh-stream.out"
+  cr watch >"$sout" 2>&1 3>&- &
+  local spid=$!
+  sleep 2
+  kill -TERM "$spid" 2>/dev/null || true
+  wait "$spid" 2>/dev/null || true
+  ! grep -q '\[second-mate down\]' "$sout"
+  ! grep -q 'question A during outage' "$sout"
+  ! grep -q 'question B during outage' "$sout"
+
+  # 4. Delete .watch-cursor and run watch --once: must NOT repeat [second-mate down] or replay A/B!
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  [[ "$output" != *"[second-mate down]"* ]]
+  [[ "$output" != *"question A during outage"* ]]
+  [[ "$output" != *"question B during outage"* ]]
+
+  # 5. A genuinely new wake AFTER cursor deletion IS still delivered (without replaying A/B).
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  cr event "$id" decision "question C brand new" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"question C brand new"* ]]
+  [[ "$output" != *"question A during outage"* ]]
+  [[ "$output" != *"question B during outage"* ]]
+}
+
+@test "Review-11 P2-2 regression: first start ignores stale or lagging laptop client cursors and does not re-judge old history" {
+  local id id_sent calls="$BATS_TEST_TMPDIR/r11-p22-calls.log" stub="$BATS_TEST_TMPDIR/sm-r11-p22.sh"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\$CHARTROOM_SECOND_MATE_WAKE_KIND" >>"$calls"
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "judged by sm" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # Part A: .watch-cursor sits at EOF while a lagging client-oldlaptop cursor sits at byte 0.
+  id="$(make_dispatched_task)"
+  id_sent="$(make_dispatched_task)"
+  cr event "$id" decision "old handled decision" >/dev/null
+  cr event "$id" done "old handled done" >/dev/null
+  CHARTROOM_SECOND_MATE=off run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"old handled decision"* ]]
+
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.client-oldlaptop"
+  : >"$calls"
+  cr second-mate start >/dev/null
+
+  # Trigger a sentinel wake on id_sent so we confirm daemon is actively scanning, then verify id got 0 calls.
+  cr event "$id_sent" decision "sentinel wake" >/dev/null
+  wait_audit '.task == "'"$id_sent"'" and .wake_kind == "decision"' 15
+  ! grep -q "^${id}"$'\t' "$calls"
+  [ "$(cr second-mate escalations --json | jq '[.[] | select(.task == "'"$id"'")] | length')" -eq 0 ]
+  cr second-mate stop >/dev/null
+
+  # Part B: stale-only client cursor (no .watch-cursor, only an ancient client cursor at byte 0) also leaves id at EOF.
+  rm -f "$CHARTROOM_HOME/.watch-cursor" "$CHARTROOM_HOME/.watch-cursor.second-mate" \
+    "$CHARTROOM_HOME/.watch-cursor.second-mate.committed" "$CHARTROOM_HOME/.watch-cursor.client-oldlaptop" \
+    "$CHARTROOM_HOME/second-mate/audit.ndjson"
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.client-ancient"
+  touch -t 202001010000 "$CHARTROOM_HOME/.watch-cursor.client-ancient"
+  : >"$calls"
+
+  cr second-mate start >/dev/null
+  cr event "$id_sent" decision "sentinel wake 2" >/dev/null
+  wait_audit '.task == "'"$id_sent"'" and .wake_kind == "decision"' 15
+  ! grep -q "^${id}"$'\t' "$calls"
+}
+
+@test "Review-11 P2-3 regression: switching mode on->shadow never drops a lagged wake (even with delayed XO) or a pending coalesced wake" {
+  local stub="$BATS_TEST_TMPDIR/sm-r11-p23.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${CHARTROOM_SECOND_MATE_SHADOW:-}" == 1 ]]; then
+  echo '{"action":"would_noop","note":"shadow observed lagged wake"}'
+else
+  "$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "live on handled" >/dev/null
+fi
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # Part A: exact delayed-XO repro — shadow daemon processes & audits the lagged wake BEFORE XO returns,
+  # yet must NOT advance .committed so XO's delayed watch --once still rewinds and delivers it!
+  unset CHARTROOM_SECOND_MATE
+  printf 'CHARTROOM_SECOND_MATE=on\n' >"$CHARTROOM_HOME/config"
+  local id; id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  grep -q $'^@sm\tup$' "$CHARTROOM_HOME/.watch-cursor"
+
+  local wpid; wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  kill -STOP "$wpid"
+  cr event "$id" decision "MARKER-delayed-on-to-shadow" >/dev/null
+  # Filtered XO skips the wake while @sm=up.
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  # Flip on -> shadow and let shadow daemon observe the wake BEFORE XO polls again!
+  printf 'CHARTROOM_SECOND_MATE=shadow\n' >"$CHARTROOM_HOME/config"
+  for _ in $(seq 1 80); do
+    [[ "$(jq -r .mode "$CHARTROOM_HOME/second-mate/heartbeat.json" 2>/dev/null || true)" == "shadow" ]] && break
+    sleep 0.25
+  done
+  [ "$(jq -r .mode "$CHARTROOM_HOME/second-mate/heartbeat.json")" = "shadow" ]
+  kill -CONT "$wpid" 2>/dev/null || true
+
+  # Wait until the shadow daemon actually logs its would_noop audit row for the lagged wake!
+  wait_audit '.task == "'"$id"'" and .mode == "shadow" and .action == "would_noop"' 15
+
+  # Now the delayed XO returns and runs watch --once (role=full, cursor @sm=up):
+  # .committed MUST NOT have been advanced by shadow -> XO rewinds and receives MARKER-delayed-on-to-shadow!
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"MARKER-delayed-on-to-shadow"* ]]
+  cr second-mate stop >/dev/null
+
+  # Part B: wake buffered in SM_PENDING_FILE when config flips on -> shadow is escalated instead of dropped.
+  local id_pend; id_pend="$(make_dispatched_task)"
+  printf 'CHARTROOM_SECOND_MATE=on\n' >"$CHARTROOM_HOME/config"
+  export CHARTROOM_SECOND_MATE_COALESCE=20
+  cr second-mate start >/dev/null
+  cr event "$id_pend" decision "MARKER-pending-on-to-shadow" >/dev/null
+  sleep 2
+  printf 'CHARTROOM_SECOND_MATE=shadow\n' >"$CHARTROOM_HOME/config"
+  wait_audit '.task == "'"$id_pend"'" and .outcome == "mode-flip-escalated"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id_pend" 'any(.[]; .task == $id and (.summary | contains("MARKER-pending-on-to-shadow")))'
+  cr second-mate stop >/dev/null
+}
