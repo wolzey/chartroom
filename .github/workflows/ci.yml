@@ -5,11 +5,12 @@ on:
   pull_request:
 
 # A new push to the same pull request cancels the run it replaces.
-# A push to main does not cancel another run. Cancelling the main run
-# would drop the only suite a commit gets when its pull request did not
-# run one. The group still keeps a push from cancelling a pull request.
+# Each push to main names that commit, so a newer push is a different
+# group and cannot cancel a run that is still pending. A shared group
+# would drop the pending run even when cancel-in-progress is false.
+# A pull request and a push do not share a group.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pull requests run the suite on ubuntu only. The macOS job on run 46773706916
@@ -44,9 +45,9 @@ jobs:
     timeout-minutes: 10
     # gh reads GH_TOKEN, not the Actions token, unless this is set.
     # Check runs need checks: read. Every candidate run is read back,
-    # which needs actions: read, and counts only when it is a successful
-    # pull request. Setting any permission clears the rest, so checkout
-    # keeps contents: read.
+    # which needs actions: read. It counts only when it is this workflow,
+    # a successful pull request, and any listed base is main. Setting any
+    # permission clears the rest, so checkout keeps contents: read.
     permissions:
       actions: read
       checks: read
@@ -71,10 +72,11 @@ jobs:
           set -euo pipefail
           # On main, skip the suite when a successful pull request already
           # finished the bats jobs, or skipped them for a docs-only change.
-          # Check runs are grouped by workflow run. The run itself must be
-          # a pull request whose conclusion is success. A push that ran the
-          # suite, or a pull request that failed another job, does not count.
-          # Anything else runs the suite.
+          # Check runs are grouped by workflow run. The run must be this
+          # workflow, a pull request, and a success. A listed base other
+          # than main does not count. GitHub clears that list once the
+          # pull request merges, which is when main decides, so an empty
+          # list still counts. Anything else runs the suite.
           if [[ "$EVENT_NAME" == "push" ]]; then
             tested=false
             lookup=fail
@@ -116,40 +118,61 @@ jobs:
                     fi
                   done
                 fi
+                # A run counts when it is this workflow and a successful
+                # pull request. A listed base other than main does not.
+                counts() {
+                  local meta=$1 rest base
+                  local IFS
+                  local -a base_list
+                  event=${meta%%$'\t'*}
+                  rest=${meta#*$'\t'}
+                  conc=${rest%%$'\t'*}
+                  rest=${rest#*$'\t'}
+                  path=${rest%%$'\t'*}
+                  if [[ "$rest" == *$'\t'* ]]; then
+                    bases=${rest#*$'\t'}
+                  else
+                    bases=""
+                  fi
+                  [[ "$event" == "pull_request" && "$conc" == "success" && "$path" == ".github/workflows/ci.yml" ]] || return 1
+                  [[ -z "$bases" ]] && return 0
+                  IFS=','
+                  read -r -a base_list <<<"$bases"
+                  for base in "${base_list[@]}"; do
+                    [[ "$base" == "main" ]] || return 1
+                  done
+                }
                 # Bats jobs can pass while the run failed another job. Read
                 # the run and keep it only when the pull request succeeded.
                 if ((${#proof_list[@]} > 0)); then
                   for run in "${proof_list[@]}"; do
-                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                    if ! meta="$(gh api --jq '[.event, .conclusion, .path, ([.pull_requests[].base.ref] | unique | join(","))] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
                       lookup=fail
                       detail="run lookup failed for ${run}"
                       break
                     fi
-                    event=${meta%%$'\t'*}
-                    conc=${meta#*$'\t'}
-                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                    if counts "$meta"; then
                       tested=true
                       o=${run_ok[$run]:-0}
                       detail="pull request run ${run} finished ${o} bats jobs for ${SHA}"
                       break
                     fi
-                    detail="run ${run} finished bats jobs but is ${event} ${conc}"
+                    detail="run ${run} is ${event} ${conc} path ${path} bases ${bases:-none}"
                   done
                 fi
                 if [[ "$lookup" == "ok" && "$tested" == false ]] && ((${#docs_list[@]} > 0)); then
                   for run in "${docs_list[@]}"; do
-                    if ! meta="$(gh api --jq '[.event, .conclusion] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
+                    if ! meta="$(gh api --jq '[.event, .conclusion, .path, ([.pull_requests[].base.ref] | unique | join(","))] | @tsv' "repos/${REPO}/actions/runs/${run}")"; then
                       lookup=fail
                       detail="run lookup failed for ${run}"
                       break
                     fi
-                    event=${meta%%$'\t'*}
-                    conc=${meta#*$'\t'}
-                    if [[ "$event" == "pull_request" && "$conc" == "success" ]]; then
+                    if counts "$meta"; then
                       tested=true
                       detail="pull request run ${run} skipped bats as docs-only for ${SHA}"
                       break
                     fi
+                    detail="run ${run} is ${event} ${conc} path ${path} bases ${bases:-none}"
                   done
                 fi
               else
@@ -272,11 +295,12 @@ jobs:
           # These stay out of that pool. Each failed while other files ran
           # beside it and passed when run alone: usage.bats (re-dispatch
           # status), stuck.bats (a busy loop measured as idle),
-          # second-mate.bats (a stub missed its wait), and brain.bats (an
-          # upload tar the gate could not read). They run after the pool.
+          # second-mate.bats (a stub missed its wait), brain.bats (an
+          # upload tar the gate could not read), and place.bats (dispatch
+          # got an empty id and printed usage). They run after the pool.
           serial_file() {
             case "$1" in
-              usage.bats | stuck.bats | second-mate.bats | brain.bats) return 0 ;;
+              usage.bats | stuck.bats | second-mate.bats | brain.bats | place.bats) return 0 ;;
               *) return 1 ;;
             esac
           }
