@@ -36,6 +36,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - name: shellcheck
         run: shellcheck -x -S warning bin/chartroom lib/*.sh lib/backends/*.sh install.sh scripts/*.sh test/stub-agent test/fakes/*
+      - name: pool retry check
+        run: scripts/check-pool-retry.sh
       - name: no personal data
         run: scripts/privacy-gate.sh
 
@@ -531,6 +533,8 @@ jobs:
             local -a failed_scripts=()
             local unparsed=0
             local eof=0
+            local noted=0
+            local safe
 
             if [[ ! -f "$tmp/joblog" ]]; then
               if ((status != 0)); then
@@ -576,6 +580,21 @@ jobs:
               echo "========== POOL FLAKE: ${name} failed in the pool; running it alone =========="
               if bash "$script"; then
                 echo "========== POOL FLAKE: ${name} failed in the pool and passed alone =========="
+                # A pass here used to leave only a log line, so the green
+                # run hid the flake. The warning shows on the check, and
+                # the summary lists every file that failed then passed.
+                safe=$name
+                safe=${safe//'%'/'%25'}
+                safe=${safe//$'\r'/'%0D'}
+                safe=${safe//$'\n'/'%0A'}
+                printf '::warning title=Flaky test::%s failed then passed on retry\n' "$safe"
+                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                  if ((noted == 0)); then
+                    printf '\n### Flaky tests\n\n' >> "$GITHUB_STEP_SUMMARY"
+                    noted=1
+                  fi
+                  printf -- '- %s failed then passed on retry\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+                fi
               else
                 echo "========== POOL FAIL: ${name} failed in the pool and failed again =========="
                 status=1
