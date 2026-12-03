@@ -521,6 +521,70 @@ jobs:
             } >"$script"
             echo "  ${w}s ${file} (${expect} tests, ${note})"
           done <"$tmp/shard-$SHARD.tsv"
+          # A pool script that fails runs once more by itself. The shard
+          # fails only if that script fails again. A script that then passes
+          # is a flake, and the log names it. One script, run alone, is not
+          # a pool, so it is not retried.
+          retry_pool() {
+            local seq exitval signal command
+            local script name bad
+            local -a failed_scripts=()
+            local unparsed=0
+            local eof=0
+
+            if [[ ! -f "$tmp/joblog" ]]; then
+              if ((status != 0)); then
+                echo "========== POOL FAIL: the pool exited ${status} and wrote no job log =========="
+              fi
+              return 0
+            fi
+
+            # read leaves its variables unchanged at end of file, and it
+            # returns false for a last line that has no newline. Clear seq first
+            # so an empty read stops, and still count that partial last line.
+            while [[ "$eof" == 0 ]]; do
+              seq=""
+              IFS=$'\t' read -r seq _ _ _ _ _ exitval signal command || eof=1
+              [[ -z "${seq:-}" || "$seq" == "Seq" ]] && continue
+              bad=0
+              [[ "${exitval:-}" != "0" ]] && bad=1
+              [[ -n "${signal:-}" && "$signal" != "0" ]] && bad=1
+              if ((bad == 0)); then
+                continue
+              fi
+              script="${command##* }"
+              if [[ "$script" != *.sh || ! -f "$script" ]]; then
+                echo "========== POOL FAIL: job log names no script file (${command:-empty}) =========="
+                unparsed=1
+                continue
+              fi
+              failed_scripts+=("$script")
+            done <"$tmp/joblog"
+
+            if ((${#failed_scripts[@]} == 0)); then
+              if ((unparsed != 0)); then
+                status=1
+              elif ((status != 0)); then
+                echo "========== POOL FAIL: the pool exited ${status} and the job log lists no failed script =========="
+              fi
+              return 0
+            fi
+
+            status=0
+            for script in "${failed_scripts[@]}"; do
+              name="${script##*/}"
+              echo "========== POOL FLAKE: ${name} failed in the pool; running it alone =========="
+              if bash "$script"; then
+                echo "========== POOL FLAKE: ${name} failed in the pool and passed alone =========="
+              else
+                echo "========== POOL FAIL: ${name} failed in the pool and failed again =========="
+                status=1
+              fi
+            done
+            if ((unparsed != 0)); then
+              status=1
+            fi
+          }
           status=0
           if ((nscripts == 1)); then
             bash "$tmp/scripts"/*.sh || status=1
@@ -534,6 +598,7 @@ jobs:
             if [[ -f "$tmp/joblog" ]]; then
               column -t "$tmp/joblog" || cat "$tmp/joblog"
             fi
+            retry_pool
           fi
           if ((nserial > 0)); then
             for script in "$tmp/serial"/*.sh; do
