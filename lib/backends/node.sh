@@ -2,7 +2,8 @@
 # node runner: a task pinned to an enrolled device (docs/multi-machine.md §13) runs there, in a
 # guest home of the device's own chartroom (lib/guest.sh), on that device's hc. The brain reaches
 # it only through commands the device takes by long-poll (lib/fleet.sh); what the worker writes
-# comes back the same way: its event lines, report.md and plan.md, its permission cards, and at
+# comes back the same way: its event lines, report.md and plan.md, its permission cards,
+# its typed ask cards, and at
 # close its branch, as a git bundle. The brain never opens a connection to the device.
 #
 # A task gets here pinned by the commander, or placed by dispatch itself (lib/place.sh; then
@@ -363,7 +364,7 @@ node_close_task() { # <id> <discard 0|1>
 
 # ---------------------------------------------------------------- what a device pushes (the server's)
 
-# chartroom fleet ingest events|files|permits|bundle, in the task's home: one JSON document on
+# chartroom fleet ingest events|files|permits|asks|bundle, in the task's home: one JSON document on
 # stdin ({home, id, attempt, device, ...}), checked against the pin again here.
 node_ingest_check() { # <json> -> sets NI_ID
   local in="$1" map
@@ -380,7 +381,7 @@ node_ingest_check() { # <json> -> sets NI_ID
 # what only the brain writes (an accept, a close).
 CR_NODE_LINE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (progress|waiting|decision|blocked|done|failed|agent|note|steered|permit|exited): '
 
-node_ingest() { # <events|files|permits|bundle>
+node_ingest() { # <events|files|permits|asks|bundle>
   local in; in="$(cat)"
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$in" || fleet_fail 2 "the body is not a JSON object"
   node_ingest_check "$in"
@@ -419,6 +420,33 @@ node_ingest() { # <events|files|permits|bundle>
         rm -f "$d/.$pid.incoming"
       done < <(jq -r '.cards // {} | keys[]' <<<"$in")
       stamp_changed; bell_ring "" watch; jq -cn '{ok: true}' ;;
+    asks)
+      # A typed card from the device's worker. `for` is this home's offset of the event line
+      # the card was posted for, never the offset the device computed. A card already here
+      # stays (the first one wins). A line that is not here yet is refused so the device retries.
+      local card qid line off for_id bytes
+      card="$(jq -c 'if (.card | type) == "object" then .card else empty end' <<<"$in")"
+      [[ -n "$card" ]] || fleet_fail 2 "a typed ask card is needed"
+      bytes="$(printf '%s' "$card" | wc -c | tr -d ' ')"
+      (( bytes <= CR_ASK_MAX )) || fleet_fail 2 "the card is over ${CR_ASK_MAX} bytes"
+      jq -e --arg id "$id" '(.id | test("^q-[0-9a-f]{4,}$")) and .task == $id and .type != null and (.questions | type) == "array"' >/dev/null <<<"$card" ||
+        fleet_fail 2 "a typed ask card for this task is needed"
+      qid="$(jq -r .id <<<"$card")"
+      # ask_posted_card owns the file and the store. A card already here stays.
+      if ask_posted_card "$qid" >/dev/null; then
+        jq -cn '{ok: true, kept: false}'; return 0
+      fi
+      line="$(jq -r '.for_line // empty' <<<"$in")"
+      for_id=""
+      if [[ -n "$line" ]]; then
+        [[ "$line" =~ $CR_NODE_LINE_RE && "$line" != *$'\n'* ]] || fleet_fail 2 "for_line is one event line"
+        off="$(ask_line_off "$id" "$line")"
+        [[ -n "$off" ]] || fleet_fail 2 "the ask this card was posted for is not here yet"
+        for_id="ev-${id}-${off}"
+      fi
+      card="$(jq -c --arg f "$for_id" 'del(.for) | if $f == "" then . else . + {for: $f} end' <<<"$card")"
+      ask_card_write "$qid" "$card" || fleet_fail 2 "the card could not be kept"
+      jq -cn '{ok: true, kept: true}' ;;
     bundle)
       local path branch sha project have
       path="$(jq -r '.path // ""' <<<"$in")"; branch="$(jq -r '.branch // ""' <<<"$in")"; sha="$(jq -r '.sha // ""' <<<"$in")"
@@ -433,7 +461,7 @@ node_ingest() { # <events|files|permits|bundle>
       [[ "$have" == "$sha" ]] || fleet_fail 4 "after the fetch the brain's $branch is $have, not $sha"
       log_event "$id" note "branch $branch fetched from $(node_name_of "$id") at ${sha:0:12}"
       jq -cn --arg s "$sha" '{ok: true, sha: $s}' ;;
-    *) fleet_fail 2 "fleet ingest: events, files, permits or bundle" ;;
+    *) fleet_fail 2 "fleet ingest: events, files, permits, asks or bundle" ;;
   esac
 }
 

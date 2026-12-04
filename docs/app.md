@@ -60,8 +60,49 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`): the snapshot stamps each item's
   `cold_at` with it, and `chartroom todo` lists the same items last, under "gone cold".
 - **Question cards.** A worker's `decision` (its options parsed from its own words), an inbox
-  question, and a card the XO posts with `chartroom ask` are all cards. Only an explicit
-  marker (`(1) RECOMMENDED: ...`) recommends an option, one per question at most. An ask with
+  question, and a card the XO posts with `chartroom ask` are all cards. A typed ask
+  (`chartroom ask <task|--inbox> do|choose|approve|read|open`) names its controls: Done it /
+  Couldn't do it, one button per option, Yes / No, Got it, or a text box. The snapshot carries
+  that type, the options (recommended first) and whether the ask returns output. An older event
+  with no type is still shown, and marked guessed. A typed card stays open until it is
+  answered, withdrawn by name, or its task is closed. Accept refuses while a card on that
+  task is still open. Only an answer settles a
+  card, and it settles only that card. A worker session cannot answer a card. A plain steer
+  (a comment, a nudge, or a second-mate steer) never settles a card, and neither does a new
+  dispatch. A steer that moves past a worker's typed card withdraws that card instead. When relaying the commander's
+  answer to a typed ask, the XO uses `chartroom steer <id> --answers <q-id> "<their words>"`:
+  it steers and records that card answered via the sender, and only that card. A card with no
+  link stays open and can still bind. A progress report leaves a card open. Answering one
+  card does not cancel another. A late answer is delivered as a steer
+  that starts "this may be late; the task has moved on" when that ask is no longer the open one;
+  the worker can ignore it. A worker's card records the ask still open when it was posted, and a later progress or waiting line counts as moved on. A card posted from outside the worker records the row's current ask, and a progress or waiting line leaves that link in place. A card posted while an older
+  ask is still open moves to the next ask, so that ask shows once. A progress report, a
+  steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
+  after it, a later ask does not take it. Every open, non-withdrawn card is on the desk
+  once. A row folds at most one card, the one linked to that row's current ask. Any other
+  open card on that task is its own item, and it keeps its own returns and its option order.
+  A card on a task in review is its own item, with its own controls, and the review row stays
+  for Accept. Accept still refuses while that card is open. A steer that moves past a
+  worker's typed card withdraws it. The record says superseded by that steer, with when and
+  which steer. The card leaves the desk and no longer blocks Accept. A dispatch does not
+  withdraw a card; that card stays open as its own item. When the task has no ask row, a
+  card posted from outside the worker is its own item. A title-form or JSON card that names
+  a task is its own item. A listed permission card carries that one card. A cold review's
+  card stays off the desk when it is linked to that review's current ask. An inbox card is
+  its own item even when it names a task. A worker's typed card with no link yet waits 60
+  seconds before a push, or until its event links it, and it is pushed once. A progress
+  report or a waiting line leaves the question and the one folded card on the row while the
+  task is still decision, blocked or failed. The row keeps its kind. Answering the last open
+  card on a live row marks that row sent. Answering one while another card on the same ask
+  is still open leaves the row on the card that is still open. Answering the card on a task
+  in review records that card and leaves the review row up until the task is accepted. A
+  blocked or failed line is a do even when the words look
+  like a plan. Plan wording is a guessed approve only on a decision. An explicit class of
+  plan is an approve and not a guess. An explicit human needs flag is not a guess. A card on its own uses decide
+  or approve as its kind. A report that says Need: is a guessed do. A decision that says
+  Need:, and has no options, is not. Only an explicit
+  marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
+  or a trailing `RECOMMENDED`, one per question at most. An ask with
   several questions is a grilling round, answered on its own page and submitted together. The
   first answer wins, from the app or the terminal (`chartroom ask answer`).
 - **The note box.** It grows with what is in it, typed or accepted from a writing assistant, up to

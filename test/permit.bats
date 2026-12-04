@@ -214,6 +214,85 @@ EOF
   [ "$(ALWAYS="$file_always" verdict pre-tool [] Edit '{"file_path":"/w/wt/src/a.js"}')" = "none none" ]
 }
 
+# Own task is the last name of task_dir (/h/tasks/x). agy-pre-tool marks the agy root.
+ask_verdict() { # <event> <command>
+  local ev="$1" c="$2" agy=false
+  [[ "$ev" == agy-pre-tool ]] && agy=true
+  jq -n --arg ev "$ev" --arg c "$c" --argjson agy "$agy" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
+    roots: {agy: $agy, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
+    branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
+
+@test "policy: a typed ask on this task needs no card, and every other ask still does" {
+  local ev want c got bad=0
+  while IFS='|' read -r ev want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(ask_verdict "$ev" "$c")"
+    [[ "$got" == "$want" ]] || { echo "want '$want', got '$got' [$ev]: $c"; bad=1; }
+  done <<'EOF'
+# event|verdict|command. Own task id is x. Both prompting events, both install shapes.
+agy-pre-tool|allow local:bash|CHARTROOM_HOME=/h /h/bin/chartroom ask x do "Replug the sensor"
+permission|allow local:bash|CHARTROOM_HOME=/h /h/bin/chartroom ask x do "Replug the sensor"
+agy-pre-tool|allow local:bash|/h/bin/chartroom ask x choose "Which side" --option east --option west --recommended
+permission|allow local:bash|/h/bin/chartroom ask x choose "Which side" --option east --option west --recommended
+agy-pre-tool|allow local:bash|chartroom ask x approve "Ship the gate"
+permission|allow local:bash|chartroom ask x approve "Ship the gate"
+agy-pre-tool|allow local:bash|chartroom ask x read "Read the note"
+permission|allow local:bash|chartroom ask x read "Read the note"
+agy-pre-tool|allow local:bash|chartroom ask x open "Look at the gate" --why "the gate is green"
+permission|allow local:bash|chartroom ask x open "Look at the gate" --why "the gate is green"
+agy-pre-tool|allow local:bash|CHARTROOM_HOME=/h chartroom ask x do "Replug the sensor" --returns output
+permission|allow local:bash|CHARTROOM_HOME=/h chartroom ask x do "Replug the sensor" --returns output
+agy-pre-tool|allow local:bash|env CHARTROOM_HOME=/h /h/bin/chartroom ask x do "Replug the sensor" --why "the lead is out"
+permission|allow local:bash|env CHARTROOM_HOME=/h /h/bin/chartroom ask x do "Replug the sensor" --why "the lead is out"
+agy-pre-tool|allow local:bash|CHARTROOM_HOME=/h /h/bin/chartroom event x blocked --needs human "the lead is out"
+permission|allow local:bash|CHARTROOM_HOME=/h /h/bin/chartroom event x blocked --needs human "the lead is out"
+agy-pre-tool|allow local:bash|chartroom status
+permission|allow local:bash|chartroom status
+agy-pre-tool|card commander:unlisted|/h/bin/chartroom ask other do "Replug the sensor"
+permission|card commander:unlisted|/h/bin/chartroom ask other do "Replug the sensor"
+agy-pre-tool|card commander:unlisted|chartroom ask answer q-1111 yes
+permission|card commander:unlisted|chartroom ask answer q-1111 yes
+agy-pre-tool|card commander:unlisted|chartroom ask withdraw q-1111
+permission|card commander:unlisted|chartroom ask withdraw q-1111
+agy-pre-tool|card commander:unlisted|chartroom ask list
+permission|card commander:unlisted|chartroom ask list
+agy-pre-tool|card commander:unlisted|chartroom ask show q-1111
+permission|card commander:unlisted|chartroom ask show q-1111
+agy-pre-tool|card commander:unlisted|chartroom ask --inbox do "Replug the sensor"
+permission|card commander:unlisted|chartroom ask --inbox do "Replug the sensor"
+agy-pre-tool|card commander:unlisted|chartroom ask x do "Replug the sensor" --inbox
+permission|card commander:unlisted|chartroom ask x do "Replug the sensor" --inbox
+agy-pre-tool|card commander:unlisted|chartroom ask --title "Which side" --task x
+permission|card commander:unlisted|chartroom ask --title "Which side" --task x
+agy-pre-tool|card commander:unlisted|chartroom ask x do "Replug the sensor" --title "extra"
+permission|card commander:unlisted|chartroom ask x do "Replug the sensor" --title "extra"
+agy-pre-tool|card commander:unlisted|chartroom ask /tmp/card.json
+permission|card commander:unlisted|chartroom ask /tmp/card.json
+agy-pre-tool|card commander:unlisted|chartroom ask card.json
+permission|card commander:unlisted|chartroom ask card.json
+agy-pre-tool|card commander:unlisted|chartroom ask -
+permission|card commander:unlisted|chartroom ask -
+agy-pre-tool|card commander:unlisted|chartroom ask '{"title":"Which side","type":"do","questions":[{"text":"Which side"}]}'
+permission|card commander:unlisted|chartroom ask '{"title":"Which side","type":"do","questions":[{"text":"Which side"}]}'
+agy-pre-tool|card commander:unlisted|chartroom ask $CHARTROOM_TASK do "Replug the sensor"
+permission|card commander:unlisted|chartroom ask $CHARTROOM_TASK do "Replug the sensor"
+agy-pre-tool|card commander:unlisted|chartroom ask x
+permission|card commander:unlisted|chartroom ask x
+agy-pre-tool|card commander:unlisted|chartroom ask x do
+permission|card commander:unlisted|chartroom ask x do
+agy-pre-tool|card commander:unlisted|chartroom ask x do "Replug the sensor" --option=east
+permission|card commander:unlisted|chartroom ask x do "Replug the sensor" --option=east
+agy-pre-tool|card commander:unlisted|chartroom ask x do "Replug the sensor"; rm -rf /u/me/x
+permission|card commander:unlisted|chartroom ask x do "Replug the sensor"; rm -rf /u/me/x
+agy-pre-tool|card commander:outward|chartroom ask x do "Replug the sensor" && git push origin main
+permission|card commander:outward|chartroom ask x do "Replug the sensor" && git push origin main
+agy-pre-tool|card commander:outward|chartroom ask x do "$(git push origin main)"
+permission|card commander:outward|chartroom ask x do "$(git push origin main)"
+EOF
+  [ "$bad" -eq 0 ]
+}
+
 # One policy verdict in a real home's layout: the worktree at /h/worktrees/p/x, three levels below
 # the home that holds permits/ and tasks/.
 home_verdict() { # <command>

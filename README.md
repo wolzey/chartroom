@@ -900,6 +900,10 @@ without one has an older chartroom, or nothing written since the update.
 
 `chartroom event <id> decision|blocked|failed --breaking <text>` writes the text as
 `[breaking] <text>` (the line format is unchanged): focus mode never holds such a report.
+`decision --class`, `blocked` or `failed --needs`, `waiting --on` and `progress --phase` are
+carried the same way, as one token in the text (`[class:plan]`, `[needs:human]`, `[on:ci]`,
+`[phase:verifying]`), after `[breaking]` when both are set. A reader that only splits
+`<time> <kind>: <text>` still parses the line.
 
 A worker whose newest report is `waiting` and whose session has stopped shows as `waiting` in
 `status` (not `stopped-silent`) until its until-time plus `CHARTROOM_WAITING_GRACE_MINUTES`, or,

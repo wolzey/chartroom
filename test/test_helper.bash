@@ -53,6 +53,40 @@ common_setup() {
   # Minimal PATH: bash>=4, jq, git and the base system. Fakes are added per test.
   BIN="$BATS_TEST_TMPDIR/bin"; mkdir -p "$BIN"
   link_tool "$real_bash" bash; link_tool "$real_jq" jq; link_tool "$real_git" git
+  # The suite runs inside a worker. Hide that worker's claude from the ancestor walk.
+  # A claude whose settings file is under this test stays visible, so a test that
+  # starts one is still seen. Parent ids and every other query stay the real ps.
+  local real_ps
+  real_ps="$(command -v ps 2>/dev/null || true)"
+  [[ -n "$real_ps" ]] || real_ps=/bin/ps
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf 'real=%q\n' "$real_ps"
+    cat <<'EOF'
+if [[ "${1:-}" == "-o" && "${2:-}" == "args=" ]]; then
+  out="$("$real" "$@" 2>/dev/null || true)"
+  if [[ "$out" =~ ^[^[:space:]]*claude[^[:space:]/]*[[:space:]](.*[[:space:]])?--settings[[:space:]=]([^[:space:]]*/tasks/[^/[:space:]]+)/claude-settings\.json ]]; then
+    dir="${BASH_REMATCH[2]}"
+    home="${CHARTROOM_HOME:-}"
+    tmp="${BATS_TEST_TMPDIR:-}"
+    if [[ -n "$home" && ( "$dir" == "$home" || "$dir" == "$home"/* ) ]]; then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+    if [[ -n "$tmp" && ( "$dir" == "$tmp" || "$dir" == "$tmp"/* ) ]]; then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+    printf '%s\n' "bash test-harness"
+    exit 0
+  fi
+  printf '%s\n' "$out"
+  exit 0
+fi
+exec "$real" "$@"
+EOF
+  } >"$BIN/ps"
+  chmod +x "$BIN/ps"
   export PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin"
   # No PATH hygiene by default: on a Mac with Homebrew it would append the real herdr/tmux/gh.
   export CHARTROOM_PATH_APPEND=""

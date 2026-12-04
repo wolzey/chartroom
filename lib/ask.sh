@@ -16,8 +16,9 @@
 # its file. An answer lives where its card does (ask_place), so the first one wins in one place:
 # a file card's in its noclobber file, a store card's as a store doc (kind answer) the store
 # inserts only once; a worker's ask follows its task, an inbox item's follows the item. An answer
-# from the app is also told to the XO as the commander's words (lib/tell.sh), so the XO relays a
-# worker's answer with `steer` and records the rest, as it would an answer typed in its session.
+# from the app is also told to the XO as the commander's words (lib/tell.sh). Relaying the
+# commander's answer to a typed ask is `steer --answers <q-id>`: that records only that card,
+# via the steer's sender. A plain steer records nothing.
 #
 # A card the XO posts (stdin or a file, JSON):
 #   {"title": "...", "kind": "grill"|"choice", "context": "...", "project": "...", "task": "<id>",
@@ -33,18 +34,27 @@ CR_ASK_MAX=65536 # bytes of a card or an answer as given
 ask_dir() { printf '%s/questions' "$CR_HOME"; }
 ask_usage() {
   cat <<'EOF'
-usage: chartroom ask <file|->                       post a card (JSON); prints its id
+usage: chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
+           [--option "<label>" [--recommended] [--note]]... [--returns output]
+           [--why "<reason>"] [--attach <owner/slug>]
+                                                    declare how an ask is answered; prints its id
+       chartroom ask <file|->                       post a card (JSON); prints its id
        chartroom ask --title T [--context C] [--option O]... [--recommend N] [--project P] [--task ID]
                                                     post a one-question card
        chartroom ask answer <id> [--via app|terminal] (<file|-> | --pick N [--note T] | --note T)
        chartroom ask withdraw <q-id> [reason]       the XO no longer needs it
        chartroom ask list [--all] [--json]          open cards (--all: answered ones too)
        chartroom ask show <id> [--json]
+A typed ask is a card whose question carries a type. choose needs at least two --option labels
+(mark one --recommended; --note on an option asks for a short note with that button). open
+needs --why. --returns output asks for a paste after Done it. A worker posts only on its own
+task; the XO may also use --inbox for a question that belongs to no task.
 A card (JSON):
-  {"title": "...", "context": "...", "project": "...", "task": "<id>", "round": {"n": 1, "of": 3},
-   "questions": [{"text": "...", "context": "...", "why": "...",
-                  "options": ["a", {"label": "b", "detail": "..."}], "recommended": 0}]}
-  (recommended: an option's 0-based index or its label; a question with no options is free text)
+  {"title": "...", "context": "...", "project": "...", "task": "<id>", "type": "do|choose|approve|read|open",
+   "returns": "output", "round": {"n": 1, "of": 3},
+   "questions": [{"text": "...", "type": "...", "context": "...", "why": "...",
+                  "options": ["a", {"label": "b", "detail": "...", "note": true}], "recommended": 0}]}
+  (recommended: an option's 0-based index or its label; a question with no type is the older free-text card)
 An answer (JSON): {"answers": [{"q": 1, "choice": "<option label>", "note": "..."}]}
   or, for a plan approval: {"action": "approve"|"changes", "note": "..."}
 EOF
@@ -76,37 +86,209 @@ ask_event_at() { # <task> <offset>
 }
 
 # Normalize a posted card (JSON on stdin) or die with what is wrong.
-ask_normalize() { # <id> <at>
+# A question's type (do|choose|approve|read|open), when set, is how that question is answered.
+# Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
+# asked_by comes from the caller (xo, or worker when this process is one). The card's own
+# asked_by is ignored. A typed card with one type is stamped onto the ask already open.
+# A worker's card uses the ask that a later progress or waiting line has not moved past.
+# A card posted from outside the worker uses the row's current ask, so a progress or
+# waiting line leaves that link in place. A card posted before that ask is logged is
+# linked when the ask is logged. One stamped on an older ask that nothing has moved past
+# moves to this ask. Once it sits on the ask logged after it, a later ask does not take
+# it. Never from input.
+ask_normalize() { # <id> <at> <by>
   local out
-  out="$(jq -c --arg id "$1" --arg at "$2" '
+  out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
     def s: if type == "string" then gsub("(?![\\n\\t])[[:cntrl:]]"; "") else null end;
     def nonempty: type == "string" and (gsub("\\s"; "") | length) > 0;
+    def atype($t):
+      if $t == null then null
+      elif ($t | type) == "string" and ($t | test("^(do|choose|approve|read|open)$")) then $t
+      else error("type is do, choose, approve, read or open") end;
     if type != "object" then error("a card is a JSON object")
     elif (.questions | type) != "array" or (.questions | length) == 0 then error("a card needs at least one question in .questions")
     elif (.questions | length) > 20 then error("a card holds at most 20 questions; ask the rest in the next round")
     elif (.title | nonempty | not) and (.questions | length) > 1 then error("a card of several questions needs a .title")
     else . end
+    | . as $card
     | {schema: 1, id: $id, kind: (if (.kind | type) == "string" and (.kind | test("^(grill|choice)$")) then .kind
                                   elif (.questions | length) > 1 then "grill" else "choice" end),
        title: ((.title | s) // .questions[0].text), context: (.context | s),
        project: (.project | s), task: (.task | s), initiative: (.initiative | s),
        round: (if (.round | type) == "object" then {n: (.round.n | numbers? // null), of: (.round.of | numbers? // null)} else null end),
-       asked_at: $at, asked_by: "xo",
+       asked_at: $at, asked_by: (if $by == "worker" then "worker" else "xo" end),
+       returns: .returns, inbox: (if .inbox == true then true else null end), attach: .attach,
        questions: [.questions | to_entries[] | .key as $k | .value
          | if type != "object" or (.text | nonempty | not) then error("question \($k + 1) needs .text") else . end
          | (.options // []) as $o
          | if ($o | type) != "array" or ($o | length) > 9 then error("question \($k + 1): .options is a list of at most 9") else . end
-         | [$o[] | if type == "string" then {label: .} elif type == "object" and (.label | nonempty) then {label: .label, detail: (.detail | s)}
+         | [$o[] | if type == "string" then {label: ., note: false}
+                   elif type == "object" and (.label | nonempty) then {label: .label, detail: (.detail | s), note: (.note == true)}
                    else error("question \($k + 1): each option is a string or {label, detail}") end
              | .label |= s] as $opts
          | (.recommended) as $r
          | (if $r == null then null
             elif ($r | type) == "number" then (if $r >= 0 and $r < ($opts | length) then $r else error("question \($k + 1): .recommended \($r) is not an option index (0-based)") end)
             else ([$opts | to_entries[] | select(.value.label == $r) | .key] | first // error("question \($k + 1): .recommended names no option")) end) as $ri
+         | (atype(.type // $card.type)) as $ty
+         | if $ty == "choose" and ($opts | length) < 2 then error("question \($k + 1): choose needs at least two options")
+           elif $ty == "open" and ((.why | s) // "" | gsub("\\s"; "") | length) == 0 then error("question \($k + 1): open needs why")
+           else . end
          | {id: ($k + 1), text: (.text | s), context: (.context | s), why: (.why | s),
-            options: [$opts | to_entries[] | .value + {rec: (.key == $ri)}]}]}' 2>&1)" ||
+            options: [$opts | to_entries[] | .value + {rec: (.key == $ri)}
+              | if .note then . else del(.note) end]}
+         | if $ty == null then . else . + {type: $ty} end]}
+    | ([.questions[].type // empty] | unique) as $ts
+    | (if ($ts | length) == 1 then $ts[0] else atype($card.type) end) as $ct
+    | if $ct == null then . else . + {type: $ct} end
+    | if (.returns == null or .returns == false) then del(.returns)
+      elif .returns == "output" then .
+      else error("returns is output") end
+    | if .inbox == true then . else del(.inbox) end
+    | if .attach == null then del(.attach)
+      elif (.attach | type) == "array" and all(.attach[]; type == "string" and test("^[^[:space:]/]+/[^[:space:]/]+$")) then .
+      else error("attach is a list of artifact refs (owner/slug)") end' 2>&1)" ||
     die "ask: $(sed -E 's/^jq: error \(at [^)]*\): //' <<<"$out")"
   printf '%s\n' "$out"
+}
+
+# Keep a normalized card and print its id. ask_post and the typed front end share this.
+ask_commit() { # <json>
+  local json="$1" d id card kind by="xo"
+  jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
+  d="$(ask_dir)"
+  while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
+  ask_from_worker && by=worker
+  card="$(ask_normalize "$id" "$(now)" "$by" <<<"$json")"
+  # The positional form already fences. The JSON form reaches here with no fence of its own.
+  # A card is typed when it has a type, any question has a type, or it is an inbox card.
+  # An untyped card with no question types is not.
+  if ask_from_worker && jq -e '.type != null or .inbox == true or any(.questions[]?; .type != null)' >/dev/null <<<"$card"; then
+    ask_worker_fence "$(jq -r '.task // empty' <<<"$card")" "$(jq -r 'if .inbox == true then 1 else 0 end' <<<"$card")"
+  fi
+  if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
+  card="$(ask_stamp_for "$card")"
+  if store_on; then
+    store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
+  else
+    mkdir -p "$d"
+    printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
+  fi
+  stamp_changed
+  printf '%s\n' "$id"
+}
+
+# The positional form: first word a task or --inbox, second a type. A path, a .json name, "-"
+# or an existing file stays the card-file form.
+ask_typed_form() {
+  local a1="${1:-}" a2="${2:-}"
+  [[ "$a2" =~ ^(do|choose|approve|read|open)$ ]] || return 1
+  [[ "$a1" == --inbox || "$a1" != -* ]] || return 1
+  [[ "$a1" == - || "$a1" == *.json || "$a1" == */* ]] && return 1
+  [[ -e "$a1" ]] && return 1
+  return 0
+}
+
+# A joined session's asks are that task's. join records the session; a later ask adopts the
+# task when this process was not given CHARTROOM_TASK. A launched worker already has it.
+ask_adopt_joined_task() {
+  [[ -z "${CHARTROOM_TASK:-}" ]] || return 0
+  declare -F session_registry >/dev/null || return 0
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" reg home tid rest
+  [[ -n "$sid" ]] || return 0
+  reg="$(session_registry)/$sid"
+  [[ -f "$reg" ]] || return 0
+  IFS=$'\t' read -r home tid rest <"$reg" || return 0
+  [[ "$home" == "$CR_HOME" && -n "$tid" ]] || return 0
+  task_exists "$tid" || return 0
+  export CHARTROOM_TASK="$tid"
+}
+
+# 0 when this process is a worker (CHARTROOM_TASK, or a worker ancestor). lib/permit.sh.
+ask_from_worker() {
+  declare -F permit_from_worker >/dev/null || return 1
+  permit_from_worker
+}
+
+# A worker posts a typed ask only on its own task. Clearing CHARTROOM_TASK does not make it
+# the XO: an ancestor still marks a worker, and then the task cannot be shown to be its own.
+ask_worker_fence() { # <task or empty> <1 when --inbox>
+  ask_from_worker || return 0
+  if [[ "$2" == 1 ]]; then die "ask: a worker may not post --inbox"; fi
+  [[ -n "${CHARTROOM_TASK:-}" && -n "$1" && "$1" == "$CHARTROOM_TASK" ]] ||
+    die "ask: a worker may post a typed ask only on its own task"
+}
+
+# chartroom ask <task|--inbox> <type> "<the ask>" [flags]
+ask_typed() {
+  local target="$1" atype="$2" inbox=0 task="" text="" why="" returns="" by="xo" o
+  shift 2
+  local -a opt_json=() attach=()
+  if [[ "$target" == --inbox ]]; then inbox=1
+  else
+    task="$(cmd_resolve "$target")" || exit 1
+    task_exists "$task" || die "ask: $target is not a task"
+  fi
+  ask_worker_fence "$task" "$inbox"
+  [[ $# -ge 1 && "$1" != -* && -n "$1" ]] || die "ask: a typed ask needs its text"$'\n'"$(ask_usage)"
+  text="$1"; shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --option)
+        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "ask: --option needs a label"
+        opt_json+=("$(jq -nc --arg l "$2" '{label: $l, rec: false, note: false}')")
+        shift 2 ;;
+      --recommended)
+        (( ${#opt_json[@]} > 0 )) || die "ask: --recommended follows an --option"
+        for o in "${opt_json[@]}"; do
+          [[ "$(jq -r .rec <<<"$o")" == true ]] && die "ask: only one option is --recommended"
+        done
+        opt_json[-1]="$(jq -c '.rec = true' <<<"${opt_json[-1]}")"
+        shift ;;
+      --note)
+        (( ${#opt_json[@]} > 0 )) || die "ask: --note follows an --option"
+        opt_json[-1]="$(jq -c '.note = true' <<<"${opt_json[-1]}")"
+        shift ;;
+      --returns)
+        [[ $# -ge 2 && "$2" == output ]] || die "ask: --returns output is the only form"
+        returns=output; shift 2 ;;
+      --why)
+        [[ $# -ge 2 && -n "$2" ]] || die "ask: --why needs its reason"
+        why="$2"; shift 2 ;;
+      --attach)
+        [[ $# -ge 2 && "$2" =~ ^[^[:space:]/]+/[^[:space:]/]+$ ]] || die "ask: --attach takes an artifact ref (owner/slug)"
+        artifact_resolve "$2" >/dev/null
+        attach+=("$2"); shift 2 ;;
+      -*) die "ask: unknown flag $1"$'\n'"$(ask_usage)" ;;
+      *) die "ask: unexpected argument $1"$'\n'"$(ask_usage)" ;;
+    esac
+  done
+  if [[ "$atype" == choose ]]; then
+    (( ${#opt_json[@]} >= 2 )) || die "ask: choose needs at least two options"
+  elif (( ${#opt_json[@]} > 0 )); then
+    die "ask: --option is for choose"
+  fi
+  if [[ "$atype" == open && -z "$why" ]]; then die "ask: open needs --why"; fi
+  ask_from_worker && by=worker
+  local opts_json='[]' attach_json='[]' rec="" json
+  if (( ${#opt_json[@]} > 0 )); then
+    opts_json="$(printf '%s\n' "${opt_json[@]}" | jq -s -c .)"
+    rec="$(jq -r '[to_entries[] | select(.value.rec) | .key] | first // empty' <<<"$opts_json")"
+  fi
+  if (( ${#attach[@]} > 0 )); then
+    attach_json="$(printf '%s\n' "${attach[@]}" | jq -R . | jq -s -c .)"
+  fi
+  json="$(jq -n -c --arg t "$text" --arg type "$atype" --arg why "$why" --arg returns "$returns" \
+    --arg task "$task" --arg by "$by" --arg rec "$rec" --argjson inbox "$inbox" \
+    --argjson opts "$opts_json" --argjson attach "$attach_json" \
+    '{title: $t, type: $type, asked_by: $by,
+      returns: (if $returns == "output" then "output" else null end),
+      inbox: (if $inbox == 1 then true else null end),
+      task: (if $task == "" then null else $task end),
+      attach: (if ($attach | length) == 0 then null else $attach end),
+      questions: [{text: $t, type: $type, why: (if $why == "" then null else $why end),
+        options: $opts, recommended: (if $rec == "" then null else ($rec | tonumber) end)}]}')"
+  ask_commit "$json"
 }
 
 ask_post() { # <file|-> | quick flags
@@ -140,19 +322,7 @@ ask_post() { # <file|-> | quick flags
                recommended: (if $r == "" then null else ($r | tonumber) - 1 end)}],
                project: (if $p == "" then null else $p end), task: (if $task == "" then null else $task end)}' "${opts[@]+"${opts[@]}"}")"
   fi
-  jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
-  local d id card kind; d="$(ask_dir)"
-  while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
-  card="$(ask_normalize "$id" "$(now)" <<<"$json")"
-  if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
-  if store_on; then
-    store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
-  else
-    mkdir -p "$d"
-    printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
-  fi
-  stamp_changed
-  printf '%s\n' "$id"
+  ask_commit "$json"
 }
 
 # The card behind an id, as JSON: a posted card as stored; a worker's ask as {id, kind: "event",
@@ -250,14 +420,20 @@ ask_words() { # <card-json> <answer-json>
           + ([$a.answers[] | "\n\(.q). " + (if (.question | type) == "string" then (.question | line) + " → " else "" end) + say(.)] | join(""))
         else "Answer to \($c.task)'"'"'s \($c.event_kind) (\($ask)): " + say($a.answers[0] // {note: $a.note}) end
     elif $c.kind == "inbox" then "Answer to inbox item \($c.id) (\($c.text | line)): " + say($a.answers[0] // {note: $a.note})
+    elif $a.action == "approve" or $a.action == "changes" then
+      (if $a.action == "approve" then "Approved"
+       else "Requested changes: " + ($a.note // "" | line) end)
+      + " " + (($c.questions[0].text // $c.title // "") | line)
     else
       "Answers to \($c.id) (\($c.title | line)):"
-      + ([$a.answers[] as $x | ($c.questions[] | select(.id == $x.q)) as $q
+      + ([$a.answers[]? as $x | ($c.questions[] | select(.id == $x.q)) as $q
           | "\n\($q.id). \($q.text | line) → " + say($x)] | join(""))
       + (if ($a.note // "") != "" then "\nNote: " + ($a.note | line) else "" end) end'
 }
 
 ask_answer() {
+  # A worker session can post a card. It cannot settle one. Withdraw is separate.
+  ask_from_worker && die "ask: a worker may not answer a card"
   local id="" via=terminal pick="" note="" src="" a
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -276,16 +452,10 @@ ask_answer() {
   if [[ -n "$had" ]]; then
     die "ask answer: $id was already answered ($(jq -r '"by \(.via) at \(.at)" + (if .withdrawn then ", withdrawn" else "" end)' <<<"$had" 2>/dev/null || echo "earlier"))"
   fi
-  # A worker's ask is answerable only while it is the worker's open question: once the task moved
-  # on (the XO answered it in the terminal with steer, or the worker asked something newer), an
-  # answer from a view opened before then would reach the XO about a question already settled.
+  # An event card is answerable only while that offset is still the open question. A posted
+  # q- card is not refused: a late answer is delivered as a steer, and the worker can ignore it.
   if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
-    local task off last st
-    task="$(jq -r .task <<<"$card")"; off="${id##*-}"
-    IFS=$'\t' read -r last _ < <(app_last_ask "$task") || true
-    st="$(status_rows --id "$task" | jq -r '.state // empty')"
-    [[ "$last" == "$off" && "$st" =~ ^(decision|blocked|failed|awaiting-input)$ ]] ||
-      die "ask answer: $task has moved on since that question (it is ${st:-unknown} now$([[ "$last" != "$off" ]] && echo ", with a newer ask")); nothing was sent"
+    ask_refuse_moved "$(jq -r .task <<<"$card")" "${id##*-}"
   fi
   local ans
   if [[ -n "$src" ]]; then
@@ -334,24 +504,53 @@ ask_answer() {
   if ! ask_answer_put "$id" "$rec"; then
     die "ask answer: $id was already answered ($(ask_answer_get "$id" | jq -r '"by \(.via) at \(.at)"' 2>/dev/null || echo "just now"))"
   fi
-  # From the app, the XO hears it as the commander's words; in the terminal it already has them.
-  # A worker's own ask (ev-) answered from the app goes to the worker directly, after the answer
-  # is kept (the steer closes the ask), and the XO is told it as done, not to relay. A steer
-  # that cannot be delivered (the worker mid-run, gone, or not steerable from here) leaves the
-  # XO to relay it, as before: the answer stands either way.
+  # From the app, the answer is told after it is kept. A live task's folded card is also
+  # steered to its worker. A finished task (in review, or already accepted or closed) is
+  # not steered, and the answer does not take it out of review. A steer that cannot be
+  # delivered is still told, and the answer stands either way.
   local steered=false
   if [[ "$via" == app ]]; then
-    local re project
-    re="$(jq -r 'if .kind == "event" then .task else .id end' <<<"$card")"
+    local re project linked steer_kind="" finished=""
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
+      re="$(jq -r .task <<<"$card")"
+      steer_kind="$(jq -r .event_kind <<<"$card")"
+    elif [[ "$linked" == ev-* && -n "$(jq -r '.task // empty' <<<"$card")" ]]; then
+      # A folded typed card is the q- id. It belongs to the ask in .for, so the answer
+      # reaches that worker and the tell names the task, the same as answering the ev- id.
+      re="$(jq -r .task <<<"$card")"
+      steer_kind="ask"
+    else
+      re="$(jq -r .id <<<"$card")"
+    fi
+    if [[ -n "$steer_kind" ]]; then
+      finished="$(state_of "$re" 2>/dev/null || true)"
+      case "$finished" in
+        review|done|closed) steer_kind="" ;;
+      esac
+    fi
     project="$(jq -r '.project // empty' <<<"$card")"
     [[ -n "$project" ]] || { [[ "$re" == "$id" ]] || project="$(project_label "$re" 2>/dev/null || true)"; }
     local say="$words"
-    if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
+    if [[ -n "$steer_kind" ]]; then
       # (bounded: the app runs this verb under a time limit, and a steer can wait on a park or a
       # resume. One still going after CR_ASK_STEER_WAIT seconds carries on by itself; the XO is
       # told it is under way, so the XO is told in any case.)
       local sp i rc=0 wait_s="${CR_ASK_STEER_WAIT:-40}"
-      "$CR_BIN" steer "$re" "The commander answered your $(jq -r .event_kind <<<"$card") from the app. $words" </dev/null >/dev/null 2>&1 &
+      # --answers names this card. The answer is already kept above, so the steer does not
+      # write a second one, and it does not settle any other card.
+      local -a steer_cmd=("$CR_BIN" steer "$re")
+      [[ "$id" =~ ^q- ]] && steer_cmd+=(--answers "$id")
+      # An answer whose ask is no longer the open one says so. A card still on the open
+      # ask, including a cold review whose ask is current, is steered in the usual words.
+      local prefix="" coff cur=""
+      if [[ "$id" =~ ^q- && "$linked" == ev-* ]]; then
+        if IFS=$'\t' read -r coff _ < <(ask_open_ask "$re"); then
+          cur="ev-${re}-${coff}"
+        fi
+        [[ "$cur" == "$linked" ]] || prefix="this may be late; the task has moved on. "
+      fi
+      "${steer_cmd[@]}" "${prefix}The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
       sp=$!
       for ((i = 0; i < wait_s * 4; i++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.25; done
       if kill -0 "$sp" 2>/dev/null; then
@@ -464,12 +663,289 @@ ask_show() {
   jq -r --argjson a "$ans" '
     if .kind == "event" then "\(.id): \(.task)'"'"'s \(.event_kind)\n  \(.text)"
     elif .kind == "inbox" then "\(.id): \(.text)"
-    else "\(.id): \(.title)" + (if .context then "\n  " + .context else "" end)
-      + ([.questions[] | "\n\(.id). \(.text)" + ([.options | to_entries[] | "\n   (\(.key + 1)) \(.value.label)" + (if .value.rec then "  RECOMMENDED" else "" end)] | join(""))] | join("")) end
+    else "\(.id): \(.title)" + (if .type then " [\(.type)]" else "" end) + (if .context then "\n  " + .context else "" end)
+      + ([.questions[] | "\n\(.id). \(.text)" + (if .type then " [\(.type)]" else "" end) + ([.options | to_entries[] | "\n   (\(.key + 1)) \(.value.label)" + (if .value.rec then "  RECOMMENDED" else "" end) + (if .value.note then "  (note)" else "" end)] | join(""))] | join("")) end
     + (if $a == null then "\nopen" else "\nanswered via \($a.via) at \($a.at)" + (if $a.words then ":\n" + $a.words else "" end) end)' <<<"$card"
 }
 
+# Open typed cards on a task (answer still null), newest stored fields included.
+ask_open_typed() { # <task>
+  asks_json --all | jq -c --arg t "$1" '[.[] | select(.task == $t and .type != null and .answer == null)]'
+}
+
+# Rewrite a posted card in place. Never logs an event.
+ask_card_write() { # <id> <json>
+  local id="$1" card="$2" d
+  if [[ "$(ask_place "$id")" == db ]]; then
+    store_doc_put card "$id" "$card" upsert
+  else
+    d="$(ask_dir)"
+    mkdir -p "$d"
+    printf '%s\n' "$card" >"$d/$id.json.tmp"
+    mv "$d/$id.json.tmp" "$d/$id.json"
+  fi
+  stamp_changed
+}
+
+# The newest decision, blocked, failed or done that is still open: after the last steer and the
+# last "note: dispatched ...", and with no progress or waiting reported after it. Prints
+# "<offset>\t<line>", or nothing when the task has moved on.
+ask_open_ask() { # <task>
+  local f
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1; moved = 0 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) { boundary = pos; moved = 0 }
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0; moved = 0 }
+      if (aoff > boundary && ($2 == "progress:" || $2 == "waiting:")) moved = 1
+      pos += length($0) + 1
+    }
+    END { if (aoff > boundary && moved == 0) print aoff "\t" aline }
+  ' "$f"
+}
+
+# Timestamp of the ask line before this event, or empty when this is the first.
+ask_prev_ask_time() { # <task> <ev-id>
+  local f off="${2##*-}"
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" && "$off" =~ ^[0-9]+$ ]] || return 0
+  LC_ALL=C awk -v target="$off" '
+    {
+      if ($2 ~ /^(decision|blocked|failed|done):$/ && pos + 0 < target + 0) ts = substr($0, 1, 20)
+      pos += length($0) + 1
+    }
+    END { if (ts != "") print ts }
+  ' "$f"
+}
+
+# The row's current ask: the newest decision, blocked, failed or done after the last steer
+# and the last "note: dispatched". A progress or waiting line does not move past it. Once a
+# steer or a dispatch has moved past it, this prints nothing. Prints "<offset>\t<line>".
+ask_row_ask() { # <task>
+  local f
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
+      pos += length($0) + 1
+    }
+    END { if (aoff > boundary) print aoff "\t" aline }
+  ' "$f"
+}
+
+# A typed card posted while an ask is already open belongs to that ask, whoever posted it.
+# A worker's card uses ask_open_ask. A card posted from outside the worker uses the row's
+# current ask, so a later progress line does not leave it unlinked. An untyped card, or a
+# card posted while no ask is open, stays unlinked. Never from input.
+ask_stamp_for() { # <json>
+  local card="$1" task off by
+  task="$(jq -r '.task // empty' <<<"$card")"
+  if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
+    printf '%s\n' "$card"
+    return 0
+  fi
+  events_path_fresh "$task" || { printf '%s\n' "$card"; return 0; }
+  by="$(jq -r '.asked_by // empty' <<<"$card")"
+  if [[ "$by" == worker ]]; then
+    IFS=$'\t' read -r off _ < <(ask_open_ask "$task") || true
+  else
+    IFS=$'\t' read -r off _ < <(ask_row_ask "$task") || true
+  fi
+  if [[ -n "${off:-}" ]]; then
+    jq -c --arg f "ev-${task}-${off}" '. + {for: $f}' <<<"$card"
+  else
+    printf '%s\n' "$card"
+  fi
+}
+
+# First 20 characters of the event line at a byte offset: its timestamp, or empty.
+ask_time_at() { # <file> <offset>
+  local line
+  [[ -f "$1" && "$2" =~ ^[0-9]+$ ]] || return 0
+  # head closes the pipe early. pipefail must not turn that into a failed bind.
+  line="$(tail -c +"$(( $2 + 1 ))" "$1" | head -n 1 || true)"
+  printf '%s\n' "${line:0:20}"
+}
+
+# A progress, a wait, a steer, or a new dispatch between two asks means the older one was
+# left behind. A card posted onto it stays there.
+ask_between_moved() { # <file> <from-offset> <to-offset>
+  [[ -f "$1" && "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
+  LC_ALL=C awk -v from="$2" -v to="$3" '
+    {
+      if (pos + 0 > from + 0 && pos + 0 < to + 0 &&
+          ($2 == "progress:" || $2 == "waiting:" || $2 == "steered:" ||
+           ($2 == "note:" && $3 == "dispatched"))) hit = 1
+      pos += length($0) + 1
+    }
+    END { exit (hit ? 0 : 1) }
+  ' "$1"
+}
+
+# The ask was just logged. An open card with no link, posted since the previous ask,
+# belongs to this event. A card that was stamped onto an older ask still open (nothing
+# moved past it) was declared for this event: it moves here, so the ask shows once. Once
+# it sits on the event logged after it, a later ask does not take it. A progress, a steer,
+# or a dispatch between the two asks leaves the card on the older one. A card posted from
+# outside the worker follows the same rule.
+ask_bind_open() { # <task> <ev-id>
+  local task="$1" evid="$2" cards card id linked asked prev f thisoff foroff thistime fortime
+  prev="$(ask_prev_ask_time "$task" "$evid" || true)"
+  events_path "$task" || return 0
+  f="$EVENTS_PATH"
+  thisoff="${evid##*-}"
+  [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
+  thistime="$(ask_time_at "$f" "$thisoff")"
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    asked="$(jq -r '.asked_at // empty' <<<"$card")"
+    if [[ -z "$linked" ]]; then
+      if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
+        card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+        ask_card_write "$id" "$card" || return 1
+      fi
+      continue
+    fi
+    [[ "$linked" == "$evid" ]] && continue
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ && -n "$asked" && -n "$thistime" ]] || continue
+    (( foroff < thisoff )) || continue
+    fortime="$(ask_time_at "$f" "$foroff")"
+    [[ -n "$fortime" && ( "$asked" > "$fortime" || "$asked" == "$fortime" ) ]] || continue
+    [[ "$asked" < "$thistime" || "$asked" == "$thistime" ]] || continue
+    ask_between_moved "$f" "$foroff" "$thisoff" && continue
+    card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+    ask_card_write "$id" "$card" || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
+# Accept and close withdraw every open typed card. A steer, a dispatch, a nudge, a comment
+# and a progress line do not. Only an answer settles a card, and it settles only that card.
+ask_release_open() { # <task> <reason>
+  local cards id
+  cards="$(ask_open_typed "$1")" || return 1
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    ask_withdraw "$id" "$2" >/dev/null || return 1
+  done < <(jq -r '.[].id' <<<"$cards")
+}
+
+# An event card is answerable only while that offset is still the open question and the task
+# is still on it (decision, blocked, failed, or awaiting-input). A posted q- card is not
+# refused here.
+ask_refuse_moved() { # <task> <offset>
+  local task="$1" off="$2" last st
+  IFS=$'\t' read -r last _ < <(app_last_ask "$task") || true
+  st="$(status_rows --id "$task" | jq -r '.state // empty')"
+  [[ "$last" == "$off" && "$st" =~ ^(decision|blocked|failed|awaiting-input)$ ]] ||
+    die "ask answer: $task has moved on since that question (it is ${st:-unknown} now$([[ "$last" != "$off" ]] && echo ", with a newer ask")); nothing was sent"
+}
+
+# steer --answers names one posted card of this task. A bad id dies before the steer is sent.
+ask_steer_answer_ready() { # <task> <q-id>
+  local task="$1" qid="$2" card t
+  [[ "$qid" =~ $CR_ASK_ID_RE ]] || die "steer: --answers needs a posted card (q-xxxx)"
+  card="$(ask_posted_card "$qid")" || die "steer: no card $qid"
+  [[ -n "$card" ]] || die "steer: no card $qid"
+  t="$(jq -r '.task // empty' <<<"$card")"
+  [[ "$t" == "$task" ]] || die "steer: $qid is not a card of $task"
+}
+
+# The steer landed. Record that one card answered via the sender, unless it already has an
+# answer (the app records the commander's answer before it steers). The first answer wins.
+ask_record_steer_answer() { # <q-id> <via> <words>
+  local id="$1" via="$2" words="$3" rec
+  [[ "$via" =~ ^(xo|commander|second-mate)$ ]] || return 1
+  [[ -n "$(ask_answer_get "$id")" ]] && return 0
+  rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg via "$via" --arg w "$words" \
+    '{schema: 1, id: $id, at: $at, via: $via, answers: [], note: null, words: $w}')"
+  ask_answer_put "$id" "$rec" || return 0
+  stamp_changed
+}
+
+# A steer moves past a worker's typed card linked to an earlier ask. Withdraw that card.
+# The record names this steer and when. It is not an answer. ASK_STEER_KEEP names the card
+# `steer --answers` will record after this, so that card stays open for the real answer.
+# A card with no link, and a card posted from outside the worker, stay open. A dispatch
+# does not come through here.
+ask_supersede_on_steer() { # <task>
+  local task="$1" cards card id by linked foroff soff f evid
+  events_path "$task" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  soff="$(awk '
+    { if ($2 == "steered:") at = pos; pos += length($0) + 1 }
+    END { if (at != "") print at }
+  ' "$f")"
+  [[ "$soff" =~ ^[0-9]+$ ]] || return 0
+  evid="ev-${task}-${soff}"
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    [[ -n "${ASK_STEER_KEEP:-}" && "$id" == "$ASK_STEER_KEEP" ]] && continue
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ ]] || continue
+    (( foroff < soff )) || continue
+    ask_withdraw "$id" "superseded by the steer $evid" >/dev/null || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
+# Called from log_event after the line is kept, and from a forwarded line (log_event_line).
+# An ask (including done) binds an open card that was posted for it. Accept and close
+# withdraw every open typed card. A steer withdraws a worker's typed card it moves past,
+# and that withdraw is not an answer. A dispatch, a nudge, a comment and a progress line
+# do not settle one. The hook writes no event.
+ask_on_event() { # <task> <kind> <text>
+  local id="$1" kind="$2" text="$3" off="" line=""
+  case "$kind" in
+    decision|blocked|failed|done)
+      events_path_fresh "$id" || return 0
+      IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
+      [[ -n "$off" ]] || return 0
+      ask_bind_open "$id" "ev-${id}-${off}" ;;
+    note)
+      case "$text" in
+        accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
+      esac ;;
+    steered) ask_supersede_on_steer "$id" ;;
+  esac
+}
+
+# Byte offset of a forwarded event line in the task's log, or empty. A store home restamps
+# the time, so a line that matches after the timestamp counts too. The last match wins.
+ask_line_off() { # <task> <line>
+  local f line="$2"
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" && -n "$line" ]] || return 0
+  awk -v exact="$line" -v suffix="${line:20}" '
+    {
+      if ($0 == exact || (length(suffix) > 0 && substr($0, 21) == suffix)) at = pos
+      pos += length($0) + 1
+    }
+    END { if (at != "") print at }
+  ' "$f"
+}
+
 cmd_ask() {
+  ask_adopt_joined_task
   case "${1:-}" in
     "") die "$(ask_usage)" ;;
     -h|--help) ask_usage ;;
@@ -477,6 +953,6 @@ cmd_ask() {
     withdraw) shift; ask_withdraw "$@" ;;
     list) shift; ask_list "$@" ;;
     show) shift; ask_show "$@" ;;
-    *) ask_post "$@" ;;
+    *) if ask_typed_form "$@"; then ask_typed "$@"; else ask_post "$@"; fi ;;
   esac
 }

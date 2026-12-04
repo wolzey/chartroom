@@ -311,6 +311,7 @@ ticket_json() { # <id>
     --argjson tells "$(tells_json --all | jq -c --arg id "$id" 'map(select(.re == $id))')" \
     --argjson decisions "$(decisions_json "$id")" \
     --argjson reviews "$(task_reviews_json "$id")" \
+    --argjson cards "$(ask_open_typed "$id")" \
     --argjson artifacts "$(artifacts_json --owner task "$id" | jq -c 'map(del(.path))')" \
     --rawfile events "$EVENTS_PATH" --arg plan "$(cat "$d/plan.md" 2>/dev/null || true)" \
     --arg home "$(home_name_of "$CR_HOME")" '
@@ -330,5 +331,6 @@ ticket_json() { # <id>
        sections: $sections, ask: (if $ask == null or ($s | test("^(decision|blocked|failed)$") | not) then null else $ask end),
        answer: $answer, plan: (if $plan == "" then null else $plan end), files: $extra.files,
        attachments: $attachments, artifacts: $artifacts, links: $links, tells: $tells, decisions: $decisions, reviews: $reviews,
+       cards: [$cards[] | {id, type, title, for: (.["for"] // null), asked_at, text: ((.questions[0].text) // .title)}],
        events: ($events | split("\n") | map(select(length > 0)) | .[-400:])}'
 }

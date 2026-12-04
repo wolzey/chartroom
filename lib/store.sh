@@ -262,9 +262,13 @@ store_stamp() { { printf . >"$CR_HOME/tasks/.store-stamp"; } 2>/dev/null || true
 # An event into the store; when the store cannot take it (locked past its timeout, a damaged
 # database), it goes to the task's spool instead, which the store takes in later: never lost.
 store_event() { # <id> <kind> <text>
+  # STORE_EVENT_KEPT is 1 when the line is in the store. A refusal keeps it in the spool and
+  # sets this to 0, so log_event does not bind a typed card against a log that lacks the line.
+  STORE_EVENT_KEPT=1
   if ! store_py event "${STORE_HOME_ARGS[@]}" --id "$1" --kind "$2" --text "$3"; then
     printf '%s %s: %s\n' "$(now)" "$2" "$3" >>"$CR_HOME/tasks/$1/events.spool"
     warn "the store did not take this event; it waits in tasks/$1/events.spool"
+    STORE_EVENT_KEPT=0
   fi
   store_forget_events "$1"; store_stamp
 }

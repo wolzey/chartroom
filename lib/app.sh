@@ -28,14 +28,33 @@ app_pidfile() { printf '%s/app.pid' "$(app_state_dir)"; }
 app_logfile() { printf '%s/app.log' "$(app_state_dir)"; }
 app_port() { cfg APP_PORT '' "$CR_APP_PORT_DEFAULT"; }
 
-# A worker's latest ask in a task's events.log: "<byte offset>\t<line>" for the newest decision,
-# blocked, failed or agent awaiting-input line; nothing when there is none.
+# A worker's latest ask in a task's events.log: "<byte offset>\t<line>". A decision, blocked,
+# failed or done stays the ask while the task is still that state. A progress or waiting line
+# does not move past it: the desk, the ticket and ask answer keep that question. A steer or
+# a dispatch does move past it. A later awaiting-input line does not take the row from an ask
+# that is still open. Once a steer or a dispatch has moved past it, a later awaiting-input
+# line is the ask. An awaiting-input line with no report yet is the ask. A done line is the
+# open ask while the task is in review, so a typed card can fold onto that row. A worker's
+# card links through ask_open_ask. A card posted from outside the worker links through
+# ask_row_ask, which keeps this ask through a progress or waiting line and prints nothing
+# once a steer or a dispatch has moved past it.
 app_last_ask() { # <task>
   local f; events_path "$1"; f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  LC_ALL=C awk '{ if ($2 ~ /^(decision|blocked|failed):$/ || ($2 == "agent:" && $3 ~ /^awaiting-input/)) { off = pos; line = $0 }
-                  pos += length($0) + 1 }
-                END { if (line != "") print off "\t" line }' "$f"
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1; ioff = -1 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
+      if ($2 == "agent:" && $3 ~ /^awaiting-input/) { ioff = pos; iline = $0 }
+      pos += length($0) + 1
+    }
+    END {
+      if (aoff > boundary) { print aoff "\t" aline; exit }
+      if (ioff > aoff && ioff >= 0 && aoff <= boundary) { print ioff "\t" iline; exit }
+      if (ioff >= 0 && aoff < 0) { print ioff "\t" iline; exit }
+      if (aoff >= 0) print aoff "\t" aline
+    }' "$f"
 }
 
 # The commander's intent from a task's brief (the "## Commander's intent" section), cut short.
