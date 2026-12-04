@@ -457,6 +457,9 @@ second_mate_fence() { # <cmd> [args...]
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --inbox) shift ;;
+          --answers)
+            [[ $# -ge 2 ]] || die "second-mate authority fence: 'steer --answers' requires a card id"
+            shift 2 ;;
           --by)
             [[ $# -ge 2 ]] || die "second-mate authority fence: 'steer --by' requires a value"
             [[ "$2" == second-mate ]] || die "second-mate authority fence: 'steer' may only use --by second-mate (got --by $2)"

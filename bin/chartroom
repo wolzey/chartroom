@@ -496,10 +496,10 @@ brief_report_steps() { # <id>
    is needed. Details follow under labels the app shows as blocks: \`Cause:\`,
    \`Options: (1) ... (2) ...\` (mark one RECOMMENDED), \`Need:\`, \`Report:\`; or pass them as
    \`--detail "<the rest>"\`, before the headline. Anything longer than a few lines goes in report.md.
-   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, log the event first, then declare how it is answered, so the card binds to that ask. One command per ask:
-     CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
+   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, declare how it is answered, then log the event, so the card binds to that ask. One command per ask:
      CHARTROOM_HOME=$CR_HOME $CR_BIN ask $id do|choose|approve|read|open "<the ask>"
-   For example: \`$CR_BIN event $id blocked --needs human "..."\` then \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\`.
+     CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
+   For example: \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\` then \`$CR_BIN event $id blocked --needs human "..."\`.
    \`choose\` needs at least two \`--option\` labels (mark one \`--recommended\`; \`--note\` on an option asks for a short note). \`open\` needs \`--why "<reason>"\`. \`--returns output\` asks them to paste a result after Done it. A worker asks only on its own task.
    Flags on the event, after the kind: \`decision --class plan|product|scope|authority|risk|technical\`, \`blocked\` or \`failed --needs human|crew\`, \`waiting --on ci|review|release|outside|crew\`, \`progress --phase <phase>\` (shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating, report-ready). The line format is unchanged.
    The commander reads your headline as a card in their app, often on a phone. Write it as one
@@ -651,11 +651,14 @@ cmd_join() {
   if [[ -n "$existing" ]]; then log_event "$id" note "re-joined${where:+ from $where}"
   else log_event "$id" note "dispatched via joined:$agent${where:+ ($where)}${pid:+, pid $pid}"; fi
   local listen; listen="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") listen $id"
-  printf 'id=%s\nbrief=%s\n' "$id" "$d/brief.md"
+  printf 'id=%s\nbrief=%s\nCHARTROOM_TASK=%s\n' "$id" "$d/brief.md" "$id"
   [[ -n "$existing" ]] && echo "already joined: this session is task $id (record refreshed)"
   cat <<EOF
 terminal: ${where:-none recorded (peek/attach unavailable; steering uses the mailbox)}
 steering: $(joined_steer_mode "$agent")
+
+Keep CHARTROOM_TASK set to this task for the rest of the session, so an ask you post is this task's:
+     export CHARTROOM_TASK=$id
 
 Next, as this task's worker:
 1. Fill the brief's "Commander's intent" (what the user asked you for in this session, in
@@ -1504,15 +1507,23 @@ cmd_peek() {
 
 cmd_steer() {
   migrating_guard steer
-  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
-  local id="$1" inbox="" by="xo" if_unchanged=""; shift
+  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  local id="$1" inbox="" by="xo" if_unchanged="" answers=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
   if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 ]]; then
-    if [[ "${1:-}" == --inbox ]]; then inbox=--inbox; shift; fi
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --inbox) inbox=--inbox; shift ;;
+        --answers) [[ $# -ge 2 ]] || die "steer: --answers needs a card id"; answers="$2"; shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
   else
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --inbox) inbox=--inbox; shift ;;
+        --answers) [[ $# -ge 2 ]] || die "steer: --answers needs a card id"; answers="$2"; shift 2 ;;
         --by) [[ $# -ge 2 ]] || die "steer: --by needs xo, commander or second-mate"; by="$2"; shift 2 ;;
         --if-unchanged) [[ $# -ge 2 ]] || die "steer: --if-unchanged needs a byte offset"; if_unchanged="$2"; shift 2 ;;
         --) shift; break ;;
@@ -1520,7 +1531,7 @@ cmd_steer() {
       esac
     done
   fi
-  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
   if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
     if [[ "$by" != second-mate ]]; then
@@ -1548,6 +1559,8 @@ cmd_steer() {
   fi
   [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
   local msg="$*"; need_task "$id"
+  # A bad card dies here, before anything is sent. The record is written only after the steer lands.
+  [[ -z "$answers" ]] || ask_steer_answer_ready "$id" "$answers"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
   local r; r="$(backend_runner "$id")"
   if [[ -n "${CHARTROOM_GATE:-}" && "$r" =~ ^(headless|command)$ ]]; then
@@ -1595,6 +1608,9 @@ cmd_steer() {
   ) || rc=$?
   STEER_LOG_PREFIX=""
   task_unlock "$id"; trap - EXIT
+  if [[ $rc -eq 0 && -n "$answers" ]]; then
+    ask_record_steer_answer "$answers" "$by" "$msg"
+  fi
   if [[ $rc -eq 0 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action steer "$id" "" "$msg" "$id"
   fi
@@ -2616,7 +2632,7 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           here. Refused, with each node's numbers, when none can
                                           take it. --dry-run only says where; --over-limit passes
                                           the limits
-  chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
+  chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
                                           deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
                                           a parked worker is resumed with it)

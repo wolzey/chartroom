@@ -406,7 +406,7 @@ in a second or two, with its whole conversation; never re-dispatch a parked task
 it. A worker running a tool command (a dev server, a background wait) or blocked at a dialog is
 never parked. `chartroom park <id>` parks one now.
 
-Answer a worker with `chartroom steer <id> "<answer>"`. Live backends type it in (or write it
+Answer a worker with `chartroom steer <id> "<answer>"`. When relaying the commander's answer to a typed ask, use `chartroom steer <id> --answers <q-id> "<their words>"`: it records that card answered via you, and only that card. A plain steer never settles a card. Live backends type it in (or write it
 to the stream) and confirm it was taken; a parked worker is resumed with it as its first prompt
 (`resumed the parked session ...`, then the usual `delivered`). Between-runs backends refuse while the worker is
 running, then resume or re-run it with your message. For subagents it records the answer, and
@@ -503,8 +503,11 @@ others read between steps. `close` only marks it closed; its directory is never 
   (`--task <id>`, or `"task"` in the card's JSON). The answers then stay on that task's page in
   the app under Decisions, and on its initiative's page; a card with no task shows nowhere once
   answered. The first answer wins, wherever it comes
-  from: when they answer in this session, record it with `chartroom ask answer <q-id> --pick N
-  [--note "..."]` (or an answer file) so the app's card closes; if that says it was already
+  from: when they answer a typed ask in this session, relay it with
+  `chartroom steer <id> --answers <q-id> "<their words>"`. That steers the worker and records
+  that card answered via you, and only that card. For a card that is not a worker's typed ask,
+  record it with `chartroom ask answer <q-id> --pick N [--note "..."]` (or an answer file) so
+  the app's card closes; if that says it was already
   answered, the app's answer stands and has reached you as a `[commander ...]` wake. A worker's
   `decision` and an inbox question are cards already; nothing to post. When the commander answers
   a worker's own ask in the app, chartroom steers the answer to that worker itself when the
@@ -512,16 +515,17 @@ others read between steps. `close` only marks it closed; its directory is never 
   reads `Answered <task> directly from the app: the worker has it already (steered), so there is
   nothing to relay. ...`: note it, and don't steer it again. One that says a steer `is still being
   delivered` means: check the task's events for its `steered:` line before relaying. A wake with
-  neither (the worker could not take it then) is yours to relay with `steer`, as before. An
+  neither (the worker could not take it then) is yours to relay with
+  `chartroom steer <id> --answers <q-id> "<their words>"` when it is a typed ask, and with
+  `steer` otherwise. An
   answer on a task that is already finished is recorded and told to you; it does not steer
   that worker or take the task out of review. `chartroom ask withdraw
-  <q-id>` takes back a card you no longer need. A typed card closes when it is answered,
-  withdrawn by name (`chartroom ask withdraw <q-id>`), or its task is accepted or closed.
-  A steer or a new dispatch records the cards already linked to that ask as answered from
-  the terminal, so they leave the desk and a later tap is refused. A card with no link stays
-  open and can still bind. A progress line, a comment, or a nudge leaves a card open.
-  Answering one card does not cancel another. A later answer after the task has moved on
-  is refused.
+  <q-id>` takes back a card you no longer need. Only an answer settles a card, and it
+  settles only that card. A plain steer (a comment, a nudge, or a second-mate steer) never
+  settles a card, and neither does a new dispatch or a progress line. A card with no link
+  stays open and can still bind. Answering one card does not cancel another. A late answer
+  is delivered as a steer; the worker can ignore it. Accepting or closing the task withdraws
+  its open cards (`chartroom ask withdraw <q-id>` still takes one back by name).
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

@@ -16,8 +16,9 @@
 # its file. An answer lives where its card does (ask_place), so the first one wins in one place:
 # a file card's in its noclobber file, a store card's as a store doc (kind answer) the store
 # inserts only once; a worker's ask follows its task, an inbox item's follows the item. An answer
-# from the app is also told to the XO as the commander's words (lib/tell.sh), so the XO relays a
-# worker's answer with `steer` and records the rest, as it would an answer typed in its session.
+# from the app is also told to the XO as the commander's words (lib/tell.sh). Relaying the
+# commander's answer to a typed ask is `steer --answers <q-id>`: that records only that card,
+# via the steer's sender. A plain steer records nothing.
 #
 # A card the XO posts (stdin or a file, JSON):
 #   {"title": "...", "kind": "grill"|"choice", "context": "...", "project": "...", "task": "<id>",
@@ -183,6 +184,21 @@ ask_typed_form() {
   [[ "$a1" == - || "$a1" == *.json || "$a1" == */* ]] && return 1
   [[ -e "$a1" ]] && return 1
   return 0
+}
+
+# A joined session's asks are that task's. join records the session; a later ask adopts the
+# task when this process was not given CHARTROOM_TASK. A launched worker already has it.
+ask_adopt_joined_task() {
+  [[ -z "${CHARTROOM_TASK:-}" ]] || return 0
+  declare -F session_registry >/dev/null || return 0
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" reg home tid rest
+  [[ -n "$sid" ]] || return 0
+  reg="$(session_registry)/$sid"
+  [[ -f "$reg" ]] || return 0
+  IFS=$'\t' read -r home tid rest <"$reg" || return 0
+  [[ "$home" == "$CR_HOME" && -n "$tid" ]] || return 0
+  task_exists "$tid" || return 0
+  export CHARTROOM_TASK="$tid"
 }
 
 # 0 when this process is a worker (CHARTROOM_TASK, or a worker ancestor). lib/permit.sh.
@@ -430,18 +446,10 @@ ask_answer() {
   if [[ -n "$had" ]]; then
     die "ask answer: $id was already answered ($(jq -r '"by \(.via) at \(.at)" + (if .withdrawn then ", withdrawn" else "" end)' <<<"$had" 2>/dev/null || echo "earlier"))"
   fi
-  # An ask is answerable only while it is still the open question. Once the task moved on
-  # (a steer or a dispatch settled it, or a newer ask replaced it), an answer from a view
-  # opened before then would reach a question already settled. A posted card linked to an
-  # ask follows the same rule as the ask's own card. An unlinked card does not.
+  # An event card is answerable only while that offset is still the open question. A posted
+  # q- card is not refused: a late answer is delivered as a steer, and the worker can ignore it.
   if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
     ask_refuse_moved "$(jq -r .task <<<"$card")" "${id##*-}"
-  else
-    local linked
-    linked="$(jq -r '.for // empty' <<<"$card")"
-    if [[ "$linked" =~ ^ev-(.+)-([0-9]+)$ ]]; then
-      ask_refuse_moved "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" finished
-    fi
   fi
   local ans
   if [[ -n "$src" ]]; then
@@ -523,7 +531,11 @@ ask_answer() {
       # resume. One still going after CR_ASK_STEER_WAIT seconds carries on by itself; the XO is
       # told it is under way, so the XO is told in any case.)
       local sp i rc=0 wait_s="${CR_ASK_STEER_WAIT:-40}"
-      "$CR_BIN" steer "$re" "The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
+      # --answers names this card. The answer is already kept above, so the steer does not
+      # write a second one, and it does not settle any other card.
+      local -a steer_cmd=("$CR_BIN" steer "$re")
+      [[ "$id" =~ ^q- ]] && steer_cmd+=(--answers "$id")
+      "${steer_cmd[@]}" "The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
       sp=$!
       for ((i = 0; i < wait_s * 4; i++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.25; done
       if kill -0 "$sp" 2>/dev/null; then
@@ -779,10 +791,8 @@ ask_bind_open() { # <task> <ev-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# Accept and close withdraw every open typed card. A steer or a dispatch records a terminal
-# answer on typed cards already linked to an earlier ask, so they leave the desk. An unlinked
-# card stays open and can still bind. A nudge, a comment, a progress line and a newer ask
-# do not answer one.
+# Accept and close withdraw every open typed card. A steer, a dispatch, a nudge, a comment
+# and a progress line do not. Only an answer settles a card, and it settles only that card.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -792,56 +802,43 @@ ask_release_open() { # <task> <reason>
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
-# The steer or dispatch just logged is the boundary. Typed cards linked to an earlier ask
-# are answered from the terminal. An unlinked card stays open. The first answer wins.
-ask_settle_linked() { # <task>
-  local task="$1" f boundary cards card id linked off rec wrote=0
-  events_path_fresh "$task" || return 0
-  f="$EVENTS_PATH"
-  [[ -f "$f" ]] || return 0
-  boundary="$(LC_ALL=C awk '
-    {
-      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) at = pos
-      pos += length($0) + 1
-    }
-    END { if (at != "") print at }
-  ' "$f")"
-  [[ "$boundary" =~ ^[0-9]+$ ]] || return 0
-  cards="$(ask_open_typed "$task")" || return 1
-  while IFS= read -r card; do
-    [[ -n "$card" ]] || continue
-    id="$(jq -r .id <<<"$card")"
-    linked="$(jq -r '.for // empty' <<<"$card")"
-    [[ "$linked" == ev-"$task"-* ]] || continue
-    off="${linked##*-}"
-    [[ "$off" =~ ^[0-9]+$ ]] || continue
-    if (( off < boundary )); then
-      rec="$(jq -n -c --arg id "$id" --arg at "$(now)" \
-        '{schema: 1, id: $id, at: $at, via: "terminal", answers: [], note: "the ask was settled", words: "the ask was settled"}')"
-      if ask_answer_put "$id" "$rec"; then wrote=1; fi
-    fi
-  done < <(jq -c '.[]' <<<"$cards")
-  [[ "$wrote" -eq 0 ]] || stamp_changed
-}
-
-# An ask is answerable only while that offset is still the open question and the task is
-# still on it. A posted card on a finished task is still that ask: review, done and closed
-# keep it (the answer is recorded and nothing is steered). Anything else is a stale tap.
-ask_refuse_moved() { # <task> <offset> [finished]
-  local task="$1" off="$2" last st states
+# An event card is answerable only while that offset is still the open question and the task
+# is still on it (decision, blocked, failed, or awaiting-input). A posted q- card is not
+# refused here.
+ask_refuse_moved() { # <task> <offset>
+  local task="$1" off="$2" last st
   IFS=$'\t' read -r last _ < <(app_last_ask "$task") || true
   st="$(status_rows --id "$task" | jq -r '.state // empty')"
-  states='decision|blocked|failed|awaiting-input'
-  [[ "${3:-}" == finished ]] && states="${states}|review|done|closed"
-  [[ "$last" == "$off" && "$st" =~ ^($states)$ ]] ||
+  [[ "$last" == "$off" && "$st" =~ ^(decision|blocked|failed|awaiting-input)$ ]] ||
     die "ask answer: $task has moved on since that question (it is ${st:-unknown} now$([[ "$last" != "$off" ]] && echo ", with a newer ask")); nothing was sent"
+}
+
+# steer --answers names one posted card of this task. A bad id dies before the steer is sent.
+ask_steer_answer_ready() { # <task> <q-id>
+  local task="$1" qid="$2" card t
+  [[ "$qid" =~ $CR_ASK_ID_RE ]] || die "steer: --answers needs a posted card (q-xxxx)"
+  card="$(ask_posted_card "$qid")" || die "steer: no card $qid"
+  [[ -n "$card" ]] || die "steer: no card $qid"
+  t="$(jq -r '.task // empty' <<<"$card")"
+  [[ "$t" == "$task" ]] || die "steer: $qid is not a card of $task"
+}
+
+# The steer landed. Record that one card answered via the sender, unless it already has an
+# answer (the app records the commander's answer before it steers). The first answer wins.
+ask_record_steer_answer() { # <q-id> <via> <words>
+  local id="$1" via="$2" words="$3" rec
+  [[ "$via" =~ ^(xo|commander|second-mate)$ ]] || return 1
+  [[ -n "$(ask_answer_get "$id")" ]] && return 0
+  rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg via "$via" --arg w "$words" \
+    '{schema: 1, id: $id, at: $at, via: $via, answers: [], note: null, words: $w}')"
+  ask_answer_put "$id" "$rec" || return 0
+  stamp_changed
 }
 
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds a worker's card that was posted for it. Accept and close
-# withdraw every open typed card. A steer or a dispatch records a terminal answer on cards
-# linked to an earlier ask. A nudge, a comment, a progress line and other notes (a trust
-# dialog, a closed review) do not. The hook writes no event.
+# withdraw every open typed card. A steer, a dispatch, a nudge, a comment and a progress
+# line do not settle one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -850,14 +847,9 @@ ask_on_event() { # <task> <kind> <text>
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
       ask_bind_open "$id" "ev-${id}-${off}" ;;
-    steered)
-      # A nudge carries this prefix. It is not an answer, so the linked card stays open.
-      case "$text" in "[second-mate] "*) return 0 ;; esac
-      ask_settle_linked "$id" ;;
     note)
       case "$text" in
         accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
-        dispatched|dispatched\ *) ask_settle_linked "$id" ;;
       esac ;;
   esac
 }
@@ -879,6 +871,7 @@ ask_line_off() { # <task> <line>
 }
 
 cmd_ask() {
+  ask_adopt_joined_task
   case "${1:-}" in
     "") die "$(ask_usage)" ;;
     -h|--help) ask_usage ;;
