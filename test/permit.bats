@@ -2839,7 +2839,10 @@ permission|[]|card commander:elsewhere|{git,} push --force origin main
 permission|[]|card commander:elsewhere|{,git} push --force origin main
 permission|[]|card commander:elsewhere|cargo {,publish}
 permission|[]|allow local:bash|git
-permission|[]|allow local:bash|echo x | xargs git log
+# (xargs may add a flag from its input, and git log writes the file --output names: PR 54's card;
+# the verb is still read through xargs, and one with no such flag is local work)
+permission|[]|card commander:elsewhere|echo x | xargs git log
+permission|[]|allow local:bash|echo x | xargs git status
 # npm takes true or false after a yes/no option as that option's value
 permission|[]|card commander:elsewhere|npm --json false $(printf publish)
 pre-tool|[]|card commander:elsewhere|npm --json false $(printf publish)

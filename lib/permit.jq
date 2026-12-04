@@ -979,11 +979,11 @@ def path_args:
    | select(. != "" and (test("[[:space:]]") | not) and (startswith("-") | not) and (test("://") | not) and (test("^[A-Za-z0-9.+_-]+@[A-Za-z0-9.-]+:") | not))
    | select(startswith("/") or startswith("~") or startswith("./") or startswith("../") or . == ".." or test("/"))];
 
-# The index in args of git's subcommand, past -C <path>, -c <k=v> and other global flags.
+# The index in args of git's subcommand, past -C <path>, -c <k=v> and other global flags (as git_sub).
 def git_sub_at:
   .args as $a
   | {i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
-      if ($a[.i] | IN("-C", "-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end)
+      if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end)
   | .i;
 # The git subcommand past -C <path>, -c <k=v> and other global flags, and its args.
 def git_sub:
@@ -1558,6 +1558,7 @@ def ro_writes:
   | ("/__unresolved__/(flag)/" + $h) as $flag
   | (if .rargs != null and (.rargs | length) == ($a | length) then
        (.refs == true) as $refs | .rargs as $r | (if $h == "git" then git_sub_at else -1 end) as $gk
+       | (if $h == "git" then val_at else [] end) as $va
        | ($r | map(word_mark($refs))) as $m
        | [range(0; $r | length) as $i
           # (gh's words, and sed's or awk's, whose script is read as text: any expansion)
@@ -1568,8 +1569,10 @@ def ro_writes:
               # (uniq and xxd write their second file: a glob may name more than one)
               or (($h | IN("uniq", "xxd")) and ($m[$i] | test("[*?]|\\[.*\\]")))
             end]
-       # git's words up to its subcommand: any expansion (git $(echo -c) ..., git pu"$x")
-       | if $h == "git" then [range(0; $r | length) as $i | if $i <= $gk then ($r[$i] | exp_word) else .[$i] end] else . end
+       # git's words up to its subcommand: any expansion (git $(echo -c) ..., git pu"$x"), but for
+       # an option's value (val_at: git -C "$DIR" status), which a value the policy cannot read
+       # as one word already cards (valx)
+       | if $h == "git" then [range(0; $r | length) as $i | if ($i | IN($va[])) then false elif $i <= $gk then ($r[$i] | exp_word) else .[$i] end] else . end
      else [$a[] | test("[$`]")] end) as $hw
   | (if $h == "git" then
        git_sub_at as $k
