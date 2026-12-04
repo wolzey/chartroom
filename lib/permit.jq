@@ -1249,30 +1249,30 @@ def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOP
 # Network clients that stay forbidden to the second mate (must go to the XO).
 def sm_net_clients: ["curl","wget","http","https","xh","httpie","nc","ncat","socat","telnet","ftp","sftp","ssh","scp","rsync","tsh","rclone","s3cmd","azcopy"];
 # Explicit known-safe allowlist for second-mate commander:unlisted / commander:elsewhere Bash cards:
-# read-only tools, plain shell/local file utilities (guarded by bad_write/unreadable/wrappers),
-# test runners, linters, formatters, type checkers, and local build tools. Unknown = forbidden.
+# only programs that cannot execute arbitrary subcommands or recipes (read-only tools, plain shell /
+# local file utilities guarded by bad_write/unreadable/wrappers, direct test runners, linters,
+# formatters, and type checkers). Recipe runners and command-executing tools (awk, gawk, sed, zip,
+# make, cmake, ninja, gradle, mvn, npm/yarn/pnpm/bun, etc.) stay OFF this list and go to the XO.
 def sm_safe_ro_util_heads: [
   "ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file",
-  "du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum",
+  "du","df","tree","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum",
   "sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf",
-  "test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column",
+  "test","[","[[","]]","jq","yq","sort","uniq","cut","tr","paste","join","column",
   "fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc",
   "date","sleep","pwd","true","false",":","seq","bc","expr","uptime","base64","envsubst","yes",
   "cd","pushd","popd","export","unset","set","local","read","wait","exit","return","break","continue",
   "shift","for","case","esac","in","done","fi","then","do","declare","typeset","readonly",
-  "mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zip","unzip","gzip","gunzip",
-  "bzip2","xz","zcat","patch","mktemp"
+  "mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","gzip","gunzip",
+  "bzip2","xz","zcat","mktemp"
 ];
 def sm_safe_dev_heads: [
   "pytest","bats","vitest","jest","mocha","ava","playwright","cypress","rspec","minitest","phpunit",
-  "ctest","tox","nox","nextest","cargo-nextest","gotestsum",
+  "ctest",
   "shellcheck","shfmt","eslint","prettier","biome","oxlint","stylelint","tsc","tslint","ruff",
   "flake8","pylint","mypy","pyright","black","isort","bandit","rubocop","standardrb","golangci-lint",
   "staticcheck","gofmt","goimports","rustfmt","clippy","hadolint","yamllint","markdownlint",
   "actionlint","checkmake","ktlint","detekt","swiftlint","swiftformat","clang-format","clang-tidy",
-  "cppcheck","buf","sqlfluff",
-  "npm","pnpm","yarn","bun","go","cargo","rustc","make","gmake","cmake","ninja","mvn","gradle",
-  "javac","dotnet","swift","rake","bundle","poetry","uv"
+  "cppcheck","buf","sqlfluff"
 ];
 def sm_safe_seg:
   if .head == "" then true
@@ -1286,29 +1286,12 @@ def sm_safe_seg:
     (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not)
   elif .head == "fd" then
     (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not)
-  elif (.head | IN("awk", "gawk")) then
-    (.args | any(test("inplace|system")) | not)
   elif .head == "rg" then
     (.args | any(test("^--pre(=|$)")) | not)
   elif .head == "sort" then
     (.args | any(test("^--compress-program(=|$)")) | not)
   elif .head == "tar" then
-    (.args | any(test("^(--to-command|--checkpoint-action|--use-compress-program|-I)(=|$)")) | not)
-  elif (.head | IN("npm", "pnpm", "yarn", "bun")) then
-    ((.args | any(test("^(dlx|x|publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|exec)$"))) | not)
-    and (publish_kind == null)
-  elif .head == "dotnet" then
-    ((.args[0] // "") | IN("build","test","format","clean","restore"))
-    and (publish_kind == null)
-  elif .head == "bundle" then
-    (.args[0] // "") == "exec"
-    and ((.args[1] // "") | IN(sm_safe_dev_heads[]))
-    and (publish_kind == null)
-  elif (.head | IN("poetry", "uv")) then
-    (if (.args[0] // "") == "run" then ((.args[1] // "") | IN(sm_safe_dev_heads[]))
-     elif (.args[0] // "") == "tool" then false
-     else ((.args[0] // "") | IN("check","lock","build","export","version","show","tree")) end)
-    and (publish_kind == null)
+    (.args | any(test("^(--to-command|--checkpoint-action|--use-compress-program|--rsh-command|-I)(=|$)")) | not)
   elif (.head | IN(sm_safe_ro_util_heads[])) then true
   elif (.head | IN(sm_safe_dev_heads[])) then (publish_kind == null)
   else false end;
