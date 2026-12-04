@@ -1023,10 +1023,12 @@ slow_policy() { printf '(now + %s) as $t | first(range(1; infinite) | select(now
 @test "unjudged: a policy past CHARTROOM_PERMIT_EVAL_SECS is cut off, its jq is gone, and the call cards" {
   export CHARTROOM_PERMIT_EVAL_SECS=1
   task_with_worktree --backend command --command "$STUB {id}"
-  stub_policy "$(slow_policy 5)"
+  # The hook answers in about 1.3 s here. The bound is half the stub's 10 s, so a loaded CI runner
+  # cannot fail it, while a hook that waits the stub out (and then allows) still does.
+  stub_policy "$(slow_policy 10)"
   t0=$SECONDS
   out="$(stub_hook permission Bash "$(bash_in 'npm test')")"
-  [ $((SECONDS - t0)) -le 3 ]
+  [ $((SECONDS - t0)) -le 5 ]
   [ "$(decision <<<"$out")" = deny ]
   jq -e '.hookSpecificOutput.decision.message | test("could not judge this call \\(timeout\\)")' <<<"$out"
   events "$id" | grep -qF 'permit: unjudged Bash "npm test" (timeout: the policy ran past 1s); denied'
@@ -1034,7 +1036,7 @@ slow_policy() { printf '(now + %s) as $t | first(range(1; infinite) | select(now
   t0=$SECONDS
   stub_hook pre-tool Bash "$(bash_in 'npm test')" >"$BATS_TEST_TMPDIR/out" &
   wait_card; p="$(card_id)"
-  [ $((SECONDS - t0)) -le 3 ]
+  [ $((SECONDS - t0)) -le 5 ]
   jq -e '.rule == "commander:unjudged" and .reason == "chartroom could not judge this line: timeout"' "$(card_file)"
   [ -z "$(pgrep -f "$STUB_ROOT/lib/permit.jq")" ]
   answer "$p" once
