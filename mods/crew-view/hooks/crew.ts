@@ -443,6 +443,34 @@ function laneName(d: CrewDetail): string {
 /** A detail line; a PR or artifact line is pressable (`press` says which one). */
 export type DetailLine = PaneLine & { press?: { kind: 'pr' | 'artifact'; index: number } }
 
+/** Build a CrewDetail for an unowned draft card (`type: 'artifact'`) from `chartroom artifact show <ref>`. */
+export function artifactDetail(ref: string, text: string, item?: CrewItem | null): CrewDetail {
+  return {
+    type: 'artifact',
+    id: ref,
+    ref,
+    title: item?.title ?? ref,
+    project: item?.project ?? null,
+    state: 'artifact',
+    reason: 'draft to send or run',
+    lane: 'needs_you',
+    live: null,
+    backend: null,
+    date: null,
+    text,
+    waiting_on: null,
+    waiting_until: null,
+    intent: null,
+    events: [],
+    outcome: null,
+    report: null,
+    prs: [],
+    artifacts: [{ ref, title: item?.title ?? ref, kind: 'draft' }],
+    attach: null,
+    worktree: null,
+  }
+}
+
 /**
  * The detail view's lines sized to `width` columns: the item's head, then its sections
  * (intent or text, last events, report or outcome, PRs, artifacts, worker), each only when
@@ -452,7 +480,7 @@ export function detailLines(d: CrewDetail, width: number, nowMs: number): Detail
   const w = Math.max(20, width)
   const lines: DetailLine[] = []
   const tone: Tone = d.state === 'failed' ? 'error' : d.lane === 'needs_you' ? 'warn' : d.lane === 'ready' || d.lane === 'recent' ? 'dim' : 'plain'
-  const head = `${d.ref ?? '-'}  ${d.project ? `[${d.project}] ` : d.type === 'inbox' ? '[inbox] ' : ''}${d.title}`
+  const head = `${d.ref ?? '-'}  ${d.project ? `[${d.project}] ` : d.type === 'inbox' ? '[inbox] ' : d.type === 'artifact' ? '[draft] ' : ''}${d.title}`
   lines.push({ key: 'head', text: fit(head, w).trimEnd(), tone: 'plain', bold: true })
   const facts = [d.state, d.reason && d.reason !== d.state ? d.reason : null, laneName(d), d.type === 'task' && d.live ? `live ${d.live}` : null, d.type === 'task' ? d.backend : null]
   lines.push({ key: 'state', text: fit(`${LANE_EMOJI[laneEmoji(d)]} ${facts.filter(Boolean).join(' · ')}`, w).trimEnd(), tone })
@@ -468,6 +496,7 @@ export function detailLines(d: CrewDetail, width: number, nowMs: number): Detail
     for (const [n, l] of body.entries()) lines.push({ key: `${key}-${n}`, text: `  ${l}`, tone: bodyTone })
   }
   if (d.type === 'inbox') section('QUESTION', wrap(d.text ?? d.title, w - 2, 10), 'text')
+  else if (d.type === 'artifact') section('DRAFT', wrap(d.text ?? d.title, w - 2, 20), 'text')
   else section('INTENT', d.intent ? wrap(d.intent, w - 2, 6) : [], 'intent')
   section('LAST EVENTS', d.events.slice(-5).map(e => fit(`${age(e.at, nowMs).padStart(3)} ${e.kind}: ${e.text.replace(/\s+/g, ' ')}`, w - 2).trimEnd()), 'event')
   if (d.report) section(`REPORT  ${d.report.path}`, d.report.summary ? wrap(d.report.summary, w - 2, 8) : ['(no summary)'], 'report')
@@ -509,7 +538,9 @@ export type Action = { id: ActionId; hotkey: string; label: string }
  */
 export function detailActions(ref: string | null, detail: CrewDetail | null): Action[] {
   const out: Action[] = []
-  if (ref) out.push({ id: 'continue', hotkey: 'c', label: 'continue' }, { id: 'copy-id', hotkey: 'y', label: 'copy id' })
+  const isArtifact = detail?.type === 'artifact' || !!ref?.includes('/')
+  if (ref && !isArtifact) out.push({ id: 'continue', hotkey: 'c', label: 'continue' })
+  if (ref) out.push({ id: 'copy-id', hotkey: 'y', label: 'copy id' })
   if (detail?.prs.length) out.push({ id: 'copy-pr', hotkey: 'p', label: detail.prs.length > 1 ? 'copy 1st PR' : 'copy PR' })
   if (detail?.report) out.push({ id: 'report', hotkey: 'r', label: 'report' })
   if (detail?.artifacts.length) out.push({ id: 'copy-artifact', hotkey: 'a', label: detail.artifacts.length > 1 ? 'copy 1st artifact' : 'copy artifact' })

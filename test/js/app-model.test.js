@@ -564,6 +564,20 @@ test("folded drafts: a draft owned by an open ask stays on its card (not a secon
   assert.strictEqual(M.openPages(st).length, 0);
   const lone = all.find((x) => x.id === "old1/steps");
   assert.strictEqual(M.primary(lone, EF).type, "done");
+  // once answered, the ask moves to Sent still carrying its folded draft so Needs me can draw it
+  const sentSt = { homes: [{ name: "acme", snapshot: {
+    tasks: [],
+    needs: [
+      { id: "i-4a1b", card: "i-4a1b", ref: "i-4a1b", type: "inbox", kind: "inbox", group: "decide", title: "Send the launch note?", text: "Send the launch note?", at: ago(300),
+        sent: { at: ago(10), via: "app", read_by_xo: false }, artifacts: [folded] },
+    ],
+  } }] };
+  const sentAll = M.items(sentSt);
+  assert.strictEqual(M.visible(sentAll, { tab: "all" }).length, 0);
+  const sentItems = M.visible(sentAll, { tab: "sent" });
+  assert.strictEqual(sentItems.length, 1);
+  assert.deepStrictEqual(sentItems[0].artifacts.map((a) => a.ref), ["i-4a1b/note-to-team"]);
+  assert.strictEqual(M.artifactOf(sentSt, "acme", "inbox", "i-4a1b", "note-to-team").title, "Note to the team");
 });
 
 run();

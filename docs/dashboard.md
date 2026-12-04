@@ -50,8 +50,8 @@ every registered home.
 |---|---|
 | **Needs you** | routed by `lib/route.jq` (shared with `todo.jq` and `lib/app/snapshot.jq`): non-review tasks in `decision`, `blocked`, `failed` or `review` (in that order; `review` is a worker's finished work awaiting your look: a PR to review, a merged PR or a report to read), any `--breaking` task (even a cold review), the "Waiting on ..." items in `inbox.md`, and open message/runbook drafts whose owner has no open ask; non-breaking cold reviews (`review_of` set), `awaiting-input`, recorded chat approvals and drafts owned by an open ask stay off the desk |
 | **In progress** | `working`, `drafting` and `awaiting-input` tasks (a prompt for the second mate or XO to handle), and `waiting` ones: a worker that ended its turn right after a `waiting` event, inside its window (the item shows what it waits on and until when) |
-| **On hold** | `stopped-silent` and `waiting-overdue` tasks; non-breaking cold reviews in `failed`, `blocked` or `decision`; tasks whose last event (other than their own `waiting` event) says they wait on a person ("waiting on/for", "awaiting review", "pending approval", "on hold"); done tasks whose open PR still needs someone's review |
-| **Ready for you** | `done` tasks (ones you accepted) and finished cold reviews (`review_of` set in `review`) that are not closed yet |
+| **On hold** | `stopped-silent` and `waiting-overdue` tasks; non-breaking cold reviews in `review`, `done`, `failed`, `blocked` or `decision`; tasks whose last event (other than their own `waiting` event) says they wait on a person ("waiting on/for", "awaiting review", "pending approval", "on hold"); done tasks whose open PR still needs someone's review |
+| **Ready for you** | `done` tasks (ones you accepted) that are not closed yet |
 | **Recently finished** | tasks closed in the last 48 hours (`CHARTROOM_DASHBOARD_RECENT_HOURS`), and done tasks whose PRs are all merged |
 
 The two rules that go by a PR's state (an open PR awaiting review, every PR merged) need PR

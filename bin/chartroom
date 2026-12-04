@@ -2635,8 +2635,8 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           lists them
   chartroom focus <project>[,<project>...] [--scope WORD[,WORD...]] [--for 30m|4h|1d]
                                           focus mode: hold every other project's questions and
-                                          results (tasks in decision, blocked, failed,
-                                          awaiting-input or done, and inbox items) until focus
+                                          results (non-review tasks in decision, blocked, failed
+                                          or review, inbox items, and unowned drafts) until focus
                                           off. A project is in focus when it equals a name or
                                           starts with "<name>-"; --scope narrows it to the items
                                           that mention a word (a task's title or id, an inbox

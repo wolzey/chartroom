@@ -3,8 +3,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { detailActions, detailLines, parseDetail } from '../hooks/crew'
-import { HOME, PANE_PROPS, STAMP, XO_WORLD, install, showJson, startXo } from './world'
+import { artifactDetail, detailActions, detailLines, parseDetail } from '../hooks/crew'
+import { HOME, PANE_PROPS, STAMP, XO_WORLD, boardJson, install, showJson, startXo } from './world'
 import type { World } from './world'
 
 const NOW = Date.parse('2026-10-12T15:12:30Z')
@@ -114,4 +114,28 @@ test('an inbox item: its question in full, no worker, continue and copy id only'
   const lines = detailLines(parsed.detail, 60, NOW).map(l => l.text)
   expect(lines).toEqual(['i-7f3a  [inbox] Waiting on legal', '🙋 inbox · waiting on you (inbox) · needs you', 'since 2026-10-12', 'QUESTION', '  Waiting on legal'])
   expect(detailActions('i-7f3a', parsed.detail).map(a => a.id)).toEqual(['continue', 'copy-id', 'back'])
+})
+
+test('an unowned draft in NEEDS YOU opens via chartroom artifact show, never chartroom show, and omits continue', async ($, on) => {
+  const world = XO_WORLD()
+  world.board = () => ({
+    exitCode: 0,
+    stdout: boardJson({
+      lanes: {
+        needs_you: [
+          { type: 'artifact', id: '108a/status-note', short_id: '108a/status-note', project: 'shop', title: 'Status update', state: 'artifact', reason: 'draft to send', last_at: '2026-10-12T15:00:00Z', in_focus: true, held: false },
+        ],
+        in_progress: [], on_hold: [], ready: [], recent: [],
+      },
+    }),
+    stderr: '',
+  })
+  world.artifact = ref => ({ exitCode: 0, stdout: `Draft body for ${ref}\n`, stderr: '' })
+  const { ui, w } = await pane($, on, world)
+  await ui.press({ key: 'row-108a/status-note' })
+  expect(await ui.find({ type: 'Text', text: '  Draft body for 108a/status-note' })).toBeDefined()
+  expect(w.runs.some(r => r[1] === 'artifact' && r[2] === 'show' && r[3] === '108a/status-note')).toBe(true)
+  expect(w.runs.some(r => r[1] === 'show' && r[2] === '108a/status-note')).toBe(false)
+  const d = artifactDetail('108a/status-note', 'Draft body', null)
+  expect(detailActions('108a/status-note', d).map(a => a.id)).toEqual(['copy-id', 'copy-artifact', 'back'])
 })

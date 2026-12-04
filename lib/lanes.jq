@@ -20,11 +20,11 @@
 #   in_progress  working, drafting, awaiting-input (for the second mate / XO), or waiting (a
 #                stopped worker inside its `waiting` window; the card carries what it waits on
 #                and until when)
-#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in failed/blocked/decision;
-#                working/done whose last event (other than the worker's own `waiting` event) says
-#                it waits on a person; done with an open PR that still needs someone's review (from gh)
-#   ready        done (accepted by the commander), or a finished cold review (review_of set in review),
-#                not closed, nothing above applies
+#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in review, done,
+#                failed, blocked or decision; working/done whose last event (other than the
+#                worker's own `waiting` event) says it waits on a person; done with an open PR
+#                that still needs someone's review (from gh)
+#   ready        done (accepted by the commander), not closed, nothing above applies
 #   recent       closed within $hours, or done with every known PR merged/closed (gh)
 #
 # Every card carries in_focus and held from its row or inbox item (lib/focus.sh), and breaking
@@ -62,9 +62,8 @@ now as $now
         if $t.state == "closed" then (if $closed_at != null and $closed_at >= $since then "recent" else null end)
         elif $rt.route == "desk" then "needs_you"
         elif $rt.rule == "B1" then
-          (if $t.state == "stopped-silent" or $t.state == "waiting-overdue" or $t.state == "failed" or $t.state == "blocked" or $t.state == "decision" then "on_hold"
-           elif $t.state == "review" or $t.state == "done" then "ready"
-           else "in_progress" end)
+          (if $t.state == "working" or $t.state == "drafting" or $t.state == "waiting" or $t.state == "awaiting-input" then "in_progress"
+           else "on_hold" end)
         elif $t.state == "stopped-silent" or $t.state == "waiting-overdue" then "on_hold"
         elif $t.state == "waiting" or $t.state == "awaiting-input" then "in_progress"
         elif $t.state == "done" then
@@ -78,9 +77,10 @@ now as $now
         elif .lane == "on_hold" then
           (if $t.state == "stopped-silent" then "stopped without reporting"
            elif $t.state == "waiting-overdue" then "waiting overdue"
+           elif $rt.rule == "B1" and ($t.state == "review" or $t.state == "done") then "cold review"
            elif $rt.rule == "B1" and ($t.state == "failed" or $t.state == "blocked" or $t.state == "decision") then "cold review (\($t.state))"
            elif $in_review then "PR awaiting review" else "waiting on someone" end)
-        elif .lane == "ready" then (if $rt.rule == "B1" then "cold review" else "accepted" end)
+        elif .lane == "ready" then "accepted"
         elif .lane == "recent" then (if $merged then "merged" else "closed" end)
         elif $t.state == "drafting" then "drafting the brief"
         elif $t.state == "waiting" then "waiting"

@@ -73,6 +73,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # closed or gone is dropped. A task waiting on its open blocking card is that card in Needs me, not
 # a second, bare "decision" item.
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
+| open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
    | select($t != null and ($t.status | IN("done", "closed") | not))
    | select(({surface: "permit"} | route).route == "desk")
@@ -83,7 +84,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
       input: (if $p.tool == "Bash" then null else ($p.input | tojson | cut(4000)) end),
       desc: $p.desc, why: ($p.why // ""), cwd: ($p.cwd // ""), rule: $p.rule, reason: $p.reason, pattern: $p.pattern,
       reason_denied: ($p.reason_denied // null), summary: $p.desc, live: $t.live, state: $t.state,
-      artifacts: $t.artifacts,
+      artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route == "fold")],
       # the XO handed it over (permit escalate): pushed at once, and the card says so. (The second
       # mate hands cards to the XO, never to the commander: an old record of its own is no hand-over.)
       escalated: (if $p.escalated and ($p.escalated.by // "xo") != "second-mate" then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
@@ -130,7 +131,6 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | {id: ("stories-" + .id), type: "initiative", kind: "stories", group: "approve", ref: ("stories-" + .id), initiative: .id,
        title: ("Approve the stories of " + .name), summary: "The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them.",
        project: null, at: .created, breaking: false, held: false}] as $desk_stories
-| open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | [$arts[] | select((route_artifact($open_asks)).route == "desk")
     | (if .owner_type == "task" then ($by_id[.owner] // null) else null end) as $oc
     | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title,

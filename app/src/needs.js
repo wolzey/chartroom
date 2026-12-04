@@ -222,11 +222,13 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
       value=${note || ""} onInput=${(e) => setNote(e.target.value)} disabled=${busy || !!sent}></textarea>`;
   let body = null;
   if (sent) {
-    body = sent.pending ? html`<div class="qv-sent"><span><b>Sending…</b> It is queued here and goes as soon as the server takes it; nothing more to do.</span></div>`
+    body = html`${sent.pending ? html`<div class="qv-sent"><span><b>Sending…</b> It is queued here and goes as soon as the server takes it; nothing more to do.</span></div>`
       : html`<div class="qv-sent"><span><b>${sent.withdrawn ? "Withdrawn" : "Sent"}</b> ${M.agoText(sent.at)}${sent.via === "terminal" ? " from the terminal" : ""}.
       ${sent.withdrawn ? "" : sent.read_by_xo ? " The XO has read it." : undelivered ? " Kept, not yet read: it reaches the XO once this version of chartroom is installed and its watch restarted."
         : " Not read by the XO yet; it waits in the home's mailbox until an XO session reads it."}</span>
-      ${sent.words ? html`<span class="words faint"><${Linked} text=${sent.words} /></span>` : null}</div>`;
+      ${sent.words ? html`<span class="words faint"><${Linked} text=${sent.words} /></span>` : null}</div>`}
+      ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
+        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}`;
   } else if (it.kind === "round") {
     // a round is never answered in the side panel: one line, and it opens in the main area
     body = html`

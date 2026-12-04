@@ -79,9 +79,10 @@ setup() {
   [ "$board_desk" = "$want" ]
   [ "$todo_desk" = "$want" ]
 
-  # B1: cold reviews stay in snapshot.tasks with review_of intact, and in non-desk board lanes
+  # B1: cold reviews stay in snapshot.tasks with review_of intact, in on_hold/in_progress (never needs_you or ready)
   [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
-  [ "$(jq -r '.lanes.ready[] | select(.id == "r-rev") | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq -r '.lanes.ready | length' <<<"$board")" -eq 0 ]
+  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-rev") | .reason' <<<"$board")" = "cold review" ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-fail") | .reason' <<<"$board")" = "cold review (failed)" ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-silent") | .reason' <<<"$board")" = "stopped without reporting" ]
   # A5: awaiting-input leaves needs_you for in_progress on the board and working in the app
@@ -116,6 +117,7 @@ setup() {
   }'
   artifacts='[
     {"ref":"t-work/note","owner_type":"task","owner":"t-work","slug":"note","title":"Working task draft","kind":"message","project":"shop","created":"2026-01-02T01:00:00Z","updated":"2026-01-02T01:00:00Z","path":"/x/note.md"},
+    {"ref":"t-work/pg","owner_type":"task","owner":"t-work","slug":"pg","title":"Working task page","kind":"page","project":"shop","created":"2026-01-02T01:30:00Z","updated":"2026-01-02T01:30:00Z","path":"/x/pg.html"},
     {"ref":"t-dec/steps","owner_type":"task","owner":"t-dec","slug":"steps","title":"Push steps","kind":"runbook","project":"shop","created":"2026-01-02T02:00:00Z","updated":"2026-01-02T02:00:00Z","path":"/x/steps.md"},
     {"ref":"t-old/api-draft","owner_type":"task","owner":"t-old","slug":"api-draft","title":"API release note","kind":"message","project":"api","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/api-draft.md"}
   ]'
@@ -137,10 +139,11 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # A working task with an open blocking permission card does NOT swallow its draft: F2 on all three
+  # A working task with an open blocking permission card does NOT swallow or duplicate its draft (nor attach pages)
   [ "$(jq -c '[.needs[] | select(.type == "artifact") | .id] | sort' <<<"$snap")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | .id] | sort' <<<"$board")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.todo.items[] | select(.type == "artifact") | .ref] | sort' <<<"$todo")" = '["t-old/api-draft","t-work/note"]' ]
+  [ "$(jq -c '.needs[] | select(.permit == "p-work") | .artifacts' <<<"$snap")" = '[]' ]
 
   # A decision task's draft folds identically across all three (and rides on its permission card in snapshot)
   [ "$(jq -c '.needs[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
@@ -208,13 +211,31 @@ setup() {
   [ "$(jq -c '[.items[] | .ref] | sort' <<<"$todo")" = "$want_todo" ]
   [ "$(jq -c --arg t "$tag" '.items[] | select(.ref == $t) | .artifacts | map(.ref)' <<<"$todo")" = "[\"$tag/release-note\"]" ]
 
-  # Non-breaking cold reviews stay visible on their parent's ticket and on non-desk board lanes
+  # Non-breaking cold reviews stay visible on their parent's ticket and in on_hold (never ready)
   [ "$(cr app task "$parent" --json | jq -c '[.reviews[].id] | sort')" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
-  [ "$(jq -r --arg id "$rev_done" '.lanes.ready[] | select(.id == $id) | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq '.lanes.ready | length' <<<"$board")" -eq 0 ]
+  [ "$(jq -r --arg id "$rev_done" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review" ]
   [ "$(jq -r --arg id "$rev_fail" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review (failed)" ]
 
-  # Focus mode does not hold non-breaking cold reviews
+  # Focus mode does not hold non-breaking cold reviews, and status/board/todo/app agree on held count
   cr focus other >/dev/null
   [ "$(cr status --json | jq -r --arg id "$rev_done" '.[] | select(.id == $id) | .held')" = false ]
   [ "$(cr status --json | jq -r --arg id "$rev_brk" '.[] | select(.id == $id) | .held')" = false ]
+  local st_held b_held t_held a_held
+  st_held="$(cr status | sed -n '1s/.* · \([0-9]*\) held.*/\1/p')"
+  b_held="$(cr board --json | jq -r '.focus.held')"
+  t_held="$(cr todo --json | jq -r '.held')"
+  a_held="$(cr app snapshot --json | jq -r '.counts.held')"
+  [ "$st_held" = "$b_held" ]
+  [ "$b_held" = "$t_held" ]
+  [ "$t_held" = "$a_held" ]
+}
+
+@test "focus rules in lib/route.jq match FOCUS_JQ in lib/focus.sh" {
+  local a b
+  norm() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+  a="$(awk '/^def focus_in\(\$f\):/,/^def focus_marks/' "$REPO_ROOT/lib/focus.sh" | grep -v '^def focus_marks' | norm)"
+  b="$(awk '/^def focus_in\(\$f\):/,/^# Whether a desk artifact/' "$REPO_ROOT/lib/route.jq" | grep -v '^#' | norm)"
+  [ -n "$a" ]
+  [ "$a" = "$b" ]
 }

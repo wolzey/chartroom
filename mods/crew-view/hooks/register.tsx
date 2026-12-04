@@ -31,8 +31,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderSurface } from 'claude-code'
 
-import type { CrewBoard, CrewDetail, CrewView, TodoItem, TodoList } from '../types'
-import { STAMP_FILE, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from './crew'
+import type { CrewBoard, CrewDetail, CrewItem, CrewView, TodoItem, TodoList } from '../types'
+import { STAMP_FILE, artifactDetail, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from './crew'
 import type { ActionId, Tone } from './crew'
 import { doneRefusal, parseTodo, shownItems, todoActions, todoBandLines, todoKey, todoPaneLines } from './todo'
 import type { TodoActionId } from './todo'
@@ -182,11 +182,32 @@ async function poll($: EngineInterface): Promise<void> {
 // The ids whose `chartroom show` is running, so a poll never stacks a second one.
 const loading = new Set<string>()
 
+function findBoardItem(b: CrewBoard | null, ref: string): CrewItem | null {
+  if (!b) return null
+  for (const lane of [b.needs_you, b.in_progress, b.on_hold, b.ready, b.recent]) {
+    const hit = lane.find(i => i.ref === ref || i.short_id === ref)
+    if (hit) return hit
+  }
+  return null
+}
+
 /** Reads one item's detail into $.state; a reply for an item no longer selected is dropped. */
 async function loadDetail($: EngineInterface, ref: string): Promise<void> {
   if (loading.has(ref)) return
   loading.add(ref)
   try {
+    const item = findBoardItem(await read($, board).catch(() => null), ref)
+    if (item?.type === 'artifact' || ref.includes('/')) {
+      const ran = await runChartroom($, ['artifact', 'show', ref])
+      if ((await read($, selected)) !== ref) return
+      if ('error' in ran) {
+        await update($, detailError, () => ran.error)
+      } else {
+        await update($, detail, () => artifactDetail(ref, ran.stdout.trimEnd(), item))
+        await update($, detailError, () => null)
+      }
+      return
+    }
     const ran = await runChartroom($, ['show', ref, '--json'])
     if ((await read($, selected)) !== ref) return
     const parsed = 'error' in ran ? ran : parseDetail(ran.stdout)
@@ -261,6 +282,10 @@ async function continued($: EngineInterface, ref: string, surface?: RenderSurfac
 }
 
 async function continueItem($: EngineInterface, ref: string, surface?: RenderSurface) {
+  const d = await read($, detail).catch(() => null)
+  if (d?.type === 'artifact' || ref.includes('/')) {
+    return say($, `${ref} is a draft, not a task: press a to copy it or run chartroom todo done ${ref}`)
+  }
   await say($, await continued($, ref, surface))
 }
 

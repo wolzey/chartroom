@@ -233,11 +233,11 @@ chartroom focus off             # ends it and lists what was held
 
 - **What is held.** While a focus is on, an item of a project out of focus is held when it would
   ask something of you: a non-review task in `decision`, `blocked`, `failed` or `review`, a
-  "Waiting on the commander" inbox item, or (on the board, in `todo`, and in the app) an unowned
-  draft (`message`/`runbook`). Cold reviews (`review_of` set) and `awaiting-input` tasks are not
-  held (`--breaking` items are never held either). `board`, `todo`, and the app count held unowned
-  drafts too, while `status` counts tasks and inbox items. Workers in other projects keep working:
-  focus changes what reaches you, not what runs.
+  "Waiting on the commander" inbox item, or an unowned draft (`message`/`runbook`). Cold reviews
+  (`review_of` set) and `awaiting-input` tasks are not held (`--breaking` items are never held
+  either). The count is computed from the same router rules across `status`, `board`, `todo`, the
+  app and the crew views, so they stay in step. Workers in other projects keep working: focus
+  changes what reaches you, not what runs.
 - **Which projects.** The names `status` prints, comma-separated. A project is in focus when it
   equals a name or starts with `<name>-` (case-insensitive), so `webapp` covers `webapp-api` but
   not `webapps`. `chartroom focus <name>` says what it covers, and warns when nothing open

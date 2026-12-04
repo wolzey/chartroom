@@ -102,10 +102,19 @@ focus_line() { # <focus json> <held count>
   jq -r --argjson held "$2" "$FOCUS_JQ"' focus_line($held)' <<<"$1"
 }
 
-# How many items the focus holds: the held task rows on stdin (status_rows) plus the held inbox
-# items. Closed tasks are never held, so open rows count the same as the board.
+# How many items the focus holds: the held task rows on stdin (status_rows), the held inbox items,
+# and any held unowned drafts (F2 via lib/route.jq), so status, board, todo and the app agree.
 focus_held_count() {
-  jq -s --argjson inbox "$(inbox_items_json)" '([.[] | select(.held)] | length) + ([$inbox.waiting[] | select(.held)] | length)'
+  jq -s -L "$CR_ROOT/lib" --argjson inbox "$(inbox_items_json)" --argjson artifacts "$(artifacts_json --open)" --argjson focus "$(focus_json)" '
+    include "route";
+    . as $rows
+    | open_asks($rows; ($inbox.waiting // [])) as $open
+    | ([$rows[] | {key: .id, value: .}] | from_entries) as $by_id
+    | ([$rows[] | select(.held)] | length)
+      + ([$inbox.waiting[] | select(.held)] | length)
+      + ([$artifacts[] | select((route_artifact($open)).route == "desk")
+          | (if .owner_type == "task" then ($by_id[.owner] // null) else null end) as $oc
+          | select(artifact_held($focus; $oc))] | length)'
 }
 
 # The held cards of a board, one line each, as `board` prints an item.

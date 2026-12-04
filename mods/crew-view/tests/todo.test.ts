@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { parseTodo, todoBandLines, todoText } from '../hooks/todo'
+import { doneRefusal, parseTodo, todoBandLines, todoPaneLines, todoText } from '../hooks/todo'
 import { BAND_PROPS, HOME, PANE_PROPS, XO_WORLD, boardJson, focusedTodoJson, install, startXo, todoJson } from './world'
 import type { World } from './world'
 
@@ -44,6 +44,33 @@ describe('todoBandLines', () => {
   test('a narrow row cuts the label, never the due date', () => {
     const nda = list(todoJson()).items[1]!
     expect(todoText(nda, 40)).toBe('☐ [legal] i-7f3a sign the N… · due 10-22')
+  })
+
+  test('todoPaneLines renders folded drafts as indented sub-lines and doneRefusal words failed tasks cleanly', () => {
+    const t = todoJson({
+      items: [
+        {
+          ref: 'i-7f3a', type: 'inbox', kind: 'inbox', owner: 'i-7f3a', project: 'legal',
+          title: 'sign the NDA', text: 'sign the NDA', label: 'sign the NDA',
+          why: null, due: null, since: '2026-10-12T14:00:00Z', breaking: false, held: false, tickable: true, path: null,
+          artifacts: [
+            { ref: 'i-7f3a/cover-note', kind: 'message', title: 'Cover note', path: '/x/cover.md' },
+            { ref: 'i-7f3a/steps', kind: 'runbook', title: 'Sign steps', path: '/x/steps.md' },
+          ],
+        },
+        {
+          ref: '4c2d', type: 'task', kind: 'failed', owner: '4c2d', project: 'api',
+          title: 'Migration failed', text: 'schema mismatch', label: 'failed: schema mismatch',
+          why: null, due: null, since: '2026-10-12T14:30:00Z', breaking: false, held: false, tickable: false, path: null,
+          artifacts: [],
+        },
+      ],
+    })
+    const parsed = list(t)
+    const lines = todoPaneLines(parsed, 90, Date.parse('2026-10-12T15:00:00Z')).map(l => l.text)
+    expect(lines).toContain('    ↳ i-7f3a/cover-note  send: Cover note')
+    expect(lines).toContain('    ↳ i-7f3a/steps  run: Sign steps')
+    expect(doneRefusal(parsed.items[1]!)).toBe('4c2d failed and waits on you: it clears when the XO relays your answer (o: /continue 4c2d)')
   })
 })
 
