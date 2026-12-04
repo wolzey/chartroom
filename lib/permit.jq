@@ -630,7 +630,7 @@ def secret_text:
 def flags_text: test("launch[-_ ]?darkly|ldcli"; "i");
 def money_text: test("sk_live_|rk_live_|api\\.stripe\\.com|dashboard\\.stripe\\.com"; "i");
 
-def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway"];
+def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","httpie","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway","render","supabase","fastlane","sentry-cli","eas","expo","prisma","alembic","flyway","liquibase","atlas","goose","dbmate","kamal","cap","caprover","modal","sst","rclone","s3cmd","azcopy"];
 def cloud_mutation: test("^(create|delete|update|set|add|remove|deploy|assign|grant|revoke|patch|put|start|stop|restart|swap|import|attach|detach|rotate|enable|disable|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|assign-roles|reset|rm|cp|mv|sync|publish|ssh|scp|apply|destroy|up|scale|resize|upgrade|rollback|purge|terminate|reboot|modify|tag|untag|execute|exec|run)$");
 def publish_verbs: "^(publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|team|org|star)$";
 # A package script named for shipping (deploy, publish, release, upload, ship, and deploy:prod,
@@ -676,9 +676,13 @@ def publish_kind:
     elif ($h | IN("yarn", "pnpm")) and ($p0 | ship_target) then "\($h) \($p0)"
     elif $h == "rake" and ($p | any(test("^release(\\[|:|$)"))) then "rake release"
     elif $h == "bundle" and $p0 == "exec" and $p1 == "rake" and ($p[2:] | any(test("^release(\\[|:|$)"))) then "rake release"
+    elif $h == "bundle" and $p0 == "exec" and $p1 == "fastlane" then "bundle exec fastlane"
     elif ($h | test("^python[0-9.]*$")) and ($mod | IN("twine", "poetry", "hatch", "flit", "pdm")) and ($a[($mi + 2):] | any(IN("upload", "publish", "register"))) then "\($mod) upload"
-    elif $pkg != "" and (($pkg | IN("semantic-release", "release-it", "np", "goreleaser")) or ($pkg | test("^(vercel|netlify|netlify-cli|wrangler|firebase|firebase-tools|railway|serverless|aws-cdk|cdk)$"))
+    elif $pkg != "" and (($pkg | IN("semantic-release", "release-it", "np", "goreleaser")) or ($pkg | test("^(vercel|netlify|netlify-cli|wrangler|firebase|firebase-tools|railway|serverless|aws-cdk|cdk|supabase|fastlane|sentry-cli|eas|eas-cli|sst|kamal|modal)$"))
+           or ($pkg == "expo" and ($p | any(IN("publish", "submit", "build", "export", "deploy", "upload", "register", "login"))))
+           or ($pkg == "prisma" and ($p | any(IN("deploy", "push", "reset", "resolve", "execute", "pull", "seed"))))
            or ($p | any(IN("publish", "deploy", "upload")))) then "\($h) \($pkg)"
+    elif $h == "expo" and ($p0 | IN("publish", "submit", "build", "export", "deploy", "upload", "register", "login")) then "expo \($p0)"
     elif $h == "goreleaser" and ($p0 | IN("release", "publish")) then "goreleaser \($p0)"
     elif $h == "glab" and ($p0 | IN("", "help", "version", "completion", "check-update", "alias") | not)
          and (if $p0 == "api" then ((($a | join(" ")) | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($a | any(test("^(-f|-F|--field|--raw-field|--input)(=|$)"))))
@@ -735,7 +739,22 @@ def seg_classes:
       (if ($h | test("^(npm|pnpm|yarn|bun)$")) and ($a0 | test(publish_verbs)) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
       ($s | publish_kind | if . != null then {class: "outward", kind: .} else empty end),
       (if $h == "docker" and (($a0 | test("^(push|login|logout)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "docker push"} else empty end),
-      (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
+      (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify|supabase|fastlane|sentry-cli|eas|kamal|modal|sst|cap|caprover)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
+      (if ($h == "rclone" and ($a0 | test("^(copy|copyto|sync|move|moveto|delete|deletefile|purge|mkdir|rmdir|rmdirs|bisync)$")))
+          or ($h == "s3cmd" and ($a0 | test("^(put|del|rm|sync|mb|rb|setacl|setpolicy|delpolicy|setcors|delcors|modify|cp|mv)$")))
+          or ($h == "azcopy" and ($a0 | test("^(copy|sync|remove|rm)$")))
+       then {class: "outward", kind: "\($h) \($a0)"} else empty end),
+      (if ($h == "prisma" and (($a0 == "migrate" and ($a1 | test("^(deploy|reset|resolve)$"))) or ($a0 == "db" and ($a1 | test("^(push|pull|execute|seed)$")))))
+          or ($h == "alembic" and ($a0 | test("^(upgrade|downgrade|stamp)$")))
+          or ($h == "flyway" and ($a0 | test("^(migrate|clean|repair|undo)$")))
+          or ($h == "liquibase" and ($a0 | test("^(update|rollback|drop-all|dropAll)$")))
+          or ($h == "goose" and ($a0 | test("^(up|down|redo|reset)$")))
+          or ($h == "dbmate" and ($a0 | test("^(up|down|migrate|rollback|drop)$")))
+          or ($h == "atlas" and ($a0 | test("^(migrate|schema)$")) and ($a1 | test("^(apply|push)$")))
+       then {class: "production", kind: "\($h) \($a0)\(if $a1 != "" then " " + $a1 else "" end)"} else empty end),
+      (if ($h | test("^(crontab|launchctl|at|atrm|chsh|systemctl)$"))
+          or ($h == "defaults" and ($a0 | test("^(write|delete|import)$")))
+       then {class: "controls", kind: $h} else empty end),
       (if ($h | test("^(slack|gog|mail|mailx|mutt|sendmail|msmtp|twilio|jira|acli|linear|osascript|terminal-notifier)$")) then {class: "outward", kind: "message (\($h))"} else empty end),
       (if ($h | test("^(curl|wget|http|https|xh|httpie)$")) then
         ($s | urls) as $u
@@ -1525,7 +1544,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), non_local_http: ([$segs[] | select((.head | test("^(curl|wget|http|https|xh|httpie)$")) and ((urls as $u | ($u | length) > 0 and ($u | all(is_local_url))) | not)) | .head] | unique), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on

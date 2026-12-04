@@ -2670,3 +2670,122 @@ STUB
   [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
   cr second-mate stop >/dev/null
 }
+
+@test "Review-13 P2-4 regression: hung child watch (SIGSTOP) is detected, restarted, and recovers pending wakes" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r13-p24.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+wtext="$(jq -r '.wake_text // ""' "$CHARTROOM_SECOND_MATE_CONTEXT_FILE")"
+"$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "recovered-after-hang: $wtext" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS=4
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  local wpid1 wpid2="" i
+  wpid1="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  [[ "$wpid1" =~ ^[0-9]+$ ]]
+  # Let initial [@tick] confirm liveness, then SIGSTOP the child watch to simulate a wedged probe.
+  sleep 1
+  kill -STOP "$wpid1"
+
+  # Log a routine wake while the child watch is frozen.
+  cr event "$id" decision "MARKER-hung-watch-wake" >/dev/null
+
+  # Supervisor must detect the missing [@tick] after watch_stale_secs, kill the frozen watch,
+  # spawn a fresh watch PID, and handle the pending wake instead of silently hanging forever.
+  for i in $(seq 1 60); do
+    wpid2="$(cat "$CHARTROOM_HOME/second-mate/watch.pid" 2>/dev/null || true)"
+    [[ -n "$wpid2" && "$wpid2" != "$wpid1" ]] && break
+    sleep 0.25
+  done
+  [ -n "$wpid2" ]
+  [ "$wpid2" != "$wpid1" ]
+  ! kill -0 "$wpid1" 2>/dev/null
+
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .action == "escalate"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and (.summary | contains("MARKER-hung-watch-wake")))'
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-13 P2-5 regression: killed judgment handler (kill -9) never drops its wake; supervisor escalates the surviving wake file" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r13-p25.sh" started_flag="$BATS_TEST_TMPDIR/r13-p25-started"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+touch "$started_flag"
+sleep 30
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  # Establish XO filtered cursor.
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  cr event "$id" decision "MARKER-killed-handler-wake" >/dev/null
+
+  # Wait until the handler holds .sm-lock and the stub has started, then SIGKILL the handler PID.
+  local hpid="" i
+  for i in $(seq 1 60); do
+    if [[ -f "$started_flag" && -L "$CHARTROOM_HOME/tasks/$id/.sm-lock" ]]; then
+      hpid="$(readlink "$CHARTROOM_HOME/tasks/$id/.sm-lock" 2>/dev/null || true)"
+      [[ "$hpid" =~ ^[0-9]+$ ]] && break
+    fi
+    sleep 0.2
+  done
+  [[ "$hpid" =~ ^[0-9]+$ ]]
+  kill -KILL "$hpid"
+
+  # Supervisor must reap the killed handler, escalate the surviving wake batch (outcome=handler-died),
+  # and surface it to the XO instead of dropping it silently.
+  wait_audit '.task == "'"$id"'" and .outcome == "handler-died"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and (.summary | contains("handler exited unexpectedly")))'
+
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"handler exited unexpectedly"* ]]
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-13 live verdict-drop regression: sm_read_wake_line reassembles FIFO lines split across read -t timeouts" {
+  # Reproduce the exact Bash 5.3 read -t SIGALRM mid-line truncation on a FIFO and verify
+  # sm_read_wake_line delivers 100% of wake lines intact with 0 partial/headless drops.
+  local fifo="$BATS_TEST_TMPDIR/wakes.fifo"
+  mkfifo "$fifo"
+  # Load sm_read_wake_line directly from lib/second-mate.sh (definition only).
+  # shellcheck disable=SC1090
+  source <(awk '/^sm_read_wake_line\(\)/,/^}/' "$REPO_ROOT/lib/second-mate.sh")
+  declare -F sm_read_wake_line >/dev/null
+  SM_FIFO_PARTIAL=""
+  SM_READ_LINE=""
+  exec {SM_WFD}<>"$fifo"
+  (
+    for i in $(seq 1 120); do
+      printf '[@off:%d] [review-7a545a2041ff-%d] [chartroom] 2026-12-03T21:44:09Z done: Rework: payload %0320d\n' "$i" "$i" "$i" >"$fifo"
+      perl -e 'select(undef,undef,undef, rand(0.03))'
+    done
+    printf 'DONE\n' >"$fifo"
+  ) 3>&- &
+  local wpid=$! got=0 bad=0 stop=0 line deadline=$(( $(date +%s) + 25 ))
+  while (( stop == 0 && $(date +%s) < deadline )); do
+    while sm_read_wake_line 0.02; do
+      line="$SM_READ_LINE"
+      if [[ "$line" == DONE ]]; then stop=1; break; fi
+      if [[ "$line" =~ ^\[@off:[0-9]+\]\ \[review-7a545a2041ff-[0-9]+\]\ \[chartroom\]\ 2026-12-03T21:44:09Z\ done:\ Rework:\ payload\ [0-9]+$ ]] && (( ${#line} >= 400 )); then
+        got=$((got + 1))
+      else
+        bad=$((bad + 1))
+      fi
+    done
+  done
+  wait "$wpid"
+  exec {SM_WFD}>&-
+  [ "$stop" -eq 1 ]
+  [ "$got" -eq 120 ]
+  [ "$bad" -eq 0 ]
+}

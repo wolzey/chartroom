@@ -269,10 +269,11 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
 routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
-and answers `commander:unlisted` / `commander:elsewhere` (and verified `prod-read`) permission
-cards clearly covered by a live standing ruling (`--by second-mate --ruling <r-id>`), while
-escalating forbidden classes (`outward`, `production` writes, `secrets`, `money`, `controls`,
-pushes/merges/deploys) and ambiguous cards to you. Your `chartroom watch --once` automatically
+and answers `commander:unlisted` / `commander:elsewhere` (safe outside-worktree reads/writes)
+permission cards clearly covered by a live standing ruling (`--by second-mate --ruling <r-id>`),
+while escalating forbidden classes (`outward`, non-local HTTP calls, `production` including
+production reads, `flags`, `secrets`, `money`, `controls`, pushes/merges/deploys/migrations,
+protected/shell/git/PATH write targets) and ambiguous cards to you. Your `chartroom watch --once` automatically
 runs filtered. Steer workers yourself only to relay the commander's words or resolve an escalation
 (commander steers always preempt in-flight second-mate nudges). Periodically check `chartroom
 permit audit`: when a standing ruling is repeatedly cited by the second mate, offer the commander

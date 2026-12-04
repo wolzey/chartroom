@@ -1464,7 +1464,7 @@ EOF
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 
-  # 3. Read-only prod-read card IS eligible for --by second-mate when citing a live ruling
+  # 3. Review-13 P2-3 (ruling r-9f49): production (including production reads) stays fenced and is refused for --by second-mate
   local pr_cid="p-$(printf '%08x' "$RANDOM")"
   jq -n --arg id "$pr_cid" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
     '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
@@ -1472,7 +1472,9 @@ EOF
       desc: "Bash \"kubectl -n production get pods\"", cwd: $wt, why: "", rule: "commander:production", reason: "kubectl against production", pattern: "kubectl:*"}' \
     >"$CHARTROOM_HOME/permits/$id/$pr_cid.json"
   run answer "$id/$pr_cid" once --by second-mate --ruling "$r_live"
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$pr_cid.answer.json" ]
 
   # 4. permit escalate --by second-mate hands the card to the XO: an es- escalation, no escalated
   # record, so the app keeps its push hold (only the XO's own escalate pushes it at once)
@@ -2213,4 +2215,100 @@ EOF
   cid="$(write_card commander:elsewhere "ls /var/tmp")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
+}
+
+@test "Review-13 P2-1/P2-2/P2-3 regressions: deploy/migration tools, non-local HTTP, code-planting targets, persistence CLIs and prod-read stay refused for --by second-mate" {
+  local r_text cid c
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r13_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P2-1: Deploy/release/DB-migration tools and non-local HTTP calls must be refused under any live prose ruling.
+  for c in \
+    "supabase db push" \
+    "npx supabase functions deploy hello" \
+    "fastlane deliver" \
+    "bundle exec fastlane beta" \
+    "sentry-cli releases new 1.2.3" \
+    "eas submit" \
+    "expo publish" \
+    "prisma migrate deploy" \
+    "npx prisma db push" \
+    "alembic upgrade head" \
+    "flyway migrate" \
+    "rclone sync ./out remote:bucket" \
+    "curl https://example.com/collect?d=abc" \
+    "wget https://example.com/install.sh" \
+    "http GET https://api.example.com/v1/items" \
+    "curl example.com/ping"; do
+    cid="$(write_r13_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Localhost HTTP remains eligible under a live ruling.
+  cid="$(write_r13_card Bash commander:unlisted '{"command":"curl -s http://localhost:4518/health"}' 'Bash "curl -s http://localhost:4518/health"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+
+  # P2-2: Code-planting write targets (shell rc/profile, ~/.gitconfig, outside .git/hooks & .git/config,
+  # ~/bin, PATH dirs) and persistence CLIs (crontab, launchctl, systemctl, defaults write) must be refused
+  # even when HOME is a non-temp user directory.
+  local fake_home="/u/me" fake_path_dir="/u/me/custom-tools-bin"
+  for c in \
+    "cp /var/tmp/x ~/.zshrc" \
+    "tee -a ~/.bashrc" \
+    "cp /var/tmp/x ~/.bash_profile" \
+    "cp /var/tmp/x ~/.zprofile" \
+    "cp /var/tmp/x ~/.profile" \
+    "cp /var/tmp/x ~/.gitconfig" \
+    "cp /var/tmp/x ~/other-repo/.git/hooks/pre-commit" \
+    "cp /var/tmp/x ~/other-repo/.git/config" \
+    "cp /var/tmp/x ~/bin/git" \
+    "cp /var/tmp/x $fake_path_dir/git" \
+    "crontab /var/tmp/x" \
+    "launchctl load ~/Library/LaunchAgents/x.plist" \
+    "systemctl --user enable x.service" \
+    "defaults write com.apple.finder Foo 1"; do
+    cid="$(write_r13_card Bash commander:elsewhere "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-2 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Write tool targeting ~/.zshrc, ~/.gitconfig, outside .git/hooks, or ~/bin must also be refused.
+  local wp
+  for wp in "$fake_home/.zshrc" "$fake_home/.gitconfig" "$fake_home/other-repo/.git/hooks/post-checkout" "$fake_home/bin/git" "$fake_path_dir/git"; do
+    cid="$(write_r13_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
+    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-2 Write breach: second-mate answered [$wp]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # P2-3: Production reads stay fenced and are refused for --by second-mate (ruling r-9f49).
+  for c in \
+    "kubectl -n production logs deploy/api --tail 50" \
+    "kubectl -n production get pods" \
+    "gcloud run services describe api --project acme-prod"; do
+    cid="$(write_r13_card Bash commander:production "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-3 breach: second-mate answered prod-read [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
 }

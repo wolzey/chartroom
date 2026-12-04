@@ -1133,10 +1133,10 @@ second_mate_run_bounded() { # <seconds> <cmd...>
   ' "$secs" "$@"
 }
 
-second_mate_kill_pgids() {
-  local f pg
+second_mate_kill_pgids_for() { # [prefix; default ""]
+  local prefix="${1:-}" f pg
   shopt -s nullglob
-  for f in "$(second_mate_dir)"/pgid-*; do
+  for f in "$(second_mate_dir)"/pgid-"${prefix}"*; do
     pg="$(cat "$f" 2>/dev/null || true)"
     if [[ "$pg" =~ ^[0-9]+$ ]] && (( pg > 1 )); then
       kill -TERM -- "-$pg" 2>/dev/null || true
@@ -1146,6 +1146,8 @@ second_mate_kill_pgids() {
     rm -f "$f"
   done
 }
+
+second_mate_kill_pgids() { second_mate_kill_pgids_for ""; }
 
 # ---------------------------------------------------------------- audit log
 
@@ -1934,8 +1936,10 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
     return 1
   fi
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm.XXXXXX")"
+  # Keep $wfile intact until the supervisor reaps exit 0 so a crashed or signalled handler
+  # (kill -9, set -e, OOM) never drops its wakes silently; the supervisor escalates any surviving $wfile.
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp' '$wfile'; second_mate_task_unlock $(printf '%q' "$id")" EXIT
+  trap "rm -rf '$tmp'; second_mate_task_unlock $(printf '%q' "$id")" EXIT
 
   # Tasks whose backend steer mode is host (subagent) can only be steered/stopped by the XO's
   # own host session: fast-escalate every wake instead of judging/steering them.
@@ -2119,30 +2123,65 @@ second_mate_rotate_log() {
   (( sz > 5242880 )) && mv -f "$f" "$f.1" 2>/dev/null || true
 }
 
-SM_STOP=0 SM_WATCH_PID="" SM_WFD="" SM_RUNTMP="" SM_CLEANED=0
-declare -A SM_IN_FLIGHT=() SM_PENDING_FILE=() SM_PENDING_AT=() SM_PENDING_SNAP_OFF=() SM_PENDING_COMMIT_OFF=() SM_PENDING_PARENT_OFF=() SM_DEFERRED_COMMIT=()
+SM_STOP=0 SM_WATCH_PID="" SM_WFD="" SM_RUNTMP="" SM_CLEANED=0 SM_FIFO_PARTIAL="" SM_READ_LINE=""
+declare -A SM_IN_FLIGHT=() SM_IN_FLIGHT_FILE=() SM_PENDING_FILE=() SM_PENDING_AT=() SM_PENDING_SNAP_OFF=() SM_PENDING_COMMIT_OFF=() SM_PENDING_PARENT_OFF=() SM_DEFERRED_COMMIT=()
+
+# Read one complete newline-terminated line from $SM_WFD within <timeout>s, preserving any
+# partial prefix in SM_FIFO_PARTIAL when Bash's `read -t` expires mid-line (SIGALRM, rc > 128).
+sm_read_wake_line() { # <timeout> -> sets SM_READ_LINE; returns 0 on complete line, 1 on timeout/EOF
+  local t="$1" chunk="" rc=0
+  SM_READ_LINE=""
+  IFS= read -r -t "$t" -u "$SM_WFD" chunk || rc=$?
+  if (( rc == 0 )); then
+    SM_READ_LINE="${SM_FIFO_PARTIAL}${chunk}"
+    SM_FIFO_PARTIAL=""
+    return 0
+  fi
+  if [[ -n "$chunk" ]]; then
+    SM_FIFO_PARTIAL+="$chunk"
+    chunk=""; rc=0
+    IFS= read -r -t 1 -u "$SM_WFD" chunk || rc=$?
+    if (( rc == 0 )); then
+      SM_READ_LINE="${SM_FIFO_PARTIAL}${chunk}"
+      SM_FIFO_PARTIAL=""
+      return 0
+    fi
+    [[ -n "$chunk" ]] && SM_FIFO_PARTIAL+="$chunk"
+  fi
+  return 1
+}
+
+sm_stop_watch() {
+  local i
+  [[ -n "$SM_WATCH_PID" ]] || return 0
+  kill_tree "$SM_WATCH_PID"
+  for i in $(seq 1 20); do pid_alive "$SM_WATCH_PID" || break; sleep 0.05; done
+  if pid_alive "$SM_WATCH_PID"; then
+    pkill -KILL -P "$SM_WATCH_PID" 2>/dev/null || true
+    kill -KILL "$SM_WATCH_PID" 2>/dev/null || true
+  fi
+  wait "$SM_WATCH_PID" 2>/dev/null || true
+  SM_WATCH_PID=""
+}
 
 sm_cleanup() {
   (( SM_CLEANED == 1 )) && return 0
   SM_CLEANED=1
-  local p i ptid pf fline drained=0
-  if [[ -n "$SM_WATCH_PID" ]]; then
-    kill_tree "$SM_WATCH_PID"
-    for i in $(seq 1 20); do pid_alive "$SM_WATCH_PID" || break; sleep 0.1; done
-    if pid_alive "$SM_WATCH_PID"; then kill -KILL "$SM_WATCH_PID" 2>/dev/null || true; fi
-    wait "$SM_WATCH_PID" 2>/dev/null || true
-  fi
+  local p ptid pf fline drained=0 wpid_was="$SM_WATCH_PID"
+  sm_stop_watch
   second_mate_kill_pgids
   for p in "${!SM_IN_FLIGHT[@]}"; do
     kill_tree "$p"
     wait "$p" 2>/dev/null || true
   done
+  SM_IN_FLIGHT=(); SM_IN_FLIGHT_FILE=()
   # Drain any unread wake lines still sitting in the FIFO into SM_PENDING_FILE before closing
   # $SM_WFD, then escalate every unlaunched batch in on mode so mode flips / shutdowns never drop wakes.
   if [[ "$CR_SECOND_MATE" == on && -n "$SM_WFD" && -n "$SM_RUNTMP" && -d "$SM_RUNTMP" ]]; then
-    while (( drained < 200 )) && IFS= read -r -t 0.05 -u "$SM_WFD" fline; do
+    while (( drained < 200 )) && sm_read_wake_line 0.05; do
+      fline="$SM_READ_LINE"
       drained=$((drained + 1))
-      [[ -n "$fline" && "$fline" != "[@commit:"* ]] || continue
+      [[ -n "$fline" && "$fline" != "[@commit:"* && "$fline" != "[@tick:"* ]] || continue
       if second_mate_parse_wake "$fline"; then
         ptid="$SM_WAKE_TASK"
         if [[ -z "${SM_PENDING_FILE[$ptid]:-}" ]]; then
@@ -2161,8 +2200,9 @@ sm_cleanup() {
     done
   fi
   SM_PENDING_FILE=(); SM_PENDING_AT=(); SM_PENDING_SNAP_OFF=(); SM_PENDING_COMMIT_OFF=(); SM_PENDING_PARENT_OFF=(); SM_DEFERRED_COMMIT=()
+  SM_FIFO_PARTIAL=""
   [[ -n "$SM_WFD" ]] && exec {SM_WFD}>&- 2>/dev/null || true
-  if [[ "$(cat "$(second_mate_watch_pidfile)" 2>/dev/null || true)" == "$SM_WATCH_PID" ]]; then rm -f "$(second_mate_watch_pidfile)"; fi
+  if [[ -n "$wpid_was" && "$(cat "$(second_mate_watch_pidfile)" 2>/dev/null || true)" == "$wpid_was" ]]; then rm -f "$(second_mate_watch_pidfile)"; fi
   if [[ "$(second_mate_heartbeat_pid)" == "$$" ]]; then rm -f "$(second_mate_heartbeat_file)"; fi
   if [[ "$(cat "$(second_mate_pidfile)" 2>/dev/null || true)" == "$$" ]]; then rm -f "$(second_mate_pidfile)"; fi
   [[ -n "$SM_RUNTMP" ]] && rm -rf "$SM_RUNTMP"
@@ -2184,10 +2224,15 @@ second_mate_run_cmd() {
   mkdir -p "$(second_mate_dir)" "$CR_HOME/tasks"
   second_mate_rotate_log
 
-  local started last_hb=0 last_wake="" now_s coalesce
+  local started last_hb=0 last_wake="" now_s coalesce watch_stale_secs last_watch_tick=0 watch_healthy=1
   started="$(now)"
   coalesce="$(cfg SECOND_MATE_COALESCE '' 2)"
   [[ "$coalesce" =~ ^[0-9]+$ ]] || coalesce=2
+  watch_stale_secs="$(cfg SECOND_MATE_WATCH_STALE_SECONDS '' '')"
+  if [[ ! "$watch_stale_secs" =~ ^[0-9]+$ || "$watch_stale_secs" -lt 2 ]]; then
+    watch_stale_secs="$CR_SECOND_MATE_STALE"
+    (( watch_stale_secs >= 10 )) || watch_stale_secs=10
+  fi
 
   local cursor committed had_committed=0
   cursor="$(second_mate_cursor_file)"
@@ -2200,7 +2245,8 @@ second_mate_run_cmd() {
     second_mate_seed_from_xo_cursors
   fi
 
-  SM_STOP=0; SM_WATCH_PID=""; SM_WFD=""; SM_CLEANED=0; SM_IN_FLIGHT=()
+  SM_STOP=0; SM_WATCH_PID=""; SM_WFD=""; SM_CLEANED=0; SM_FIFO_PARTIAL=""; SM_READ_LINE=""
+  SM_IN_FLIGHT=(); SM_IN_FLIGHT_FILE=()
   SM_PENDING_FILE=(); SM_PENDING_AT=(); SM_PENDING_SNAP_OFF=(); SM_PENDING_COMMIT_OFF=(); SM_PENDING_PARENT_OFF=(); SM_DEFERRED_COMMIT=()
   local sm_exit_rc=0
   SM_RUNTMP="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm-run.XXXXXX")"
@@ -2217,6 +2263,7 @@ second_mate_run_cmd() {
     CHARTROOM_SECOND_MATE_PARENT_PID="$$" CHARTROOM_SECOND_MATE_EMIT_OFF=1 "$CR_BIN" watch --role second-mate --cursor "$cursor" </dev/null >"$SM_RUNTMP/wakes.fifo" 2>>"$(second_mate_logfile)" &
     SM_WATCH_PID=$!
     echo "$SM_WATCH_PID" >"$(second_mate_watch_pidfile)"
+    printf -v last_watch_tick '%(%s)T' -1
   }
   exec {SM_WFD}<>"$SM_RUNTMP/wakes.fifo"
   sm_start_watch
@@ -2227,15 +2274,22 @@ second_mate_run_cmd() {
   printf '%s\n' "$last_hb" >"$(second_mate_started_epoch_file)"
   bell_ring "" watch
 
-  local line tid off_now p_of poff_now p t drain_start drain_n cfg_mode i rc_job fline drained ptid pf
+  local line tid off_now p_of poff_now p t wf llink drain_start drain_n cfg_mode rc_job fline drained ptid pf
   while (( SM_STOP == 0 )); do
     # Read available wake lines, bounded to <=1s wall-clock and <=20 lines per tick so a
     # continuous wake burst never starves heartbeats, reaping, or handler launches.
     printf -v drain_start '%(%s)T' -1
     drain_n=0
-    while (( SM_STOP == 0 )) && IFS= read -r -t 1 -u "$SM_WFD" line; do
+    while (( SM_STOP == 0 )) && sm_read_wake_line 1; do
+      line="$SM_READ_LINE"
       drain_n=$((drain_n + 1))
-      if [[ "$line" =~ ^\[@commit:([A-Za-z0-9][A-Za-z0-9_.-]*):([0-9]+)\]$ ]]; then
+      printf -v now_s '%(%s)T' -1
+      if [[ "$line" =~ ^\[@tick:([0-9]+)\]$ ]]; then
+        last_watch_tick=$now_s
+        watch_healthy=1
+      elif [[ "$line" =~ ^\[@commit:([A-Za-z0-9][A-Za-z0-9_.-]*):([0-9]+)\]$ ]]; then
+        last_watch_tick=$now_s
+        watch_healthy=1
         tid="${BASH_REMATCH[1]}"
         off_now="${BASH_REMATCH[2]}"
         # Advance .committed for non-wake log ranges ONLY in live `on` mode (never in shadow),
@@ -2248,9 +2302,10 @@ second_mate_run_cmd() {
           fi
         fi
       elif [[ -n "$line" ]] && second_mate_parse_wake "$line"; then
+        last_watch_tick=$now_s
+        watch_healthy=1
         tid="$SM_WAKE_TASK"
         last_wake="$(now)"
-        printf -v now_s '%(%s)T' -1
         # Record initial committed entry for newly-seen tasks before spawning any handler.
         second_mate_ensure_committed_entry "$tid" || true
         # Snapshot parent log byte size on first wake in batch; for the task itself, commit ONLY
@@ -2289,6 +2344,8 @@ second_mate_run_cmd() {
         case "$SM_WAKE_KIND" in
           done|decision|permit) second_mate_state_reset "$tid" stall_nudges 2>/dev/null || true ;;
         esac
+      elif [[ -n "$line" ]]; then
+        warn "second-mate: ignored unparseable wake line: ${line:0:120}"
       fi
       printf -v now_s '%(%s)T' -1
       (( drain_n >= 20 || now_s - drain_start >= 1 )) && break
@@ -2306,19 +2363,15 @@ second_mate_run_cmd() {
       fi
       warn "second-mate: config changed from $CR_SECOND_MATE to $cfg_mode; switching mode"
       # Stop old child watch first so no new lines enter the FIFO under the old mode.
-      if [[ -n "$SM_WATCH_PID" ]]; then
-        kill_tree "$SM_WATCH_PID"
-        for i in $(seq 1 20); do pid_alive "$SM_WATCH_PID" || break; sleep 0.05; done
-        if pid_alive "$SM_WATCH_PID"; then kill -KILL "$SM_WATCH_PID" 2>/dev/null || true; fi
-        wait "$SM_WATCH_PID" 2>/dev/null || true
-      fi
+      sm_stop_watch
       if [[ "$CR_SECOND_MATE" == on ]]; then
         # Switching on -> shadow: drain unread FIFO wakes and escalate every pending batch
         # buffered while in `on` mode so no wake skipped by the XO's filtered stream is dropped.
         drained=0
-        while (( drained < 200 )) && IFS= read -r -t 0.05 -u "$SM_WFD" fline; do
+        while (( drained < 200 )) && sm_read_wake_line 0.05; do
+          fline="$SM_READ_LINE"
           drained=$((drained + 1))
-          [[ -n "$fline" && "$fline" != "[@commit:"* ]] || continue
+          [[ -n "$fline" && "$fline" != "[@commit:"* && "$fline" != "[@tick:"* ]] || continue
           if second_mate_parse_wake "$fline"; then
             ptid="$SM_WAKE_TASK"
             if [[ -z "${SM_PENDING_FILE[$ptid]:-}" ]]; then
@@ -2327,6 +2380,7 @@ second_mate_run_cmd() {
             printf '%s\n' "$SM_WAKE_LINE" >>"${SM_PENDING_FILE[$ptid]}"
           fi
         done
+        SM_FIFO_PARTIAL=""
         for ptid in "${!SM_PENDING_FILE[@]}"; do
           pf="${SM_PENDING_FILE[$ptid]:-}"
           if [[ -n "$pf" && -s "$pf" ]]; then
@@ -2339,9 +2393,10 @@ second_mate_run_cmd() {
         # Switching shadow -> on: discard queued shadow lines and reconcile cursors/committed
         # against XO's full-stream cursors before going live.
         drained=0
-        while (( drained < 200 )) && IFS= read -r -t 0.05 -u "$SM_WFD" fline; do
+        while (( drained < 200 )) && sm_read_wake_line 0.05; do
           drained=$((drained + 1))
         done
+        SM_FIFO_PARTIAL=""
         for ptid in "${!SM_PENDING_FILE[@]}"; do
           rm -f "${SM_PENDING_FILE[$ptid]:-}" 2>/dev/null || true
         done
@@ -2349,27 +2404,41 @@ second_mate_run_cmd() {
         second_mate_reconcile_cursors
       fi
       CR_SECOND_MATE="$cfg_mode"
+      watch_healthy=1
       sm_start_watch
       second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"
       printf -v last_hb '%(%s)T' -1
       [[ "$CR_SECOND_MATE" == on ]] && printf '%s\n' "$last_hb" >"$(second_mate_started_epoch_file)"
       bell_ring "" watch
     fi
-    # Reap completed background handlers.
+    # Reap completed background handlers. If a handler died abnormally (kill -9, set -e, OOM)
+    # before finishing its wake batch, escalate the surviving wake file so nothing is dropped.
     for p in "${!SM_IN_FLIGHT[@]}"; do
       if ! kill -0 "$p" 2>/dev/null; then
         rc_job=0
         wait "$p" 2>/dev/null || rc_job=$?
         t="${SM_IN_FLIGHT[$p]}"
-        unset "SM_IN_FLIGHT[$p]"
+        wf="${SM_IN_FLIGHT_FILE[$p]:-}"
+        unset "SM_IN_FLIGHT[$p]" "SM_IN_FLIGHT_FILE[$p]"
         [[ "${TASK_ACTIVE[$t]:-}" == "$p" ]] && unset "TASK_ACTIVE[$t]"
         if (( rc_job == 0 )); then
+          [[ -n "$wf" ]] && rm -f "$wf" 2>/dev/null || true
           if [[ "$CR_SECOND_MATE" == on && -z "${SM_PENDING_FILE[$t]:-}" && -n "${SM_DEFERRED_COMMIT[$t]:-}" ]]; then
             second_mate_commit_offset "$t" "${SM_DEFERRED_COMMIT[$t]}" || true
             unset "SM_DEFERRED_COMMIT[$t]"
           fi
         else
           unset "SM_DEFERRED_COMMIT[$t]"
+          second_mate_kill_pgids_for "${t}-${p}-"
+          llink="$(tdir "$t")/.sm-lock"
+          if [[ -L "$llink" && "$(readlink "$llink" 2>/dev/null || true)" == "$p" ]]; then
+            rm -f "$llink" 2>/dev/null || true
+          fi
+          if [[ -n "$wf" && -s "$wf" ]]; then
+            warn "second-mate: handler for $t (pid $p) exited abnormally (exit $rc_job); escalating wake batch"
+            second_mate_escalate_batch "$t" "$wf" "handler-died" "second-mate handler exited unexpectedly (exit $rc_job)"
+          fi
+          [[ -n "$wf" ]] && rm -f "$wf" 2>/dev/null || true
         fi
       fi
     done
@@ -2385,18 +2454,30 @@ second_mate_run_cmd() {
       ( second_mate_handle_task "$tid" "$qoff" "$qf" "$qpoff" "$qcoff" ) </dev/null >>"$(second_mate_logfile)" 2>&1 &
       p=$!
       SM_IN_FLIGHT[$p]="$tid"
+      SM_IN_FLIGHT_FILE[$p]="$qf"
       TASK_ACTIVE[$tid]="$p"
     done
 
-    # Restart child watch if it died unexpectedly.
+    # Restart child watch if it died unexpectedly OR stopped emitting progress ticks (e.g. hung
+    # probe or SIGSTOP). Withhold fresh heartbeats while hung/unconfirmed so the XO falls back
+    # to the full stream if the child watch cannot recover.
+    printf -v now_s '%(%s)T' -1
     if [[ -n "$SM_WATCH_PID" ]] && ! kill -0 "$SM_WATCH_PID" 2>/dev/null; then
       wait "$SM_WATCH_PID" 2>/dev/null || true
+      SM_WATCH_PID=""
+      watch_healthy=0
+      (( SM_STOP == 0 )) && sm_start_watch
+    elif [[ -n "$SM_WATCH_PID" ]] && (( now_s - last_watch_tick >= watch_stale_secs )); then
+      warn "second-mate: child watch (pid $SM_WATCH_PID) hung (no tick for $((now_s - last_watch_tick))s); restarting"
+      watch_healthy=0
+      sm_stop_watch
+      SM_FIFO_PARTIAL=""
       (( SM_STOP == 0 )) && sm_start_watch
     fi
 
-    # Heartbeat on schedule.
+    # Heartbeat on schedule (only while child watch is making verified progress).
     printf -v now_s '%(%s)T' -1
-    if (( now_s - last_hb >= CR_SECOND_MATE_HEARTBEAT )); then
+    if (( watch_healthy == 1 && now_s - last_hb >= CR_SECOND_MATE_HEARTBEAT )); then
       second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"
       last_hb=$now_s
     fi
