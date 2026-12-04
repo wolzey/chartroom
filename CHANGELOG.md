@@ -195,23 +195,6 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
-- Read-only tools that write a file their own words name were local work wherever the file was: `sort -o ~/.zshrc x`,
-  `uniq x ~/.zshrc`, `xxd -r x ~/.zshrc`, `tree -o ~/.zshrc .`, `yq -i ... ~/.config/gh/hosts.yml`, `git diff
-  --output=...` and `gh release download -O ...` overwrote files outside the worktree, or a task's control files, with
-  no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
-  them a `commander:elsewhere` card, a control file denied. Every spelling getopt takes counts (`-o/x`, `-uo x`,
-  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, a relative `git
-  --output` is read from git's `-C` directory, and a file the words do not show (one xargs reads from its input, as
-  in `xargs -I{} sort -o {}`, or adds to uniq or xxd; yq `--split-exp`; tree `-R`) is a card. macOS's `sed -I`, a prefix of
-  `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
-  copies their input to it).
-- A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
-  `sed '1e cmd'`, `awk '{print > "/x"}'`, `awk '{print | "sh"}'` and `awk 'BEGIN{system("...")}'` were local work.
-  A sed script is now a read only when it holds nothing but read-only commands (an address with p, d, q, =, n, g, h,
-  x and the like, blocks, labels and branches, and `s///` with flags g, p, i, I, m, M or a number); any other script,
-  or one in a file (`-f`), is a card, from the worktree too. An awk program with print or printf to a file or command,
-  getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
-  or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.
@@ -292,6 +275,23 @@ are stable from 0.1.0.
   initiative of 22 tasks reads in 2 s instead of 14 in a home of 300, and every status read is faster.
 - Web Push: a worker's card or decision answered within its hold is not pushed, also when the home
   was not read again in time (a slow home, or nobody looking): it is read once more before the push.
+- Read-only tools that write a file their own words name were local work wherever the file was: `sort -o ~/.zshrc x`,
+  `uniq x ~/.zshrc`, `xxd -r x ~/.zshrc`, `tree -o ~/.zshrc .`, `yq -i ... ~/.config/gh/hosts.yml`, `git diff
+  --output=...` and `gh release download -O ...` overwrote files outside the worktree, or a task's control files, with
+  no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
+  them a `commander:elsewhere` card, a control file denied. Every spelling getopt takes counts (`-o/x`, `-uo x`,
+  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, a relative `git
+  --output` is read from git's `-C` directory, and a file the words do not show (one xargs reads from its input, as
+  in `xargs -I{} sort -o {}`, or adds to uniq or xxd; yq `--split-exp`; tree `-R`) is a card. macOS's `sed -I`, a prefix of
+  `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
+  copies their input to it).
+- A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
+  `sed '1e cmd'`, `awk '{print > "/x"}'`, `awk '{print | "sh"}'` and `awk 'BEGIN{system("...")}'` were local work.
+  A sed script is now a read only when it holds nothing but read-only commands (an address with p, d, q, =, n, g, h,
+  x and the like, blocks, labels and branches, and `s///` with flags g, p, i, I, m, M or a number); any other script,
+  or one in a file (`-f`), is a card, from the worktree too. An awk program with print or printf to a file or command,
+  getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
+  or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
 
 ## [0.2.0] - 2026-11-22
 
