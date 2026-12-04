@@ -452,7 +452,11 @@ second_mate_fence() { # <cmd> [args...]
                 [[ $# -ge 2 ]] || die "second-mate authority fence: 'permit $sub' --by requires 'second-mate'"
                 [[ "$2" == second-mate ]] || die "second-mate authority fence: 'permit $sub' may only use --by second-mate (got --by $2)"
                 seen_by=1; parsed_by="$2"; shift 2 ;;
-              --note|--via|--ruling)
+              --via)
+                [[ $# -ge 2 ]] || die "second-mate authority fence: 'permit $sub' --via requires 'second-mate'"
+                [[ "$2" == second-mate ]] || die "second-mate authority fence: 'permit $sub' may only use --via second-mate (got --via $2)"
+                shift 2 ;;
+              --note|--ruling)
                 [[ $# -ge 2 ]] || die "second-mate authority fence: 'permit $sub' $1 requires a value"
                 shift 2 ;;
               *) shift ;;

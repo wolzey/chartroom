@@ -780,14 +780,14 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   va="$(permit_decide "$qa" 2>/dev/null)" || va='{}'
   vverdict="$(jq -r '.verdict // ""' <<<"$va" 2>/dev/null || true)"
   vrule="$(jq -r '.rule // ""' <<<"$va" 2>/dev/null || true)"
-  if [[ "$vverdict" == allow ]] && [[ "$vrule" == local:* || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
+  if [[ "$vverdict" == allow ]] && [[ ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
     return 1
   fi
   non_eligible="$(jq -r '[.classes[]? | select(.class != "elsewhere")] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
   if [[ -n "$non_eligible" ]]; then
     echo "commander:$non_eligible requires the commander; escalate instead"; return 0
   fi
-  if [[ "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ]]; then
+  if [[ ( "$vverdict" == allow && "$vrule" == local:* ) || ( "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ) ]]; then
     if [[ "$tool" == Bash ]]; then
       dis="$(jq -r '[.sm_disallowed[]?] | join(", ")' <<<"$v")"
       if [[ -n "$dis" ]]; then
@@ -796,7 +796,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       return 1
     fi
     case "$tool" in
-      Read|Glob|Grep|LS|NotebookRead|Write|Edit|MultiEdit|NotebookEdit) return 1 ;;
+      Read|Glob|Grep|LS|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|WebSearch) return 1 ;;
       *) echo "tool '$tool' is not on second-mate safe allowlist and requires the commander; escalate instead"; return 0 ;;
     esac
   fi
@@ -839,6 +839,9 @@ permit_cmd_answer() {
     esac
   fi
   [[ "$via" =~ ^(xo|terminal|app|second-mate)$ ]] || die "--via is xo, terminal, app or second-mate"
+  if [[ "$by" == second-mate && "$via" != second-mate ]]; then
+    die "permit answer refused (--by second-mate): --via must be second-mate (got --via $via)"
+  fi
   if [[ "$by" == second-mate && "$ans" == always ]]; then
     die "permit answer refused (--by second-mate): second-mate may only answer once or deny (use 'once', or attach a standing policy rule with 'chartroom rule permit' for recurring calls)"
   fi
