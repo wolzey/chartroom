@@ -1431,7 +1431,33 @@ def git_readonly:
 
 # Commands that only read: their paths may be anywhere (a secret's path was carded before this).
 def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
-def seg_readonly:
+# The task this worker is on: the last name of its task directory. Empty when there is none.
+def own_task($R): ($R.task_dir // "") | sub("/+$"; "") | if . == "" then "" else (split("/") | last) end;
+# chartroom, after the same path and VAR=value shapes as any other head (bin/chartroom, a bare
+# name, CHARTROOM_HOME=… in front). event/status/… as before. ask only as
+# ask <this task> do|choose|approve|read|open "<text>" plus that form's own flags.
+# answer, withdraw, list, show, --inbox, --title, a file or JSON card, and any other task are not.
+def chartroom_readonly($task):
+  (.args[0] // "") as $a0
+  | if ($a0 | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")) then true
+    elif $a0 != "ask" or $task == "" or (.args[1] // "") != $task then false
+    elif ((.args[2] // "") | test("^(do|choose|approve|read|open)$") | not) then false
+    elif (.args | any(
+           . == "--inbox" or . == "--title" or . == "--context" or . == "--recommend" or . == "--project" or . == "--task"
+           or startswith("--inbox=") or startswith("--title=") or startswith("--context=")
+           or startswith("--recommend=") or startswith("--project=") or startswith("--task="))) then false
+    else reduce .args[3:][] as $w ({text: false, skip: false, ok: true};
+      if (.ok | not) then .
+      elif .skip then .skip = false
+      elif ($w | startswith("-")) then
+        if ($w | IN("--option", "--why", "--returns", "--attach")) then .skip = true
+        elif ($w | IN("--recommended", "--note")) then .
+        else .ok = false end
+      elif .text then .ok = false
+      else .text = true end) | .ok and .text and (.skip | not)
+    end;
+def seg_readonly: seg_readonly("");
+def seg_readonly($task):
   .head as $h | (ro_heads | index($h)) != null
   and (.head != "find" or (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not))
   and (.head != "fd" or (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not))
@@ -1442,7 +1468,7 @@ def seg_readonly:
        | (($a0 | test("^(pr|issue|run|release|repo|workflow|search|status|label|cache|ruleset|project|gist)$")) and ($a1 | test("^(view|list|checks|diff|status|watch|download|ls)$")))
          or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
-  and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
+  and (.head != "chartroom" or chartroom_readonly($task));
 
 # Programs the policy knows beyond the read-only and local lists: the shell's own words.
 def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
@@ -1550,7 +1576,7 @@ def bash_local_wr($R; $covered; $wr):
       # Any command (including reads) running when a candidate directory lies outside the work roots
       # is not local (a trailing `cd ..` with nothing after it stays allowed).
       elif ($cs | all(under_any($wr)) | not) then .ok = false
-      elif ($s | seg_readonly) then .
+      elif ($s | seg_readonly(own_task($R))) then .
       # A command that changes things, given a word the line cannot resolve ($X, $(...)): unknown.
       elif ($s.args | any(test("[$`]") and (test("[[:space:]]") | not))) then .ok = false
       # A script or binary inside the work roots (scripts/check.sh, ./gradlew, bin/tool): the
@@ -1765,7 +1791,7 @@ def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
         elif ($rest.verdict != "card" and ($q | bash_local($R))) then null
         elif ($R.cwd | under_any($wr) | not) then null
         elif ($q | bash_local_wr($R; $matched; $wr) | not) then null
-        elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
+        elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly(own_task($R))) or ($s.head | IN("", "export"))))
              and ($matched | all(. as $s
                    | ($s.args | any(test("[$`]") and (test("[[:space:]]") | not)) | not)
                    and ($s | path_args | all(. as $pa | ($pa | test("[$`]") | not) and ($pa | resolve($R.cwd; $R.user_home) | under_any($wr + dev_roots))))))
@@ -1843,7 +1869,7 @@ def bash_tracked_writes($segs; $R):
                else ($cs[] | . as $c | $ra | resolve($c; $R.user_home)) end]
           else [] end)
       | .all_paths += ($seg_redirs + $seg_apaths + $seg_wpaths + $seg_epaths)
-      | .non_ro_paths += (if ($s | seg_readonly) or ($s.head | IN("", "export", "cd", "pushd", "popd")) then $seg_redirs else ($seg_redirs + $seg_apaths + $seg_wpaths) end)
+      | .non_ro_paths += (if ($s | seg_readonly(own_task($R))) or ($s.head | IN("", "export", "cd", "pushd", "popd")) then $seg_redirs else ($seg_redirs + $seg_apaths + $seg_wpaths) end)
       | (if ($s.head != "" and ($s.head | IN("cd", "pushd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
             and (($okc | not) or ($cs | length) == 0 or ($cs | all(under_any($wr)) | not))
          then .outside_exec = true else . end)
