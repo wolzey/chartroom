@@ -2356,6 +2356,8 @@ pre-tool|[]|card commander:outward|npx git push origin main
 permission|[]|card commander:outward|bunx git push origin main
 permission|[]|card commander:outward|bun x git push origin main
 permission|[]|card commander:outward|yarn dlx git push origin main
+permission|[]|card commander:outward|yarn dlx -p prettier git push --force origin main
+permission|[]|allow local:bash|yarn workspaces foreach -p run build
 permission|[]|card commander:outward|yarn workspaces foreach exec git push origin main
 permission|[]|card commander:outward|yarn workspace web exec git push origin main
 permission|[]|card commander:outward|pnpm recursive exec git push origin main
@@ -2443,6 +2445,42 @@ pre-tool|[]|card commander:elsewhere|git -C {,.} push --force origin main
 permission|[]|card commander:elsewhere|npm --prefix {,.} publish
 permission|[]|allow local:bash|cp file{,.bak}
 permission|[]|allow local:bash|echo {'',a}
+# an unquoted expansion in a known option's value slot can split into the verb or vanish:
+# a value the policy cannot read, unless quoted, set to a one-word literal earlier on the line,
+# or git rev-parse, merge-base or symbolic-ref's output
+permission|[]|card commander:elsewhere|npm -w $(echo pkg publish)
+pre-tool|[]|card commander:elsewhere|npm -w $(echo pkg publish)
+permission|[]|card commander:elsewhere|pnpm --filter $(echo web publish)
+permission|[]|card commander:elsewhere|cargo --manifest-path $(echo Cargo.toml publish)
+permission|[]|card commander:elsewhere|npm --prefix $(printf '') . publish
+permission|[]|card commander:elsewhere|git -C $(echo . push) --force origin main
+pre-tool|[]|card commander:elsewhere|git -C $(echo . push) --force origin main
+permission|[]|card commander:elsewhere|E=; npm --prefix $E . publish
+permission|["push-branch"]|card commander:elsewhere|git -C $(echo . push) origin cap/x
+permission|[]|card commander:elsewhere|git -C $DIR status
+permission|[]|card commander:elsewhere|npm --prefix * test
+permission|[]|card commander:elsewhere|E=x; unset E; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x; E=; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|(E=x); npm --prefix $E . publish
+permission|[]|card commander:elsewhere|false && E=x; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x & npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x npm --prefix $E . publish
+permission|[]|card commander:elsewhere|if false; then E=x; fi; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|V="pkg publish"; npm -w $V
+permission|[]|card commander:elsewhere|E=x; read E; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|git -C $(git rev-parse $(echo x)) push
+permission|[]|card commander:elsewhere|git -C $(git rev-parse --show-toplevel; git push) status
+permission|[]|allow local:bash|git -C "$DIR" status
+pre-tool|[]|none none|git -C "$DIR" status
+permission|[]|allow local:bash|gh --repo "$R" issue list
+permission|[]|allow local:bash|W=/w/wt; git -C $W status
+permission|[]|allow local:bash|W=/w/wt && git -C $W/sub log -1
+permission|[]|allow local:bash|W=/w/wt; git -C $W add .
+permission|[]|allow local:bash|make -C $(git rev-parse --show-toplevel) test
+permission|[]|allow local:bash|git -C $(git rev-parse --show-toplevel) status
+permission|[]|allow local:bash|make -C "$(git rev-parse --show-toplevel)" test
+permission|[]|card commander:outward|npm -w "$(echo pkg)" publish
+permission|[]|allow local:bash|pnpm --filter ./packages/* test
 # a flag known to take no value, or a known flag's value, is not read as the verb
 permission|[]|allow local:bash|npx -y prettier --write *.md
 pre-tool|[]|none none|npx -y prettier --write *.md
@@ -2522,7 +2560,8 @@ EOF
            "yarn exec git push origin main" "npm exec git push origin main" "corepack pnpm exec git push origin main" \
            "git {,push} --force origin main" "npm --json false \$(printf publish)" "cargo +stable publish" "cargo +nightly \$(echo publish)" \
            "git (push|zz) --force origin main" "pnpm git push --force origin main" "yarn git push --force origin main" \
-           "bun run git push --force origin main" "npm -w pkg publish" "git -C {,.} push --force origin main"; do
+           "bun run git push --force origin main" "npm -w pkg publish" "git -C {,.} push --force origin main" \
+           "npm -w \$(echo pkg publish)" "git -C \$(echo . push) --force origin main" "E=; npm --prefix \$E . publish"; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
@@ -2535,7 +2574,8 @@ EOF
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
   done
   # ordinary work through a launcher is still allowed
-  for c in "pnpm exec jest --watch" "npx prettier --check ." "pnpm build" "yarn build" "bun run dev"; do
+  for c in "pnpm exec jest --watch" "npx prettier --check ." "pnpm build" "yarn build" "bun run dev" \
+           "git -C \"\$DIR\" status" "W=/w/wt; git -C \$W status" "make -C \$(git rev-parse --show-toplevel) test"; do
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done

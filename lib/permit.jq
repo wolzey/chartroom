@@ -568,7 +568,7 @@ def verb_opts($h):
      v: ["-C","--dir","-F","--filter","--filter-prod","--reporter","--loglevel","--registry","--workspace-concurrency","--test-pattern","--changed-files-ignore-pattern","--store-dir","--package"],
      w: ["recursive","multi","m"]}
   elif $h == "yarn" then
-    {b: ["-s","--silent","-v","--verbose","-A","--all","-p","--parallel","-t","--topological","--topological-dev","-i","--interlaced","-R","--recursive","-W","--worktree","--frozen-lockfile","--immutable","--offline","--prefer-offline","--ignore-scripts","--json"],
+    {b: ["-s","--silent","-v","--verbose","-A","--all","--parallel","-t","--topological","--topological-dev","-i","--interlaced","-R","--recursive","-W","--worktree","--frozen-lockfile","--immutable","--offline","--prefer-offline","--ignore-scripts","--json"],
      v: ["--cwd","--cache-folder","--modules-folder","--registry","--network-timeout","--mutex","--include","--exclude","--from","-j","--jobs"]}
   elif ($h | IN("bun", "bunx")) then
     {b: ["-b","--bun","--silent","--watch","--hot","--smol","-y","--yes","-g","--global","--frozen-lockfile","--production","--if-present","--no-install","--verbose"],
@@ -611,12 +611,12 @@ def verb_opts($h):
 # arity, or the word after --. As [{i (its index), m (right after such an option: maybe a value)}].
 # Also from <o>: w, words that act as options there (pnpm recursive); plus, a leading +word is one
 # (cargo +nightly); tf, a true or false after a no-value option is its value (npm --json false).
-def opt_walk($o; $from):
+def opt_walk_st($o; $from):
   . as $a
-  | reduce range($from; $a | length) as $i ({at: [], stop: false, pf: false, sk: false, dd: false};
+  | reduce range($from; $a | length) as $i ({at: [], vals: [], stop: false, pf: false, sk: false, dd: false};
       $a[$i] as $x
       | if .stop then .
-        elif .sk then .sk = false
+        elif .sk then .sk = false | .vals += [$i]
         elif .dd then .at += [{i: $i, m: false}] | .stop = true
         elif $x == "--" then .dd = true | .pf = false
         elif ($x | startswith("-")) then
@@ -627,8 +627,8 @@ def opt_walk($o; $from):
         elif .bt and ($x | IN("true", "false")) then .bt = false
         elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) or ($x | IN(($o.w // [])[]))
              or (($o.plus // false) and ($x | startswith("+")) and (.at | length) == 0) then .pf = false | .bt = false
-        else .at += [{i: $i, m: .pf}] | .bt = false | (if .pf then .pf = false else .stop = true end) end)
-  | .at;
+        else .at += [{i: $i, m: .pf}] | .bt = false | (if .pf then .pf = false else .stop = true end) end);
+def opt_walk($o; $from): opt_walk_st($o; $from) | .at;
 # git's global options that take the next word as their value (git --attr-source HEAD push).
 def git_vopts: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env"];
 # The heads whose verb the policy reads, and the indexes in a command's args of the words its verb
@@ -641,6 +641,26 @@ def verb_at:
           if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end) | .i]
     elif ($h | IN(verb_heads[])) then [$a | opt_walk(verb_opts($h); 0)[] | .i]
     else [] end;
+# The indexes in args of the values verb_at skips before the verb (npm -w <pkg>, git -C <dir>).
+def val_at:
+  .args as $a | .head as $h
+  | if $h == "git" then
+      ({i: 0, out: []} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
+          if ($a[.i] | IN(git_vopts[])) then .out += [.i + 1] | .i += 2 else .i += 1 end) | .out)
+    elif ($h | IN(verb_heads[])) then ($a | opt_walk_st(verb_opts($h); 0) | .vals)
+    else [] end;
+# A raw word in an option's value slot (val_at) that the policy can read as one word. Unquoted,
+# an expansion there can split into the verb or vanish so the next word takes the slot
+# (npm -w $(echo pkg publish), npm --prefix $E . publish), and so can a glob with no / in it.
+# Read as one word: what is quoted ("$DIR", "$(...)"); a variable the line set to a one-word
+# literal before (<lv>, line_vars: W=/w/wt; git -C $W status); and the output of
+# $(git rev-parse|merge-base|symbolic-ref ...), one ref, SHA or path. (PR 54 reads the same.)
+def value_reads($lv):
+  [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")]
+  | map(select(test("^['\"]") | not)) | join("")
+  | gsub("\\$\\(git (rev-parse|merge-base|symbolic-ref)( [-A-Za-z0-9_./:@^~{}=]+)*\\)"; "_")
+  | gsub("\\$\\{?(?<k>[A-Za-z_][A-Za-z0-9_]*)\\}?"; if ($lv[.k] // null) != null then "_" else "$" end)
+  | (test("[$`]") or (test("[*?]|\\[.*\\]") and (test("/") | not))) | not;
 # What a package runner launches, from [command] + args: {at: the indexes of the words that may
 # name a program it runs, each read as if typed directly; chk: those of the words that may name one
 # that are only checked to be resolvable}.
@@ -756,7 +776,9 @@ def seg_launch($raw):
         or any(verb_at[] | $raw[. + 1] | select(. != null); unres_word(test("/") | not))
         or any($l.chk[] | $raw[.] | select(. != null); unres_word(test("/") | not))
         or ((.head | IN("node", "nodejs")) and any(script_at[] | $raw[. + 1] | select(. != null); unres_word(false)))
-     then . + {unread: true} else . end),
+     then . + {unread: true} else . end)
+    | ([val_at[] | $raw[. + 1] | select(. != null and (value_reads({}) | not))] as $vx
+       | if ($vx | length) > 0 then . + {valx: $vx} else . end),
     ((($l.at[] | [., false]), ($l.soft[] | [., true])) as [$j, $soft]
      | ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
      | select(($sw.w | length) > 0)
@@ -825,6 +847,36 @@ def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", hea
 # A line, or one group of its tokens (sh_groups): each command, then the commands nested in it.
 # With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
 # body that runs nowhere on its line: its commands count, its unread marks do not.
+# The one-word literals a line's commands may read as variables (value_reads), per top-level
+# group: NAME=literal standing alone at the line's start or after ; or a newline, and followed by
+# ;, && or a newline; the literal one word (no blank, quote, glob, $ or `). Lost past a pipe,
+# ||, & or a subshell, and wherever the name stands bare again (E=, unset E, read E, a prefix
+# E=). None on a line that may set a variable some other way: eval, source, read, export,
+# declare, a function or a compound command (if E=x is in a branch, E may be unset).
+def line_vars:
+  . as $l | [sh_groups[]] as $gs
+  | if ($gs | any(.sep | test("[(){}`]")))
+       or ($l.toks | any(IN("if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "coproc",
+                           "eval", "source", "read", "readonly", "declare", "typeset", "local", "export", "unset", "mapfile", "readarray", "getopts", "let", "alias")))
+       or ($gs | any(.t[0] == "."))
+    then [$gs[] | {}]
+    else reduce range(0; $gs | length) as $i ({lv: {}, out: []};
+        $gs[$i] as $g | (($gs[$i + 1] // {sep: ";"}).sep) as $next
+        | (if ($g.sep | test("^(;|\n|&&)*$") | not) then .lv = {} else . end)
+        | (.lv | keys) as $ks
+        | ([$ks[] | . as $k | select(any($g.t[]; test("(?<![A-Za-z0-9_$])(?<!\\$\\{)" + $k + "(?![A-Za-z0-9_])")))]) as $bare
+        | (if ($g.t | length) > 0 and ($g.t | all(test("^[A-Za-z_][A-Za-z0-9_]*=")))
+              and ($g.sep | test("^(;|\n)*$")) and ($next | test("^(;|\n|&&)+$"))
+           then .out += [.lv | delpaths([$bare[] | [.]])]
+             | reduce $g.t[] as $t (.; ($t | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>[\\s\\S]*)$")) as $a
+                 | if ($a.v | test("^[A-Za-z0-9_./:@%+,=-]+$")) then .lv[$a.k] = $a.v else .lv |= del(.[$a.k]) end)
+           else .lv |= delpaths([$bare[] | [.]]) | .out += [.lv]
+             | (if ($g.t | length) > 0 and ($g.t | all(test("^[A-Za-z_][A-Za-z0-9_]*="))) then reduce $g.t[] as $t (.; .lv |= del(.[$t | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k])) else . end) end))
+      | .out end;
+# A command's value words (valx) with the line's literals: those it then reads drop out.
+def val_resolve($lv):
+  if (.valx // []) == [] then .
+  else .valx |= map(select(value_reads($lv) | not)) | (if .valx == [] then del(.valx) else . end) end;
 def segments($depth; $all):
   if type == "object" and has("lax") then [.lax | segments($depth; $all)[] | select(.unread != true or .head != "") | del(.unread)]
   elif type == "object" then
@@ -836,13 +888,16 @@ def segments($depth; $all):
         (if $depth >= sh_cap then (if ($nest | length) > 0 or ([$g | sh_scripts] | length) > 0 then unread_seg else empty end)
          else ($nest[] | segments($depth + 1; $feeds)[]), ($g | sh_scripts | segments($depth + 1; $all)[]) end) ]
   else
-    sh_read($all) as $l
-    | [ ($l | sh_groups[] | segments($depth; $all)[]), (if $l.un then unread_seg else empty end) ]
+    sh_read($all) as $l | ($l | line_vars) as $lvs
+    | [ ($l | [sh_groups[]] | to_entries[] | .key as $k | .value | segments($depth; $all)[] | val_resolve($lvs[$k] // {})),
+        (if $l.un then unread_seg else empty end) ]
   end;
 def segments($depth): segments($depth; false);
 def segments: segments(0);
 # The commands of a line already read (sh_read).
-def line_segments: [(sh_groups[] | segments(0)[]), (if .un then unread_seg else empty end)];
+def line_segments:
+  line_vars as $lvs
+  | [([sh_groups[]] | to_entries[] | .key as $k | .value | segments(0)[] | val_resolve($lvs[$k] // {})), (if .un then unread_seg else empty end)];
 
 # Redirect targets: ">file", ">>file", or ">" then the file, of every command of a line.
 def redirect_targets: [segments[] | .redirs[]?];
@@ -966,6 +1021,7 @@ def seg_classes:
   | [
       (if .sudo then {class: "elsewhere", kind: "sudo"} else empty end),
       (if .unread then {class: "elsewhere", kind: "a command line the policy cannot read"} else empty end),
+      (if (.valx // []) != [] then {class: "elsewhere", kind: "a value the policy cannot read"} else empty end),
       (if $h == "git" then (git_sub as $g
         | if $g.sub == "push" then {class: "outward", kind: "git-push", g: $g}
           elif $g.sub == "remote" and (($g.sargs[0] // "") | test("^(add|set-url|remove|rm|rename)$")) then {class: "outward", kind: "git-remote"}
@@ -1381,7 +1437,7 @@ def plain_line($cmd; $segs):
   ($cmd | test("`|\\$\\(|<|>\\(|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})") | not)
   and ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate|stdbuf|noglob|nocorrect)[[:space:]]+-") | not)
   and ($segs | length) > 0
-  and ($segs | all(.unread != true and (.env | length) == 0 and (.sudo | not) and (.xargs | not) and .head != ""
+  and ($segs | all(.unread != true and (.valx // []) == [] and (.env | length) == 0 and (.sudo | not) and (.xargs | not) and .head != ""
                    and (.head | IN(shells[], "eval", "source", ".") | not)
                    and (.redirs | all(IN(dev_roots[]) or startswith("/dev/fd/")))));
 # Read-only filters a pipe ends in: their name alone is the pattern (`grep:*`).

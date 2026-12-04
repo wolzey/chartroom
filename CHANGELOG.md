@@ -272,7 +272,14 @@ are stable from 0.1.0.
   `false` after a yes/no option, pnpm's `recursive` and cargo's `+toolchain`, and checks both of the next two words only
   after an option it does not know. So `cargo +nightly publish`, `pnpm recursive publish` and `pnpm m publish`,
   allowed before, card as a publish. So do `npm -w pkg publish`, `npm -s publish`, `npm --json false publish`
-  and `pnpm --filter web publish`: npm's publish verbs were read only as its first word.
+  and `pnpm --filter web publish`: npm's publish verbs were read only as its first word. The value the reader skips
+  must be one word: an unquoted expansion or a glob with no `/` there could split into the verb or vanish
+  (`npm -w $(echo pkg publish)`, `E=; npm --prefix $E . publish`, `git -C $(echo . push) --force origin main`, all
+  allowed before). Such a value now cards `commander:elsewhere` ("a value the policy cannot read"). A quoted value,
+  a variable the line set to a one-word literal before it (`W=/w/wt; git -C $W status`) and
+  `$(git rev-parse|merge-base|symbolic-ref ...)` still read as one word. An unquoted `kubectl -n $NS` or
+  `git -C $DIR` now cards; quote the value. `yarn dlx -p <pkg>` takes the package: `-p` is no longer read as
+  yarn's no-value `--parallel`, so `yarn dlx -p prettier git push` cards as a push.
 - A package-manager launcher ran any program as local work: `npx git push origin main`, `pnpm exec git push --force
   origin main`, `pnpm -r exec ...`, `pnpm dlx ...`, `yarn exec ...`, `npm exec ...` and `bunx ...` were allowed. Now
   what npx, bunx, pnpx, an npm, pnpm, yarn or bun exec, x or dlx, or corepack's package manager runs gets the

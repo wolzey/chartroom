@@ -267,6 +267,20 @@ All the rules live in one file. **First match wins:**
     `pnpm --filter web publish` card as a publish.
   - After any other option, both of the next two words are checked, unless the option is known
     to take no value (`npx -y`, `npm -s`, `--no-...`).
+  - The value it skips must be one word. An unquoted expansion there can split into the verb or
+    vanish so the next word takes the slot (`npm -w $(echo pkg publish)`,
+    `E=; npm --prefix $E . publish`), and so can a glob with no `/`. Such a value cards
+    `commander:elsewhere` ("a value the policy cannot read") on both hooks. These read as one
+    word:
+    - a quoted value (`git -C "$DIR" status`, `make -C "$(...)" test`)
+    - a variable the line set to a one-word literal before it (`W=/w/wt; git -C $W status`),
+      standing alone at the line's start or after `;` or a newline. It doesn't count past a
+      pipe, `||`, `&` or a subshell, once the name appears bare again (`unset E`, `E=`), or on a
+      line with `eval`, `source`, `read`, `export`, a function or a compound command.
+    - `$(git rev-parse ...)`, `$(git merge-base ...)` and `$(git symbolic-ref ...)`, which print
+      one ref, SHA or path
+
+    So an unquoted `kubectl -n $NS get pods` or `git -C $DIR status` cards; quote the value.
 
   Arguments past the verb stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and
   `npx -y prettier --write *.md` are still local.
