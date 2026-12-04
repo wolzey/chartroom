@@ -20,6 +20,7 @@ var AppModel = (function () {
     failed: { label: "Failed", glyph: "blocked" },
     input: { label: "Needs input", glyph: "blocked" },
     review: { label: "Finished", glyph: "read" },
+    shipped: { label: "Shipped", glyph: "read" },
     artifact: { label: "To send", glyph: "tidy" },
     stories: { label: "Stories", glyph: "approve" },
     login: { label: "Sign-in", glyph: "login" },
@@ -33,6 +34,7 @@ var AppModel = (function () {
     { id: "unblock", label: "Unblock", hint: "Work that can't move without you" },
     { id: "read", label: "Read", hint: "Drafts to send or run" },
     { id: "finished", label: "Finished", hint: "Done, waiting for your nod", heading: "Finished, waiting for your nod" },
+    { id: "shipped", label: "Shipped", hint: "Landed on main: FYI, nothing to do", heading: "FYI · Shipped" },
   ];
   const STATUS = {
     drafting: "Drafting", queued: "Queued", working: "Working", waiting: "Waiting",
@@ -50,6 +52,11 @@ var AppModel = (function () {
       if (!snap || !Array.isArray(snap.needs)) return;
       for (const it of snap.needs) {
         const x = Object.assign({}, it, { home: h.name, hue: (i % 5) + 1, key: h.name + ":" + it.id }, it.kind === "review" ? { group: "finished" } : {});
+        x.view = view(x, ids);
+        out.push(x);
+      }
+      for (const it of snap.fyi || []) {
+        const x = Object.assign({}, it, { home: h.name, hue: (i % 5) + 1, key: h.name + ":" + it.id, group: it.group || "shipped", fyi: true });
         x.view = view(x, ids);
         out.push(x);
       }
@@ -112,7 +119,9 @@ var AppModel = (function () {
   function counts(all, opts) {
     const base = Object.assign({}, opts, { tab: "all" });
     const open = visible(all, base);
-    const c = { all: open.length, sent: visible(all, Object.assign({}, base, { tab: "sent" })).length,
+    const desk = open.filter((it) => !it.fyi && it.group !== "shipped");
+    const c = { all: open.length, desk: desk.length,
+      sent: visible(all, Object.assign({}, base, { tab: "sent" })).length,
       snoozed: visible(all, Object.assign({}, base, { tab: "snoozed" })).length };
     GROUPS.forEach((g) => { c[g.id] = open.filter((it) => it.group === g.id).length; });
     return c;
@@ -223,7 +232,7 @@ var AppModel = (function () {
     // never allowed by a key press: Enter only puts the cursor in the note
     if (it.kind === "permission") return { type: "focus-note" };
     if (it.kind === "approve") return { type: "approve" };
-    if (it.kind === "review") return { type: "accept" };
+    if (it.kind === "review" || it.kind === "shipped") return { type: "accept" };
     if (it.kind === "artifact") return { type: "done" };
     if (it.kind === "decide") {
       const q = questions(it, EventFmt);
@@ -505,10 +514,10 @@ var AppModel = (function () {
       let a = null, why = null;
       if (verb === "done") {
         if ((it.kind === "inbox" || it.kind === "artifact") && it.ref) a = ["done", { ref: it.ref }];
-        else if (it.kind === "review" && it.task) a = ["accept", { task: it.task }];
+        else if ((it.kind === "review" || it.kind === "shipped") && it.task) a = ["accept", { task: it.task }];
         else why = "it waits for an answer";
       } else if (verb === "accept") {
-        if (it.kind === "review" && it.task) a = ["accept", { task: it.task }];
+        if ((it.kind === "review" || it.kind === "shipped") && it.task) a = ["accept", { task: it.task }];
         else why = "only a finished task is accepted";
       } else if (verb === "close") {
         if (it.type === "task" && it.task) a = ["close", { task: it.task }];
@@ -550,7 +559,7 @@ var AppModel = (function () {
   const SEEN_MAX = 600;
   function freshItems(prev, all, readHomes) {
     const read = new Set(readHomes || []);
-    const open = all.filter((it) => read.has(it.home) && standing(it) === "open");
+    const open = all.filter((it) => read.has(it.home) && standing(it) === "open" && !it.fyi && it.group !== "shipped");
     const keys = open.map((it) => it.key);
     const known = new Set((prev && prev.seen) || []);
     const before = new Set((prev && prev.read) || []);
@@ -718,8 +727,9 @@ var AppModel = (function () {
   }
 
   // A done report that still asks the commander something: never accepted in bulk.
+  // URL tokens (anything containing ://) are stripped first so a ? in a query string never triggers it.
   const ASKS = /\?|\bneeds? (?:a |your )?(?:call|decision|answer|go|word|ok)\b|\bplease (?:confirm|decide|answer|check)\b|\bdecisions? (?:for|from) (?:you|the commander|[A-Z][a-z]+)\b|\bon (?:your|the commander's|[A-Z][a-z]+'s) (?:word|go)\b|\bawaits? (?:you|your|the commander)\b|\bNeed:/i;
-  function asks(text) { return ASKS.test(String(text || "")); }
+  function asks(text) { return ASKS.test(String(text || "").replace(/\S*:\/\/\S*/g, "")); }
 
   // What a card shows, worked out once per state: {title, lead, list, more, asks}.
   function view(it, ids) {
@@ -731,7 +741,7 @@ var AppModel = (function () {
       return { title: s.lead || it.title, lead: null, intro: s.intro, list: s.list, more: s.more, asks: true };
     }
     const title = plain(it.title, ids, it.project) || it.title;
-    if (it.kind === "review") {
+    if (it.kind === "review" || it.kind === "shipped") {
       const s = shape(it.summary || "", ids, it.project);
       // a done line's clauses ("PR open; tests green; nothing merged"), one a line when there are several
       let lead = s.lead, list = s.list;
@@ -874,7 +884,7 @@ var AppModel = (function () {
     for (const h of (state && state.homes) || []) {
       const s = h.snapshot;
       if (!s) continue;
-      for (const x of (s.tasks || []).concat(s.needs || [])) for (const a of x.artifacts || []) {
+      for (const x of (s.tasks || []).concat(s.needs || [], s.fyi || [])) for (const a of x.artifacts || []) {
         const k = h.name + "|" + a.owner_type + "|" + a.owner + "|" + a.slug;
         if (seen[k] || !a.slug) continue;
         seen[k] = true;

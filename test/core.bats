@@ -466,8 +466,8 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   # every short id is distinct
   [ "$(cr status --all --json | jq '[.[].short_id] | (unique | length) == length')" = true ]
   # status --json keeps every existing field and only adds short_id (and focus mode's breaking,
-  # in_focus, held, the radar stacks' base and mentions, machine, and the desk router's review_of)
-  [ "$(cr status --json | jq -c '.[0] | keys - ["breaking", "in_focus", "held", "base", "mentions", "machine", "review_of"]')" = '["backend","branch","closed","created","dispatched","has_report","id","kind","last","last_at","live","project","short_id","state","title","updated","waiting_on","waiting_since","waiting_until"]' ]
+  # in_focus, held, the radar stacks' base and mentions, machine, and the desk router's review_of/landed)
+  [ "$(cr status --json | jq -c '.[0] | keys - ["breaking", "in_focus", "held", "base", "mentions", "machine", "review_of", "landed", "last_event"]')" = '["backend","branch","closed","created","dispatched","has_report","id","kind","last","last_at","live","project","short_id","state","title","updated","waiting_on","waiting_since","waiting_until"]' ]
 }
 
 @test "short ids: an id whose suffix would start with a dash grows past it" {

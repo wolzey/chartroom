@@ -294,6 +294,84 @@ sweep_leftovers_apply() { # <plan-json> -> [{task, branch, result}]
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
 }
 
+# Open cold-review tasks whose parent is already closed: [{task, parent, state, project, action,
+# reason}], action apply (no open ask: --apply stops if running and closes it with its worktree)
+# or skip (has an open ask on it: left alone).
+sweep_orphan_reviews_json() {
+  task_meta_files
+  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") id parent proj st action reason rows=()
+  local inbox="" cards="" shorts="" candidates=() entry
+  [[ ${#metas[@]} -gt 0 ]] || { echo '[]'; return 0; }
+  while IFS=$'\t' read -r id parent proj; do
+    [[ -n "$id" && -n "$parent" ]] || continue
+    task_exists "$parent" || continue
+    [[ -n "$(meta "$parent" closed)" ]] || continue
+    candidates+=("$id"$'\t'"$parent"$'\t'"$proj")
+  done < <(jq -r 'select((.closed // "") == "" and (.review_of // "") != "") | [.id, .review_of, ((.project // "") | rtrimstr("/") | split("/") | last)] | @tsv' "${metas[@]}" 2>/dev/null || true)
+  (( ${#candidates[@]} > 0 )) || { echo '[]'; return 0; }
+  inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
+  for entry in "${candidates[@]}"; do
+    IFS=$'\t' read -r id parent proj <<<"$entry"
+    st="$(state_of "$id")"
+    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" review_close; then
+      action=skip reason="$TASK_OPEN_ASK"
+    elif task_open_ask_reason "$parent" "$inbox" "$cards" "$shorts" desk_only; then
+      action=skip reason="parent $TASK_OPEN_ASK"
+    else
+      action=apply reason="parent $parent is already closed"
+    fi
+    rows+=("$(jq -cn --arg t "$id" --arg p "$parent" --arg s "$st" --arg pr "$proj" --arg a "$action" --arg r "$reason" \
+      '{task: $t, parent: $p, state: $s, project: $pr, action: $a, reason: $r}')")
+  done
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
+# --apply's part for orphan cold reviews: re-check open asks now (both on the review and on its
+# closed parent), stop if running, close with its worktree, and record the result per task.
+sweep_orphan_reviews_apply() { # <plan-json> -> [{task, result}]
+  local plan="$1" id parent inbox cards shorts rc out rows=() targets=() entry
+  while IFS=$'\t' read -r id parent; do
+    [[ -n "$id" ]] && targets+=("$id"$'\t'"$parent")
+  done < <(jq -r '.orphan_reviews[]? | select(.action == "apply") | [.task, .parent] | @tsv' <<<"$plan")
+  (( ${#targets[@]} > 0 )) || { echo '[]'; return 0; }
+  inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
+  for entry in "${targets[@]}"; do
+    IFS=$'\t' read -r id parent <<<"$entry"
+    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" review_close; then
+      rows+=("$(jq -cn --arg t "$id" --arg r "skipped: $TASK_OPEN_ASK" '{task: $t, result: $r}')")
+      continue
+    fi
+    if task_open_ask_reason "$parent" "$inbox" "$cards" "$shorts" desk_only; then
+      rows+=("$(jq -cn --arg t "$id" --arg r "skipped: parent $TASK_OPEN_ASK" '{task: $t, result: $r}')")
+      continue
+    fi
+    rc=0; out="$(stop_and_close_review "$id" "sweep: parent $parent is already closed" 2>&1)" || rc=$?
+    if (( rc == 0 )); then
+      sweep_log "closed orphan review: $id (parent $parent is already closed)"
+      rows+=("$(jq -cn --arg t "$id" '{task: $t, result: "closed"}')")
+    else
+      sweep_log "close orphan review failed: $id (exit $rc): $out"
+      rows+=("$(jq -cn --arg t "$id" --arg r "failed: $(tr '\n' ' ' <<<"$out" | cut -c1-200)" '{task: $t, result: $r}')")
+    fi
+  done
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
+# Refresh cached landed status (including origin fetch and merged PR lookup via gh) for open ship
+# tasks in review. Kept off status_rows' read path so board/app/status stay fast; called by
+# sweep --apply alongside sweep_leftovers_apply (sharing LANDED_SEEN per project).
+sweep_refresh_landed_reviews() {
+  task_meta_files
+  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") id f_proj f_branch f_base f_bsha
+  [[ ${#metas[@]} -gt 0 ]] || return 0
+  while IFS=$'\t' read -r id f_proj f_branch f_base f_bsha; do
+    [[ -n "$id" ]] || continue
+    [[ "$(state_of "$id")" == review ]] || continue
+    task_landed_cached "$id" --refresh "${f_proj#:}" "${f_branch#:}" "${f_base#:}" "${f_bsha#:}"
+  done < <(jq -r 'select((.closed // "") == "" and (.kind // "") == "ship" and ((.joined // "") | tostring) != "1" and (.review_of // "") == "")
+    | [.id, (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))] | @tsv' "${metas[@]}" 2>/dev/null || true)
+}
+
 # One plan: the snapshot classified (lib/sweep.jq). <close-failed> is a JSON array of task
 # ids whose close failed in this run, so nothing of theirs counts as safe.
 # .parkable: the workers at rest that --apply parks (lib/park.sh); their sessions are left to that.
@@ -306,7 +384,7 @@ sweep_plan() { # [close-failed-json]
     --argjson homes "$(sweep_forms "$CR_HOME" | jq -R -s -c 'split("\n") | map(select(length > 0))')" \
     --argjson self "$$" --argjson idle "$((CR_SWEEP_IDLE_HOURS * 3600))" \
     --argjson failed "${1:-[]}" --argjson others "$(sweep_others_json)" --argjson parkable "$parkable" \
-    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" '.parkable = $p | .leftovers = $l'
+    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" '.parkable = $p | .leftovers = $l | .orphan_reviews = $orph'
 }
 
 # Kill pids (TERM, then KILL whatever is still there after 5s), but only those whose argv is
@@ -369,6 +447,10 @@ sweep_apply() { # <plan-json>
   done < <(jq -r '.items[] | select(.class == "close" and .action == "apply") | .task' <<<"$plan")
   # 1b. closed tasks' landed leftovers: their clean worktrees, then their branches
   local leftover_results; leftover_results="$(sweep_leftovers_apply "$plan")"
+  # 1c. orphan cold reviews whose parent is already closed (skips any with an open ask)
+  local orphan_review_results; orphan_review_results="$(sweep_orphan_reviews_apply "$plan")"
+  # 1d. refresh landed cache (origin fetch + merged PRs via gh) for open ship tasks in review
+  sweep_refresh_landed_reviews
   # 2. herdr sessions of closed tasks: close the tab, but only the one herdr says the task's
   #    agent runs in (the plan carries it only when that matches the recorded tab)
   while IFS=$'\t' read -r id tab; do
@@ -424,9 +506,11 @@ sweep_apply() { # <plan-json>
         pcpu: ([$done[].pcpu] | add // 0 | . * 10 | round / 10), cpu_s: ([$done[].cpu_s] | add // 0)}
     | .summary.human = ([.items[] | select(.action == "human" or ((.result // "") | test("^(failed|skipped|not run)"))) | .task // "pid \(.pids[0])"] | unique | length)' <<<"$final")"
   final="$(printf '%s\n' "${parked[@]+"${parked[@]}"}" | jq -R -s -c --argjson f "$final" '$f + {parked: (split("\n") | map(select(length > 0)))}')"
-  final="$(jq -c --argjson plan "$plan" --argjson lr "$leftover_results" '
+  final="$(jq -c --argjson plan "$plan" --argjson lr "$leftover_results" --argjson orr "$orphan_review_results" '
     ($lr | map({key: .task, value: .result}) | from_entries) as $r
-    | .leftovers = [$plan.leftovers[]? | if .action == "apply" then .result = ($r[.task] // "not run") else . end]' <<<"$final")"
+    | ($orr | map({key: .task, value: .result}) | from_entries) as $or_res
+    | .leftovers = [$plan.leftovers[]? | if .action == "apply" then .result = ($r[.task] // "not run") else . end]
+    | .orphan_reviews = [$plan.orphan_reviews[]? | if .action == "apply" then .result = ($or_res[.task] // "not run") else . end]' <<<"$final")"
   while IFS=$'\t' read -r id what reason res pids; do
     sweep_log "$res: ${id:+$id }$what (pid $pids): $reason"
     [[ -n "$id" && "$res" =~ ^(stopped|killed) ]] && log_event "$id" note "sweep: $res $what (pid $pids): $reason"
@@ -527,7 +611,9 @@ sweep_print() { # <plan-json> <verbose: 0|1>
           (if $a.daemons > 0 then "\($a.daemons) dev process tree(s)" else empty end),
           (if ($pk | length) > 0 then "\($pk | length) idle worker(s) \(if $applied then "parked" else "to park" end)" else empty end),
           ([.leftovers[]? | select(.action == "apply" and (if $applied then .result == "deleted" else true end))] | length) as $lb
-          | (if $lb > 0 then "\($lb) landed branch(es) of closed tasks \(if $applied then "deleted" else "to delete" end)" else empty end)] | if length > 0 then join(", ") else "nothing" end)
+          | (if $lb > 0 then "\($lb) landed branch(es) of closed tasks \(if $applied then "deleted" else "to delete" end)" else empty end),
+          ([.orphan_reviews[]? | select(.action == "apply" and (if $applied then .result == "closed" else true end))] | length) as $or_n
+          | (if $or_n > 0 then "\($or_n) orphan review(s) \(if $applied then "closed" else "to close" end)" else empty end)] | if length > 0 then join(", ") else "nothing" end)
       + (if $a.processes > 0 then " = \($a.processes) proc(s), \($a.rss_kb | mem) RSS, \($a.pcpu)% CPU" else "" end)
       + "; needs a human: \($h | length); left alone: \($s.kept) proc(s) of live work"
       + "; load \(if .load.avg then (.load.avg | map(tostring) | join(" ")) else "?" end)\(if .load.cpus then " on \(.load.cpus) CPUs" else "" end)",
@@ -541,5 +627,14 @@ sweep_print() { # <plan-json> <verbose: 0|1>
            + ((map(.why) | unique | join("; ")) + (if $n > 0 then " (holds \($n) proc(s), \($rss | mem))" else "" end)
               | if $verbose == 1 then . else cut(150) end)),
         (if $verbose != 1 and length > 10 then "  … \(length - 10) more: chartroom sweep --verbose" else empty end)
-      else empty end)' <<<"$plan"
+      else empty end),
+    # 3. orphan cold reviews whose parent is already closed
+    (if ((.orphan_reviews // []) | length) > 0 then
+       "Orphan cold reviews (parent already closed):",
+       (.orphan_reviews[]
+        | (if .action == "skip" then "skipped"
+           elif $applied then (.result // "not run")
+           else "close" end) as $act
+        | "  \($act)  \(.task)  (parent \(.parent): \(.reason))")
+     else empty end)' <<<"$plan"
 }

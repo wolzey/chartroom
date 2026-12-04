@@ -91,7 +91,7 @@ EOF
   [ "$(lane_ids ready)" = "t-pr" ]
   [ "$(lane_ids recent)" = "t-closed-recent" ]
   # counts are the lane lengths
-  [ "$(jq -c .counts <<<"$BOARD")" = '{"needs_you":6,"in_progress":2,"on_hold":2,"ready":1,"recent":1}' ]
+  [ "$(jq -c .counts <<<"$BOARD")" = '{"needs_you":6,"in_progress":2,"on_hold":2,"ready":1,"shipped":0,"recent":1}' ]
   [ "$(card t-report | jq -r .state)" = review ]
   [ "$(card t-pr | jq -r .state)" = done ]
   # reasons

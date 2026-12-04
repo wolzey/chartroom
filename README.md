@@ -544,7 +544,13 @@ either. herdr's agent and pane lists add the sessions it hosts. All the rules li
 - deletes the branches of closed tasks whose work has landed since they closed (a pull request
   merged the day after, say), first removing the task's worktree if it is still there and clean.
   An unlanded branch, a worktree with changes in it, and any branch no task record names are
-  never touched. This one fetches origin (once per project) and asks `gh` about merged PRs.
+  never touched. This pass fetches origin (once per project) and asks `gh` about merged PRs;
+- closes orphan cold-review tasks (`review_of` set) whose parent task is already closed (stopping
+  any still running first and removing their clean worktrees), lists them, and skips any review
+  that still has an open ask on itself or on its closed parent;
+- refreshes the cached `landed` flag (`.landed.json`) for open ship tasks in `review` using the
+  same origin fetch and merged-PR lookup (the read paths `status`, `board`, `todo` and the app
+  never fetch on their own; they read `.landed.json` and local refs only).
 
 Kills are TERM, then KILL after 5 seconds, and only if the pid still runs what the plan saw. Every
 act is logged to `sweep.log` in the home and, when it belongs to a task, to its `events.log`.
@@ -658,10 +664,17 @@ that is recognised from Claude Code's own session record when its transcript is 
   line, and `rule list --all` still shows the whole chain. Text outside the block stays yours.
 - **Review, done, closed.** A worker's `done` report never marks the task done: it puts it in
   `review` (finished, awaiting your look), and it stays on `status`, the board's Needs you
-  lane, the app's Needs me and the panel until you say so. `chartroom close <id>` closes it (removing a clean
-  worktree); `chartroom accept <id>` marks it `done` and keeps everything (a `note: accepted`
-  event). A task from before `review` existed reads the same way: its `done` event is `review`
-  until accepted. The state is derived from the log; nothing is rewritten.
+  lane, the app's Needs me and the panel until you say so — except a ship task in `review` whose
+  branch has already landed on the project's default branch (and whose report asks nothing, with
+  no open ask on it), which routes to **FYI · Shipped** across the app, the board and `todo`
+  (row A13 in `lib/route.jq`), and non-breaking cold reviews (`review_of` set), which stay off
+  the desk under their parent. `chartroom close <id>` closes it (removing a clean worktree and
+  cascading to close its open cold reviews unless an ask is open on the parent);
+  `chartroom accept <id>` marks it `done` and keeps its worktree (a `note: accepted` event),
+  refuses while an ask is open on the task, parks its worker and cascades to close its open cold
+  reviews (stopping any still running first). A task from before `review` existed reads the same
+  way: its `done` event is `review` until accepted. The state is derived from the log; nothing is
+  rewritten.
 - **Authority is explicit.** Workers never push, open PRs, merge, or delete branches unless the
   brief grants it for that task. `close` refuses a dirty worktree, and **chartroom never deletes
   unlanded work**: a task's branch is deleted at close only once its work has landed (merged
@@ -970,6 +983,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_WAITING_MAX_MINUTES` | `120` | ... or this long after the event, when it names no until-time |
 | `CHARTROOM_SWEEP_IDLE_HOURS` | `24` | `sweep` raises a finished-but-open task's leftovers (and its own long-running processes) only after this long idle (`--idle-hours` overrides) |
 | `CHARTROOM_SWEEP_SETTLE_MINUTES` | `60` | `sweep --apply` closes a done task only this long after its `done` report, so the XO sees it first |
+| `CHARTROOM_LANDED_CACHE_TTL` | `120` | seconds `sweep --apply` reuses a negative `.landed.json` cache entry before re-checking origin/`gh` (`0` disables TTL; `landed=true` has no TTL) |
 | `CHARTROOM_PARK_AFTER_MINUTES` | `60` | the watch (and `sweep --apply`) parks an hc:claude worker at rest this long; `0` never parks on its own ([Idle workers park](#idle-workers-park)) |
 | `CHARTROOM_LOOK_INTERVAL` | `60` | seconds between the watch's looks at one task: its screen or output, for a prompt nothing reports, a brief behind a dialog, and a stall ([Stuck workers wake the XO](#stuck-workers-wake-the-xo)) |
 | `CHARTROOM_STALL_MINUTES` | `10` | a task in flight with no new output or event for this long wakes once as `stalled`; `0` turns it off |

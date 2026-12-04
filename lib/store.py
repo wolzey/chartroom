@@ -678,6 +678,7 @@ def status_rows(conn, home, which, only, since, pool, grace, wmax, with_removed=
             if " note: " not in l:
                 last = l.rstrip("\n")
                 break
+        last_ev = next((l.rstrip("\n") for l in reversed(lines) if LAST_EVENT.match(l)), "")
         brk_src = [l for l in lines if BREAKING_SRC.match(l)]
         try:
             has_report = os.path.getsize(os.path.join(home.task_dir(row["id"]), "report.md")) > 0
@@ -685,6 +686,7 @@ def status_rows(conn, home, which, only, since, pool, grace, wmax, with_removed=
             has_report = False
         doc = meta_doc(row)
         doc["_cr"] = {"state": st, "wait": wait, "last": last[21:], "last_at": last[0:20],
+                      "last_event": last_ev[21:] if last_ev else None,
                       "breaking_mark": bool(brk_src) and bool(BREAKING_MARK.match(brk_src[-1])),
                       "mentions": mentions(home, row["id"], lines, pool) if st != "closed" else [],
                       "has_report": has_report}

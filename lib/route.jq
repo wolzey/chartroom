@@ -7,7 +7,9 @@
 #
 # Built so later stories add rows to `route($ctx)` here, never to the three callers.
 # Rules active now (all other rows keep today's routing):
-#   A20 anything `--breaking` reaches the desk first (even a cold review)
+#   A20 anything `--breaking` reaches the desk first (even a cold review or landed work)
+#   A13 a ship task in `review` whose work has landed on main (with no open ask on it) goes to
+#       FYI · Shipped (`route: "fyi"`, `group: "shipped"`), not the desk
 #   C0  an open permission card inside its hold is off the desk (below)
 #   C4  a card the XO handed to the commander is on the desk at once
 #   C5  an open card past the hold, or with no more than the hold left on its clock, is on the desk
@@ -66,13 +68,21 @@ def permit_past_hold($now; $hold):
   elif (.blocking == true) and ((.expires_epoch | type) == "number") and ((.expires_epoch - $now) <= $hold) then true
   else false end;
 
-# Route one signal against $ctx ({open_asks, now, hold}).
+# Route one signal against $ctx ({open_asks: {"task:<id>": true, "inbox:<short_id>": true},
+# task_asks: {"<task_id>": true}, now, hold}).
 # Signal shape:
 #   {surface: "task"|"review"|"inbox"|"approval"|"artifact"|"card"|"stories"|"permit"|"escalation"|"relay"|"tell"|"login",
-#    id?, state?, review_of?, breaking?, kind?, owner_type?, owner?, re?,
+#    id?, state?, kind?, landed?, has_open_ask?, last_event?, last?, review_of?, breaking?, owner_type?, owner?, re?,
 #    escalated?, created_epoch?, expires_epoch?, blocking?}
+
+# Whether a task's done event line still asks the commander something (matches app/src/model.js ASKS).
+# URL tokens (anything containing ://) are stripped first so a ? in a query string never triggers it.
+def done_asks:
+  ((.last_event // .last // "") | tostring | gsub("\\S*://\\S*"; ""))
+  | test("\\?|\\bneeds? (a |your )?(call|decision|answer|go|word|ok)\\b|\\bplease (confirm|decide|answer|check)\\b|\\bdecisions? (for|from) (you|the commander|[A-Z][a-z]+)\\b|\\bon (your|the commander's|[A-Z][a-z]+'s) (word|go)\\b|\\bawaits? (you|your|the commander)\\b|\\bNeed:"; "i");
 def route($ctx):
   ($ctx.open_asks // {}) as $open
+  | ($ctx.task_asks // {}) as $task_asks
   | if .breaking == true then
       # A20: anything --breaking reaches the desk first (matches prototype/route.js).
       _routed("A20"; "desk"; "you"; null)
@@ -141,8 +151,16 @@ def route($ctx):
         elif $st == "blocked" then _routed("A10"; "desk"; "you"; null)
         elif $st == "failed" then _routed("A12"; "desk"; "you"; null)
         elif $st == "review" then
-          # Landed/shipped routing (A13/A14/A17) comes later; non-review tasks in review stay on desk.
-          _routed("A15"; "desk"; "you"; null)
+          if (.kind // "") == "ship" and (.landed // false) == true
+             and ((.has_open_ask // false) | not)
+             and (($task_asks[.id // ""] // false) | not)
+             and (done_asks | not) then
+            # A13: a ship task in review whose work has landed on main (with no open ask on it and
+            # whose done report asks nothing) goes to FYI · Shipped, not the desk.
+            _routed("A13"; "fyi"; "xo"; null) + {group: "shipped", shipped: true}
+          else
+            _routed("A15"; "desk"; "you"; null)
+          end
         elif $st == "done" or $st == "closed" then _routed("A19"; "below"; "none"; null)
         else _routed("Z"; "below"; "xo"; null)
         end
@@ -152,13 +170,53 @@ def route($ctx):
 
 def route: route({});
 
-def route_task:
-  {surface: "task", id: (.id // null), state: (.state // ""),
-   review_of: (.review_of // null), breaking: (.breaking // false)} | route;
+def re_esc:
+  gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\])"; "\\\(.c)");
+
+def text_mentions_id($id):
+  ($id // "") != ""
+  and ((. // "") | test("(^|[^A-Za-z0-9_-])" + ($id | re_esc) + "($|[^A-Za-z0-9_-])"));
+
+def inbox_about_task($t):
+  ($t.id // "") as $id
+  | ($t.short_id // "") as $sid
+  | ((.re // "") as $re
+     | ($re != "" and ($re == $id or ($sid != "" and $re == $sid))))
+    or ((.text // .title // "") | (text_mentions_id($id) or ($sid != "" and $sid != $id and text_mentions_id($sid))));
+
+def route_task($ctx):
+  {surface: "task", id: (.id // null), kind: (.kind // ""), state: (.state // ""),
+   landed: (.landed // false), has_open_ask: (.has_open_ask // false),
+   last_event: (.last_event // .last // ""),
+   review_of: (.review_of // null), breaking: (.breaking // false)} | route($ctx);
+
+def route_task: route_task({});
 
 def route_inbox:
   {surface: "inbox", id: (.short_id // .id // null),
    breaking: (.breaking // ((.text // "") | startswith("[breaking] ")))} | route;
+
+# Tasks that currently have an open ask on them (used by the A13 guard so landed work with an
+# open question stays on the desk):
+#   - the task's own decision/blocked/failed state (for non-review tasks), or --breaking while open
+#   - an open posted card ($cards, .answer == null) whose .task matches the task
+#   - an unanswered inbox waiting line ($inboxes) referencing the task (.re, full id or short_id)
+#   - an open cold review of the task that itself has a desk ask (breaking, card, inbox)
+def task_asks($tasks; $inboxes; $cards):
+  ([$inboxes[]? | select((route_inbox).route == "desk")] as $open_in
+   | [$cards[]? | select(.answer == null)] as $open_cards
+   | [$tasks[]? | . as $t
+      | select(
+          ((($t.review_of // "") == "") and (($t.state // "") | IN("decision", "blocked", "failed")))
+          or (($t.breaking // false) and (($t.state // "") | IN("done", "closed") | not))
+          or any($open_cards[]; (.task // "") == $t.id or (($t.short_id // "") != "" and (.task // "") == $t.short_id))
+          or any($open_in[]; inbox_about_task($t))
+        )
+      | $t] as $direct
+   | ([$direct[] | {key: .id, value: true}]
+      + [$direct[] | select((.review_of // "") != "" and ((.state // "") | IN("done", "closed") | not))
+         | {key: .review_of, value: true}])
+   | map(select(.key != null and .key != "")) | from_entries);
 
 def route_approval:
   {surface: "approval"} | route;
@@ -169,13 +227,15 @@ def route_artifact($open_asks):
    breaking: artifact_breaking} | route({open_asks: $open_asks});
 
 # Whether a task row or inbox item is in focus / held by focus mode $f.
-# Only items that route to the desk (via route_task / route_inbox) can be held, so B1/A5/A20
-# live here instead of being restated in lib/focus.sh.
-def focus_task_marks($f):
+# Only items that route to the desk (via route_task / route_inbox) can be held, so A13/B1/A5/A20
+# and the open-ask guard live here instead of being restated in lib/focus.sh.
+def focus_task_marks($f; $ctx):
   if $f == null then {in_focus: true, held: false}
   else ((.breaking // false) or focus_item($f)) as $in
-    | {in_focus: $in, held: (($in | not) and ((route_task).route == "desk"))}
+    | {in_focus: $in, held: (($in | not) and ((route_task($ctx)).route == "desk"))}
   end;
+
+def focus_task_marks($f): focus_task_marks($f; {});
 
 def focus_inbox_marks($f):
   if $f == null then {in_focus: true, held: false}
@@ -213,6 +273,7 @@ def board_task_lane($rt; $closed_recent; $merged; $in_review; $waits_on_person; 
   if .state == "closed" then
     (if $closed_recent then "recent" else null end)
   elif $rt.route == "desk" then "needs_you"
+  elif $rt.rule == "A13" then "shipped"
   elif $rt.rule == "B1" then
     (if .state == "review" or .state == "done" then null
      elif .state == "working" or .state == "drafting" or .state == "waiting" or .state == "awaiting-input" then "in_progress"
@@ -235,18 +296,22 @@ def board_task_reason($rt; $lane; $pr_count; $merged; $in_review):
      elif $in_review then "PR awaiting review"
      else "waiting on someone" end)
   elif $lane == "ready" then "accepted"
+  elif $lane == "shipped" then "shipped"
   elif $lane == "recent" then (if $merged then "merged" else "closed" end)
   elif .state == "drafting" then "drafting the brief"
   elif .state == "waiting" then "waiting"
   elif .state == "awaiting-input" then "at a prompt (XO)"
   else .live end;
 
-# One shared open-asks set builder, fed the same task and inbox arrays by snapshot.jq, lanes.jq
-# and todo.jq. Only tasks whose own route is "desk" and tagged inbox waiting items whose route is
-# "desk" count as open asks that fold an owned draft (F1); a permission card on a working task does
-# not swallow that task's draft.
-def open_asks($tasks; $inboxes):
-  (([$tasks[]? | select((route_task).route == "desk") | {key: ask_key("task"; .id), value: true}]
-    + [$inboxes[]? | select((.short_id // null) != null) | select((route_inbox).route == "desk")
-       | {key: ask_key("inbox"; .short_id), value: true}])
-   | map(select(.key != null)) | from_entries);
+# One shared open-asks set builder, fed the same task, inbox and card arrays by snapshot.jq,
+# lanes.jq and todo.jq. Only tasks whose own route is "desk" and tagged inbox waiting items whose
+# route is "desk" count as open asks that fold an owned draft (F1); a permission card on a working
+# task does not swallow that task's draft, and an A13 Shipped task is FYI, not an open ask.
+def open_asks($tasks; $inboxes; $cards):
+  task_asks($tasks; $inboxes; $cards) as $ta
+  | (([$tasks[]? | select((route_task({task_asks: $ta})).route == "desk") | {key: ask_key("task"; .id), value: true}]
+      + [$inboxes[]? | select((.short_id // null) != null) | select((route_inbox).route == "desk")
+         | {key: ask_key("inbox"; .short_id), value: true}])
+     | map(select(.key != null)) | from_entries);
+
+def open_asks($tasks; $inboxes): open_asks($tasks; $inboxes; []);

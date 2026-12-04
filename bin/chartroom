@@ -1029,6 +1029,7 @@ state_of() { # derived from the last wake-worthy event; a restart re-derives the
 # follows the open work and the recent window, not the home's history.
 status_rows() { # [--all] [--id ID]... [--since EPOCH]
   local all=0 since="" id st d dirs live lastline wait shorts focus brk open_ids ment k a b
+  local focus_inbox='[]' focus_cards='[]'
   local only_list=()
   local -A only_set=()
   while [[ $# -gt 0 ]]; do
@@ -1041,6 +1042,10 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
   done
   [[ -z "$since" || "$since" =~ ^-?[0-9]+$ ]] || die "status_rows --since takes epoch seconds (got $since)"
   shorts="$(short_ids_json)"; focus="$(focus_json)"
+  if [[ "$focus" != null ]]; then
+    if declare -F inbox_items_json >/dev/null 2>&1; then focus_inbox="$(inbox_items_json | jq -c '.waiting // []')"; fi
+    if declare -F asks_json >/dev/null 2>&1; then focus_cards="$(asks_json)"; fi
+  fi
   shopt -s nullglob
   if (( ${#only_list[@]} > 0 )); then
     TASK_METAS=()
@@ -1064,23 +1069,46 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
   # closed task by its directory, so the rows below skip one without a fork of its own: always
   # without --all, and with --since when it closed before then. A record this jq does not reach
   # (a malformed meta.json ends it there) is read on its own below, as every record once was.
-  local -A skip=()
+  local -A skip=() meta_loaded=() meta_kind=() meta_joined=() meta_rev=() meta_proj=() meta_branch=() meta_base=() meta_bsha=()
+  local f_kind f_joined f_rev f_proj f_branch f_base f_bsha
   open_ids=""
   if [[ ${#metas[@]} -gt 0 ]]; then
-    while IFS=$'\t' read -r k a b; do
+    while IFS=$'\t' read -r k a b f_kind f_joined f_rev f_proj f_branch f_base f_bsha; do
       case "$k" in
-        open) open_ids+="$b"$'\n' ;;
+        open)
+          open_ids+="$b"$'\n'
+          meta_loaded[$a]=1
+          meta_kind[$a]="${f_kind#:}"
+          meta_joined[$a]="${f_joined#:}"
+          meta_rev[$a]="${f_rev#:}"
+          meta_proj[$a]="${f_proj#:}"
+          meta_branch[$a]="${f_branch#:}"
+          meta_base[$a]="${f_base#:}"
+          meta_bsha[$a]="${f_bsha#:}"
+          ;;
         closed) [[ $all -eq 1 && ( -z "$since" || "$b" == recent ) ]] || skip[$a]=1 ;;
       esac
     done < <(jq -r --argjson since "${since:-0}" '(input_filename | split("/") | .[-2]) as $dir
-      | if (.closed // "") == "" then ["open", $dir, (.id | tostring)]
+      | if (.closed // "") == "" then
+          ["open", $dir, (.id | tostring),
+           (":" + (.kind // "")), (":" + ((.joined // "") | tostring)), (":" + (.review_of // "")),
+           (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))]
         else ["closed", $dir, (if ((.closed | tostring | try fromdateiso8601 catch null) // -1) >= $since then "recent" else "old" end)] end
       | @tsv' "${metas[@]}" 2>/dev/null || true)
     open_ids="${open_ids%$'\n'}"
   fi
   # Store tasks come from one read of the store (status_store_rows); with any, the rows are put
-  # in id order across both kinds, as a home of file tasks lists them.
-  if [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
+  # in id order across both kinds, as a home of file tasks lists them. When focus mode is on,
+  # compute task_asks across all rows once so focus_task_marks matches board, todo and the app.
+  if [[ "$focus" != null ]]; then
+    if [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
+      { status_file_rows; status_store_rows; }
+    else status_file_rows; fi | jq -c -s -L "$CR_ROOT/lib" --argjson focus "$focus" --argjson inbox "$focus_inbox" --argjson cards "$focus_cards" '
+      include "route";
+      sort_by(.id) as $rows
+      | task_asks($rows; $inbox; $cards) as $ta
+      | $rows[] | . + focus_task_marks($focus; {task_asks: $ta})'
+  elif [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
     { status_file_rows; status_store_rows; } | jq -c -s 'sort_by(.id)[]'
   else status_file_rows; fi
 }
@@ -1107,17 +1135,37 @@ status_file_rows() {
     [[ "$st" == working && "$live" =~ ^(stopped|gone|idle|done|parked)$ ]] && st="stopped-silent"
     [[ "$st" == working && "$live" == blocked ]] && st="awaiting-input"
     events_path "$id"
-    lastline="$(grep -vE ' note: ' "$EVENTS_PATH" 2>/dev/null | tail -1 || true)"
+    lastline=""
+    local last_ev="" _ll="" _le=""
+    if [[ -s "$EVENTS_PATH" ]]; then
+      { IFS= read -r _ll || true; IFS= read -r _le || true; } < <(awk '
+        !/ note: / { last = $0 }
+        /^[^ ]+ (progress|waiting|decision|blocked|done|failed|steered): / { ev = $0 }
+        END { printf ":%s\n:%s\n", last, ev }
+      ' "$EVENTS_PATH" 2>/dev/null || true)
+      lastline="${_ll#:}"; last_ev="${_le#:}"
+    fi
     brk=false; breaking_of "$id" "$st" && brk=true
     ment=""
     [[ "$st" != closed && -n "$open_ids" ]] &&
       ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"
-    jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" \
+    TASK_LANDED=false
+    if [[ "$st" == review ]]; then
+      if [[ -n "${meta_loaded[$id]+x}" ]]; then
+        if [[ "${meta_kind[$id]}" == ship && "${meta_joined[$id]}" != 1 && -z "${meta_rev[$id]}" && -n "${meta_branch[$id]}" && -n "${meta_proj[$id]}" ]]; then
+          task_landed_cached "$id" "" "${meta_proj[$id]}" "${meta_branch[$id]}" "${meta_base[$id]}" "${meta_bsha[$id]}"
+        fi
+      else
+        task_landed_cached "$id"
+      fi
+    fi
+    jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" --arg last_ev "${last_ev:21}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
-      --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" \
+      --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" --argjson landed "$TASK_LANDED" \
       'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
+        last_event:(if $last_ev=="" then null else $last_ev end),
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
        | . + focus_task_marks($focus)' "$m"
@@ -1152,15 +1200,20 @@ status_store_rows() {
       | select($want[.id])' <<<"$raw")"
     [[ -n "$raw" ]] || return 0
   fi
-  local closed=()
-  while IFS=$'\t' read -r id st; do
+  local closed=() landed_lines="" f_kind f_joined f_rev f_proj f_branch f_base f_bsha
+  while IFS=$'\t' read -r id st f_kind f_joined f_rev f_proj f_branch f_base f_bsha; do
     [[ "$st" == closed ]] && { closed+=("$id"); continue; }
     lives+="$id"$'\t'"$(live_of "$id")"$'\n'
-  done < <(jq -r '[.id, ._cr.state] | @tsv' <<<"$raw")
+    if [[ "$st" == review && "${f_kind#:}" == ship && "${f_joined#:}" != 1 && -z "${f_rev#:}" && -n "${f_branch#:}" && -n "${f_proj#:}" ]]; then
+      task_landed_cached "$id" "" "${f_proj#:}" "${f_branch#:}" "${f_base#:}" "${f_bsha#:}"
+      [[ "$TASK_LANDED" == true ]] && landed_lines+="$id"$'\n'
+    fi
+  done < <(jq -r '[.id, ._cr.state, (":" + (.kind // "")), (":" + ((.joined // "") | tostring)), (":" + (.review_of // "")), (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))] | @tsv' <<<"$raw")
   # The closed ones listed (--all: the board's recent lane) are read next for their extras
   # (task_extra_json): their events rendered now, at once, instead of one read each.
   (( ${#closed[@]} == 0 )) || store_render "${closed[@]}"
   jq -c -L "$CR_ROOT/lib" --argjson lives "$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: .[1]}) | from_entries' <<<"$lives")" \
+    --argjson landed_map "$(jq -R -s -c 'split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries' <<<"$landed_lines")" \
     --argjson shorts "$shorts" --argjson focus "$focus" '
     include "route";
     ._cr as $c | ($lives[.id] // "-") as $live | $c.wait as $wait
@@ -1171,7 +1224,8 @@ status_store_rows() {
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:$c.mentions,has_report:$c.has_report,
+        last_event:($c.last_event // null),
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_task_marks($focus)
@@ -1560,6 +1614,41 @@ cmd_attach() {
   "$(backend_runner "$id")_attach" "$id"
 }
 
+# Stop a cold-review task if still running, then close it (with its worktree).
+stop_and_close_review() { # <review-id> <why>
+  local rid="$1" why="$2" live rc=0
+  live="$(live_of "$rid")"
+  if [[ "$live" =~ ^(working|running|blocked|in-session)$ ]]; then
+    ( cmd_stop "$rid" ) >/dev/null 2>&1 || true
+  fi
+  ( CR_IN_CASCADE=1 CR_CLOSE_WHY="$why" cmd_close "$rid" ) || rc=$?
+  return "$rc"
+}
+
+# Close a parent task's open cold-review tasks (`review_of` = parent), stopping any that are
+# still running first and skipping any review that itself has an open ask.
+cascade_close_reviews() { # <parent> <why> [inbox_json] [cards_json] [shorts_json]
+  local parent="$1" why="$2" inbox="${3:-}" cards="${4:-}" shorts="${5:-}" rid rids=() rc
+  [[ -z "${CR_IN_CASCADE:-}" && -z "$(meta "$parent" review_of)" ]] || return 0
+  while IFS= read -r rid; do [[ -n "$rid" ]] && rids+=("$rid"); done < <(review_children_of "$parent")
+  (( ${#rids[@]} > 0 )) || return 0
+  [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
+  if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
+  if [[ -z "$inbox" ]] && declare -F inbox_items_json >/dev/null 2>&1; then inbox="$(inbox_items_json)"; fi
+  for rid in "${rids[@]}"; do
+    if task_open_ask_reason "$rid" "$inbox" "$cards" "$shorts" review_close; then
+      echo "kept cold review $rid open ($TASK_OPEN_ASK)"
+      continue
+    fi
+    rc=0; stop_and_close_review "$rid" "$why" || rc=$?
+    if (( rc == 0 )); then
+      echo "closed cold review $rid ($why)"
+    else
+      echo "chartroom: cold review $rid: not closed (above)" >&2
+    fi
+  done
+}
+
 cmd_close() {
   # Several ids: each closed on its own (its worktree's own checks), the failures said by id.
   if [[ $# -gt 1 && "${2:-}" != --discard ]]; then
@@ -1575,6 +1664,14 @@ cmd_close() {
   [[ "${2:-}" == --discard ]] && discard=1
   if [[ $discard -eq 0 && "$(state_of "$id")" == review ]]; then
     review_ready "$id" || die "cold review for $id has not finished; cannot close it yet"
+  fi
+  # Check parent open asks before closing (closing changes state_of to closed).
+  local reviews="" parent_ask=""
+  if [[ -z "${CR_IN_CASCADE:-}" && -z "$(meta "$id" review_of)" ]]; then
+    reviews="$(review_children_of "$id")"
+    if [[ -n "$reviews" ]] && task_open_ask_reason "$id"; then
+      parent_ask="$TASK_OPEN_ASK"
+    fi
   fi
   local wt project branch base_sha r
   wt="$(meta "$id" worktree)"; project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base_sha="$(meta "$id" base_sha)"
@@ -1606,8 +1703,16 @@ cmd_close() {
   permit_archive "$id"
   second_mate_auto_ack_task "$id" || true
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
+  elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
   else log_event "$id" note "closed"; fi
   echo "closed $id"
+  if [[ -n "$reviews" ]]; then
+    if [[ -n "$parent_ask" ]]; then
+      echo "kept cold reviews of $id open ($parent_ask)"
+    else
+      cascade_close_reviews "$id" "parent $id closed"
+    fi
+  fi
 }
 
 # The commander's word that finished work is done, without closing it: the worktree, branch
@@ -1622,6 +1727,9 @@ cmd_accept() {
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
+  if parent_open_ask_reason "$id"; then
+    die "cannot accept $id: $TASK_OPEN_ASK"
+  fi
   if [[ $skip -eq 1 ]]; then
     meta_set "$id" review_skipped 1
     log_event "$id" note "cold review skipped by explicit accept --skip-review"
@@ -1635,17 +1743,22 @@ cmd_accept() {
     if park_task "$id" now; then echo "parked its worker (session $(meta_file "$id" session_id)): steer or attach resumes it"
     else echo "its worker stays live: $PARK_WHY"; fi
   fi
+  cascade_close_reviews "$id" "parent $id accepted"
   return 0
 }
 
 # Several ids: each checked (in review), then every store task's "accepted" in one transaction
 # and each file task's appended; the failures said by id (exit 1 when any failed).
 accept_many() {
-  local a id st accepted=() lines="" rc=0
+  local a id st accepted=() lines="" rc=0 inbox cards shorts
+  inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
+    if parent_open_ask_reason "$id" "$inbox" "$cards" "$shorts"; then
+      echo "chartroom: $a: cannot accept $id: $TASK_OPEN_ASK" >&2; rc=1; continue
+    fi
     if ! review_ready "$id"; then echo "chartroom: $(review_wait_reason "$id")" >&2; rc=1; continue; fi
     accepted+=("$id")
     if is_store_task "$id"; then lines+="$id"$'\t'note$'\t'accepted$'\n'; else log_event "$id" note "accepted"; fi
@@ -1658,6 +1771,7 @@ accept_many() {
     second_mate_auto_ack_task "$id" || true
     echo "accepted $id: done (chartroom close $id removes its worktree)"
     if park_supported "$id" && ! is_parked "$id"; then park_task "$id" now >/dev/null 2>&1 || true; fi
+    cascade_close_reviews "$id" "parent $id accepted" "$inbox" "$cards" "$shorts"
   done
   return "$rc"
 }
@@ -2768,25 +2882,30 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           reap --apply; and materialize|restore <id> here
                                           (chartroom migrate-home --help)
   chartroom accept <id> [--skip-review]   the commander's word that a task in review (a worker
-                                          reported done) is done; keeps its worktree (close
-                                          removes it) and parks its worker; --skip-review
-                                          records an explicit bypass of its cold review
-  chartroom close <id> [--discard]        remove a clean worktree, close its tab, mark closed;
-                                          its branch goes only once its work has landed
-                                          (a joined task's directory is never touched)
+                                          reported done) is done; refuses while an ask is open on
+                                          the task, closes its open cold reviews (stopping any
+                                          still running first), keeps its worktree (close removes
+                                          it) and parks its worker; --skip-review records an
+                                          explicit bypass of its cold review
+  chartroom close <id> [--discard]        remove a clean worktree, close its tab, mark closed,
+                                          and close its open cold reviews unless an ask is open
+                                          on the parent; its branch goes only once its work has
+                                          landed (a joined task's directory is never touched)
                                           (--discard only on the commander's explicit word)
   chartroom sweep [--apply] [--verbose|--json] [--idle-hours N]
                                           audit what the crew left running: sessions of
-                                          finished tasks, accepted tasks safe to close, orphaned
+                                          finished tasks, accepted tasks safe to close, orphan
+                                          cold reviews whose parent is already closed, orphaned
                                           watch/listen loops, an old web dashboard, dev servers and daemons
                                           in closed or missing worktrees. A dry run by default;
                                           prints one summary line (counts, RSS, CPU, load) and
                                           one line per item that needs a human (--verbose: each
                                           item's age, CPU, RSS). --apply frees only the safe set
                                           (closes accepted tasks that are clean with nothing
-                                          unlanded, stops closed tasks' sessions, kills orphans
-                                          and those daemons), logs it to sweep.log; never
-                                          in-flight work, never --discard
+                                          unlanded, closes orphan cold reviews with no open ask,
+                                          refreshes landed status for ship reviews, stops closed
+                                          tasks' sessions, kills orphans and those daemons), logs
+                                          it to sweep.log; never in-flight work, never --discard
   chartroom install-skills [--claude|--agents|--pi|--all|--dir D] [--uninstall] [--dry-run]
   chartroom version
 EOF

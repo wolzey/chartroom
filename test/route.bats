@@ -417,3 +417,594 @@ setup() {
   [ -n "$a" ]
   [ "$a" = "$b" ]
 }
+
+@test "route.jq: A13 routes landed ship review to FYI Shipped, and stays on desk when guarded or breaking" {
+  local out
+  out="$(jq -nc -L "$REPO_ROOT/lib" '
+    include "route";
+    {"t-guarded": true} as $ta
+    | [
+        ({surface: "task", id: "t-landed", kind: "ship", state: "review", landed: true, last_event: "done: merged to main, tests green"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-url-q", kind: "ship", state: "review", landed: true, last_event: "done: merged https://example.com/pull/7/files?w=1 CI green"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-url-ask", kind: "ship", state: "review", landed: true, last_event: "done: merged https://example.com/pull/7/files?w=1 — flip the flag?"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-asking", kind: "ship", state: "review", landed: true, last_event: "done: merged. Please confirm the portal rule"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-qmark", kind: "ship", state: "review", landed: true, last_event: "done: landed, ready to enable the flag?"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-guarded", kind: "ship", state: "review", landed: true} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-open", kind: "ship", state: "review", landed: false} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-scout", kind: "scout", state: "review", landed: true} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-brk", kind: "ship", state: "review", landed: true, breaking: true} | route({task_asks: $ta}))
+      ]
+    | map([.rule, .route, (.group // null)])')"
+  [ "$out" = '[["A13","fyi","shipped"],["A13","fyi","shipped"],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A20","desk",null]]' ]
+}
+
+@test "A13 end-to-end: fake origin ancestor of main routes to Shipped across all three surfaces, caches landed, and honors open-ask guard" {
+  export CHARTROOM_GH="$BATS_TEST_TMPDIR/no-gh-here"
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare "$origin"
+  git -C "$PROJECT" branch -M main
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  local id wt b sid snap board todo iid
+  id="$(TITLE="Ship cart badge" new_task --backend command --command true)"
+  wt="$(cr worktree "$id" 2>/dev/null)"
+  b="$(meta_of "$id" branch)"
+  echo "badge fix" >"$wt/badge.txt"
+  git -C "$wt" add badge.txt
+  git -C "$wt" commit -qm "feat: cart badge"
+  set_meta "$id" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$id" done "PR ready for review" >/dev/null
+
+  # Pushed only to its own feature branch on origin (unmerged open PR): NOT landed -> stays on desk
+  git -C "$PROJECT" push -q origin "$b"
+  sid="$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .short_id')"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .landed')" = false ]
+  [ "$(cr app snapshot --json | jq --arg id "$id" '[.needs[] | select(.task == $id)] | length')" -eq 1 ]
+  [ "$(cr board --json | jq --arg id "$id" '[.lanes.needs_you[] | select(.id == $id)] | length')" -eq 1 ]
+  [ "$(cr todo --json | jq --arg sid "$sid" '[.items[] | select(.owner == $sid or .ref == $sid)] | length')" -eq 1 ]
+
+  # Merge into main and push origin/main: branch is now an ancestor of origin/main
+  git -C "$PROJECT" merge -q --ff-only "$b"
+  git -C "$PROJECT" push -q origin main
+
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .landed')" = true ]
+  [ -s "$CHARTROOM_HOME/tasks/$id/.landed.json" ]
+  [ "$(jq -r '.landed' "$CHARTROOM_HOME/tasks/$id/.landed.json")" = true ]
+
+  # Cache hit: even if origin is temporarily unreachable, cached landed=true is reused within TTL
+  mv "$origin" "$origin.away"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .landed')" = true ]
+  mv "$origin.away" "$origin"
+
+  # All three surfaces agree: off the desk, in A13 / Shipped
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  sid="$(jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .short_id' <<<"$snap")"
+
+  [ "$(jq --arg id "$id" '[.needs[] | select(.task == $id)] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq -r '.counts.needs' <<<"$snap")" -eq 0 ]
+  [ "$(jq -r '.counts.fyi' <<<"$snap")" -eq 1 ]
+  [ "$(jq -r --arg id "$id" '.fyi[] | select(.task == $id) | [.rule, .group, .kind] | @tsv' <<<"$snap")" = $'A13\tshipped\tshipped' ]
+
+  [ "$(jq --arg id "$id" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq -r '.counts.needs_you' <<<"$board")" -eq 0 ]
+  [ "$(jq -r '.counts.shipped' <<<"$board")" -eq 1 ]
+  [ "$(jq -r --arg id "$id" '.lanes.shipped[] | select(.id == $id) | .reason' <<<"$board")" = "shipped" ]
+
+  [ "$(jq -r '.count' <<<"$todo")" -eq 0 ]
+  [ "$(jq '.items | length' <<<"$todo")" -eq 0 ]
+  [ "$(jq -r --arg sid "$sid" '.fyi[] | select(.ref == $sid) | [.rule, .group] | @tsv' <<<"$todo")" = $'A13\tshipped' ]
+
+  run cr board --no-color
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"FYI · Shipped (1)"* ]]
+  run cr todo --no-color
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"FYI · Shipped (1)"* ]]
+
+  # Guard: an unanswered inbox line about the task keeps it on the desk across all three surfaces
+  iid="$(cr inbox add --project proj "Check rollout note for $sid before closing?")"
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  [ "$(jq --arg id "$id" '[.needs[] | select(.task == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq '.fyi | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq --arg id "$id" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq '.lanes.shipped | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg sid "$sid" '[.items[] | select(.ref == $sid)] | length' <<<"$todo")" -eq 1 ]
+  [ "$(jq '.fyi | length' <<<"$todo")" -eq 0 ]
+
+  # Once the inbox ask is answered, the task returns to A13 / Shipped
+  cr todo done "$iid" >/dev/null
+  [ "$(cr app snapshot --json | jq --arg id "$id" '[.fyi[] | select(.task == $id)] | length')" -eq 1 ]
+  [ "$(cr board --json | jq --arg id "$id" '[.lanes.shipped[] | select(.id == $id)] | length')" -eq 1 ]
+  [ "$(cr todo --json | jq --arg sid "$sid" '[.fyi[] | select(.ref == $sid)] | length')" -eq 1 ]
+}
+
+@test "cascade and guard: accept and close close cold reviews (stopping a running review first), and guard blocks while an ask is open" {
+  local parent r_done r_run r_wt_done r_wt_run r_pid sid iid
+
+  # 1. accept cascade + guard
+  parent="$(TITLE="Parent accept" new_task --backend command --command true)"
+  set_meta "$parent" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$parent" done "ready to accept" >/dev/null
+  sid="$(cr status --json | jq -r --arg id "$parent" '.[] | select(.id == $id) | .short_id')"
+
+  r_done="$(TITLE="Review done" new_task --kind scout --backend command --command true)"
+  r_wt_done="$(cr worktree "$r_done" 2>/dev/null)"
+  set_meta "$r_done" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$parent\""
+  cr event "$r_done" done "Verdict: Clean" >/dev/null
+
+  r_run="$(TITLE="Review running" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r_run" >/dev/null
+  r_wt_run="$(meta_of "$r_run" worktree)"
+  r_pid="$(meta_of "$r_run" pid)"
+  set_meta "$r_run" ".review_of = \"$parent\""
+  kill -0 "$r_pid"
+
+  # Guard: unanswered inbox line about parent refuses accept and leaves reviews open
+  iid="$(cr inbox add --project proj "Confirm migration step for $sid?")"
+  run cr accept "$parent"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot accept $parent"*"open inbox ask"* ]]
+  [ -z "$(meta_of "$r_done" closed)" ]
+  [ -z "$(meta_of "$r_run" closed)" ]
+  kill -0 "$r_pid"
+
+  # Clear the inbox ask: accept succeeds, stops running review first, closes both reviews & removes worktrees
+  cr todo done "$iid" >/dev/null
+  run cr accept "$parent"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"accepted $parent"* ]]
+  [[ "$output" == *"closed cold review $r_done"* ]]
+  [[ "$output" == *"closed cold review $r_run"* ]]
+  [ -n "$(meta_of "$r_done" closed)" ]
+  [ -n "$(meta_of "$r_run" closed)" ]
+  [ ! -d "$r_wt_done" ]
+  [ ! -d "$r_wt_run" ]
+  ! kill -0 "$r_pid" 2>/dev/null
+  events "$r_run" | grep -q "note: stopped by XO"
+  events "$r_done" | grep -q "note: closed (parent $parent accepted)"
+
+  # 2. close cascade (with a running review stopped first)
+  local p2 r2_done r2_run r2_wt_done r2_wt_run r2_pid
+  p2="$(TITLE="Parent close" new_task --backend command --command true)"
+  set_meta "$p2" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p2" done "shipped" >/dev/null
+
+  r2_done="$(TITLE="Review 2 done" new_task --kind scout --backend command --command true)"
+  r2_wt_done="$(cr worktree "$r2_done" 2>/dev/null)"
+  set_meta "$r2_done" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p2\""
+  cr event "$r2_done" done "Verdict: Clean" >/dev/null
+
+  r2_run="$(TITLE="Review 2 running" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r2_run" >/dev/null
+  r2_wt_run="$(meta_of "$r2_run" worktree)"
+  r2_pid="$(meta_of "$r2_run" pid)"
+  set_meta "$r2_run" ".review_of = \"$p2\""
+  kill -0 "$r2_pid"
+
+  run cr close "$p2"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed $p2"* ]]
+  [[ "$output" == *"closed cold review $r2_done"* ]]
+  [[ "$output" == *"closed cold review $r2_run"* ]]
+  [ -n "$(meta_of "$r2_done" closed)" ]
+  [ -n "$(meta_of "$r2_run" closed)" ]
+  [ ! -d "$r2_wt_done" ]
+  [ ! -d "$r2_wt_run" ]
+  ! kill -0 "$r2_pid" 2>/dev/null
+  events "$r2_run" | grep -q "note: stopped by XO"
+  events "$r2_done" | grep -q "note: closed (parent $p2 closed)"
+
+  # 3. close guard: while an ask is open on the parent, close does NOT cascade-close its reviews
+  local p3 r3 r3_wt
+  p3="$(TITLE="Parent blocked" new_task --backend command --command true)"
+  set_meta "$p3" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p3" blocked "need vault token" >/dev/null
+  r3="$(TITLE="Review 3" new_task --kind scout --backend command --command true)"
+  r3_wt="$(cr worktree "$r3" 2>/dev/null)"
+  set_meta "$r3" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p3\""
+  cr event "$r3" done "Verdict: Rework" >/dev/null
+
+  run cr close "$p3"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed $p3"* ]]
+  [[ "$output" == *"kept cold reviews of $p3 open ($p3 has an open blocked)"* ]]
+  [ -n "$(meta_of "$p3" closed)" ]
+  [ -z "$(meta_of "$r3" closed)" ]
+  [ -d "$r3_wt" ]
+
+  # 4. blocked and failed cold reviews ARE closed by accept/close cascade; inbox-guarded sibling stays open
+  local p4 r4_blk r4_fail r4_ask wt4_blk wt4_fail wt4_ask r4_ask_sid iid4
+  p4="$(TITLE="Parent with blocked reviews" new_task --backend command --command true)"
+  set_meta "$p4" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p4" done "ready" >/dev/null
+
+  r4_blk="$(TITLE="Review blocked" new_task --kind scout --backend command --command true)"
+  wt4_blk="$(cr worktree "$r4_blk" 2>/dev/null)"
+  set_meta "$r4_blk" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_blk" blocked "diff unavailable" >/dev/null
+
+  r4_fail="$(TITLE="Review failed" new_task --kind scout --backend command --command true)"
+  wt4_fail="$(cr worktree "$r4_fail" 2>/dev/null)"
+  set_meta "$r4_fail" ".dispatched = \"2026-01-01T00:02:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_fail" failed "runner timed out" >/dev/null
+
+  r4_ask="$(TITLE="Review guarded by inbox" new_task --kind scout --backend command --command true)"
+  wt4_ask="$(cr worktree "$r4_ask" 2>/dev/null)"
+  set_meta "$r4_ask" ".dispatched = \"2026-01-01T00:03:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_ask" done "Verdict: Rework" >/dev/null
+  r4_ask_sid="$(cr status --json | jq -r --arg id "$r4_ask" '.[] | select(.id == $id) | .short_id')"
+  iid4="$(cr inbox add --project proj "Confirm remaining items from $r4_ask_sid?")"
+
+  # accept refuses while a review has an open inbox ask; close closes parent without closing r4_ask
+  run cr accept "$p4"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot accept $p4"*"cold review"*"open inbox ask ($iid4)"* ]]
+
+  run cr close "$p4"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r4_blk"* ]]
+  [[ "$output" == *"closed cold review $r4_fail"* ]]
+  [[ "$output" == *"kept cold review $r4_ask open"* ]]
+  [ -n "$(meta_of "$r4_blk" closed)" ]; [ ! -d "$wt4_blk" ]
+  [ -n "$(meta_of "$r4_fail" closed)" ]; [ ! -d "$wt4_fail" ]
+  [ -z "$(meta_of "$r4_ask" closed)" ]; [ -d "$wt4_ask" ]
+
+  # Also verify accept closes blocked/failed cold reviews when no review has a desk ask
+  local p5 r5_blk wt5_blk
+  p5="$(TITLE="Parent accept blocked review" new_task --backend command --command true)"
+  set_meta "$p5" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p5" done "ready" >/dev/null
+  r5_blk="$(TITLE="Review 5 blocked" new_task --kind scout --backend command --command true)"
+  wt5_blk="$(cr worktree "$r5_blk" 2>/dev/null)"
+  set_meta "$r5_blk" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p5\""
+  cr event "$r5_blk" blocked "hc:claude could not start" >/dev/null
+  run cr accept "$p5"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r5_blk"* ]]
+  [ -n "$(meta_of "$r5_blk" closed)" ]; [ ! -d "$wt5_blk" ]
+}
+
+@test "P1/P2/P3 rework: read paths never call gh, landed=true has no TTL, stacked base needs main, asking done stays on desk, status held matches board" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare "$origin"
+  git -C "$PROJECT" branch -M main
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  # Fake gh that records every invocation and returns a squash-merged PR when FAKE_GH_MERGED is set
+  printf '#!/bin/sh\necho called >> "%s/gh.calls"\ncat "${FAKE_GH_MERGED:-/dev/null}" 2>/dev/null || echo "[]"\n' "$BATS_TEST_TMPDIR" >"$BIN/gh"
+  chmod +x "$BIN/gh"
+  export CHARTROOM_GH="$BIN/gh"
+
+  # 1. Ship task whose PR is squash-merged on GitHub (not in local origin/main):
+  #    read paths (status, board, app snapshot) MUST NOT call gh; sweep --apply refreshes .landed.json
+  local sq wt_sq b_sq sha_sq
+  sq="$(TITLE="Squash merged fix" new_task --backend command --command true)"
+  wt_sq="$(cr worktree "$sq" 2>/dev/null)"
+  b_sq="$(meta_of "$sq" branch)"
+  echo "squash change" >"$wt_sq/sq.txt"
+  git -C "$wt_sq" add sq.txt; git -C "$wt_sq" commit -qm "feat: squash fix"
+  sha_sq="$(git -C "$PROJECT" rev-parse "$b_sq")"
+  set_meta "$sq" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$sq" done "PR ready" >/dev/null
+  printf '[{"number": 77, "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main"}]\n' "$b_sq" "$sha_sq" >"$BATS_TEST_TMPDIR/merged.json"
+  export FAKE_GH_MERGED="$BATS_TEST_TMPDIR/merged.json"
+
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed')" = false ]
+  cr board --json >/dev/null
+  cr app snapshot --json >/dev/null
+  [ ! -e "$BATS_TEST_TMPDIR/gh.calls" ]
+
+  # sweep --apply refreshes .landed.json via gh -> now landed=true
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [ -s "$BATS_TEST_TMPDIR/gh.calls" ]
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed')" = true ]
+
+  # landed=true is final for that SHA with no TTL: even with checked_at=1 and TTL=1, read stays true and never calls gh
+  rm -f "$BATS_TEST_TMPDIR/gh.calls"
+  jq '.checked_at = 1' "$CHARTROOM_HOME/tasks/$sq/.landed.json" >"$BATS_TEST_TMPDIR/l.tmp" && mv "$BATS_TEST_TMPDIR/l.tmp" "$CHARTROOM_HOME/tasks/$sq/.landed.json"
+  CHARTROOM_LANDED_CACHE_TTL=1 run cr status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed' <<<"$output")" = true ]
+  [ ! -e "$BATS_TEST_TMPDIR/gh.calls" ]
+
+  # 2. Stacked task merged into its parent feature branch (not origin/main) is NOT landed until merged into origin/main
+  local base_t wt_base b_base stacked wt_st b_st
+  base_t="$(TITLE="Base feature" new_task --backend command --command true)"
+  wt_base="$(cr worktree "$base_t" 2>/dev/null)"
+  b_base="$(meta_of "$base_t" branch)"
+  echo "base" >"$wt_base/base.txt"; git -C "$wt_base" add base.txt; git -C "$wt_base" commit -qm "feat: base"
+
+  stacked="$(TITLE="Stacked change" new_task --base "$b_base" --backend command --command true)"
+  wt_st="$(cr worktree "$stacked" 2>/dev/null)"
+  b_st="$(meta_of "$stacked" branch)"
+  echo "stack" >"$wt_st/stack.txt"; git -C "$wt_st" add stack.txt; git -C "$wt_st" commit -qm "feat: stack"
+  set_meta "$stacked" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$stacked" done "stacked PR ready" >/dev/null
+  # Merge stacked into parent feature branch only (NOT origin/main)
+  git -C "$wt_base" merge -q --ff-only "$b_st"
+  [ "$(cr status --json | jq -r --arg id "$stacked" '.[] | select(.id == $id) | .landed')" = false ]
+  # Now merge into main and push origin/main -> landed=true
+  git -C "$PROJECT" merge -q --ff-only "$b_base"
+  git -C "$PROJECT" push -q origin main
+  [ "$(cr status --json | jq -r --arg id "$stacked" '.[] | select(.id == $id) | .landed')" = true ]
+
+  # 3. Landed ship task whose done line asks something stays on the desk (A15) across all three surfaces
+  local ask_t wt_ask b_ask ask_sid snap board todo
+  ask_t="$(TITLE="Landed asking task" new_task --backend command --command true)"
+  wt_ask="$(cr worktree "$ask_t" 2>/dev/null)"
+  b_ask="$(meta_of "$ask_t" branch)"
+  echo "ask" >"$wt_ask/ask.txt"; git -C "$wt_ask" add ask.txt; git -C "$wt_ask" commit -qm "feat: ask"
+  git -C "$PROJECT" merge -q --ff-only "$b_ask"; git -C "$PROJECT" push -q origin main
+  set_meta "$ask_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$ask_t" done "PR merged. Please confirm the rollout rule?" >/dev/null
+  ask_sid="$(cr status --json | jq -r --arg id "$ask_t" '.[] | select(.id == $id) | .short_id')"
+
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  [ "$(jq --arg id "$ask_t" '[.needs[] | select(.task == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq --arg id "$ask_t" '[.fyi[] | select(.task == $id)] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq --arg id "$ask_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq --arg id "$ask_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg sid "$ask_sid" '[.items[] | select(.ref == $sid)] | length' <<<"$todo")" -eq 1 ]
+  [ "$(jq --arg sid "$ask_sid" '[.fyi[] | select(.ref == $sid)] | length' <<<"$todo")" -eq 0 ]
+
+  # 4. Focus mode parity: status --json held matches board when an out-of-focus landed task has an open inbox ask
+  local sq_sid
+  sq_sid="$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .short_id')"
+  cr focus otherproj >/dev/null
+  # Without inbox ask: landed task routes to FYI, so held=false on both status and board
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .held')" = false ]
+  [ "$(cr board --json | jq -r --arg id "$sq" '.lanes.shipped[] | select(.id == $id) | .held')" = false ]
+  # With inbox ask naming sq_sid: guard keeps it on desk, so held=true on BOTH status and board
+  cr inbox add --project proj "Double check $sq_sid rollout?" >/dev/null
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .held')" = true ]
+  [ "$(cr board --json | jq -r --arg id "$sq" '.lanes.needs_you[] | select(.id == $id) | .held')" = true ]
+}
+
+@test "A13 landed PR check requires baseRefName matching default branch (stacked and main-based)" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare -b main "$origin"
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  use_fake gh
+  export FAKE_GH_MERGED="$BATS_TEST_TMPDIR/merged.json"
+
+  # 1. Task based on origin/main whose PR merged into a non-default release branch
+  local main_t wt_m b_m sha_m
+  main_t="$(TITLE="Backport into release" new_task --base origin/main --backend command --command true)"
+  wt_m="$(cr worktree "$main_t" 2>/dev/null)"
+  b_m="$(meta_of "$main_t" branch)"
+  echo "release fix" >"$wt_m/rel.txt"
+  git -C "$wt_m" add rel.txt; git -C "$wt_m" commit -qm "fix: backport"
+  sha_m="$(git -C "$PROJECT" rev-parse "$b_m")"
+  set_meta "$main_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$main_t" done "backport PR merged" >/dev/null
+
+  # 2. Stacked task based on a feature branch whose PR merged into that parent feature branch
+  local parent_t wt_p b_p stacked_t wt_s b_s sha_s
+  parent_t="$(TITLE="Feature parent" new_task --backend command --command true)"
+  wt_p="$(cr worktree "$parent_t" 2>/dev/null)"
+  b_p="$(meta_of "$parent_t" branch)"
+  echo "parent" >"$wt_p/parent.txt"
+  git -C "$wt_p" add parent.txt; git -C "$wt_p" commit -qm "feat: parent"
+
+  stacked_t="$(TITLE="Stacked child" new_task --base "$b_p" --backend command --command true)"
+  wt_s="$(cr worktree "$stacked_t" 2>/dev/null)"
+  b_s="$(meta_of "$stacked_t" branch)"
+  echo "child" >"$wt_s/child.txt"
+  git -C "$wt_s" add child.txt; git -C "$wt_s" commit -qm "feat: child"
+  sha_s="$(git -C "$PROJECT" rev-parse "$b_s")"
+  set_meta "$stacked_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$stacked_t" done "stacked PR merged" >/dev/null
+
+  # Fake gh reports both PRs as merged, but into non-default branches (release/v1 and $b_p)
+  jq -cn --arg bm "$b_m" --arg sm "$sha_m" --arg bs "$b_s" --arg ss "$sha_s" --arg bp "$b_p" \
+    '[{number: 81, headRefName: $bm, headRefOid: $sm, baseRefName: "release/v1"},
+      {number: 82, headRefName: $bs, headRefOid: $ss, baseRefName: $bp}]' >"$FAKE_GH_MERGED"
+
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  grep -q 'baseRefName' "$FAKE_LOG"
+
+  # Neither task is landed on main, and neither moves to the shipped board lane
+  local st board
+  st="$(cr status --json)"
+  board="$(cr board --json)"
+  [ "$(jq -r --arg id "$main_t" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq -r --arg id "$stacked_t" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq --arg id "$main_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$main_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq --arg id "$stacked_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$stacked_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+
+  # Close still treats a PR merged into a non-default branch as saved work (deletes the branch)
+  git -C "$PROJECT" show-ref --verify --quiet "refs/heads/$b_s"
+  run cr close "$stacked_t"
+  [ "$status" -eq 0 ]
+  run git -C "$PROJECT" show-ref --verify --quiet "refs/heads/$b_s"
+  [ "$status" -ne 0 ]
+
+  # Once a PR at main_t's commit merges into main (baseRefName == "main"), sweep --apply marks it landed -> shipped
+  jq -cn --arg bm "$b_m" --arg sm "$sha_m" \
+    '[{number: 81, headRefName: $bm, headRefOid: $sm, baseRefName: "release/v1"},
+      {number: 83, headRefName: $bm, headRefOid: $sm, baseRefName: "main"}]' >"$FAKE_GH_MERGED"
+  CHARTROOM_LANDED_CACHE_TTL=0 run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [ "$(cr status --json | jq -r --arg id "$main_t" '.[] | select(.id == $id) | .landed')" = true ]
+  [ "$(cr board --json | jq --arg id "$main_t" '[.lanes.shipped[] | select(.id == $id)] | length')" -eq 1 ]
+}
+
+@test "P3 review 3: status focus held matches board after trailing exited line, and landed uses remote default ref" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare -b main "$origin"
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  # 1. Focus held parity with trailing exited: line after an asking done line
+  local t_ask wt_a b_a
+  t_ask="$(TITLE="Landed ask with exit" new_task --backend command --command true)"
+  wt_a="$(cr worktree "$t_ask" 2>/dev/null)"
+  b_a="$(meta_of "$t_ask" branch)"
+  echo "ask exit" >"$wt_a/ask.txt"
+  git -C "$wt_a" add ask.txt; git -C "$wt_a" commit -qm "feat: ask exit"
+  git -C "$PROJECT" merge -q --ff-only "$b_a"
+  git -C "$PROJECT" push -q origin main
+  set_meta "$t_ask" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_ask" done "Merged to main. Should I also enable the flag?" >/dev/null
+  cr event "$t_ask" exited "process ended (exit 0)" >/dev/null
+
+  cr focus otherproj >/dev/null
+  local st board snap
+  st="$(cr status --json)"
+  board="$(cr board --json)"
+  snap="$(cr app snapshot --json)"
+  [ "$(jq -r --arg id "$t_ask" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_ask" '.[] | select(.id == $id) | .held' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_ask" '.lanes.needs_you[] | select(.id == $id) | .held' <<<"$board")" = true ]
+  [ "$(jq -r '.focus.held' <<<"$board")" = 1 ]
+  [ "$(jq -r '.counts.held' <<<"$snap")" = 1 ]
+  [ "$(jq -r '.counts.fyi' <<<"$snap")" = 0 ]
+  run cr status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 held"* ]]
+
+  cr focus off >/dev/null
+
+  # 2. Consistent remote default ref: both main-based and SHA-pinned tasks require origin/main (not local-only main)
+  local head_sha t_main wt_m b_m t_sha wt_s b_s
+  head_sha="$(git -C "$PROJECT" rev-parse HEAD)"
+  t_main="$(TITLE="Main based task" new_task --base main --backend command --command true)"
+  wt_m="$(cr worktree "$t_main" 2>/dev/null)"
+  b_m="$(meta_of "$t_main" branch)"
+  echo "m1" >"$wt_m/m1.txt"; git -C "$wt_m" add m1.txt; git -C "$wt_m" commit -qm "feat: m1"
+  set_meta "$t_main" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_main" done "ready" >/dev/null
+
+  t_sha="$(TITLE="SHA pinned task" new_task --base "$head_sha" --backend command --command true)"
+  wt_s="$(cr worktree "$t_sha" 2>/dev/null)"
+  b_s="$(meta_of "$t_sha" branch)"
+  echo "s1" >"$wt_s/s1.txt"; git -C "$wt_s" add s1.txt; git -C "$wt_s" commit -qm "feat: s1"
+  set_meta "$t_sha" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_sha" done "ready" >/dev/null
+
+  # Merge both into local main only (NOT pushed to origin/main): both stay landed=false
+  git -C "$PROJECT" merge -q --no-edit "$b_m"
+  git -C "$PROJECT" merge -q --no-edit "$b_s"
+  st="$(cr status --json)"
+  [ "$(jq -r --arg id "$t_main" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq -r --arg id "$t_sha" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+
+  # Once pushed to origin/main: both flip to landed=true
+  git -C "$PROJECT" push -q origin main
+  st="$(cr status --json)"
+  [ "$(jq -r --arg id "$t_main" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_sha" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+
+  # 3. Local-only repo (no remote) falls back to local main
+  local local_proj="$BATS_TEST_TMPDIR/localproj"
+  git init -q "$local_proj"; echo hi >"$local_proj/README"
+  git -C "$local_proj" add README; git -C "$local_proj" commit -qm init
+  local out t_loc wt_l b_l
+  out="$(cr new --project "$local_proj" --title "Local repo task" --backend command --command true)"
+  t_loc="$(sed -n 's/^id=//p' <<<"$out")"
+  wt_l="$(cr worktree "$t_loc" 2>/dev/null)"
+  b_l="$(meta_of "$t_loc" branch)"
+  echo "loc" >"$wt_l/loc.txt"; git -C "$wt_l" add loc.txt; git -C "$wt_l" commit -qm "feat: loc"
+  set_meta "$t_loc" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_loc" done "merged locally" >/dev/null
+  [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = false ]
+  git -C "$local_proj" merge -q --ff-only "$b_l"
+  [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = true ]
+}
+
+@test "P2 review 4: accept and close stop and close running cold reviews in permit-wait or non-breaking decision" {
+  # 1. accept stops & closes both a running review waiting on a permit card AND one in a technical decision
+  local p1 r_perm r_dec wt_perm wt_dec pid_perm pid_dec
+  p1="$(TITLE="Parent accept review decisions" new_task --backend command --command true)"
+  set_meta "$p1" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p1" done "shipped" >/dev/null
+
+  r_perm="$(TITLE="Review waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r_perm" >/dev/null
+  wt_perm="$(meta_of "$r_perm" worktree)"
+  pid_perm="$(meta_of "$r_perm" pid)"
+  set_meta "$r_perm" ".review_of = \"$p1\""
+  printf '%s permit: asks p-1234: Bash "git status" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r_perm")"
+  mkdir -p "$CHARTROOM_HOME/permits/$r_perm"
+  printf '{"id":"p-1234","task":"%s","state":"open"}\n' "$r_perm" >"$CHARTROOM_HOME/permits/$r_perm/p-1234.json"
+  kill -0 "$pid_perm"
+  [ "$(cr status --json | jq -r --arg id "$r_perm" '.[] | select(.id == $id) | .state')" = decision ]
+
+  r_dec="$(TITLE="Review with technical decision" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r_dec" >/dev/null
+  wt_dec="$(meta_of "$r_dec" worktree)"
+  pid_dec="$(meta_of "$r_dec" pid)"
+  set_meta "$r_dec" ".review_of = \"$p1\""
+  cr event "$r_dec" decision "Keep old helper or inline?" >/dev/null
+  kill -0 "$pid_dec"
+
+  run cr accept "$p1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"accepted $p1"* ]]
+  [[ "$output" == *"closed cold review $r_perm"* ]]
+  [[ "$output" == *"closed cold review $r_dec"* ]]
+  [ -n "$(meta_of "$r_perm" closed)" ]
+  [ -n "$(meta_of "$r_dec" closed)" ]
+  [ ! -d "$wt_perm" ]
+  [ ! -d "$wt_dec" ]
+  [ ! -d "$CHARTROOM_HOME/permits/$r_perm" ]
+  [ -f "$CHARTROOM_HOME/tasks/$r_perm/permits/p-1234.json" ]
+  run kill -0 "$pid_perm"
+  [ "$status" -ne 0 ]
+  run kill -0 "$pid_dec"
+  [ "$status" -ne 0 ]
+
+  # 2. close stops & closes a running review on a permit wait, while a breaking state on the parent still blocks cascade
+  local p2 r2_perm wt2_perm pid2_perm p3 r3 wt3
+  p2="$(TITLE="Parent close review permit" new_task --backend command --command true)"
+  set_meta "$p2" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p2" done "shipped" >/dev/null
+  r2_perm="$(TITLE="Review 2 waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r2_perm" >/dev/null
+  wt2_perm="$(meta_of "$r2_perm" worktree)"
+  pid2_perm="$(meta_of "$r2_perm" pid)"
+  set_meta "$r2_perm" ".review_of = \"$p2\""
+  printf '%s permit: asks p-5678: Bash "rg foo" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r2_perm")"
+  kill -0 "$pid2_perm"
+  [ "$(cr status --json | jq -r --arg id "$r2_perm" '.[] | select(.id == $id) | .state')" = decision ]
+
+  run cr close "$p2"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r2_perm"* ]]
+  [ -n "$(meta_of "$r2_perm" closed)" ]
+  [ ! -d "$wt2_perm" ]
+  run kill -0 "$pid2_perm"
+  [ "$status" -ne 0 ]
+
+  p3="$(TITLE="Parent breaking blocks cascade" new_task --backend command --command true)"
+  set_meta "$p3" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p3" blocked --breaking "prod migration paused" >/dev/null
+  r3="$(TITLE="Review on breaking parent" new_task --kind scout --backend command --command true)"
+  wt3="$(cr worktree "$r3" 2>/dev/null)"
+  set_meta "$r3" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p3\""
+  cr event "$r3" done "Verdict: Rework" >/dev/null
+
+  run cr close "$p3"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"kept cold reviews of $p3 open"* ]]
+  [ -z "$(meta_of "$r3" closed)" ]
+  [ -d "$wt3" ]
+}

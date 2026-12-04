@@ -48,7 +48,8 @@ def attached($type; $owner; $open): [$artifacts[]
 now as $now
 | ($now - ($hours * 3600)) as $since
 | . as $raw_rows
-| open_asks($raw_rows; ($inbox.waiting // [])) as $open_asks
+| task_asks($raw_rows; ($inbox.waiting // []); ($inbox.cards // [])) as $task_asks
+| open_asks($raw_rows; ($inbox.waiting // []); ($inbox.cards // [])) as $open_asks
 | ([$raw_rows[] | select((.review_of // "") != "" and .state != "closed")
     | {parent: .review_of,
        item: {id, short_id: (.short_id // .id), title, state,
@@ -59,7 +60,7 @@ now as $now
    | group_by(.parent) | map({key: .[0].parent, value: map(.item)}) | from_entries) as $reviews_by_parent
 | map(
     . as $t
-    | ($t | route_task) as $rt
+    | ($t | route_task({task_asks: $task_asks})) as $rt
     | ($t.prs | map({url: .} + ($prs[.] // {}) | .state = ((.state // "unknown") | ascii_upcase))) as $pr
     | ($t.last_event // $t.last) as $ev
     | (($ev // "") | startswith("waiting: ")) as $said_waiting
@@ -67,13 +68,16 @@ now as $now
     | ($pr | length > 0 and all(.[]; .state == "MERGED" or .state == "CLOSED") and any(.[]; .state == "MERGED")) as $merged
     | ($pr | any(.[]; .state == "OPEN" and (.reviewDecision == "REVIEW_REQUIRED" or .reviewDecision == "CHANGES_REQUESTED"))) as $in_review
     | ($t | board_task_lane($rt; ($closed_at != null and $closed_at >= $since); $merged; $in_review; ($ev | waits_on_person); $said_waiting)) as $lane
+    | (($t.in_focus == false) and ($rt.route == "desk")) as $held
     | {type: "task", id, short_id: ($t.short_id // $t.id), title, project, kind, backend, state, live, created, closed,
        review_of: ($t.review_of // null),
+       landed: ($t.landed // false),
+       has_open_ask: ($task_asks[$t.id] // false),
        reviews: ($reviews_by_parent[$t.id] // []),
        last_event: $ev, last_at: ($t.last_event_at // $t.last_at // $t.dispatched // $t.created),
        prs: $pr, files, has_report, waiting_on: ($t.waiting_on // null), waiting_until: ($t.waiting_until // null),
        artifacts: attached("task"; $t.id; $open_asks),
-       breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: ($t.held // false),
+       breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: $held,
        lane: $lane,
        reason: ($t | board_task_reason($rt; $lane; ($pr | length); $merged; $in_review))}
     | select(.lane != null))
@@ -111,6 +115,7 @@ now as $now
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),
       ready: (lane("ready") | by_recent),
+      shipped: (lane("shipped") | by_recent),
       recent: ((lane("recent") | map(.finished_at = (.closed // .last_at))) | sort_by(.finished_at // "") | reverse)
     },
     inbox: {waiting: ($inbox.waiting | length), approvals: $inbox.approvals, relays: ($inbox.relays // [])},

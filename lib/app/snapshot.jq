@@ -61,10 +61,13 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
      last_event: (.last_event // .last), last_at: (.last_event_at // .last_at // .dispatched // .created),
      waiting_on, waiting_until, branch: (.branch // null), prs: (.prs // []), files: (.files // []),
      has_report, breaking: (.breaking // false), in_focus: (.in_focus != false), held: (.held // false),
+     landed: (.landed // false),
      ask: (.ask // null), intent: (.intent // null), artifacts: arts_of("task"; .id),
      links: (.links // []), priority: (.priority // null), labels: (.labels // []),
      initiative: (.initiative // null), milestone: (.milestone // null),
-     review_of: (.review_of // null), machine: (.machine // null)}] as $tasks
+     review_of: (.review_of // null), machine: (.machine // null)}] as $tasks0
+| task_asks($tasks0; ($in.inbox.waiting // []); ($in.cards // [])) as $task_asks
+| [$tasks0[] | . as $t | . + {held: (($t.in_focus == false) and (($t | route_task({task_asks: $task_asks})).route == "desk"))}] as $tasks
 
 # Permission cards (lib/permit.sh): a worker's tool call waiting on the commander (blocking), or a
 # retry auto mode refused. An open card stays off Needs me for the hold (the same
@@ -76,7 +79,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # card is still in holding, the task's own decision stays on Needs me, as the board and todo list
 # it. A card listed on the desk replaces that decision. A breaking task is never dropped.
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
-| open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
+| open_asks($tasks; ($in.inbox.waiting // []); ($in.cards // [])) as $open_asks
 | ($in.now // now) as $now
 | (if ($in.hold | type) == "number" then $in.hold else 120 end) as $hold
 | [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
@@ -106,7 +109,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # and a breaking task stays even when its card is listed.
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
-| [$tasks[] | select((route_task).route == "desk")
+| [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
     | ($t.ask) as $ask
@@ -156,6 +159,18 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
        project: (.project // $oc.project // null), owner_type, owner, slug, at: .updated,
        breaking: (($oc.breaking // false) or artifact_breaking),
        held: artifact_held($in.focus; $oc)}] as $desk_artifacts
+| [$tasks[] | . as $t
+    | ($t | route_task({task_asks: $task_asks})) as $rt
+    | select($rt.route == "fyi")
+    | {id: $t.id, type: "task", kind: "shipped", group: ($rt.group // "shipped"), route: "fyi", rule: $rt.rule,
+       sub: "Shipped", ref: $t.id, task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
+       at: $t.last_at, breaking: false, held: false, landed: ($t.landed // false),
+       prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent,
+       summary: ($t.last_event | cut(900)),
+       artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route != "desk")],
+       live: $t.live, state: $t.state,
+       sent: null,
+       snoozed_until: (if $snoozes[$t.id] then $snoozes[$t.id] else null end)}] as $fyi
 | ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
 | ($all | map(marked)) as $all
 | ($holding_items | map(marked)) as $holding
@@ -164,12 +179,14 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
    counts: {needs: ([$all[] | select(.sent == null and .snoozed_until == null and (.held | not))] | length),
             held: ([$all[] | select(.held and .sent == null)] | length),
             snoozed: ([$all[] | select(.snoozed_until != null and .sent == null)] | length),
-            sent: ([$all[] | select(.sent != null)] | length)},
+            sent: ([$all[] | select(.sent != null)] | length),
+            fyi: ([$fyi[] | select(.snoozed_until == null)] | length)},
    # a live blocking permission card first, nearest expiry first: the only items with a clock.
    # `holding` is the same shape, off the desk: open cards still inside the hold. The push tracks
    # them and sends one only once it is listed in needs. Not counted in counts.needs.
    needs: ($all | desk_order),
    holding: ($holding | desk_order),
+   fyi: ($fyi | sort_by(.at // "") | reverse),
    tasks: $tasks,
    tells: ([$in.tells[]? | {id, at, via, re, project, acked, text: (.text | cut(300))}] | .[-30:]),
    # new work asked for from the app, not briefed yet: the board shows it in Drafting
