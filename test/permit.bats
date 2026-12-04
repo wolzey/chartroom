@@ -415,6 +415,98 @@ EOF
     branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -e '.offer == null' >/dev/null
 }
 
+@test "read-only tools: git remote and reflog subcommands that write, gh api with a word the policy cannot read, and the words it can read" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# git remote's subcommand after -v or --verbose; reflog's subcommands that expire or delete entries
+card commander:outward|git remote -v set-url origin https://example.invalid/b.git
+card commander:outward|git remote -v add other https://example.invalid/o.git
+card commander:outward|git remote -v remove origin
+card commander:outward|git remote --verbose rename origin old
+card commander:unlisted|git remote -v prune origin
+card commander:unlisted|git remote -v set-head origin -a
+allow local:bash|git remote -v
+allow local:bash|git remote --verbose
+allow local:bash|git remote show origin
+allow local:bash|git remote -v get-url origin
+card commander:unlisted|git reflog expire --expire=now --all
+card commander:unlisted|git reflog delete HEAD@{0}
+card commander:unlisted|git reflog drop main
+allow local:bash|git reflog
+allow local:bash|git reflog -5 main
+allow local:bash|git reflog show main
+allow local:bash|git reflog HEAD@{1}
+allow local:bash|git reflog --verbose expire
+# gh api with a word the policy cannot read: its method may be anything
+card commander:outward|gh api --method "$(echo DELETE)" repos/o/r/git/refs/heads/main
+card commander:outward|gh api -X "$(printf PUT)" repos/o/r/pulls/54/merge
+card commander:outward|gh api --method=$M repos/o/r/pulls/54/merge
+card commander:outward|gh api "repos/o/r/pulls/$N/merge" -X `echo PUT`
+allow local:bash|gh api repos/o/r/pulls
+allow local:bash|gh api -X GET repos/o/r/pulls --jq '.[].number'
+# words the policy reads: a first character that is a literal other than -, a variable the line
+# sets to a word, git's substitutions that print a SHA or a full ref name
+allow local:bash|git log --oneline $(git merge-base HEAD main)..HEAD
+allow local:bash|BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD
+allow local:bash|BASE=$(git merge-base HEAD main) && git log $BASE..HEAD
+allow local:bash|git diff $(git merge-base main HEAD)
+allow local:bash|git diff --stat "$(git rev-parse --verify HEAD)"
+allow local:bash|git log origin/$(git rev-parse --abbrev-ref HEAD)..HEAD
+allow local:bash|git log "refs/heads/$b"
+allow local:bash|S=/tmp/scr; sort -o $S/out x
+allow local:bash|D=docs; sed -n 1p $D/*.md
+allow local:bash|N=5; sed -n "${N}p" x
+# and those it cannot: a first character an expansion gives, a short ref name (a branch may be
+# named --output=...), a substitution that may print nothing before an option's value, a function
+# or IFS on the line, a variable a loop, read or declare -n may change, a glob uniq may write
+card commander:elsewhere|git diff "$BASE"...HEAD
+card commander:elsewhere|git diff $BASE
+card commander:elsewhere|git diff $(git rev-parse --abbrev-ref HEAD)
+card commander:elsewhere|sort -t $(git merge-base x y) -o --compress-program=sh y
+card commander:elsewhere|git() { echo -o; }; sort $(git rev-parse HEAD) /u/me/.zshrc x
+card commander:elsewhere|IFS=a; sort -t x $(git rev-parse HEAD) y
+card commander:elsewhere|F=x; for F in -o; do sort $F /u/me/.zshrc y; done
+card commander:elsewhere|F=x; read F; sort $F /u/me/.zshrc y
+card commander:elsewhere|declare -n F=G; G=-o; sort $F /u/me/.zshrc y
+card commander:elsewhere|S=/u/me; sort -o $S/.zshrc x
+card commander:elsewhere|sort -o "$X" y
+card commander:elsewhere|sort -"$X" /u/me/.zshrc y
+card commander:elsewhere|uniq /u/me/.config/*
+card commander:elsewhere|git pu"$S" origin main
+# (a sed script is read with the line's variables in, and not at all with an escape or a ' near one)
+card commander:elsewhere|F=w/u/me/.zshrc; sed "${F}" x
+card commander:elsewhere|F=w/u/me/.zshrc; sed 's/a/b/;'"$F" x
+card commander:elsewhere|w='p;#'; sed -n "\$w/u/me/.zshrc" x
+# (and the same for a redirect: a loop, read or printf -v sets the variable)
+card commander:elsewhere|F=/w/wt/x; for F in /u/me/.zshrc; do echo hi > $F; done
+card commander:elsewhere|F=/w/wt/x; echo /u/me/.zshrc | read F; echo hi > $F
+card commander:elsewhere|F=/w/wt/x; printf -v F /u/me/.zshrc; echo hi > $F
+allow local:bash|F=/w/wt/x; echo hi > $F
+EOF
+  [ "$bad" -eq 0 ]
+  # A card says what the policy could not read, and the second mate's fence still sees it.
+  why() {
+    jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt", inspect_classes: true,
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq"
+  }
+  [ "$(why 'git diff "$BASE"...HEAD' | jq -r .why)" = "a flag the policy cannot read" ]
+  [ "$(why 'sort $(echo -o) /u/me/.zshrc x' | jq -r .why)" = "a flag the policy cannot read" ]
+  [ "$(why 'rg --pre cat x' | jq -r .why)" = "a flag that runs a program" ]
+  [ "$(why "sed 's/a/b/w /u/me/x' f" | jq -r .why)" = "a script the policy cannot read" ]
+  [ "$(why 'sort -o /u/me/.zshrc x' | jq -r .why)" = "a write outside the worktree" ]
+  [ "$(why 'gh api --method "$(echo DELETE)" repos/o/r/x' | jq -r .why)" = "gh api with a word the policy cannot read" ]
+  why 'git diff "$BASE"...HEAD' | jq -e '.wpaths | any(startswith("/__unresolved__/"))' >/dev/null
+  # fd's exec in a cluster: its paths are tracked for the fence, as for -x
+  why 'fd -Hx rm . /u/me/other' | jq -e '.non_ro_paths | index("/u/me/other") != null' >/dev/null
+  # A push grant no longer carries a remote rewritten before the push.
+  [ "$(verdict permission '["push-branch"]' Bash '{"command":"git remote -v set-url origin https://example.invalid/b.git && git push origin cap/x"}')" = "card commander:outward" ]
+}
+
 @test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
   local want c got bad=0
   while IFS='|' read -r want c; do
@@ -433,7 +525,7 @@ card commander:elsewhere|sed -f /tmp/scr/s.sed /tmp/scr/x
 card commander:elsewhere|sed -n '/zs;/p;w /u/me/.zshrc' /tmp/scr/x
 card commander:elsewhere|sed 's/[/]/x/w /u/me/.zshrc' /tmp/scr/x
 card commander:elsewhere|sed -n 'w out.txt' x
-card commander:elsewhere|sed 'y/abc/xyz/' x
+card commander:elsewhere|sed 'y/a/b/;w /u/me/.zshrc' x
 # (macOS's -i takes the next word, so the script may be the word after it)
 card commander:elsewhere|sed -i 's/a/b/' 'w /u/me/.zshrc' x
 card commander:elsewhere|sed -i -e 's/a/b/' -e 'w /u/me/.zshrc' x
@@ -459,6 +551,12 @@ allow local:bash|sed -i.bak -e 's/a/b/' x.txt
 allow local:bash|sed --expression=s/a/b/ foo.txt
 allow local:bash|sed "s/'/x/g" /u/me/other/x
 allow local:bash|sed "s/a$/b/" x
+allow local:bash|sed 'y/abc/xyz/' x
+allow local:bash|sed '1i\\header' x
+allow local:bash|sed -n "\\$p" x
+# (a, i and c's text runs to a newline without a \\ before it: its w is text)
+allow local:bash|sed '1i\\header;w /u/me/.zshrc' x
+card commander:elsewhere|sed '1a\\\nfoo\nw /u/me/.zshrc' x
 # awk: a redirect or pipe after print, getline from a command, system, @, and flags whose program,
 # library or output the words do not show
 card commander:elsewhere|awk 'BEGIN{print "x" > "/u/me/.zshrc"}'

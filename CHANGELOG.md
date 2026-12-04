@@ -286,20 +286,43 @@ are stable from 0.1.0.
   xxd's first file counts, and a relative `git --output` is read from git's `-C` directory. A write the words do not
   show is a card: yq `--split-exp`, tree `-R`, and any flag of sort, uniq, xxd, tree, yq, sed, awk, find, fd, rg, ag,
   git's diff, log, show, grep and the like, or gh's download, that xargs may add from its input (`echo -o ~/.zshrc |
-  xargs sort`) or that a word the policy cannot read before it runs may hold (`sort $(echo -o) ~/.zshrc x`, a loop's
-  `$F` or zsh's `$=F`, `git show $sha`, a glob such as `*` that a file named `-o` would fill). So is a flag that runs a program:
-  `rg --pre`, `--pre-glob` or `--hostname-bin`, `sort --compress-program` (or a prefix of it), `git grep -O`, git's
-  `-c`, `--config-env` or `--exec-path` or a `GIT_` variable set on it, `fd -x` or `-X` in any spelling, `ag
-  --pager`. macOS's `sed -I`, a prefix of `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and
+  xargs sort`) or that a word the policy cannot read before it runs may hold: one an expansion outside quotes may split
+  (`sort $(echo -o) ~/.zshrc x`, a loop's `$F`, zsh's `$=F`, `git show $sha`), one whose first character an expansion
+  or a glob gives (`git diff "$BASE"...HEAD`, a `*` that a file named `-o` would fill), or an option whose name one
+  gives. A word whose first character is a literal other than `-` is read as it is (`git log "refs/heads/$b"`,
+  `sed -n 1p docs/*.md`), as is a variable the line sets to a word (`S=/tmp/scr; sort -o $S/out x`) and git's
+  `$(git merge-base ...)`, `$(git rev-parse ...)` and `$(git symbolic-ref ...)` forms that print a SHA or a full ref
+  name (`git log $(git merge-base HEAD main)..HEAD`, `BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD`).
+  A sed or awk script and a gh word are read only with no expansion left in them (`N=5; sed -n "${N}p" x` is a read).
+  A short ref name is not (a branch may be named `--output=...`), nor such a substitution where printing nothing would
+  move a word into an option's value, nor any of these on a line that defines a function or sets `IFS`. So is a flag
+  that runs a program: `rg --pre`, `--pre-glob` or `--hostname-bin`, `sort --compress-program` (or a prefix of it),
+  `git grep -O`, git's `-c`, `--config-env` or `--exec-path` or a `GIT_` variable assigned in front of that git command
+  (`GIT_EXTERNAL_DIFF=x git diff`; one exported earlier is not read), `fd -x` or `-X` in any spelling, `ag --pager`.
+  Such a card says what it could not read (`a flag the policy cannot read`, `a script the policy cannot read`, `a flag
+  that runs a program`), not `a write outside the worktree`. macOS's `sed -I`, a prefix of `sed --in-place` and
+  find's `-fprint0` edit or write like `sed -i`; less and
   more are no longer reads (`-o file` copies their input to it).
 - A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
   `sed '1e cmd'`, `awk '{print > "/x"}'`, `awk '{print | "sh"}'` and `awk 'BEGIN{system("...")}'` were local work.
   A sed script is now a read only when it holds nothing but read-only commands (an address with p, d, q, =, n, g, h,
-  x and the like, blocks, labels and branches, and `s///` with flags g, p, i, I, m, M or a number); any other script,
+  x and the like, blocks, labels and branches, `y///`, a, i or c's text, and `s///` with flags g, p, i, I, m, M or a
+  number); any other script,
   or one in a file (`-f`), is a card, from the worktree too. The script is read as sed gets it, quotes and all, so
   `sed "s'a'b'w f"` (an `s` with `'` for its delimiter) is a card too. An awk program with print or printf to a file or command,
   getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
   or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
+- `git remote -v set-url ...` was a read, as were `add`, `remove`, `rename`, `prune` and `set-head` after `-v`, and a
+  push grant carried a remote rewritten that way. `git remote` is now a read only with `-v` or `--verbose` alone, `show`
+  or `get-url`, and its outward card reads its first word that is not a flag. `git reflog expire` and `git reflog
+  delete` were reads too: reflog is now one only with no subcommand (a flag or a ref first), `show`, `list` or `exists`.
+- `gh api --method "$(echo DELETE)" ...`, `gh api -X "$(printf PUT)" ...` and `gh api --method=$M ...` were reads. A
+  `gh api` call with a word the policy cannot read (`$(...)`, backticks, a variable) is now an outward card, `gh api
+  with a word the policy cannot read`; literal `GET` calls stay reads.
+- A variable that a loop, `read`, `printf -v`, `mapfile`, `unset` or `declare -n` (or another flag) set on the line kept
+  the value an earlier assignment gave it, so `F=x; for F in ~/.zshrc; do echo hi > $F; done` was local work. Such a
+  variable is no longer read, and a sourced file or `eval` makes the policy forget them all. `${N}p` now reads as N's
+  value and then `p` (it was read as the value and then `}p`).
 
 ## [0.2.0] - 2026-11-22
 
