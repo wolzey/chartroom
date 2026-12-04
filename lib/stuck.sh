@@ -284,8 +284,7 @@ stall_look() { # <id> <runner> <agent> <live> <screen>
   fi
   last="$(stall_last_lines "$id" "$r" "$scr")"
   msg+=". Last output: ${last:-(none)}"
-  log_event "$id" note "$msg"
-  wake "$id" "$msg"
+  watch_note_wake "$id" "$msg"
 }
 
 # ---------------------------------------------------------------- the look

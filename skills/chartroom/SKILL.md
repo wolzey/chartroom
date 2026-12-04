@@ -269,11 +269,19 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
 routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
-and your `chartroom watch --once` automatically runs filtered. Steer workers yourself only to
-relay the commander's words or resolve an escalation (commander steers always preempt in-flight
-second-mate nudges). Periodically check `chartroom permit audit`: when a standing ruling is
-repeatedly cited by the second mate, offer the commander to attach a deterministic
-`chartroom rule permit <r-id> ...` policy rule so those cards resolve at 0 ms / $0.
+and answers `commander:unlisted` / `commander:elsewhere` permission cards whose programs are all on
+the explicit known-safe allowlist (read-only tools, plain shell/local file utilities, direct test
+runners, linters, formatters, and type checkers; or safe outside-worktree file tools) when clearly
+covered by a live standing ruling
+(`--by second-mate --ruling <r-id>`), while escalating unknown programs, cloud/cluster/infra CLIs,
+network clients, forbidden classes (`outward`, `production` including production reads, `flags`,
+`secrets`, `money`, `controls`, pushes/merges/deploys/migrations, protected/shell/git/PATH write
+targets), and ambiguous cards to you. Your `chartroom watch --once` automatically
+runs filtered. Steer workers yourself only to relay the commander's words or resolve an escalation
+(commander steers always preempt in-flight second-mate nudges). Periodically check `chartroom
+permit audit`: when a standing ruling is repeatedly cited by the second mate, offer the commander
+to attach a deterministic `chartroom rule permit <r-id> ...` policy rule so those cards resolve
+at 0 ms / $0.
 
 On a wake:
 

@@ -238,7 +238,7 @@ node_watch_lost() { # <id>
   if [[ "$st" == lost && -z "$was" && "$(state_of "$1")" == working ]]; then
     meta_set "$1" node_lost 1
     local msg; msg="stalled: $(node_name_of "$1") has not been heard from for $(jq -r '((.seen_age_s // 0) / 60 | floor)' <<<"$row") min; the worker and its work are there, and it carries on when that machine is back"
-    log_event "$1" note "$msg"; wake "$1" "$msg"
+    watch_note_wake "$1" "$msg"
   elif [[ "$st" == online && -n "$was" ]]; then
     meta_set "$1" node_lost ""
     log_event "$1" note "$(node_name_of "$1") is heard from again"
