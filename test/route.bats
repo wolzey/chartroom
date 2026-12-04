@@ -692,7 +692,7 @@ setup() {
   sha_sq="$(git -C "$PROJECT" rev-parse "$b_sq")"
   set_meta "$sq" '.dispatched = "2026-01-01T00:00:00Z"'
   cr event "$sq" done "PR ready" >/dev/null
-  printf '[{"number": 77, "headRefName": "%s", "headRefOid": "%s"}]\n' "$b_sq" "$sha_sq" >"$BATS_TEST_TMPDIR/merged.json"
+  printf '[{"number": 77, "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main"}]\n' "$b_sq" "$sha_sq" >"$BATS_TEST_TMPDIR/merged.json"
   export FAKE_GH_MERGED="$BATS_TEST_TMPDIR/merged.json"
 
   [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed')" = false ]
@@ -767,4 +767,79 @@ setup() {
   cr inbox add --project proj "Double check $sq_sid rollout?" >/dev/null
   [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .held')" = true ]
   [ "$(cr board --json | jq -r --arg id "$sq" '.lanes.needs_you[] | select(.id == $id) | .held')" = true ]
+}
+
+@test "A13 landed PR check requires baseRefName matching default branch (stacked and main-based)" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare -b main "$origin"
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  use_fake gh
+  export FAKE_GH_MERGED="$BATS_TEST_TMPDIR/merged.json"
+
+  # 1. Task based on origin/main whose PR merged into a non-default release branch
+  local main_t wt_m b_m sha_m
+  main_t="$(TITLE="Backport into release" new_task --base origin/main --backend command --command true)"
+  wt_m="$(cr worktree "$main_t" 2>/dev/null)"
+  b_m="$(meta_of "$main_t" branch)"
+  echo "release fix" >"$wt_m/rel.txt"
+  git -C "$wt_m" add rel.txt; git -C "$wt_m" commit -qm "fix: backport"
+  sha_m="$(git -C "$PROJECT" rev-parse "$b_m")"
+  set_meta "$main_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$main_t" done "backport PR merged" >/dev/null
+
+  # 2. Stacked task based on a feature branch whose PR merged into that parent feature branch
+  local parent_t wt_p b_p stacked_t wt_s b_s sha_s
+  parent_t="$(TITLE="Feature parent" new_task --backend command --command true)"
+  wt_p="$(cr worktree "$parent_t" 2>/dev/null)"
+  b_p="$(meta_of "$parent_t" branch)"
+  echo "parent" >"$wt_p/parent.txt"
+  git -C "$wt_p" add parent.txt; git -C "$wt_p" commit -qm "feat: parent"
+
+  stacked_t="$(TITLE="Stacked child" new_task --base "$b_p" --backend command --command true)"
+  wt_s="$(cr worktree "$stacked_t" 2>/dev/null)"
+  b_s="$(meta_of "$stacked_t" branch)"
+  echo "child" >"$wt_s/child.txt"
+  git -C "$wt_s" add child.txt; git -C "$wt_s" commit -qm "feat: child"
+  sha_s="$(git -C "$PROJECT" rev-parse "$b_s")"
+  set_meta "$stacked_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$stacked_t" done "stacked PR merged" >/dev/null
+
+  # Fake gh reports both PRs as merged, but into non-default branches (release/v1 and $b_p)
+  jq -cn --arg bm "$b_m" --arg sm "$sha_m" --arg bs "$b_s" --arg ss "$sha_s" --arg bp "$b_p" \
+    '[{number: 81, headRefName: $bm, headRefOid: $sm, baseRefName: "release/v1"},
+      {number: 82, headRefName: $bs, headRefOid: $ss, baseRefName: $bp}]' >"$FAKE_GH_MERGED"
+
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  grep -q 'baseRefName' "$FAKE_LOG"
+
+  # Neither task is landed on main, and neither moves to the shipped board lane
+  local st board
+  st="$(cr status --json)"
+  board="$(cr board --json)"
+  [ "$(jq -r --arg id "$main_t" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq -r --arg id "$stacked_t" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq --arg id "$main_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$main_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq --arg id "$stacked_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$stacked_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+
+  # Close still treats a PR merged into a non-default branch as saved work (deletes the branch)
+  git -C "$PROJECT" show-ref --verify --quiet "refs/heads/$b_s"
+  run cr close "$stacked_t"
+  [ "$status" -eq 0 ]
+  run git -C "$PROJECT" show-ref --verify --quiet "refs/heads/$b_s"
+  [ "$status" -ne 0 ]
+
+  # Once a PR at main_t's commit merges into main (baseRefName == "main"), sweep --apply marks it landed -> shipped
+  jq -cn --arg bm "$b_m" --arg sm "$sha_m" \
+    '[{number: 81, headRefName: $bm, headRefOid: $sm, baseRefName: "release/v1"},
+      {number: 83, headRefName: $bm, headRefOid: $sm, baseRefName: "main"}]' >"$FAKE_GH_MERGED"
+  CHARTROOM_LANDED_CACHE_TTL=0 run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [ "$(cr status --json | jq -r --arg id "$main_t" '.[] | select(.id == $id) | .landed')" = true ]
+  [ "$(cr board --json | jq --arg id "$main_t" '[.lanes.shipped[] | select(.id == $id)] | length')" -eq 1 ]
 }

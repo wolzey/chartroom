@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fake gh: `gh pr view <url> --json ...` answers from $FAKE_GH_STATES ({url: {...}}), and
 # `gh pr list --state merged ...` from $FAKE_GH_MERGED (a JSON array of {number, headRefName,
-# headRefOid}; [] without it).
+# headRefOid, baseRefName?}; [] without it).
 echo "gh $*" >>"${FAKE_LOG:-/dev/null}"
 if [[ "${1:-}" == pr && "${2:-}" == list && " $* " == *" --state merged "* ]]; then
   if [[ -n "${FAKE_GH_MERGED:-}" ]]; then cat "$FAKE_GH_MERGED"; else echo '[]'; fi

@@ -393,7 +393,6 @@ declare -gA LANDED_SEEN=() LANDED_HEADS=() LANDED_PRS=()
 landed_facts() { # <project>
   local p="$1" out gh
   if [[ "${CR_LANDED_NO_NET:-}" == 1 ]]; then
-    LANDED_HEADS[$p]="?"; LANDED_PRS[$p]="[]"
     return 0
   fi
   [[ -z "${LANDED_SEEN[$p]+x}" ]] || return 0
@@ -405,28 +404,36 @@ landed_facts() { # <project>
     LANDED_HEADS[$p]="$(awk '{ sub("^refs/heads/", "", $2); print $1, $2 }' <<<"$out")"
   fi
   gh="$(gh_bin)"
-  if [[ -n "$gh" ]] && out="$(cd "$p" && run_bounded 30 "$gh" pr list --state merged --limit 300 --json number,headRefName,headRefOid </dev/null 2>/dev/null)" &&
+  if [[ -n "$gh" ]] && out="$(cd "$p" && run_bounded 30 "$gh" pr list --state merged --limit 300 --json number,headRefName,headRefOid,baseRefName </dev/null 2>/dev/null)" &&
     jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1; then
     LANDED_PRS[$p]="$out"
   fi
 }
 
 # Has <sha> landed? Returns 0 or 1, with LANDED_WHY saying why ("merged into origin/main", "on
-# origin as <branch>", "PR #12 merged") or why not.
-branch_landed() { # <project> <branch> <sha> <base ref>
-  local project="$1" branch="$2" sha="$3" base="$4" n
+# origin as <branch>", "PR #12 merged") or why not. When <pr base branch> is set, only a merged PR
+# whose baseRefName matches it counts (used by task_landed_cached so PRs merged into a non-default
+# branch do not mark work Shipped; close/sweep leave it empty so any merged PR counts as saved).
+branch_landed() { # <project> <branch> <sha> <base ref> [pr base branch]
+  local project="$1" branch="$2" sha="$3" base="$4" pr_base="${5:-}" n
   landed_facts "$project"
   if [[ -n "$base" ]] && git -C "$project" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 &&
     git -C "$project" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then
     LANDED_WHY="merged into $base"; return 0
   fi
-  n="$(jq -r --arg s "$sha" 'first(.[] | select(.headRefOid == $s) | .number) // empty' <<<"${LANDED_PRS[$project]}" 2>/dev/null || true)"
-  if [[ "$n" =~ ^[0-9]+$ ]]; then LANDED_WHY="PR #$n merged"; return 0; fi
-  if [[ "${LANDED_HEADS[$project]}" != "?" ]] && grep -qxF "$sha $branch" <<<"${LANDED_HEADS[$project]}"; then
-    LANDED_WHY="on origin as $branch"; return 0
+  if [[ "${CR_LANDED_NO_NET:-}" != 1 ]]; then
+    n="$(jq -r --arg s "$sha" --arg b "$pr_base" \
+      'first(.[] | select(.headRefOid == $s and ($b == "" or (.baseRefName // "") == $b)) | .number) // empty' \
+      <<<"${LANDED_PRS[$project]:-[]}" 2>/dev/null || true)"
+    if [[ "$n" =~ ^[0-9]+$ ]]; then LANDED_WHY="PR #$n merged"; return 0; fi
+    if [[ "${LANDED_HEADS[$project]:-?}" != "?" ]] && grep -qxF "$sha $branch" <<<"${LANDED_HEADS[$project]}"; then
+      LANDED_WHY="on origin as $branch"; return 0
+    fi
   fi
   LANDED_WHY="not in ${base:-its base}, not on origin"
-  if [[ -z "$(gh_bin)" ]]; then LANDED_WHY+="; gh is not here to ask about a squash merge"; else LANDED_WHY+=", no merged PR at that commit"; fi
+  if [[ -z "$(gh_bin)" ]]; then LANDED_WHY+="; gh is not here to ask about a squash merge"
+  elif [[ -n "$pr_base" ]]; then LANDED_WHY+=", no merged PR into $pr_base at that commit"
+  else LANDED_WHY+=", no merged PR at that commit"; fi
   return 1
 }
 
@@ -440,8 +447,8 @@ branch_checked_out() { # <project> <branch>
 # JUDGE_LINE saying so, JUDGE_SHA, JUDGE_BRANCH and JUDGE_PROJECT. Only a ship task's own branch,
 # never a joined session's. A branch checked out in a worktree is kept, unless that worktree is
 # the task's own one named here (sweep removes it first).
-task_branch_judge() { # <id> [its own worktree, clean, that may go first]
-  local id="$1" own="${2:-}" project branch base base_sha kind sha ahead at
+task_branch_judge() { # <id> [its own worktree, clean, that may go first] [pr base branch]
+  local id="$1" own="${2:-}" pr_base="${3:-}" project branch base base_sha kind sha ahead at
   JUDGE=none JUDGE_LINE="" JUDGE_SHA="" JUDGE_BRANCH="" JUDGE_PROJECT="" LANDED_WHY=""
   project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base="$(meta "$id" base)"
   base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"
@@ -450,7 +457,7 @@ task_branch_judge() { # <id> [its own worktree, clean, that may go first]
   JUDGE_SHA="$sha" JUDGE_BRANCH="$branch" JUDGE_PROJECT="$project"
   ahead="?"; [[ -n "$base_sha" ]] && ahead="$(git -C "$project" rev-list --count "$base_sha..$sha" 2>/dev/null || echo "?")"
   if [[ "$sha" == "$base_sha" ]]; then LANDED_WHY="no commits of its own"
-  elif ! branch_landed "$project" "$branch" "$sha" "$base"; then
+  elif ! branch_landed "$project" "$branch" "$sha" "$base" "$pr_base"; then
     JUDGE=kept JUDGE_LINE="branch $branch kept ($ahead commit(s) ahead of base, not landed: $LANDED_WHY)"; return 0
   fi
   at="$(branch_checked_out "$project" "$branch")"
@@ -488,7 +495,7 @@ task_landed_target_base() { # <project> <base>
 # counts as landed; "no commits of its own" and "on origin as <branch>" (an open PR) do not.
 TASK_LANDED=false
 task_landed_cached() { # <id> [--refresh]
-  local id="$1" refresh=0 project branch base base_sha target_base kind wt sha base_ref_sha cache ttl now_s
+  local id="$1" refresh=0 project branch base base_sha target_base pr_base kind wt sha base_ref_sha cache ttl now_s
   local c_sha="" c_base="" c_bsha="" c_bref="" c_at="" c_landed="" c_net="" prev_landed=false
   [[ "${2:-}" == --refresh ]] && refresh=1
   TASK_LANDED=false
@@ -498,6 +505,11 @@ task_landed_cached() { # <id> [--refresh]
   sha="$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)"
   [[ -n "$sha" && "$sha" != "$base_sha" ]] || return 0
   target_base="$(task_landed_target_base "$project" "$base")"
+  pr_base="$target_base"
+  pr_base="${pr_base#refs/remotes/origin/}"
+  pr_base="${pr_base#refs/heads/}"
+  pr_base="${pr_base#origin/}"
+  [[ -n "$pr_base" ]] || return 0
   base_ref_sha=""
   [[ -n "$target_base" ]] && base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$target_base^{commit}" 2>/dev/null || true)"
   ttl="$(cfg LANDED_CACHE_TTL '' 120)"
@@ -524,9 +536,9 @@ task_landed_cached() { # <id> [--refresh]
   wt="$(meta "$id" worktree)"
   if [[ "$target_base" == "$base" ]]; then
     if (( refresh == 0 )); then
-      CR_LANDED_NO_NET=1 task_branch_judge "$id" "$wt"
+      CR_LANDED_NO_NET=1 task_branch_judge "$id" "$wt" "$pr_base"
     else
-      task_branch_judge "$id" "$wt"
+      task_branch_judge "$id" "$wt" "$pr_base"
     fi
     if [[ ( "$JUDGE" == landed || "$JUDGE_LINE" == *"(landed: "* ) && ( "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ) ]]; then
       TASK_LANDED=true
@@ -535,9 +547,9 @@ task_landed_cached() { # <id> [--refresh]
     # Stacked task: check against the project's default branch rather than the parent feature branch.
     LANDED_WHY=""
     if (( refresh == 0 )); then
-      CR_LANDED_NO_NET=1 branch_landed "$project" "$branch" "$sha" "$target_base" || true
+      CR_LANDED_NO_NET=1 branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
     else
-      branch_landed "$project" "$branch" "$sha" "$target_base" || true
+      branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
     fi
     if [[ "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ]]; then
       TASK_LANDED=true
