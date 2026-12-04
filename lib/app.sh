@@ -62,6 +62,15 @@ app_serve_url() { # <port>
   "$ts" serve status 2>/dev/null | grep -B1 "127.0.0.1:$1\$" | head -1 | awk '/^https?:/ {print $1}' || true
 }
 
+# Seconds a worker's card waits before it is the commander's (CHARTROOM_APP_PUSH_HOLD). The snapshot
+# and the app server both read this, so Needs me and the push share one hold.
+app_push_hold() {
+  local hold
+  hold="$(cfg APP_PUSH_HOLD '' 120)"
+  [[ "$hold" =~ ^[0-9]+$ ]] || hold=120
+  printf '%s\n' "$hold"
+}
+
 # Permission cards (the broker, lib/permit.sh: a Claude worker's prompt chartroom's policy would not
 # answer): the open ones, and for an hour those that expired or lapsed unanswered (a late allow still
 # works: the worker is told to retry). Empty where this chartroom has no broker.
@@ -111,11 +120,11 @@ app_snapshot_json() {
     --argjson inbox "$(inbox_items_json)" --argjson artifacts "$(artifacts_json --open)" \
     --argjson cards "$(asks_json --all)" --argjson answers "$answers" --argjson tells "$(tells_json --all)" \
     --argjson snoozes "$(snoozes_json)" --argjson focus "$(focus_json)" --argjson requests "$(requests_json)" --argjson initiatives "$(initiatives_json)" \
-    --argjson permits "$(app_permits_json)" \
+    --argjson permits "$(app_permits_json)" --argjson hold "$(app_push_hold)" --argjson now "$(date +%s)" \
     '{home: $home, home_name: (if $home_name == "" then ($home | split("/") | last) else $home_name end),
       machine: $machine, version: $version, rows: ., inbox: $inbox, artifacts: $artifacts, cards: $cards,
       answers: $answers, tells: $tells, snoozes: $snoozes, focus: $focus, requests: $requests, initiatives: $initiatives,
-      permits: $permits}' >"$f"
+      permits: $permits, hold: $hold, now: $now}' >"$f"
   local _agents _usage _sm
   _agents="$(spread_summary)"
   _usage="$(usage_rows_json "$(jq -c '.rows // []' "$f")")"
@@ -280,9 +289,8 @@ cmd_app() {
   local push; push="$(cfg APP_PUSH '' off)"
   [[ "$push" == on ]] || push=off
   args+=(--push "$push" --push-subject "$(cfg APP_PUSH_SUBJECT '' 'mailto:chartroom@example.com')")
-  # a worker's card or decision is the XO's first: pushed only if still open after this many seconds
-  local hold; hold="$(cfg APP_PUSH_HOLD '' 120)"
-  [[ "$hold" =~ ^[0-9]+$ ]] || hold=120
+  # a worker's card or decision is the XO's first: the same hold the snapshot uses to list a card
+  local hold; hold="$(app_push_hold)"
   args+=(--push-hold "$hold")
   [[ $daemon -eq 1 ]] || exec "${CR_PY[@]}" "${args[@]}"
   # the server is a LaunchAgent here (app service on): launchd starts it, never a nohup copy beside it

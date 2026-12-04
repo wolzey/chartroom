@@ -8,6 +8,9 @@
 # Built so later stories add rows to `route($ctx)` here, never to the three callers.
 # Rules active now (all other rows keep today's routing):
 #   A20 anything `--breaking` reaches the desk first (even a cold review)
+#   C0  an open permission card inside its hold is off the desk (below)
+#   C4  a card the XO handed to the commander is on the desk at once
+#   C5  an open card past the hold, or with no more than the hold left on its clock, is on the desk
 #   B1  a cold review task (`review_of` set), in any state, is never on the desk (below)
 #   E3  "Approvals not yet in a brief" (recorded chat approvals) leave the desk (below)
 #   A5  `awaiting-input` leaves the desk; the second mate or the XO handles it (below)
@@ -46,19 +49,49 @@ def artifact_held($f; $owner_card):
   elif $owner_card != null then ($owner_card.in_focus == false)
   else ({project: (.project // null), title: (.title // "")} | focus_item($f) | not) end;
 
-# Route one signal against $ctx ({open_asks: {"task:<id>": true, "inbox:<short_id>": true}}).
+# The XO handed this card to the commander (`chartroom permit escalate`). A missing `by` counts as
+# the XO, the same way the pusher reads it. The second mate hands a card to the XO. A boolean
+# `escalated` is not a hand-over.
+def permit_xo_handover:
+  (.escalated | type) == "object" and ((.escalated.by // "xo") != "second-mate");
+
+# An open card is past the hold the pusher uses: its age has reached the hold, or it is blocking
+# and the clock has no more than the hold left. No created time fails open onto the desk. `$now`
+# and `$hold` are epoch seconds and the hold length, from the caller, so the list and the push
+# share one clock. A non-open card is not past the hold here; it keeps today's hour on the desk.
+def permit_past_hold($now; $hold):
+  if (.state // "open") != "open" then false
+  elif (.created_epoch | type) != "number" then true
+  elif ($now - .created_epoch) >= $hold then true
+  elif (.blocking == true) and ((.expires_epoch | type) == "number") and ((.expires_epoch - $now) <= $hold) then true
+  else false end;
+
+# Route one signal against $ctx ({open_asks, now, hold}).
 # Signal shape:
 #   {surface: "task"|"review"|"inbox"|"approval"|"artifact"|"card"|"stories"|"permit"|"escalation"|"relay"|"tell"|"login",
-#    id?, state?, review_of?, breaking?, kind?, owner_type?, owner?, re?}
+#    id?, state?, review_of?, breaking?, kind?, owner_type?, owner?, re?,
+#    escalated?, created_epoch?, expires_epoch?, blocking?}
 def route($ctx):
   ($ctx.open_asks // {}) as $open
   | if .breaking == true then
       # A20: anything --breaking reaches the desk first (matches prototype/route.js).
       _routed("A20"; "desk"; "you"; null)
     elif .surface == "permit" then
-      # Hold filtering (C0/C4/C5) is story 4; every open/recent permission card stays on the desk
-      # today (preserving the fail-open push backstop), even when its task is a cold review.
-      _routed("C4"; "desk"; "you"; null)
+      # C0/C4/C5, before the cold-review check, so a cold review's card keeps the fail-open
+      # backstop. An open card stays off the desk for the hold (the second mate or the XO answers
+      # it). The XO's hand-over is the commander's at once. A card still open past the hold, or
+      # with no more than the hold left on its clock, is on the desk. Expired and lapsed cards
+      # stay on the desk for the hour they are still listed. Answered and denied cards never
+      # reach the router.
+      if (.state // "open") == "open" and permit_xo_handover then
+        _routed("C4"; "desk"; "you"; null)
+      elif (.state // "open") == "open" and permit_past_hold($ctx.now // now; $ctx.hold // 120) then
+        _routed("C5"; "desk"; "you"; null)
+      elif (.state // "open") == "open" then
+        _routed("C0"; "below"; "second-mate"; null)
+      else
+        _routed("hour"; "desk"; "you"; null)
+      end
     elif .surface == "review" or ((.review_of // "") != "") then
       # B1: a cold review task, in any state, is never on the desk; it stays on its parent's ticket.
       _routed("B1"; "below"; "code"; null)

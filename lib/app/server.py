@@ -638,15 +638,17 @@ class Pusher:
     starts, or when a home is first read, is only remembered. Payloads are encrypted end to end;
     the browser maker's push service sees the endpoint, the size and the time, never the words.
 
-    The XO answers first. A worker's permission card or decision (or plan approval) wakes the XO at
-    once, and is pushed only if it is still open after `hold` seconds (CHARTROOM_APP_PUSH_HOLD):
-    at once if it is breaking, the XO handed it over (`chartroom permit escalate`), or a card has
-    less than the hold left on its clock. An item answered first is never pushed: when its hold is
-    over, its home is read once more and only what is still open then is pushed (a home is read
-    minutes apart when nobody looks, so the last read may be older than the answer). One pushed and
-    then answered is withdrawn: a "close" push to the devices that got it (never to Apple's
-    service, which revokes a subscription whose push shows nothing; the app clears it there when
-    it opens)."""
+    The XO answers first. A worker's permission card is pushed when the snapshot lists it, on the
+    same hold the desk router used (CHARTROOM_APP_PUSH_HOLD): off the desk while that hold is
+    running (those cards are in `holding`, tracked here, not pushed), and listed once the hold has
+    passed, the XO handed it over (`chartroom permit escalate`), or less than the hold is left on
+    its clock. A decision or plan approval is pushed only if it is still open after `hold` seconds
+    from when this server first saw it, at once if it is breaking. An item answered first is never
+    pushed: when its hold is over, its home is read once more and only what is still open then is
+    pushed (a home is read minutes apart when nobody looks, so the last read may be older than the
+    answer). One pushed and then answered is withdrawn: a "close" push to the devices that got it
+    (never to Apple's service, which revokes a subscription whose push shows nothing; the app
+    clears it there when it opens)."""
 
     def __init__(self, hub, fleet, root, state_dir, mode, subject, hold=120):
         self.hub, self.fleet = hub, fleet
@@ -744,22 +746,37 @@ class Pusher:
         return 200, {"ok": True, "devices": len(self.subs)}
 
     def scan(self):
-        """The open items now; those not seen before, from a source read before, are new."""
+        """The open items now; those not seen before, from a source read before, are new.
+
+        Needs me items are listed: the push may send them. Cards still inside the hold live in
+        `holding`. They are tracked so the clock runs, and not pushed until a later read lists
+        them. A key in both is the listed one.
+        """
         now, cur, read = iso(), {}, set()
         for name in list(self.hub.order):
             h = self.hub.homes.get(name)
             if not h or h.snapshot is None:
                 continue
             read.add(name)
-            for it in h.snapshot.get("needs") or []:
+            snap = h.snapshot
+            listed = {}
+            for it in snap.get("needs") or []:
                 if it.get("held") or it.get("sent") or (it.get("snoozed_until") or "") > now:
                     continue
-                cur[name + ":" + str(it.get("id"))] = (name, it)
+                listed[name + ":" + str(it.get("id"))] = it
+            for key, it in listed.items():
+                cur[key] = (name, it, True)
+            for it in snap.get("holding") or []:
+                if it.get("held") or it.get("sent") or (it.get("snoozed_until") or "") > now:
+                    continue
+                key = name + ":" + str(it.get("id"))
+                if key not in listed:
+                    cur[key] = (name, it, False)
         fv = self.fleet.value
         if fv is not None:
             read.add("fleet")
             for it in fv.get("needs") or []:
-                cur["fleet:" + str(it.get("id"))] = ("fleet", it)
+                cur["fleet:" + str(it.get("id"))] = ("fleet", it, True)
         new = [k for k in cur if k not in self.seen and cur[k][0] in self.ready]
         self.ready |= read
         self.seen = set(cur) | {k for k in self.seen if k.split(":", 1)[0] not in read}
@@ -780,21 +797,37 @@ class Pusher:
         e = it.get("escalated")
         return e if isinstance(e, dict) and e.get("by") != "second-mate" else None
 
-    def due(self, it, first):
-        """When an item seen first at `first` is pushed (epoch seconds)."""
+    def due(self, it, first, now=None):
+        """When an item seen first at `first` is pushed (epoch seconds).
+
+        A permission card uses the router's clock: created + hold, or at once when the snapshot
+        would already list it (handed over, breaking, or the card's own clock is inside the hold).
+        A card with no created time keeps first + hold, so a push that cannot see when the card
+        was raised still waits out one hold. A decision keeps first + hold.
+        """
+        now = time.time() if now is None else now
         if not self.xo_first(it) or it.get("breaking") or self.handed_on(it):
             return first
         if it.get("kind") == "permission" and it.get("blocking") and not it.get("missed"):
             try:
-                if float(it.get("expires_epoch")) - time.time() <= self.hold:
+                if float(it.get("expires_epoch")) - now <= self.hold:
                     return first
             except (TypeError, ValueError):
                 pass
+        if it.get("kind") == "permission":
+            try:
+                created = float(it.get("created_epoch"))
+            except (TypeError, ValueError):
+                return first + self.hold
+            if now - created >= self.hold:
+                return first
+            return created + self.hold
         return first + self.hold
 
     def step(self, now=None):
         """One round after a read: hold what is new, push what is due and still open, withdraw
-        what was pushed and is open no more."""
+        what was pushed and is open no more. A card the snapshot has not listed yet is not pushed,
+        even when its hold is over: the home is read again, and the next listed read is the push."""
         now = time.time() if now is None else now
         # before the scan: a read that ends during it confirms the next round, not this older list
         reads = {n: h.read_from for n, h in list(self.hub.homes.items())}
@@ -806,7 +839,13 @@ class Pusher:
                 del self.first[key]
                 self.asked.pop(key, None)
                 continue
-            due = self.due(hit[1], self.first[key])
+            listed = hit[2] if len(hit) > 2 else True
+            due = self.due(hit[1], self.first[key], now)
+            if now >= due and not listed:
+                if key not in self.asked:
+                    self.asked[key] = now
+                    self.hub.refresh(hit[0])
+                continue
             if now >= due and (due == self.first[key] or self.confirmed(key, hit[0], now, reads)):
                 del self.first[key]
                 self.asked.pop(key, None)

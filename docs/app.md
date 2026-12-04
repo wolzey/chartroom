@@ -126,8 +126,9 @@ On the brain itself, before Serve is set up, `chartroom app serve --daemon --no-
   - closed: a new window opens at the item. An installed app may open at its start page instead, so the worker keeps the target for two minutes, and a page that starts asks for it once.
 - **Web Push, for a closed app.** Off unless the brain's config says `CHARTROOM_APP_PUSH=on`. Then the server sends each new item through the push service of the browser's maker (Apple, Google, Mozilla). The payload is encrypted end to end (RFC 8291, `lib/app/push.mjs` with node's built-in `node:crypto`), so that service sees only the endpoint, the size and the time. It needs node on the brain; `chartroom app doctor` says whether push can send. `CHARTROOM_APP_PUSH_SUBJECT` is the contact the push services see (a `mailto:` or `https:` URL; the default is a placeholder). On iOS, push reaches only the installed app (iOS 16.4 or later).
 - **The XO answers first.** A worker's permission card, or a worker's decision or plan approval, wakes the XO at once.
-  - **When it is pushed:** only if it is still open after `CHARTROOM_APP_PUSH_HOLD` seconds (120 by default), by a read of its home made then, so it comes that read later. One the XO answers on a ruling never reaches your devices.
-  - **When it is pushed at once:** a breaking one; one the XO hands over with `chartroom permit escalate <p-id> [--note …]`, which the card then marks as "The XO left this one to you"; and a card with less than the hold left on its clock.
+  - **When a card is on Needs me:** on the same hold as the push. An open card stays off Needs me while `CHARTROOM_APP_PUSH_HOLD` seconds (120 by default) are still running. It is listed once that hold has passed, once the XO hands it over with `chartroom permit escalate`, or once less than the hold is left on its clock. A cold review's card uses the same rule.
+  - **When it is pushed:** when Needs me lists it, so the list and the push agree. A decision or plan approval is pushed only if it is still open after the hold, by a read of its home made then. One the XO answers on a ruling never reaches your devices.
+  - **When it is pushed at once:** a breaking decision; a card the XO hands over with `chartroom permit escalate <p-id> [--note …]`, which the card then marks as "The XO left this one to you"; and a card with less than the hold left on its clock.
   - **Withdrawn when answered:** a pushed item answered later is withdrawn. A "close" push takes the notification away instead of leaving it to say it was answered.
   - **iPhone and iPad:** Apple's push service revokes a subscription whose push shows nothing, so Apple devices get no "close" push. There the app closes such notifications when it opens. Posted cards (`chartroom ask`) and inbox questions are already for you, and push at once.
 - **What the server keeps.** The VAPID keys and each device's subscription live beside the pid file (`app-push-keys.json`, `app-push-subs.json`, both 0600), never in a home. A subscription is a write (the same checks), only for an https endpoint, 20 devices at most; one the push service reports gone (404, 410) is dropped. An item is pushed once, when it first appears; what is open when the server starts, or when a home is first read, is only remembered.
@@ -143,7 +144,7 @@ On the brain itself, before Serve is set up, `chartroom app serve --daemon --no-
 ## What it reads, and how
 
 - **Which homes.** The server reads every registered home on the machine (`chartroom homes --json`) and leaves out client homes, whose records live on their brain. A home registered later appears within a minute.
-- **How each home is read.** Each home has its own background thread running `chartroom app snapshot --json` in it. That is `lib/app.sh` plus `lib/app/snapshot.jq` (including `lib/route.jq`, the shared desk router also used by `lib/lanes.jq` and `lib/todo.jq`): the task rows `status` builds, the inbox, open artifacts, cards and their answers, snoozes and the told messages, classified there and never in the server. Cold reviews (`review_of` set), recorded chat approvals, `awaiting-input` tasks and drafts owned by an open ask (which fold onto their ask's card) stay off Needs me.
+- **How each home is read.** Each home has its own background thread running `chartroom app snapshot --json` in it. That is `lib/app.sh` plus `lib/app/snapshot.jq` (including `lib/route.jq`, the shared desk router also used by `lib/lanes.jq` and `lib/todo.jq`): the task rows `status` builds, the inbox, open artifacts, cards and their answers, snoozes and the told messages, classified there and never in the server. Cold reviews (`review_of` set), recorded chat approvals, `awaiting-input` tasks and drafts owned by an open ask (which fold onto their ask's card) stay off Needs me. An open permission card follows the same hold as its push, including a card raised on a cold review.
 - **When.** A thread looks every 2 s at the home's change stamp and the few files the app writes. It reads again when one moves, and at least every 20 s, because a worker's live state changes with no record written.
 - **Usage.** Each home's snapshot carries its subscription readings as `usage` (`lib/usage.sh`).
   Every home keeps its own, so one agent on one machine may be read in several homes; `app/src/model.js`
@@ -210,7 +211,7 @@ The page never waits on a verb:
 
 ## Permission cards
 
-A Claude worker's tool call that chartroom's policy would not answer by itself waits on the commander as a permission card (the permission broker: `lib/permit.sh`, `docs/permits.md`). In Needs me:
+A Claude worker's tool call that chartroom's policy would not answer by itself waits on the commander as a permission card (the permission broker: `lib/permit.sh`, `docs/permits.md`). An open card stays off Needs me for `CHARTROOM_APP_PUSH_HOLD` seconds (120 by default), the same hold the push uses, so the second mate or the XO can answer it first. It is listed once that hold has passed, once the XO escalates it (`chartroom permit escalate`), or once less than the hold is left on its clock. That includes a card on a cold review. A card that expired or lapsed stays for the same hour as before. In Needs me:
 
 - **What it shows.**
   - **The lead:** what the worker wants, in a sentence ("Wants to use your Azure login to read who can approve deploys"), from its own description and the rule.
@@ -222,7 +223,7 @@ A Claude worker's tool call that chartroom's policy would not answer by itself w
   - The first answer wins. A second one fails with the broker's own words, which name the first.
 - **A missed card.** One whose wait ran out, or that the worker went on without, stays for an hour with "Allow now (the worker will retry)" and no Deny. The broker takes only a late allow, and then tells the worker to run the call again.
 - **Order and safety.** Live blocking cards come first, nearest expiry first; they are the only items with a clock. A task waiting on its card shows the card, not a bare "decision". No key press, bulk action or snooze answers one: Enter only puts the cursor in the note.
-- **Notifications.** A new card notifies (and pushes, when push is on) as "Allow <the call>?".
+- **Notifications.** A card notifies (and pushes, when push is on) as "Allow <the call>?" once it is on Needs me.
 
 ## Cards and answers
 

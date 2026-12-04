@@ -10,9 +10,9 @@ are stable from 0.1.0.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
-  helper (app-only surfaces like posted cards, proposed stories and permission cards keep their
-  existing desk routing — card hold belongs to a later story, and the board and todo never listed
-  permission cards; untagged inbox lines stay on the board and todo until tagged). First rules:
+  helper (app-only surfaces like posted cards and proposed stories keep their existing desk
+  routing; permission cards follow the hold, below; the board and todo never listed permission
+  cards; untagged inbox lines stay on the board and todo until tagged). First rules:
   `--breaking` tasks and `[breaking]` drafts always reach the desk first (even from a cold review
   or an owned draft); non-breaking cold review tasks (`review_of` set, carried by `status_rows`)
   stay off the desk in every state, finished ones (`review`/`done`) stay out of the board's lanes
@@ -27,6 +27,13 @@ are stable from 0.1.0.
   `crew-view`), while unowned drafts stay on the desk across all three surfaces (openable via
   `chartroom artifact show` in `crew-view`) and follow focus mode consistently across `status`,
   `board`, `todo` and the app.
+- Permission cards follow the hold (`CHARTROOM_APP_PUSH_HOLD`, 120 s by default), decided in the
+  shared desk router. An open card stays off Needs me while that hold is still running. It is
+  listed once the hold has passed, once the XO hands it over with `chartroom permit escalate`, or
+  once a blocking card has no more than the hold left on its clock. A cold review's card uses the
+  same rule. The push reads that same hold and sends a card when Needs me lists it. Expired and
+  lapsed cards stay on the desk for the same hour as before. The board and `chartroom todo` still
+  do not list permission cards.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown

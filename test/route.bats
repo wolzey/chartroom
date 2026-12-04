@@ -18,8 +18,8 @@ setup() {
         ({surface: "task", id: "r1", state: "review", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r2", state: "failed", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r3", state: "stopped-silent", review_of: "t-ask"} | route({open_asks: $open})),
-        ({surface: "permit", review_of: "t-ask", escalated: false} | route({open_asks: $open})),
-        ({surface: "permit", review_of: "t-ask", escalated: true} | route({open_asks: $open})),
+        ({surface: "permit", review_of: "t-ask", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} | route({open_asks: $open, now: 1000, hold: 120})),
+        ({surface: "permit", review_of: "t-ask", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} | route({open_asks: $open, now: 1200, hold: 120})),
         ({surface: "approval"} | route({open_asks: $open})),
         ({surface: "task", id: "t-p", state: "awaiting-input"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "message", owner_type: "inbox", owner: "i-10a1"} | route({open_asks: $open})),
@@ -31,7 +31,32 @@ setup() {
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["C4","desk",null],["C4","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["C0","below",null],["C5","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+}
+
+@test "route.jq: an open permission card follows the hold, and a cold review's card still fails open" {
+  out="$(jq -nc -L "$REPO_ROOT/lib" '
+    include "route";
+    def sig($extra): {surface: "permit", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} + $extra;
+    def at($now; $hold): {now: $now, hold: $hold};
+    [
+      (sig({}) | route(at(1000; 120))),
+      (sig({}) | route(at(1120; 120))),
+      (sig({escalated: {by: "xo", note: "yours"}}) | route(at(1000; 120))),
+      (sig({escalated: {note: "yours"}}) | route(at(1000; 120))),
+      (sig({escalated: {}}) | route(at(1000; 120))),
+      (sig({escalated: {by: "second-mate"}}) | route(at(1000; 120))),
+      (sig({escalated: true}) | route(at(1000; 120))),
+      (sig({review_of: "t-parent"}) | route(at(1000; 120))),
+      (sig({review_of: "t-parent"}) | route(at(1120; 120))),
+      (sig({created_epoch: null}) | route(at(1000; 120))),
+      (sig({expires_epoch: 1120}) | route(at(1000; 120))),
+      (sig({state: "expired"}) | route(at(1000; 120))),
+      (sig({state: "lapsed"}) | route(at(1000; 120))),
+      (sig({blocking: false, expires_epoch: 1000}) | route(at(1000; 120))),
+      (sig({}) | route(at(1000; 0)))
+    ] | map([.rule, .route])')"
+  [ "$out" = '[["C0","below"],["C5","desk"],["C4","desk"],["C4","desk"],["C4","desk"],["C0","below"],["C0","below"],["C0","below"],["C5","desk"],["C5","desk"],["C5","desk"],["hour","desk"],["hour","desk"],["C0","below"],["C5","desk"]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -148,14 +173,18 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # A working task with an open blocking permission card does NOT swallow or duplicate its draft (nor attach pages)
+  # A working task with an open blocking permission card does NOT swallow or duplicate its draft (nor attach pages).
+  # The card is still inside the hold, so it is off Needs me.
   [ "$(jq -c '[.needs[] | select(.type == "artifact") | .id] | sort' <<<"$snap")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | .id] | sort' <<<"$board")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.todo.items[] | select(.type == "artifact") | .ref] | sort' <<<"$todo")" = '["t-old/api-draft","t-work/note"]' ]
-  [ "$(jq -c '.needs[] | select(.permit == "p-work") | .artifacts' <<<"$snap")" = '[]' ]
+  [ "$(jq '[.needs[] | select(.permit == "p-work")] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq -c '.holding[] | select(.permit == "p-work") | .artifacts' <<<"$snap")" = '[]' ]
 
-  # A decision task's draft folds identically across all three (and rides on its permission card in snapshot)
-  [ "$(jq -c '.needs[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
+  # A decision task's draft folds identically on the board and todo, and rides on its permission card.
+  # During the hold that card is in holding, and the bare decision stays off Needs me.
+  [ "$(jq -c '.holding[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
+  [ "$(jq '[.needs[] | select(.task == "t-dec" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
   [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-dec") | .artifacts | map(.ref)' <<<"$board")" = '["t-dec/steps"]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "t-dec") | .artifacts | map(.ref)' <<<"$todo")" = '["t-dec/steps"]' ]
 
@@ -336,7 +365,7 @@ setup() {
   [ "$a_held" = "0" ]
 }
 
-@test "parity: permission cards keep existing desk routing (including cold reviews), while cold review tasks stay off the desk" {
+@test "parity: permission cards follow the hold, and a cold review's card past the hold is on the desk" {
   local now rows inbox permits snap_in snap board todo
   now="$(date +%s)"
   rows='[
@@ -348,12 +377,14 @@ setup() {
   inbox='{"waiting":[],"approvals":[],"relays":[]}'
   permits="$(jq -nc --argjson now "$now" '[
     {id:"p-rev",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
+    {id:"p-cold",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:($now-200),expires_epoch:($now+900),blocking:true,tool:"Bash",input:{command:"git diff"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git diff:*",state:"open"},
     {id:"p-esc",task:"r-esc",created:"2026-01-02T01:35:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git push:*",state:"open",escalated:{at:"2026-01-02T01:36:00Z",by:"xo",note:"needs your call"}},
     {id:"p-brk",task:"r-brk-perm",created:"2026-01-02T02:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"}
   ]')"
-  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson permits "$permits" '
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson permits "$permits" --argjson now "$now" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:[],cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:$permits}')"
+     artifacts:[],cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:$permits,
+     now:$now,hold:120}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts '[]' --argjson artifact_counts '{"open":0,"message":0,"runbook":0,"note":0,"page":0}' \
@@ -361,13 +392,17 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts '[]' -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # Every open permission card keeps its existing Needs me routing (story 4 handles card hold);
-  # non-breaking cold review tasks themselves stay off Needs me, board needs_you and todo
+  # Inside the hold the card is off the desk (holding). The XO's hand-over and a cold review's card
+  # past the hold are on the desk. The cold review task itself stays off. Board and todo never list cards.
   [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["t-parent"]' ]
-  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-brk","p-esc","p-rev"]' ]
+  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-cold","p-esc"]' ]
+  [ "$(jq -c '[.holding[] | .id] | sort' <<<"$snap")" = '["p-brk","p-rev"]' ]
   [ "$(jq -r '.needs[] | select(.id == "p-esc") | .escalated.by' <<<"$snap")" = "xo" ]
+  [ "$(jq '[.needs[] | select(.task == "r-perm" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
   [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = '["r-brk-perm","t-parent"]' ]
   [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = '["r-brk-perm","t-parent"]' ]
+  [ "$(jq '[.lanes.needs_you[], .lanes.in_progress[], .lanes.on_hold[], .lanes.ready[], .lanes.recent[] | select(.id | startswith("p-"))] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq '[.todo.items[] | select(.ref | startswith("p-"))] | length' <<<"$todo")" -eq 0 ]
   [ "$(jq -r '.tasks[] | select(.id == "r-perm") | [.status, .warning] | @tsv' <<<"$snap")" = $'waiting\tcold review (decision)' ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-perm") | .reason' <<<"$board")" = "cold review (decision)" ]
 }

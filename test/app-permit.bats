@@ -46,7 +46,8 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
     def card($id; $task; $b; $exp; $state): {id: $id, task: $task, created: "2026-01-01T00:00:00Z", created_epoch: $now, expires_epoch: ($now + $exp),
       blocking: $b, tool: "Bash", input: {command: "git push origin main"}, desc: "Bash \"git push origin main\"", cwd: "/w", why: "Push it",
       rule: "commander:outward", reason: "git-push", pattern: "git push:*", reason_denied: null, state: $state, answer: null, late: null};
-    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
+    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
+     inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
      snoozes: {}, focus: null, requests: [], initiatives: [],
      rows: [{id: "t-push", short_id: "abcd", title: "Ship gift cards", project: "shop", state: "decision", live: "working", prs: [],
              ask: {id: "ev-t-push-0", kind: "decision", line: "2025-12-31T00:00:00Z decision: an older question"}},
@@ -55,29 +56,43 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
      permits: [card("p-aaaa"; "t-push"; true; 600; "open"), card("p-bbbb"; "t-other"; false; 0; "open"),
                card("p-cccc"; "t-other"; true; -60; "expired"), card("p-dddd"; "t-gone"; true; 600; "open"),
                card("p-eeee"; "t-push"; true; 120; "open")]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  # the live blocking ones first, nearest expiry first; then the rest
-  [ "$(jq -r '[.needs[] | .permit // .id] | join(" ")' <<<"$s")" = "p-eeee p-aaaa p-bbbb p-cccc" ]
-  [ "$(jq -r '.needs[1] | "\(.kind) \(.group) \(.task) \(.title) \(.command) | \(.cwd) | \(.why) | \(.reason) (\(.rule)) | \(.pattern) | \(.ref)"' <<<"$s")" = \
+  # inside the hold: off the desk. On the desk: the card whose clock is inside the hold, and the
+  # expired one (still listed for the hour). Live blocking first.
+  [ "$(jq -r '[.needs[] | .permit // .id] | join(" ")' <<<"$s")" = "p-eeee p-cccc" ]
+  [ "$(jq -r '[.holding[] | .id] | sort | join(" ")' <<<"$s")" = "p-aaaa p-bbbb" ]
+  [ "$(jq -r '.needs[] | select(.permit == "p-eeee") | "\(.kind) \(.group) \(.task) \(.title) \(.command) | \(.cwd) | \(.why) | \(.reason) (\(.rule)) | \(.pattern) | \(.ref)"' <<<"$s")" = \
     "permission decide t-push Ship gift cards git push origin main | /w | Push it | git-push (commander:outward) | git push:* | null" ]
-  [ "$(jq -r '[.needs[] | select(.permit == "p-bbbb", .permit == "p-cccc") | "\(.blocking):\(.missed)"] | join(" ")' <<<"$s")" = "false:false true:true" ]
-  # no bare "decision" item for t-push, and nothing for a closed task
+  [ "$(jq -r '.needs[] | select(.permit == "p-eeee") | .created_epoch' <<<"$s")" = "$now" ]
+  [ "$(jq -r '.holding[] | select(.permit == "p-aaaa") | .created_epoch' <<<"$s")" = "$now" ]
+  [ "$(jq -r '.needs[] | select(.permit == "p-cccc") | "\(.blocking):\(.missed)"' <<<"$s")" = "true:true" ]
+  [ "$(jq -r '.holding[] | select(.permit == "p-bbbb") | "\(.blocking):\(.missed)"' <<<"$s")" = "false:false" ]
+  # no bare "decision" item for t-push while its open card is only in holding, and nothing for a closed task
   [ "$(jq -r '[.needs[] | select(.type == "task")] | length' <<<"$s")" -eq 0 ]
-  [ "$(jq -r '.counts.needs' <<<"$s")" -eq 4 ]
-  # escalated: the XO's hand-over (by defaults to xo) is kept; a second-mate record is no hand-over
-  # to the commander (the second mate hands cards to the XO), so the card shows none
-  local esc
-  for esc in '{"at": "2026-01-01T00:00:05Z", "by": "second-mate", "note": "needs commander"}@null' \
-             '{"at": "2026-01-01T00:00:05Z", "note": "needs you"}@xo needs you'; do
-  se="$(jq -n --argjson now "$now" --argjson esc "${esc%@*}" '
-    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
+  [ "$(jq -r '.counts.needs' <<<"$s")" -eq 2 ]
+  # a second-mate record is no hand-over, so a fresh card stays off the desk
+  se="$(jq -n --argjson now "$now" '
+    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
+     inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
      snoozes: {}, focus: null, requests: [], initiatives: [],
      rows: [{id: "t-push", short_id: "abcd", title: "Ship gift cards", project: "shop", state: "decision", live: "working", prs: []}],
      permits: [{id: "p-sm11", task: "t-push", created: "2026-01-01T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 600),
                 blocking: true, tool: "Bash", input: {command: "git push origin main"}, desc: "Bash \"git push origin main\"", cwd: "/w", why: "Push it",
                 rule: "commander:outward", reason: "git-push", pattern: "git push:*", reason_denied: null, state: "open", answer: null, late: null,
-                escalated: $esc}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  [ "$(jq -r '.needs[0].escalated | if . == null then "null" else "\(.by) \(.note)" end' <<<"$se")" = "${esc#*@}" ]
-  done
+                escalated: {"at": "2026-01-01T00:00:05Z", "by": "second-mate", "note": "needs commander"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq '[.needs[] | select(.permit == "p-sm11")] | length' <<<"$se")" -eq 0 ]
+  [ "$(jq -r '.holding[] | select(.permit == "p-sm11") | .escalated' <<<"$se")" = null ]
+  # the XO's hand-over (by defaults to xo) is on the desk at once, and the card says so
+  se="$(jq -n --argjson now "$now" '
+    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
+     inbox: {}, artifacts: [], cards: [], answers: {}, tells: [],
+     snoozes: {}, focus: null, requests: [], initiatives: [],
+     rows: [{id: "t-push", short_id: "abcd", title: "Ship gift cards", project: "shop", state: "decision", live: "working", prs: []}],
+     permits: [{id: "p-sm11", task: "t-push", created: "2026-01-01T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 600),
+                blocking: true, tool: "Bash", input: {command: "git push origin main"}, desc: "Bash \"git push origin main\"", cwd: "/w", why: "Push it",
+                rule: "commander:outward", reason: "git-push", pattern: "git push:*", reason_denied: null, state: "open", answer: null, late: null,
+                escalated: {"at": "2026-01-01T00:00:05Z", "note": "needs you"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -r '.needs[] | select(.permit == "p-sm11") | "\(.escalated.by) \(.escalated.note)"' <<<"$se")" = "xo needs you" ]
+  [ "$(jq '[.holding[] | select(.permit == "p-sm11")] | length' <<<"$se")" -eq 0 ]
 }
 
 @test "snapshot: without the broker, no permission items and nothing breaks" {
@@ -91,6 +106,8 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
 
 @test "the app answers a card through the broker: once by app; a second answer is refused and says who won" {
   has_broker || skip "needs the permission broker (chartroom permit)"
+  # hold 0: a fresh card is on the desk at once, so this test can answer it. The default hold is unchanged.
+  export CHARTROOM_APP_PUSH_HOLD=0
   app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
   export CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/acme"
   t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge")) | .id')"
@@ -121,7 +138,7 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
 
 @test "a card the broker's hook raises shows in Needs me, and the app's allow reaches the waiting call" {
   has_broker || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_PERMIT_WAIT_SECONDS=30
+  export CHARTROOM_PERMIT_WAIT_SECONDS=30 CHARTROOM_APP_PUSH_HOLD=0
   app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
   export CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/acme"
   t="$(cr status --json | jq -r '.[] | select(.title | test("sitemap")) | .id')"
@@ -189,12 +206,14 @@ as_commander() {
     '{ts:$ts, task:$t, wake_kind:"permit", mode:"on", tier:"fast-escalate", model:null, action:"escalate", ruling:null, ref:"p-9e8d", duration_ms:12, outcome:"ok", note:"push needs commander"}' \
     >>"$CHARTROOM_HOME/second-mate/audit.ndjson"
   local snap; snap="$(cr app snapshot --json)"
-  # the card is the XO's: nothing on it says it was handed to the commander
-  [ "$(jq -r '.needs[] | select(.permit == "p-9e8d") | .escalated' <<<"$snap")" = null ]
+  # the card is the XO's, still inside the hold: off the desk, and nothing on it says it was handed over
+  [ "$(jq '[.needs[] | select(.permit == "p-9e8d")] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq -r '.holding[] | select(.permit == "p-9e8d") | .escalated' <<<"$snap")" = null ]
   [ "$(jq -r '.second_mate | "\(.mode) \(.counts_24h.fast_escalated) \(.recent | length)"' <<<"$snap")" = "on 1 1" ]
   # an escalated record of the second mate's own (as older versions wrote) is no hand-over either
   printf '%s\n' '{"by":"second-mate","note":"old","at":"2026-12-01T00:00:00Z"}' >"$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
-  [ "$(cr app snapshot --json | jq -r '.needs[] | select(.permit == "p-9e8d") | .escalated')" = null ]
+  [ "$(cr app snapshot --json | jq '[.needs[] | select(.permit == "p-9e8d")] | length')" -eq 0 ]
+  [ "$(cr app snapshot --json | jq -r '.holding[] | select(.permit == "p-9e8d") | .escalated')" = null ]
   rm -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
   # The push: the second mate's card waits out the hold; the XO's hand-over and a breaking card go at once
   local out
