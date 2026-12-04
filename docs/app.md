@@ -67,9 +67,16 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   with no type is still shown, and marked guessed. A typed card stays open until it is
   answered, withdrawn by name, or its task is accepted or closed. A steer, a comment, a
   nudge, or a progress report does not close it, and answering one card does not cancel
-  another. A card stays on the ask it was posted for. A later ask does not take its buttons,
-  and a card still unlinked when `done` is logged, or posted after it, stays on the review
-  row. The row keeps its kind. Answering the card keeps that row sent. Only an explicit
+  another. A card stays on the ask it was posted for. A worker's card posted while an older
+  ask is still open moves to the next ask, so that ask shows once. A progress report, a
+  steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
+  after it, a later ask does not take it. A worker's card still unlinked when `done` is
+  logged stays on the review row, and one posted after that `done` does too. A card posted
+  from outside the worker, while no ask is open, stays its own card. The
+  row keeps its kind. Answering a card on a live row marks that row sent. Answering one on
+  a review row does not: the task stays until it is accepted. A card on its own uses decide
+  or approve as its kind. A report that says Need: is a guessed do. A decision that says
+  Need:, and has no options, is not. Only an explicit
   marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
   or a trailing `RECOMMENDED`, one per question at most. An ask with
   several questions is a grilling round, answered on its own page and submitted together. The
