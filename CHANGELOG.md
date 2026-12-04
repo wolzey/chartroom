@@ -389,6 +389,13 @@ are stable from 0.1.0.
   the value an earlier assignment gave it, so `F=x; for F in ~/.zshrc; do echo hi > $F; done` was local work. Such a
   variable is no longer read, and a sourced file or `eval` makes the policy forget them all. `${N}p` now reads as N's
   value and then `p` (it was read as the value and then `}p`).
+- The second mate's fence missed a line that sets a variable changing what a program runs or loads: its pattern matched
+  only variables named exactly `GIT_`, `LD_` or `DYLD_`, so `export GIT_EXTERNAL_DIFF=/x/evil.sh; git diff`,
+  `set -a; GIT_EXTERNAL_DIFF=...; git diff` and `export DYLD_INSERT_LIBRARIES=...; ls` were local work it could answer.
+  Any `GIT_*`, `LD_*` or `DYLD_*` now counts, as do `HOME`, `XDG_CONFIG_HOME`, `EDITOR`, `VISUAL`, `PAGER`, `LESSOPEN`,
+  `LESSCLOSE`, `ZDOTDIR`, `SHELL`, `npm_config_*` and more interpreters' paths and options, set by an assignment
+  or named by `export`, `read`, `printf -v`, `for` or another builtin that sets a variable by name; such a card
+  goes to the commander. The worker policy is unchanged: these lines are still local work for the worker.
 
 ## [0.2.0] - 2026-11-22
 

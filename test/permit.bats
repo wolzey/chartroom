@@ -2260,6 +2260,63 @@ EOF
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
+
+  # 4. A variable that changes what a program runs or loads, however the line sets it: the worker
+  # policy reads each of these lines as local work, so only the fence's environment check stops
+  # the second mate answering one (GIT_EXTERNAL_DIFF and the like matched only as GIT_ exactly).
+  for cmd in \
+    "export GIT_EXTERNAL_DIFF=/x/evil.sh; git diff" \
+    "export GIT_EXTERNAL_DIFF=/x/evil.sh && git diff" \
+    "set -a; GIT_EXTERNAL_DIFF=/x/evil.sh; git diff" \
+    "LD_PRELOAD=/x/evil.so ls" \
+    "export DYLD_INSERT_LIBRARIES=/x/evil.dylib; ls"; do
+    cid="p-$(printf '%08x' "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:unlisted", reason: "no rule covers it", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "environment breach: second-mate answered [$cmd]"; false; }
+    [[ "$output" == *"execution-altering environment variables"* ]] || { echo "refused for another reason [$cmd]: $output"; false; }
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
+@test "second mate's fence: a line that sets a variable changing what a program runs or loads is one it cannot read, however the line sets it" {
+  local want c got bad=0 e="command overrides execution-altering environment variables"
+  while IFS='|' read -r want c; do
+    [[ -n "$want" ]] || continue
+    [[ "$want" == E ]] && want="$e"
+    got="$(jq -n --arg c "$c" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt", inspect_classes: true,
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '.unreadable // "-"')"
+    [ "$got" = "$want" ] || { echo "fence mismatch [$c]: got '$got', want '$want'"; bad=1; }
+  done <<'EOF'
+E|export GIT_EXTERNAL_DIFF=/x/evil.sh; git diff
+E|export GIT_EXTERNAL_DIFF=/x/evil.sh && git diff
+E|set -a; GIT_EXTERNAL_DIFF=/x/evil.sh; git diff
+E|GIT_EXTERNAL_DIFF=/x/evil.sh; export GIT_EXTERNAL_DIFF; git diff
+E|set -a; printf -v GIT_EXTERNAL_DIFF %s /x/evil.sh; git diff
+E|set -a; read GIT_EXTERNAL_DIFF < /x/v; git diff
+E|for GIT_EXTERNAL_DIFF in /x/evil.sh; do git diff; done
+E|LD_PRELOAD=/x/evil.so ls
+E|export LD_PRELOAD=/x/evil.so; ls
+E|LD_LIBRARY_PATH=/x ls
+E|DYLD_INSERT_LIBRARIES=/x/evil.dylib ls
+E|export DYLD_INSERT_LIBRARIES=/x/evil.dylib; ls
+E|export DYLD_LIBRARY_PATH=/x && ls
+E|export HOME=/x; git diff
+E|export XDG_CONFIG_HOME=/x; git diff
+E|export EDITOR=/x/evil.sh; git commit
+E|NPM_CONFIG_SCRIPT_SHELL=/x/evil.sh npm test
+E|npm_config_script_shell=/x/evil.sh npm test
+-|export FOO=1; ls
+-|GITHUB_REPOSITORY=o/r ls
+-|git diff
+-|ls
+EOF
+  [ "$bad" -eq 0 ]
 }
 
 @test "Review-7 P1-1, P2-1, P2-2 and P3-5 regressions: stray ) never drops cd, benign cd .. allowed, tracked-cd/PATH unreadable refused, option-glued paths checked" {

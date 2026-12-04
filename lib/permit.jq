@@ -1604,7 +1604,14 @@ def ruling_seg_match($p):
             or ($n >= 2
                 and ($p[1:] | any(inline_code_flag) | not)
                 and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
-def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
+# A variable that changes what a program runs or loads, as a word that sets it (NAME=, NAME+=) or
+# names it (export NAME, read NAME): any of git's GIT_*, the loader's LD_* and DYLD_*, an
+# interpreter's path or options, a config root a tool reads its commands from (HOME, XDG_CONFIG_HOME
+# for git's config, npm's npm_config_*), and a program a tool runs (EDITOR, PAGER, LESSOPEN).
+def exec_env_var: "^(GIT_[A-Za-z0-9_]*|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|NODE_OPTIONS|NODE_PATH|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|PERLLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_ENV|ENV|ZDOTDIR|SHELL|IFS|PATH|CDPATH|HOME|XDG_CONFIG_HOME|EDITOR|VISUAL|PAGER|LESSOPEN|LESSCLOSE|(?i:npm_config_)[A-Za-z0-9_]*)([+]?=|$)";
+# The builtins that set a variable they are given by name (export, read, printf -v, for, ...):
+# under set -a the variable is exported, and one already in the environment changes either way.
+def name_setters: ["export", "declare", "typeset", "local", "readonly", "unset", "printf", "print", "read", "mapfile", "readarray", "getopts", "for", "select", "let", "vared", "zparseopts", "wait"];
 def second_mate_unreadable($cmd; $segs; $tw; $R):
   work_roots($R) as $wr
   | if ($segs | any(.unread == true)) then
@@ -1622,7 +1629,7 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
                                           or (.env | any(test("^GIT_")))))) then
       "command overrides git config, alias or environment (GIT_*)"
     elif ($segs | any((.env | any(test(exec_env_var)))
-                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
+                      or ((.head | IN(name_setters[]))
                           and (.args | any(test(exec_env_var)))))) then
       "command overrides execution-altering environment variables"
     elif ($tw.exec_paths | any(under_any($wr) | not)) then
