@@ -3444,6 +3444,23 @@ permission|[]|card commander:unlisted|npx tee /u/me/.zshrc
 permission|[]|card commander:unlisted|uv run rm -rf /u/me/x
 permission|[]|allow local:bash|npx prettier --write src
 permission|[]|allow local:bash|bunx git log
+# a wrapper's name where a launcher fetches a package is that package, which the policy does not
+# list (allowed on main); the words past it are still read, so a push there is still a push
+permission|[]|card commander:unlisted|npx time npm test
+permission|[]|card commander:unlisted|npx -y env npm test
+permission|[]|card commander:unlisted|pnpm dlx env npm test
+permission|[]|card commander:unlisted|yarn dlx nohup npm test
+permission|[]|card commander:unlisted|bunx nohup npm test
+permission|[]|card commander:unlisted|bun x nice npm test
+permission|[]|card commander:unlisted|npm exec command npm test
+permission|[]|card commander:unlisted|npm exec -- timeout 5 npm test
+permission|[]|card commander:unlisted|uvx time pytest
+permission|[]|card commander:outward|npx time git push
+pre-tool|[]|card commander:outward|npx env git push
+# (the push grant covers the push, not the package that runs it: allowed on main)
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npx time git push origin cap/x
+permission|[]|allow local:bash|pnpm exec time npm test
+permission|[]|allow local:bash|uv run time pytest
 # an uppercase variable the line does not set, in a value slot, is read as one word
 permission|[]|allow local:bash|git -C $PWD log -1
 permission|[]|allow local:bash|git -C $WT status
@@ -3472,7 +3489,7 @@ EOF
   done
 }
 
-@test "policy: past 64 option words, a launcher's, node's or a verb's command is unread, and a launched exec is read through" {
+@test "policy: past 64 option words, a launcher's, node's or a verb's command is unread, and so is a launched exec" {
   local ev s64 s63 y65 q65 w65 d65 c got bad=0
   s64="$(printf -- '-s %.0s' {1..64})"; s63="$(printf -- '-s %.0s' {1..63})"; y65="$(printf -- '-y %.0s' {1..65})"
   q65="$(printf -- '-q %.0s' {1..65})"; w65="$(printf -- '--no-warnings %.0s' {1..65})"; d65="$(printf -- '-D %.0s' {1..65})"

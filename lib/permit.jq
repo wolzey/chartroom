@@ -843,12 +843,15 @@ def other_launchers: ["mise", "rtx", "asdf", "nix", "nix-shell", "direnv", "dote
 def launch_word:
   launched_word
   or (sub("@[^@/]*$"; "") | split("/") | (last // "") | IN(runner_heads[], other_launchers[]));
+# Also pk: where a launcher that fetches a package (npx, bunx, pnpx, uvx, npm exec|x, bun x, pnpm
+# or yarn dlx) finds a wrapper's name (time, env, nohup, nice, command, ...). It fetches and runs a
+# package of that name, not the wrapper: npx time npm test runs the package time.
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
-  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false}
+  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false, pk: []}
     else verb_opts($h) as $o | ($h | IN(js_launchers[])) as $all
-      | {i: 1, chk: [], at: [], soft: [], done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), ck: ($h == "corepack"), k: 0, cap: false, open: false}
+      | {i: 1, chk: [], at: [], soft: [], done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), fx: ($h | IN("npx", "bunx", "pnpx", "uvx")), pk: [], ck: ($h == "corepack"), k: 0, cap: false, open: false}
       | until(.done;
           (if .on then $o | del(.w) else $o end) as $oo
           | .i as $from | ($w | opt_walk_st($oo; $from)) as $st | [$st.at[] | .i] as $ws
@@ -857,19 +860,21 @@ def launched:
           | .k += 1
           | if $st.cap or .k > sh_cap then .cap = true | .done = true
             elif ($ws | length) == 0 then .open = .on | .done = true
-            elif .on then .at += [$ws[] | select($w[.] | launch_word)] | .soft += [$ws[] | select($w[.] | launch_word | not)] | .chk += $ws | .done = true
+            elif .on then .at += [$ws[] | select($w[.] | launch_word)] | .soft += [$ws[] | select($w[.] | launch_word | not)] | .chk += $ws
+              | .pk += (if .fx then [$ws[] | select($w[.] | IN(wrappers[]))] else [] end) | .done = true
             elif $li != null then .at += [$li] | .chk += (if .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
             elif .sr then .soft += $ws | .done = true
             else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
               | $w[$d] as $x
               | .chk += (if .ck then [$ws[] | select(. <= $d)] else [] end)
               | if ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) then .i = $d + 1 | .on = true
+                  | .fx = ($x == "dlx" or ($h == "npm" and ($x | IN("exec", "x"))) or ($h == "bun" and $x == "x"))
                 elif $x == "run" then .i = $d + 1 | .ck = false | .sr = ($h | IN("yarn", "bun"))
                 elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
                 elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
                 elif ($h | IN("pnpm", "yarn", "bun")) then .soft += [$ws[] | select($w[.] | IN(pm_builtins($h)[]) | not)] | .done = true
                 else .done = true end end)
-      | {at, chk, soft, cap, open} end;
+      | {at, chk, soft, cap, open, pk} end;
 # A runner's own shell script, which it hands a shell (npx -c '...', npm exec -c|--call '...', pnpm
 # exec|dlx -c ..., pnpx -c ...), from [command] + args: {at: its index, eq: it is the value of
 # --call=, rest: the words after it join it (pnpm's shell mode)}; or none. npm reads its options
@@ -1209,6 +1214,11 @@ def seg_launch($raw; $val; $cx; $d):
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
      | (.head = (.path | split("/") | (last // "")) | seg_launch($wr.r; $wr.v; $cx; $d + $nc)),
        (del(.unread, .valx) | wrap_alts($sw))),
+    # (a wrapper's name where a fetching launcher takes a package, npx time npm test: also read as
+    # that package, which the policy does not list; the reading past the wrapper above stays, so
+    # npx time git push is still a push)
+    ($l.pk[] as $j | $base | del(.unread, .valx)
+     | . + {wrappers: (.wrappers + [.head]), path: $w[$j], head: ($w[$j] | split("/") | (last // "")), args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true}),
     (($w | runner_script($val)) as $sc
      | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc}),
     ($ex[] | select(.script != null) | {script: .script, only: true}),
@@ -1934,7 +1944,8 @@ def bash_local_wr($R; $covered; $wr):
   # as if typed: npx git branch -D main is not local.)
   | [(._bash.segs // ($cmd | segments))[] | select(((.soft // false) and (.head as $hd | rw_heads | index($hd)) == null) | not)] as $segs
   | (._bash.steps // ($cmd | cd_steps)) as $steps
-  | ($R.cwd | under_any($wr)) and ($segs | length) > 0
+  # (a package a fetching launcher runs under a wrapper's name, npx time npm test: never local)
+  | ($R.cwd | under_any($wr)) and ($segs | length) > 0 and ($segs | all((.pkg // false) | not))
     and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: init_vars($R)};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen end)
