@@ -502,8 +502,8 @@ others read between steps. `close` only marks it closed; its directory is never 
   session. Declare how a new ask is answered, on the task it belongs to:
   `chartroom ask <task> do|choose|approve|read|open "<the ask>"`. `--inbox` is a question that
   belongs to no task (`chartroom ask --inbox read "The sale moved to Wednesday"`). That replaces
-  a second inbox line for the same ask. `choose` needs at least two `--option` labels, one
-  `--recommended`; `open` needs `--why`. For example a step only they can take is
+  a second inbox line for the same ask. `choose` needs at least two `--option` labels; mark one
+  `--recommended`. `open` needs `--why`. For example a step only they can take is
   `chartroom ask <task> do "Replug the sensor straight into the Mac"`. The title form still
   works for an older card: `chartroom ask --title "<question>" --option "<a>" --option "<b>" --recommend 1
   --project <project>` for one question, or `chartroom ask <card.json>` for a round (its format is
@@ -523,10 +523,13 @@ others read between steps. `close` only marks it closed; its directory is never 
   neither (the worker could not take it then) is yours to relay with `steer`, as before. An
   answer on a task that is already finished is recorded and told to you; it does not steer
   that worker or take the task out of review. `chartroom ask withdraw
-  <q-id>` takes back a card you no longer need. A typed card closes only when it is answered,
+  <q-id>` takes back a card you no longer need. A typed card closes when it is answered,
   withdrawn by name (`chartroom ask withdraw <q-id>`), or its task is accepted or closed.
-  A steer, a comment, a nudge, or a progress event does not close it, and answering one
-  card does not cancel another. Do not withdraw a card because a steer landed.
+  A steer or a new dispatch records the cards already linked to that ask as answered from
+  the terminal, so they leave the desk and a later tap is refused. A card with no link stays
+  open and can still bind. A progress line, a comment, or a nudge leaves a card open.
+  Answering one card does not cancel another. A later answer after the task has moved on
+  is refused.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

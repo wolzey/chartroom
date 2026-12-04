@@ -65,9 +65,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   Couldn't do it, one button per option, Yes / No, Got it, or a text box. The snapshot carries
   that type, the options (recommended first) and whether the ask returns output. An older event
   with no type is still shown, and marked guessed. A typed card stays open until it is
-  answered, withdrawn by name, or its task is accepted or closed. A steer, a comment, a
-  nudge, or a progress report does not close it, and answering one card does not cancel
-  another. A card stays on the ask it was posted for. A worker's card posted while an older
+  answered, withdrawn by name, or its task is accepted or closed. A steer or a new dispatch
+  records the cards linked to that ask as answered from the terminal, so they leave the desk.
+  A card with no link stays open and can still bind. A comment, a nudge, or a progress report
+  leaves a card open, and answering one card does not cancel another. A later answer after
+  the task has moved on is refused. A card stays on the ask it was posted for. A worker's card posted while an older
   ask is still open moves to the next ask, so that ask shows once. A progress report, a
   steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
   after it, a later ask does not take it. A worker's card still unlinked when `done` is
