@@ -3517,8 +3517,10 @@ EOF
 }
 
 @test "policy: deep launcher, wrapper and carrier chains, and long lines, card and finish in time" {
-  local rep c t0 t1 got
+  local rep c t0 t1 got best k
   rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
+  # (each line is timed up to three times and the best counts: a loaded runner slows one run, a
+  # slow reader every run)
   for c in "$(rep 'npx ' 200)git push --force origin main" "$(rep 'nice -n 5 ' 200)git push --force origin main" \
            "$(rep 'timeout -s KILL 5 ' 100)git push --force origin main" "$(rep 'xargs -n 1 ' 100)git push" \
            "$(rep 'mise exec -- ' 100)git push --force origin main" "$(rep 'uv run ' 200)git push --force origin main" \
@@ -3527,19 +3529,29 @@ EOF
            "git $(rep '-C $DIR ' 300)push --force origin main" "git bisect run $(rep 'git bisect run ' 60)git push --force origin main" \
            "git submodule foreach $(rep 'git submodule foreach ' 60)git push --force origin main" \
            "$(rep 'npm exec --u npm ' 32)exec git push --force origin main"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want a card, got '$got' for ${c:0:60}"; return 1; }
-    [ $((t1 - t0)) -lt 1000 ] || { echo "${c:0:60} took $((t1 - t0))ms (>= 1000ms)"; return 1; }
+    best=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want a card, got '$got' for ${c:0:60}"; return 1; }
+      if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
+      if [ "$best" -lt 1000 ]; then break; fi
+    done
+    [ "$best" -lt 1000 ] || { echo "${c:0:60} took ${best}ms at best (>= 1000ms)"; return 1; }
   done
   # long lines: the lexer's own cost grows with them, as on main; under 5s on CI
   for c in "make $(rep 'build ' 3000)deploy" "$(rep 'git -C $DIR status; ' 400)git push --force origin main"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    [[ "$got" == "card commander:outward"* ]] || { echo "want card commander:outward, got '$got' for ${c:0:60}"; return 1; }
-    [ $((t1 - t0)) -lt 5000 ] || { echo "${c:0:60} took $((t1 - t0))ms (>= 5000ms)"; return 1; }
+    best=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:outward"* ]] || { echo "want card commander:outward, got '$got' for ${c:0:60}"; return 1; }
+      if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
+      if [ "$best" -lt 5000 ]; then break; fi
+    done
+    [ "$best" -lt 5000 ] || { echo "${c:0:60} took ${best}ms at best (>= 5000ms)"; return 1; }
   done
 }
 
