@@ -72,9 +72,9 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # without a second wait. It reaches Needs me when the XO hands it over, when the hold has passed,
 # or when a blocking card has no more than the hold left on its clock, including a card on a cold
 # review. A card stays for an hour after it expired or lapsed unanswered (missed: only an allow,
-# which the worker retries). A card of a task that is done, closed or gone is dropped. A task
-# waiting on its open blocking card is that card, not a second bare "decision", even while the
-# card is still in holding.
+# which the worker retries). A card of a task that is done, closed or gone is dropped. While the
+# card is still in holding, the task's own decision stays on Needs me, as the board and todo list
+# it. A card listed on the desk replaces that decision. A breaking task is never dropped.
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
 | open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | ($in.now // now) as $now
@@ -102,10 +102,12 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
       breaking: false, held: $t.held}}] as $permit_routed
 | [$permit_routed[] | select(.where == "desk") | .item] as $permits
 | [$permit_routed[] | select(.where == "below") | .item] as $holding_items
-| (($permits + $holding_items) | map(select(.blocking and (.missed | not)) | .task) | unique) as $permit_tasks
+# Only a card on the desk replaces its task's decision. A card still in holding does not,
+# and a breaking task stays even when its card is listed.
+| ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
 | [$tasks[] | select((route_task).route == "desk")
-    | select(.state != "decision" or (.id | IN($permit_tasks[]) | not))
+    | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
     | ($t.ask) as $ask
     | (if $t.status == "review" then

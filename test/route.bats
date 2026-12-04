@@ -182,9 +182,9 @@ setup() {
   [ "$(jq -c '.holding[] | select(.permit == "p-work") | .artifacts' <<<"$snap")" = '[]' ]
 
   # A decision task's draft folds identically on the board and todo, and rides on its permission card.
-  # During the hold that card is in holding, and the bare decision stays off Needs me.
+  # During the hold the card is in holding and the decision stays on Needs me, as the board and todo list it.
   [ "$(jq -c '.holding[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
-  [ "$(jq '[.needs[] | select(.task == "t-dec" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq -c '[.needs[] | select(.task == "t-dec" and .type == "task") | .id]' <<<"$snap")" = '["t-dec"]' ]
   [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-dec") | .artifacts | map(.ref)' <<<"$board")" = '["t-dec/steps"]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "t-dec") | .artifacts | map(.ref)' <<<"$todo")" = '["t-dec/steps"]' ]
 
@@ -392,9 +392,11 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts '[]' -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # Inside the hold the card is off the desk (holding). The XO's hand-over and a cold review's card
-  # past the hold are on the desk. The cold review task itself stays off. Board and todo never list cards.
-  [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["t-parent"]' ]
+  # Inside the hold the card is off the desk (holding) and the task's decision stays, including a
+  # breaking one. The XO's hand-over and a cold review's card past the hold are on the desk and
+  # replace a decision that is not breaking. Board and todo never list cards.
+  [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["r-brk-perm","t-parent"]' ]
+  [ "$(jq -r '.needs[] | select(.id == "r-brk-perm") | .breaking' <<<"$snap")" = true ]
   [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-cold","p-esc"]' ]
   [ "$(jq -c '[.holding[] | .id] | sort' <<<"$snap")" = '["p-brk","p-rev"]' ]
   [ "$(jq -r '.needs[] | select(.id == "p-esc") | .escalated.by' <<<"$snap")" = "xo" ]

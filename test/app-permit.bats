@@ -66,7 +66,7 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
   [ "$(jq -r '.holding[] | select(.permit == "p-aaaa") | .created_epoch' <<<"$s")" = "$now" ]
   [ "$(jq -r '.needs[] | select(.permit == "p-cccc") | "\(.blocking):\(.missed)"' <<<"$s")" = "true:true" ]
   [ "$(jq -r '.holding[] | select(.permit == "p-bbbb") | "\(.blocking):\(.missed)"' <<<"$s")" = "false:false" ]
-  # no bare "decision" item for t-push while its open card is only in holding, and nothing for a closed task
+  # p-eeee is on the desk, so it replaces t-push's decision. A closed task has no item.
   [ "$(jq -r '[.needs[] | select(.type == "task")] | length' <<<"$s")" -eq 0 ]
   [ "$(jq -r '.counts.needs' <<<"$s")" -eq 2 ]
   # a second-mate record is no hand-over, so a fresh card stays off the desk
@@ -81,6 +81,8 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
                 escalated: {"at": "2026-01-01T00:00:05Z", "by": "second-mate", "note": "needs commander"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
   [ "$(jq '[.needs[] | select(.permit == "p-sm11")] | length' <<<"$se")" -eq 0 ]
   [ "$(jq -r '.holding[] | select(.permit == "p-sm11") | .escalated' <<<"$se")" = null ]
+  # the card is still in holding, so the task's decision stays on Needs me
+  [ "$(jq -c '[.needs[] | select(.type == "task") | .id]' <<<"$se")" = '["t-push"]' ]
   # the XO's hand-over (by defaults to xo) is on the desk at once, and the card says so
   se="$(jq -n --argjson now "$now" '
     {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
@@ -93,6 +95,8 @@ write_card() { # <home> <task> <p-id> <blocking true|false> <expires in s>
                 escalated: {"at": "2026-01-01T00:00:05Z", "note": "needs you"}}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
   [ "$(jq -r '.needs[] | select(.permit == "p-sm11") | "\(.escalated.by) \(.escalated.note)"' <<<"$se")" = "xo needs you" ]
   [ "$(jq '[.holding[] | select(.permit == "p-sm11")] | length' <<<"$se")" -eq 0 ]
+  # the listed card replaces the decision
+  [ "$(jq '[.needs[] | select(.type == "task")] | length' <<<"$se")" -eq 0 ]
 }
 
 @test "snapshot: without the broker, no permission items and nothing breaks" {
@@ -215,24 +219,30 @@ as_commander() {
   [ "$(cr app snapshot --json | jq '[.needs[] | select(.permit == "p-9e8d")] | length')" -eq 0 ]
   [ "$(cr app snapshot --json | jq -r '.holding[] | select(.permit == "p-9e8d") | .escalated')" = null ]
   rm -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
-  # The push: the second mate's card waits out the hold; the XO's hand-over and a breaking card go at once
+  # The push: a card inside the hold waits, including the second mate's. The XO's hand-over, a
+  # breaking card, and a card with no created time (the router fails open) go at once.
   local out
   out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
-import sys, time; sys.path.insert(0, sys.argv[1])
+import sys
+sys.path.insert(0, sys.argv[1])
 import server
 p = server.Pusher.__new__(server.Pusher)
 p.hold = 120
-far = time.time() + 600
-card = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "blocking": True, "expires_epoch": far}
+now = 1000
+card = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "blocking": True,
+        "created_epoch": now, "expires_epoch": now + 600}
 sm = dict(card, escalated={"by": "second-mate", "note": "push needs commander"})
 xo = dict(card, escalated={"by": "xo", "note": "needs you"})
 brk = dict(card, breaking=True)
-print(p.due(card, 1000) - 1000, p.due(sm, 1000) - 1000, p.due(xo, 1000) - 1000, p.due(brk, 1000) - 1000)
+missing = {k: v for k, v in card.items() if k != "created_epoch"}
+def delta(it):
+    return int(p.due(it, now, now) - now)
+print(delta(card), delta(sm), delta(xo), delta(brk), delta(missing))
 print(p.payload("acme:p-9e8d", "acme", sm)["body"])
 print(p.payload("acme:p-9e8d", "acme", xo)["body"])
 PY
 )"
-  [ "$(sed -n 1p <<<"$out")" = "120 120 0 0" ]
+  [ "$(sed -n 1p <<<"$out")" = "120 120 0 0 0" ]
   [[ "$(sed -n 2p <<<"$out")" != *"left this one to you"* ]]
   [[ "$(sed -n 3p <<<"$out")" == *"the XO left this one to you: needs you"* ]]
   # the XO's own escalate still marks the card and pushes it at once

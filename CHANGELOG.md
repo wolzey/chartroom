@@ -28,12 +28,15 @@ are stable from 0.1.0.
   `chartroom artifact show` in `crew-view`) and follow focus mode consistently across `status`,
   `board`, `todo` and the app.
 - Permission cards follow the hold (`CHARTROOM_APP_PUSH_HOLD`, 120 s by default), decided in the
-  shared desk router. An open card stays off Needs me while that hold is still running. It is
-  listed once the hold has passed, once the XO hands it over with `chartroom permit escalate`, or
-  once a blocking card has no more than the hold left on its clock. A cold review's card uses the
-  same rule. The push reads that same hold and sends a card when Needs me lists it. Expired and
-  lapsed cards stay on the desk for the same hour as before. The board and `chartroom todo` still
-  do not list permission cards.
+  shared desk router. An open card stays off Needs me while that hold is still running. The task's
+  own decision stays on Needs me during that hold, and a breaking task is never dropped. A listed
+  card replaces a decision that is not breaking. The card is listed once the hold has passed, once
+  the XO hands it over with `chartroom permit escalate`, or once a blocking card has no more than
+  the hold left on its clock. A cold review's card uses the same rule. The app server passes the
+  hold it started with into each snapshot, and the push sends a card when Needs me lists it. A
+  snapshot read that fails after the hold still sends the card. A card with no created time is
+  listed and pushed at once. Expired and lapsed cards stay on the desk for the same hour as before.
+  The board and `chartroom todo` still do not list permission cards.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown

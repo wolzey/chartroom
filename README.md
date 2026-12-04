@@ -941,6 +941,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_APP_PORT` | `4516` | the port the [app](docs/app.md#the-chartroom-app) listens on, on 127.0.0.1 only (`--port` overrides) |
 | `CHARTROOM_APP_USER` | *(none)* | the one Tailscale login the app lets in; `app serve` refuses to start without it, unless `--no-auth` |
 | `CHARTROOM_APP_PUSH` | `off` | `on`: the app sends new Needs me items by Web Push (through the browser maker's push service, encrypted end to end) to the devices that turned it on; needs node on the brain |
+| `CHARTROOM_APP_PUSH_HOLD` | `120` | seconds an open permission card stays off Needs me, and a worker's decision waits before a phone push. The app server passes the value it started with into each snapshot, so the list and the push share one hold. `0` lists and pushes an open card at once |
 | `CHARTROOM_APP_PUSH_SUBJECT` | `mailto:chartroom@example.com` | the VAPID contact the push services see (a `mailto:` or `https:` URL) |
 | `CHARTROOM_GH` | `gh` | the gh binary for PR states: the app's tickets, and whether a branch's work has landed |
 | `CHARTROOM_MACHINE_NAME` | the host name | this machine's label on the [fleet radar](docs/fleet.md#the-fleet-radar) |

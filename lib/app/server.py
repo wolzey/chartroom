@@ -115,10 +115,13 @@ def child_env(home=None):
     return env
 
 
-def run(argv, home, stdin=None, timeout=VERB_TIMEOUT):
+def run(argv, home, stdin=None, timeout=VERB_TIMEOUT, env_extra=None):
     """A chartroom verb in <home>: (code, stdout, stderr)."""
+    env = child_env(home)
+    if env_extra:
+        env.update({k: str(v) for k, v in env_extra.items()})
     try:
-        p = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=child_env(home), cwd=home)
+        p = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=env, cwd=home)
         return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         return 124, "", "timed out after %ds" % timeout
@@ -214,6 +217,7 @@ class Hub:
         self.version = 0
         self.cond = threading.Condition()
         self.seen_at = 0.0  # when a page last asked for the state or held the stream
+        self.push_hold = None  # the server's hold; each snapshot is run with it, so a home's config cannot disagree
 
     def looked(self):
         self.seen_at = time.time()
@@ -250,7 +254,10 @@ class Hub:
 
     def collect(self, h):
         t0 = time.time()
-        code, out, err = run([self.cli, "app", "snapshot", "--json"], h.path, timeout=SNAPSHOT_TIMEOUT)
+        # The hold this process started with. cfg prefers the environment, so the snapshot
+        # uses it instead of a home config or a later edit.
+        extra = {"CHARTROOM_APP_PUSH_HOLD": str(int(self.push_hold))} if self.push_hold is not None else None
+        code, out, err = run([self.cli, "app", "snapshot", "--json"], h.path, timeout=SNAPSHOT_TIMEOUT, env_extra=extra)
         h.took = round(time.time() - t0, 2)
         if code != 0:
             h.ok, h.error = False, last_line(err) or "snapshot failed (exit %d)" % code
@@ -801,9 +808,9 @@ class Pusher:
         """When an item seen first at `first` is pushed (epoch seconds).
 
         A permission card uses the router's clock: created + hold, or at once when the snapshot
-        would already list it (handed over, breaking, or the card's own clock is inside the hold).
-        A card with no created time keeps first + hold, so a push that cannot see when the card
-        was raised still waits out one hold. A decision keeps first + hold.
+        would already list it (handed over, breaking, the card's own clock is inside the hold,
+        or created_epoch is not a number, which the router fails open onto the desk). A decision
+        keeps first + hold.
         """
         now = time.time() if now is None else now
         if not self.xo_first(it) or it.get("breaking") or self.handed_on(it):
@@ -818,7 +825,7 @@ class Pusher:
             try:
                 created = float(it.get("created_epoch"))
             except (TypeError, ValueError):
-                return first + self.hold
+                return first
             if now - created >= self.hold:
                 return first
             return created + self.hold
@@ -826,8 +833,9 @@ class Pusher:
 
     def step(self, now=None):
         """One round after a read: hold what is new, push what is due and still open, withdraw
-        what was pushed and is open no more. A card the snapshot has not listed yet is not pushed,
-        even when its hold is over: the home is read again, and the next listed read is the push."""
+        what was pushed and is open no more. A card the snapshot has not listed yet asks for a
+        fresh read and is not pushed on that stale list. A read that then finishes still off the
+        desk, including one that failed and kept the last snapshot, does not hold the card back."""
         now = time.time() if now is None else now
         # before the scan: a read that ends during it confirms the next round, not this older list
         reads = {n: h.read_from for n, h in list(self.hub.homes.items())}
@@ -842,17 +850,23 @@ class Pusher:
             listed = hit[2] if len(hit) > 2 else True
             due = self.due(hit[1], self.first[key], now)
             if now >= due and not listed:
-                if key not in self.asked:
+                seen = self.asked.get(key)
+                if seen is None:
                     self.asked[key] = now
                     self.hub.refresh(hit[0])
+                    continue
+                # The read we asked for has not finished. read_from moves even when the read
+                # fails, the same way confirmed() counts it.
+                if hit[0] in reads and reads[hit[0]] < seen:
+                    continue
+            elif not (now >= due and (due == self.first[key] or self.confirmed(key, hit[0], now, reads))):
                 continue
-            if now >= due and (due == self.first[key] or self.confirmed(key, hit[0], now, reads)):
-                del self.first[key]
-                self.asked.pop(key, None)
-                if self.subs:
-                    got = self.send(self.payload(key, hit[0], hit[1]))
-                    if got:
-                        self.pushed[key] = got
+            del self.first[key]
+            self.asked.pop(key, None)
+            if self.subs:
+                got = self.send(self.payload(key, hit[0], hit[1]))
+                if got:
+                    self.pushed[key] = got
         for key in list(self.pushed):
             if key not in self.cur:
                 self.withdraw(key, self.pushed.pop(key))
@@ -1848,6 +1862,7 @@ def main():
     # Out of whatever directory started it (a task's worktree, say): sweep reaps what runs in one.
     os.chdir(os.path.dirname(args.pidfile) if args.pidfile else "/")
     hub = Hub(args.bin)
+    hub.push_hold = args.push_hold  # before discover: the first snapshot already uses this hold
     if not hub.discover():
         sys.exit("chartroom app: no registered home to show (chartroom homes; register one with: chartroom homes add <name> <path>)")
     try:

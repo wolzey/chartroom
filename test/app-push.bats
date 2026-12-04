@@ -227,7 +227,8 @@ until_held() { for _ in $(seq 1 300); do [ "$(pushinfo | jq -r .holding)" -eq "$
        card("p-xo"; "t-work"; 0; 900; {at: "2026-01-01T00:00:00Z", by: "xo", note: "yours"}),
        card("p-sm"; "t-work"; 0; 900; {at: "2026-01-01T00:00:00Z", by: "second-mate", note: "up"}),
        card("p-clock"; "t-work"; 0; $hold; null),
-       card("p-cold"; "t-rev"; $hold; 900; null)
+       card("p-cold"; "t-rev"; $hold; 900; null),
+       (card("p-none"; "t-work"; 0; 900; null) | .created_epoch = null)
      ]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
   [ "$(jq -r '[.needs[] | select(.task == "t-rev" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
   [ "$(jq -r '[.needs[] | select(.permit == "p-cold")] | length' <<<"$snap")" -eq 1 ]
@@ -249,7 +250,7 @@ for it in cards:
     pushable = p.due(it, now, now) <= now
     if listed != pushable:
         raise SystemExit("mismatch %s listed=%s pushable=%s due=%s" % (it["id"], listed, pushable, p.due(it, now, now)))
-want_needs = {"p-past", "p-xo", "p-clock", "p-cold"}
+want_needs = {"p-past", "p-xo", "p-clock", "p-cold", "p-none"}
 want_hold = {"p-in", "p-sm"}
 got_needs = {it["id"] for it in cards if it["id"] in needs}
 got_hold = {it["id"] for it in cards if it["id"] not in needs}
@@ -319,6 +320,100 @@ p.step(now + 120)
 assert "acme:p-hold" not in p.first
 assert p.pushed == {}
 assert hub.refreshed == ["acme"]
+print("ok")
+PY
+)"
+  [ "$out" = ok ]
+}
+
+@test "a failed read after the hold still pushes the card, and does not ask twice" {
+  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+
+class Home:
+    def __init__(self, snap):
+        self.snapshot = snap
+        self.read_from = 0
+
+class Hub:
+    def __init__(self, home):
+        self.order = ["acme"]
+        self.homes = {"acme": home}
+        self.refreshed = []
+    def refresh(self, name):
+        self.refreshed.append(name)
+
+class Fleet:
+    value = None
+
+now = 1700000000
+card = {"id": "p-hold", "kind": "permission", "type": "permit", "blocking": True, "missed": False,
+        "breaking": False, "created_epoch": now, "expires_epoch": now + 900, "title": "Work",
+        "desc": "Bash", "held": False}
+home = Home({"needs": [], "holding": []})
+hub = Hub(home)
+p = server.Pusher.__new__(server.Pusher)
+p.hold = 120
+p.hub, p.fleet = hub, Fleet()
+p.first, p.pushed, p.cur = {}, {}, {}
+p.asked = {}
+p.subs = [{"endpoint": "https://push.example/x"}]
+p.seen, p.ready = set(), set()
+p.sent = 0
+sent = []
+p.send = lambda payload, only=None, count=True: sent.append(payload["tag"]) or ["https://push.example/x"]
+
+p.step(now)
+home.read_from = now
+home.snapshot = {"needs": [], "holding": [card]}
+p.step(now + 1)
+home.read_from = now + 1
+
+# hold over, this read still has the card off the desk: ask once, do not push
+p.step(now + 120)
+assert hub.refreshed == ["acme"], hub.refreshed
+assert "acme:p-hold" in p.first
+assert sent == []
+
+# the asked-for read has not finished: do not ask again, and do not push
+p.step(now + 121)
+assert hub.refreshed == ["acme"], hub.refreshed
+assert sent == []
+
+# the read fails: the snapshot stays the last good one, and read_from still moves
+home.read_from = now + 122
+p.step(now + 122)
+assert sent == ["acme:p-hold"], sent
+assert "acme:p-hold" not in p.first
+assert hub.refreshed == ["acme"]
+print("ok")
+PY
+)"
+  [ "$out" = ok ]
+}
+
+@test "the server passes its hold into each snapshot" {
+  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+
+calls = []
+def fake_run(argv, home, stdin=None, timeout=180, env_extra=None):
+    calls.append((list(argv), env_extra))
+    return 0, '{"needs":[]}', ""
+server.run = fake_run
+hub = server.Hub("chartroom")
+hub.push_hold = 0
+home = server.Home("acme", "/h/acme")
+hub.collect(home)
+assert calls[0][0][-3:] == ["app", "snapshot", "--json"], calls[0][0]
+assert calls[0][1] == {"CHARTROOM_APP_PUSH_HOLD": "0"}, calls[0][1]
+hub.push_hold = None
+hub.collect(home)
+assert calls[1][1] is None, calls[1][1]
 print("ok")
 PY
 )"
