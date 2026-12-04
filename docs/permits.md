@@ -242,16 +242,25 @@ All the rules live in one file. **First match wins:**
 - Heredoc bodies are skipped unless they are fed to a shell.
 - `cd` is followed, and so are the line's own `VAR=value` assignments (`S=/tmp/x; cat $S/a`).
 - A word it cannot resolve (`$X`, `$(...)`) is never trusted in a command that writes.
-- A word that names what runs is never guessed. If the command, or the verb a tool is told
-  (`git push`, `npm publish`, `cargo publish`), or node's script holds `$(...)`, a backtick or
-  `$X`, or zsh's leading `=`, the command is unread and cards `commander:elsewhere` on both hooks.
-  So does an unquoted glob (`npm publis*`, `git pus?`) in the command or in a verb with no `/`,
-  since a file in the worktree can turn it into any verb. Arguments past the verb stay as they
-  were: `git commit -m "$(cat msg)"` and `ls *.md` are still local.
-- What a package runner launches is read as if run directly: `npx node -e`, `yarn node`,
-  `npm exec -- python3 -c`, `pnpm dlx`, `bunx`, `uv run python -c` and `bundle exec ruby -e` get
-  the verdict of the inline code itself. `node node_modules/npm/bin/npm-cli.js publish` is read
-  as `npm publish`.
+- A word that names what runs is never guessed. If the command, the verb a tool is told
+  (`git push`, `npm publish`, `cargo publish`), the program a package runner launches
+  (`npm exec -- $(echo node)`, `uv run $(echo python)`) or node's script holds `$(...)`, a
+  backtick or `$X`, or zsh's leading `=`, the command is unread and cards `commander:elsewhere`
+  on both hooks. So does an unquoted glob (`npm publis*`, `git pus?`) in the command or in such a
+  word with no `/`, since a file in the worktree can turn it into any verb. The reader steps over
+  a tool's options to find that word: the value of one it knows takes a value is skipped
+  (`npm -w pkg`, `make -C "$(...)"`, `gh -R "$REPO"`); after any other option both of the next
+  two words are checked, unless the option is known to take none (`npx -y`, `npm -s`, `--no-...`).
+  Arguments past the verb stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and
+  `npx -y prettier --write *.md` are still local.
+- An interpreter or shell that a package runner launches is read as if run directly, and so is
+  a runner's own shell script, as `sh -c` reads it. `npx node -e`, `yarn node`,
+  `yarn workspace <name> node -e`, `npm exec -- python3 -c`, `pnpm dlx`, `bunx`,
+  `uv run python -c` and `bundle exec ruby -e` get the verdict of the inline code itself.
+  `npx -c '...'`, `npm exec -c|--call '...'` and `pnpm exec -c ...` get the verdict of `sh -c`
+  and of each command in the script. `node node_modules/npm/bin/npm-cli.js publish` is read as
+  `npm publish`. Any other program a runner launches (`uv run git ...`, `bundle exec git ...`) is
+  not read past the runner yet.
 - Code given inline is never local: `python3 -c`, `node -e`, `perl -e`, or a heredoc or stdin
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,

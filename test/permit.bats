@@ -2282,6 +2282,34 @@ permission|[]|card commander:unlisted|npx sh -c "echo hi"
 permission|[]|card commander:unlisted|uv run python -c "print(1)"
 permission|[]|card commander:unlisted|bundle exec ruby -e "puts 1"
 pre-tool|[]|card commander:outward|npx sh -c "git push --force origin main"
+# a runner's own shell script is read as sh -c's: its commands get their own verdicts
+permission|[]|card commander:outward|npx -c "git push --force origin main"
+pre-tool|[]|card commander:outward|npx -c "git push --force origin main"
+permission|[]|card commander:outward|npm exec -c "git push --force origin main"
+permission|[]|card commander:outward|npm exec --call "git push --force origin main"
+permission|[]|card commander:outward|npm exec --call="git push --force origin main"
+permission|[]|card commander:outward|pnpm exec -c "git push --force origin main"
+permission|[]|card commander:outward|pnpm -c dlx "git push --force origin main"
+permission|[]|card commander:unlisted|sh -c "echo hi"
+permission|[]|card commander:unlisted|npx -c "echo hi"
+pre-tool|[]|none none|npx -c "echo hi"
+# what a runner launches, named by a substitution, is unread
+permission|[]|card commander:elsewhere|pnpm exec $(echo node) -e "require('child_process').execSync('git push --force origin main')"
+pre-tool|[]|card commander:elsewhere|pnpm exec $(echo node) -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:elsewhere|npm exec -- $(echo node) -e "1"
+permission|[]|card commander:elsewhere|uv run $(echo python) -c "1"
+permission|[]|card commander:elsewhere|bundle exec $(echo ruby) -e "1"
+permission|[]|card commander:elsewhere|npx $(echo node) -e "1"
+# ... and past yarn's workspace <name> and workspaces foreach
+permission|[]|card commander:unlisted|yarn workspace foo node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|yarn workspaces foreach exec node -e "1"
+permission|[]|card commander:elsewhere|yarn workspaces foreach -Apt exec $(echo node) -e "1"
+# node's script past an option that takes a value, or one of unknown arity
+permission|[]|card commander:elsewhere|node --title x $(which npm) publish
+pre-tool|[]|card commander:elsewhere|node --title x $(which npm) publish
+permission|[]|card commander:elsewhere|node -C x $(which npm) publish
+permission|[]|card commander:elsewhere|node --frobnicate x $(which npm) publish
+permission|[]|card commander:outward|node --title x node_modules/npm/bin/npm-cli.js publish
 # ordinary work keeps its verdict: arguments past the verb, a path glob, a flag's own value
 permission|[]|allow local:bash|git commit -m "$(cat msg)"
 permission|[]|card commander:unlisted|cd "$(git rev-parse --show-toplevel)"
@@ -2295,7 +2323,19 @@ permission|[]|allow local:bash|git -C "$(git rev-parse --show-toplevel)" status
 permission|[]|allow local:bash|git --no-pager diff --stat HEAD~1 -- src/*.ts
 permission|[]|allow local:bash|git log --format=%H -- '*.md'
 permission|[]|allow local:bash|pnpm --filter ./packages/* test
-permission|[]|allow local:bash|npm -s test -- src/*
+permission|[]|allow local:bash|npm -s test -- *.js
+pre-tool|[]|none none|npm -s test -- *.js
+# a flag known to take no value, or a known flag's value, is not read as the verb
+permission|[]|allow local:bash|npx -y prettier --write *.md
+pre-tool|[]|none none|npx -y prettier --write *.md
+permission|[]|allow local:bash|npx --yes eslint *.js
+permission|[]|allow local:bash|npx --no-install eslint *.js
+permission|[]|allow local:bash|make -C "$(git rev-parse --show-toplevel)" test
+pre-tool|[]|none none|make -C "$(git rev-parse --show-toplevel)" test
+permission|[]|allow local:bash|gh -R "$REPO" pr view 1
+permission|[]|allow local:bash|uv run -m pytest tests/*.py
+permission|[]|allow local:bash|yarn workspaces foreach -A run build
+permission|[]|allow local:bash|npm exec -- eslint src/*.js
 permission|[]|allow local:bash|npm run test -- $(git diff --name-only)
 permission|[]|allow local:bash|npx eslint src/*
 permission|[]|allow local:bash|npx tsx scripts/x.ts

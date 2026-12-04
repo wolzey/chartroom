@@ -264,9 +264,14 @@ are stable from 0.1.0.
   allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now a
   `$(...)`, backtick, `$X`, zsh `=word` or unquoted glob in the command or its verb makes the command unread: a
   `commander:elsewhere` card on both hooks, with or without grants. Arguments past the verb keep their verdicts
-  (`git commit -m "$(cat msg)"`, `ls *.md`). Inline code launched through a package runner (`npx node -e`,
-  `yarn node -e`, `npm exec -- node -e`, `bunx`, `pnpm exec`/`dlx`, `uv run python -c`, `bundle exec ruby -e`) now
-  gets the verdict of the same code run directly. `node $(which npm) publish` cards, and
+  (`git commit -m "$(cat msg)"`, `ls *.md`, `npx -y prettier --write *.md`): the reader skips the value of an option it
+  knows takes one (`make -C "$(...)" test`), and checks both of the next two words only after an option it does not
+  know. A package runner's interpreter or shell (`npx node -e`, `yarn node -e`, `yarn workspace <name> node -e`,
+  `npm exec -- node -e`, `bunx`, `pnpm exec`/`dlx`, `uv run python -c`, `bundle exec ruby -e`) now gets the verdict
+  of the same code run directly. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`, `pnpm exec -c`) gets
+  the verdict of `sh -c` with that script. The program a runner launches is unread when it is substituted
+  (`pnpm exec $(echo node) -e ...`). Other programs a runner launches (`uv run git ...`) are not read yet.
+  `node $(which npm) publish` cards, including past an option such as `--title x`, and
   `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
