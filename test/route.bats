@@ -81,9 +81,11 @@ setup() {
   [ "$board_desk" = "$want" ]
   [ "$todo_desk" = "$want" ]
 
-  # B1: cold reviews stay in snapshot.tasks with review_of intact; finished ones stay out of board
-  # lanes (under their parent's .reviews), while failed/stopped-silent stay in on_hold (never ready)
+  # B1: cold reviews stay in snapshot.tasks with review_of intact; non-breaking failed/blocked/decision
+  # cold reviews get app status "waiting" (never "needs"); finished ones stay out of board lanes
   [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
+  [ "$(jq -r '.tasks[] | select(.id == "r-fail") | [.status, .warning] | @tsv' <<<"$snap")" = $'waiting\tcold review (failed)' ]
+  [ "$(jq -r '.tasks[] | select(.id == "r-brk") | .status' <<<"$snap")" = "needs" ]
   [ "$(jq -r '.lanes.ready | length' <<<"$board")" -eq 0 ]
   [ "$(jq '[.lanes[][] | select(.id == "r-rev")] | length' <<<"$board")" -eq 0 ]
   [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-review") | [.reviews[].id] | sort' <<<"$board")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
@@ -217,6 +219,8 @@ setup() {
 
   # Non-breaking cold reviews stay visible on their parent's ticket and board card; finished ones stay out of on_hold and ready
   [ "$(cr app task "$parent" --json | jq -c '[.reviews[].id] | sort')" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
+  [ "$(cr app task "$rev_fail" --json | jq -r '[.status, .warning] | @tsv')" = $'waiting\tcold review (failed)' ]
+  [ "$(cr app task "$rev_brk" --json | jq -r '.status')" = "needs" ]
   [ "$(jq '.lanes.ready | length' <<<"$board")" -eq 0 ]
   [ "$(jq --arg id "$rev_done" '[.lanes[][] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
   [ "$(jq -c --arg id "$parent" '.lanes.needs_you[] | select(.id == $id) | [.reviews[].id] | sort' <<<"$board")" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
@@ -323,10 +327,43 @@ setup() {
   [ "$a_held" = "0" ]
 }
 
+@test "parity: a cold review's permission card stays off the desk on app, board and todo" {
+  local now rows inbox permits snap_in snap board todo
+  now="$(date +%s)"
+  rows='[
+    {"id":"t-parent","short_id":"t-parent","title":"Parent work","project":"shop","kind":"ship","backend":"hc:claude","state":"review","live":"done","created":"2026-01-01T00:00:00Z","last":"done: PR ready","last_at":"2026-01-02T00:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-perm","short_id":"r-perm","title":"Cold review 1","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: allow tool?","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-brk-perm","short_id":"r-brk-perm","title":"Cold review breaking","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: [breaking] secret leaked","last_at":"2026-01-02T02:00:00Z","prs":[],"files":[],"has_report":false,"breaking":true,"in_focus":true,"held":false}
+  ]'
+  inbox='{"waiting":[],"approvals":[],"relays":[]}'
+  permits="$(jq -nc --argjson now "$now" '[
+    {id:"p-rev",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
+    {id:"p-brk",task:"r-brk-perm",created:"2026-01-02T02:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"}
+  ]')"
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson permits "$permits" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:[],cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:$permits}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts '[]' --argjson artifact_counts '{"open":0,"message":0,"runbook":0,"note":0,"page":0}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts '[]' -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+
+  # Full desk-set parity: r-perm (and its permission card p-rev) stays off all three surfaces;
+  # r-brk-perm (breaking) and t-parent stay on all three
+  local want='["r-brk-perm","t-parent"]'
+  [ "$(jq -c '[.needs[] | .task // .id] | sort' <<<"$snap")" = "$want" ]
+  [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = "$want" ]
+  [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = "$want" ]
+  [ "$(jq -r '.tasks[] | select(.id == "r-perm") | [.status, .warning] | @tsv' <<<"$snap")" = $'waiting\tcold review (decision)' ]
+  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-perm") | .reason' <<<"$board")" = "cold review (decision)" ]
+}
+
 @test "focus rules in lib/route.jq match FOCUS_JQ in lib/focus.sh" {
   local a b
   norm() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
-  a="$(awk '/^def focus_in\(\$f\):/,/^def focus_marks/' "$REPO_ROOT/lib/focus.sh" | grep -v '^def focus_marks' | norm)"
+  a="$(awk '/^def focus_in\(\$f\):/,/^def focus_dur:/' "$REPO_ROOT/lib/focus.sh" | grep -v '^def focus_dur:' | norm)"
   b="$(awk '/^def focus_in\(\$f\):/,/^# Whether an artifact/' "$REPO_ROOT/lib/route.jq" | grep -v '^#' | norm)"
   [ -n "$a" ]
   [ "$a" = "$b" ]

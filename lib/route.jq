@@ -134,6 +134,42 @@ def route_artifact($open_asks):
    owner: (.owner // ""), re: (.re // null),
    breaking: artifact_breaking} | route({open_asks: $open_asks});
 
+# Whether a task row or inbox item is in focus / held by focus mode $f.
+# Only items that route to the desk (via route_task / route_inbox) can be held, so B1/A5/A20
+# live here instead of being restated in lib/focus.sh.
+def focus_task_marks($f):
+  if $f == null then {in_focus: true, held: false}
+  else ((.breaking // false) or focus_item($f)) as $in
+    | {in_focus: $in, held: (($in | not) and ((route_task).route == "desk"))}
+  end;
+
+def focus_inbox_marks($f):
+  if $f == null then {in_focus: true, held: false}
+  else ((.breaking // ((.text // "") | startswith("[breaking] "))) or focus_item($f)) as $in
+    | {in_focus: $in, held: (($in | not) and ((route_inbox).route == "desk"))}
+  end;
+
+# App status (the design's seven) and warning for a task row (shared by lib/app/snapshot.jq and
+# lib/ticket.sh). Non-breaking cold reviews in decision, blocked or failed are waiting on the XO or
+# second mate, never "needs" ("Needs you" on the Board tab / "Waiting on you" on the ticket).
+def app_task_status:
+  if ((.review_of // "") != "") and ((.breaking // false) | not)
+     and (.state | IN("decision", "blocked", "failed")) then "waiting"
+  else
+    {"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
+     "stopped-silent": "waiting", "decision": "needs", "blocked": "needs", "failed": "needs",
+     "awaiting-input": "working", "review": "review", "done": "done", "closed": "closed"}[.state] // "working"
+  end;
+
+def app_task_warning:
+  if .state == "awaiting-input" then "at a prompt in its terminal, for the XO to handle"
+  elif .state == "waiting-overdue" then "waiting overdue"
+  elif .state == "stopped-silent" then "stopped without reporting"
+  elif ((.review_of // "") != "") and ((.breaking // false) | not)
+       and (.state | IN("decision", "blocked", "failed")) then "cold review (\(.state))"
+  elif (.last_event // "") | startswith("stalled: ") then "stalled"
+  else null end;
+
 # Board lane and reason for a task row (used by lib/lanes.jq so B1/A20/A5 placement lives in the
 # router, never in the caller). Non-breaking cold reviews (B1): active ones stay in in_progress;
 # stalled/failed/blocked/decision ones go to on_hold (for the XO / second mate); finished ones

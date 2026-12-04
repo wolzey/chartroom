@@ -83,7 +83,7 @@ EOF
 @test "lanes: every state lands in the right lane, needs-you ordered by priority" {
   build_fleet
   BOARD="$(cr dashboard --json)"
-  # a worker's done is review (awaiting the commander): needs you, after awaiting-input
+  # a worker's done is review (awaiting the commander): needs you, after decision/blocked/failed
   [ "$(lane_ids needs_you)" = "t-decision t-blocked t-failed t-report inbox-0 inbox-1" ]
   [ "$(lane_ids in_progress)" = "t-working t-draft" ]
   [ "$(lane_ids on_hold)" = "t-waiting t-silent" ]

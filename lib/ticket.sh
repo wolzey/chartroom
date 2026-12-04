@@ -305,7 +305,7 @@ ticket_json() { # <id>
   fi
   local answer=null
   if [[ "$ask" != null ]]; then answer="$(ask_answer_get "ev-$id-$off")"; [[ -n "$answer" ]] || answer=null; fi
-  jq -n -c --argjson row "$row" --argjson extra "$(task_extra_json "$id")" --argjson meta "$(cat "$META_PATH")" \
+  jq -n -c -L "$CR_ROOT/lib" --argjson row "$row" --argjson extra "$(task_extra_json "$id")" --argjson meta "$(cat "$META_PATH")" \
     --argjson sections "$(brief_sections_json "$id")" --argjson ask "$ask" --argjson answer "$answer" \
     --argjson attachments "$(attachments_json "$id")" --argjson links "$(links_json "$id")" \
     --argjson tells "$(tells_json --all | jq -c --arg id "$id" 'map(select(.re == $id))')" \
@@ -314,13 +314,13 @@ ticket_json() { # <id>
     --argjson artifacts "$(artifacts_json --owner task "$id" | jq -c 'map(del(.path))')" \
     --rawfile events "$EVENTS_PATH" --arg plan "$(cat "$d/plan.md" 2>/dev/null || true)" \
     --arg home "$(home_name_of "$CR_HOME")" '
+    include "route";
     ($row.state) as $s
+    | ($row + {review_of: ($meta.review_of // null), last_event: ($extra.last_event // $row.last)}) as $rtask
     | {id: $row.id, short_id: $row.short_id, title: $row.title, home: $home, project: $row.project, kind: $row.kind,
        backend: $row.backend, state: $s, live: $row.live,
-       status: ({"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
-                 "stopped-silent": "waiting", "decision": "needs", "blocked": "needs", "failed": "needs",
-                 "awaiting-input": "working", "review": "review", "done": "done", "closed": "closed"}[$s] // "working"),
-       warning: (if $s == "awaiting-input" then "at a prompt in its terminal, for the XO to handle" else null end),
+       status: ($rtask | app_task_status),
+       warning: ($rtask | app_task_warning),
        created: $row.created, dispatched: ($meta.dispatched // null), closed: ($row.closed // null),
        last_event: ($extra.last_event // $row.last), last_at: ($extra.last_event_at // $row.last_at),
        waiting_on: $row.waiting_on, waiting_until: $row.waiting_until, branch: ($meta.branch // null), base: ($meta.base // null),

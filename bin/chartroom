@@ -1028,13 +1028,13 @@ state_of() { # derived from the last wake-worthy event; a restart re-derives the
 # cannot be read: the board's recent lane drops those (lib/lanes.jq), so its cost
 # follows the open work and the recent window, not the home's history.
 status_rows() { # [--all] [--id ID]... [--since EPOCH]
-  local all=0 only="" since="" id st d dirs live lastline wait shorts focus brk open_ids ment k a b
+  local all=0 since="" id st d dirs live lastline wait shorts focus brk open_ids ment k a b
   local only_list=()
   local -A only_set=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --all) all=1; shift ;;
-      --id) only="$2"; only_list+=("$2"); only_set[$2]=1; all=1; shift 2 ;;
+      --id) only_list+=("$2"); only_set[$2]=1; all=1; shift 2 ;;
       --since) since="$2"; shift 2 ;;
       *) shift ;;
     esac
@@ -1112,15 +1112,15 @@ status_file_rows() {
     ment=""
     [[ "$st" != closed && -n "$open_ids" ]] &&
       ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"
-    jq -c --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" \
+    jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
       --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" \
-      "$FOCUS_JQ"'{id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
+      'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
-       | . + focus_marks($focus; "task"; $brk)' "$m"
+       | . + focus_task_marks($focus)' "$m"
   done
 }
 
@@ -1160,8 +1160,9 @@ status_store_rows() {
   # The closed ones listed (--all: the board's recent lane) are read next for their extras
   # (task_extra_json): their events rendered now, at once, instead of one read each.
   (( ${#closed[@]} == 0 )) || store_render "${closed[@]}"
-  jq -c --argjson lives "$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: .[1]}) | from_entries' <<<"$lives")" \
-    --argjson shorts "$shorts" --argjson focus "$focus" "$FOCUS_JQ"'
+  jq -c -L "$CR_ROOT/lib" --argjson lives "$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: .[1]}) | from_entries' <<<"$lives")" \
+    --argjson shorts "$shorts" --argjson focus "$focus" '
+    include "route";
     ._cr as $c | ($lives[.id] // "-") as $live | $c.wait as $wait
     | (if $wait != null and ($live | test("^(stopped|gone|idle|done|listening|parked)$")) then (if $wait.overdue then "waiting-overdue" else "waiting" end)
        elif $wait != null then "working" else $c.state end) as $st1
@@ -1173,7 +1174,7 @@ status_store_rows() {
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
-    | . + focus_marks($focus; "task"; $brk)
+    | . + focus_task_marks($focus)
     | if $c.extra then . + {_extra: $c.extra} else . end' <<<"$raw"
 }
 

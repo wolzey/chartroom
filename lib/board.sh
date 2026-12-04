@@ -36,7 +36,8 @@ inbox_items_json() {
   { [[ ! -f "$f" ]] || awk '
     /^## / { s = ($0 ~ /^## Waiting/) ? "waiting" : ($0 ~ /^## Approvals/) ? "approvals" : ""; next }
     s != "" && /^- / && $0 !~ /^- \(none\)/ { sub(/^- /, ""); print s "\t" $0 }' "$f"; } |
-    jq -R -s --argjson focus "$(focus_json)" --argjson store "$store" --argjson marks "$marks" "$FOCUS_JQ"'
+    jq -R -s -L "$CR_ROOT/lib" --argjson focus "$(focus_json)" --argjson store "$store" --argjson marks "$marks" '
+      include "route";
       [(split("\n")[] | select(length > 0) | split("\t") | {section: .[0], text: (.[1:] | join("\t"))}
        | ([.text | capture("^\\[(?<id>i-[0-9a-f]{4,})\\] +(?<rest>.*)$")] | first) as $tag
        | if $tag then .short_id = $tag.id | .text = $tag.rest else .short_id = null end
@@ -46,7 +47,7 @@ inbox_items_json() {
        | if $proj and $proj.p != "breaking" then .project = $proj.p | .text = $proj.rest else .project = null end),
        ($store[] | {section, text, short_id: .id, date, project})
        | select(.short_id == null or (($marks[.short_id] // {}) as $m | $m.removed == null and $m.done == null))]
-      | {waiting: map(select(.section == "waiting") | del(.section) | . + focus_marks($focus; "inbox"; .text | startswith("[breaking] "))),
+      | {waiting: map(select(.section == "waiting") | del(.section) | . + focus_inbox_marks($focus)),
          approvals: map(select(.section == "approvals") | del(.section))}'
 }
 

@@ -6,11 +6,11 @@
 #    requests, initiatives, permits: [permission cards, lib/permit.sh's rows]}
 # The server only caches and serves this; what an item means is decided here.
 #
-# App status (the design's seven) from a task's state:
+# App status (the design's seven) from a task's state (lib/route.jq app_task_status):
 #   drafting                                  -> drafting
 #   working                                   -> working   (stalled: a warning, never a status)
 #   waiting, waiting-overdue, stopped-silent  -> waiting   (overdue / stopped without reporting: a warning)
-#   decision, blocked, failed                 -> needs
+#   decision, blocked, failed                 -> needs     (waiting for non-breaking cold reviews: a warning)
 #   awaiting-input                            -> working   (at a prompt: a warning; the XO's to handle,
 #                                                           never in Needs me: it shows nothing to answer)
 #   review                                    -> review
@@ -28,16 +28,6 @@
 
 include "route" {search: ".."};
 
-def status7:
-  {"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
-   "stopped-silent": "waiting", "decision": "needs", "blocked": "needs", "failed": "needs",
-   "awaiting-input": "working", "review": "review", "done": "done", "closed": "closed"}[.] // "working";
-def warning($t):
-  if $t.state == "awaiting-input" then "at a prompt in its terminal, for the XO to handle"
-  elif $t.state == "waiting-overdue" then "waiting overdue"
-  elif $t.state == "stopped-silent" then "stopped without reporting"
-  elif ($t.last_event // "") | startswith("stalled: ") then "stalled"
-  else null end;
 def cut($n): if . == null then null elif length > $n then .[0:$n - 1] + "…" else . end;
 # a title from free text: the first ~100 characters, at a word boundary
 def headline: if . == null then null elif length > 100 then (.[0:100] | sub("[\\s,;:(]+[^\\s]*$"; "")) + "…" else . end;
@@ -57,7 +47,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 
 [$in.rows[]? | . as $t
   | {id, short_id: (.short_id // .id), title, project, kind, backend, state, live,
-     status: (.state | status7), warning: warning($t),
+     status: ($t | app_task_status), warning: ($t | app_task_warning),
      created, dispatched: (.dispatched // null), closed: (.closed // null),
      last_event: (.last_event // .last), last_at: (.last_event_at // .last_at // .dispatched // .created),
      waiting_on, waiting_until, branch: (.branch // null), prs: (.prs // []), files: (.files // []),
@@ -76,7 +66,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 | open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
    | select($t != null and ($t.status | IN("done", "closed") | not))
-   | select(({surface: "permit"} | route).route == "desk")
+   | select(({surface: "permit", review_of: $t.review_of, breaking: $t.breaking} | route).route == "desk")
    | {id: $p.id, type: "permit", kind: "permission", group: "decide", ref: null, permit: $p.id,
       task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
       at: $p.created, expires_epoch: $p.expires_epoch, blocking: ($p.blocking == true), missed: ($p.state != "open"),

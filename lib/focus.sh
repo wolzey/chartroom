@@ -23,9 +23,9 @@
 #   focus_in($f)                    a project label (or null) -> is the project in focus $f?
 #   focus_item($f)                  a task row ({project, title, id}) or inbox item ({project,
 #                                   text}) -> is it in focus (project and scope)?
-#   focus_marks($f; $kind; $brk)    a task row or inbox item -> {in_focus, held}; with no focus,
-#                                   every item is in focus and none is held
 #   focus_name, focus_line($held)   the focus -> "shop (IR-006)", and its one-line indicator
+# Whether a task or inbox item is held lives in lib/route.jq (focus_task_marks / focus_inbox_marks),
+# so desk-routing rules (B1, A5, A20) are never restated here.
 # A scope word is letters, digits, ".", "_", "-": only "." needs escaping in the regex.
 FOCUS_JQ='
 def focus_in($f): (. // "" | ascii_downcase) as $p | any($f.projects[]; . as $n | $p == $n or ($p | startswith($n + "-")));
@@ -33,11 +33,6 @@ def focus_item($f):
   ([.title, .text, .id] | map(select(type == "string")) | join(" ")) as $t
   | (.project | focus_in($f))
     and (($f.scope // []) | length == 0 or any(.[]; . as $w | $t | test("(^|[^A-Za-z0-9])" + ($w | gsub("\\."; "\\.")) + "($|[^A-Za-z0-9])"; "i")));
-def focus_marks($f; $kind; $brk):
-  if $f == null then {in_focus: true, held: false}
-  else ($brk or focus_item($f)) as $in
-    | {in_focus: $in, held: (($in | not) and ($kind == "inbox" or (((.review_of // "") == "") and (.state | test("^(decision|blocked|failed|review)$")))))}
-  end;
 def focus_dur: floor as $s
   | def two($big; $bu; $small; $su): "\($big)\($bu)" + (if $small > 0 then "\($small)\($su)" else "" end);
   if $s < 60 then "<1m" elif $s < 3600 then "\($s / 60 | floor)m"

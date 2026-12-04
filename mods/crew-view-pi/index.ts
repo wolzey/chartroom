@@ -27,8 +27,8 @@ import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-c
 import { Markdown, matchesKey, truncateToWidth } from '@earendil-works/pi-tui'
 import type { Component, TUI } from '@earendil-works/pi-tui'
 
-import type { CrewBoard, CrewDetail, TodoItem, TodoList } from '../crew-view/types'
-import { STAMP_FILE, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from '../crew-view/hooks/crew'
+import type { CrewBoard, CrewDetail, CrewItem, TodoItem, TodoList } from '../crew-view/types'
+import { STAMP_FILE, artifactDetail, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from '../crew-view/hooks/crew'
 import type { ActionId, PaneLine, Tone } from '../crew-view/hooks/crew'
 import { doneRefusal, parseTodo, todoActions, todoBandLines, todoKey, todoPaneLines } from '../crew-view/hooks/todo'
 import type { TodoActionId } from '../crew-view/hooks/todo'
@@ -77,6 +77,16 @@ function todoRows(list: TodoList, withHeld: boolean): { key: string; item: TodoI
   const keyed = list.items.map((item, i) => ({ key: todoKey(item, i), item }))
   const next = keyed.filter(r => !r.item.held)
   return withHeld ? [...next, ...keyed.filter(r => r.item.held)] : next
+}
+
+/** Finds a board card by ref or short_id across all five lanes. */
+function findBoardItem(b: CrewBoard | null, ref: string): CrewItem | null {
+  if (!b) return null
+  for (const lane of [b.needs_you, b.in_progress, b.on_hold, b.ready, b.recent]) {
+    const hit = lane.find(i => i.ref === ref || i.short_id === ref)
+    if (hit) return hit
+  }
+  return null
 }
 
 function paint(theme: Theme, line: PaneLine, width: number): string {
@@ -506,6 +516,14 @@ export default function crewView(pi: ExtensionAPI) {
       this.detailError = null
       if (this.detail?.ref !== ref) this.detail = null
       this.refresh()
+      const item = findBoardItem(board, ref)
+      if (item?.type === 'artifact' || ref.includes('/')) {
+        const ran = await runChartroom(['artifact', 'show', ref])
+        if (this.selected !== ref) return
+        if ('error' in ran) this.detailError = ran.error
+        else this.detail = artifactDetail(ref, ran.stdout.trimEnd(), item)
+        return this.refresh()
+      }
       const ran = await runChartroom(['show', ref, '--json'])
       if (this.selected !== ref) return
       const parsed = 'error' in ran ? ran : parseDetail(ran.stdout)
@@ -553,7 +571,7 @@ export default function crewView(pi: ExtensionAPI) {
       }
       if (!ref) return
       if (id === 'copy-id') return this.copy(ref, ref)
-      if (id === 'continue') this.done(`/skill:continue ${ref}`)
+      if (id === 'continue' && d?.type !== 'artifact' && !ref.includes('/')) this.done(`/skill:continue ${ref}`)
     }
 
     handleInput(data: string) {

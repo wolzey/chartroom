@@ -52,8 +52,8 @@ reads a task file or decides a lane of its own, so it can never disagree with th
 
   | lane | colour | what the board puts there |
   | --- | --- | --- |
-  | Needs you | yellow | decision, blocked, failed, awaiting-input, **review** (a worker's done, awaiting your look), inbox questions |
-  | In progress | green | working, drafting, waiting inside its window |
+  | Needs you | yellow | decision, blocked, failed, **review** (a worker's done, awaiting your look), inbox questions, unowned drafts |
+  | In progress | green | working, drafting, awaiting-input (at a prompt for the XO), waiting inside its window |
   | On hold | dim | stopped silent, overdue, waiting on a person or a PR review |
   | Ready for you | plain | done (accepted), not closed yet |
   | Recently finished | dim | closed lately, or done with its PRs merged |
