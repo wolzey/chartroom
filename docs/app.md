@@ -222,7 +222,7 @@ A Claude worker's tool call that chartroom's policy would not answer by itself w
 - **The answers.** One row: Allow once, Always for this task, Deny, and a note. Under the row, what Always covers, in a few words ("any command starting with `git push`", or "this exact command"), never less than it allows. The note goes to the worker with a deny, and with an allow on a retry card.
   - The first answer wins. A second one fails with the broker's own words, which name the first.
 - **A missed card.** One whose wait ran out, or that the worker went on without, stays for an hour with "Allow now (the worker will retry)" and no Deny. The broker takes only a late allow, and then tells the worker to run the call again.
-- **Order and safety.** Live blocking cards come first, nearest expiry first; they are the only items with a clock. A task waiting on its card shows the card, not a bare "decision". No key press, bulk action or snooze answers one: Enter only puts the cursor in the note.
+- **Order and safety.** Live blocking cards come first, nearest expiry first; they are the only items with a clock. Once a task's card is listed it replaces the task's bare decision, unless the task is breaking. During the hold the decision shows alone. No key press, bulk action or snooze answers one: Enter only puts the cursor in the note.
 - **Notifications.** A card notifies (and pushes, when push is on) as "Allow <the call>?" once it is on Needs me.
 
 ## Cards and answers
