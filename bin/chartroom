@@ -1535,6 +1535,9 @@ cmd_steer() {
   [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
   if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    # --answers settles a commander's card. The second mate's steer does not, even after
+    # --if-unchanged, which is the form its own fence already allowed through.
+    [[ -z "$answers" ]] || die "second-mate authority fence: 'steer --answers' is not the second mate's to settle"
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
@@ -1832,7 +1835,7 @@ accept_many() {
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue
       # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
-      ( ask_on_event "$sid" "$skind" "$stext" ) || true
+      ( ask_on_event "$sid" "$skind" "$stext" ) || warn "could not update typed asks on $sid"
     done <<<"$lines"
   fi
   for id in "${accepted[@]+"${accepted[@]}"}"; do

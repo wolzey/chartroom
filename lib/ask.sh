@@ -90,9 +90,12 @@ ask_event_at() { # <task> <offset>
 # Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
 # asked_by is ignored. A typed card with one type is stamped onto the ask already open.
-# A worker's card posted before that ask is logged is linked when the ask is logged.
-# One stamped on an older ask that nothing has moved past moves to this ask. Once it
-# sits on the ask logged after it, a later ask does not take it. Never from input.
+# A worker's card uses the ask that a later progress or waiting line has not moved past.
+# A card posted from outside the worker uses the row's current ask, so a progress or
+# waiting line leaves that link in place. A card posted before that ask is logged is
+# linked when the ask is logged. One stamped on an older ask that nothing has moved past
+# moves to this ask. Once it sits on the ask logged after it, a later ask does not take
+# it. Never from input.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -716,17 +719,44 @@ ask_prev_ask_time() { # <task> <ev-id>
   ' "$f"
 }
 
+# The row's current ask: the newest decision, blocked, failed or done after the last steer
+# and the last "note: dispatched". A progress or waiting line does not move past it. Once a
+# steer or a dispatch has moved past it, this prints nothing. Prints "<offset>\t<line>".
+ask_row_ask() { # <task>
+  local f
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
+      pos += length($0) + 1
+    }
+    END { if (aoff > boundary) print aoff "\t" aline }
+  ' "$f"
+}
+
 # A typed card posted while an ask is already open belongs to that ask, whoever posted it.
-# An untyped card, or a card posted while no ask is open, stays unlinked. Never from input.
+# A worker's card uses ask_open_ask. A card posted from outside the worker uses the row's
+# current ask, so a later progress line does not leave it unlinked. An untyped card, or a
+# card posted while no ask is open, stays unlinked. Never from input.
 ask_stamp_for() { # <json>
-  local card="$1" task off
+  local card="$1" task off by
   task="$(jq -r '.task // empty' <<<"$card")"
   if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
     printf '%s\n' "$card"
     return 0
   fi
   events_path_fresh "$task" || { printf '%s\n' "$card"; return 0; }
-  if IFS=$'\t' read -r off _ < <(ask_open_ask "$task") && [[ -n "$off" ]]; then
+  by="$(jq -r '.asked_by // empty' <<<"$card")"
+  if [[ "$by" == worker ]]; then
+    IFS=$'\t' read -r off _ < <(ask_open_ask "$task") || true
+  else
+    IFS=$'\t' read -r off _ < <(ask_row_ask "$task") || true
+  fi
+  if [[ -n "${off:-}" ]]; then
     jq -c --arg f "ev-${task}-${off}" '. + {for: $f}' <<<"$card"
   else
     printf '%s\n' "$card"
@@ -743,7 +773,7 @@ ask_time_at() { # <file> <offset>
 }
 
 # A progress, a wait, a steer, or a new dispatch between two asks means the older one was
-# left behind. A worker's card posted onto it stays there.
+# left behind. A card posted onto it stays there.
 ask_between_moved() { # <file> <from-offset> <to-offset>
   [[ -f "$1" && "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
   LC_ALL=C awk -v from="$2" -v to="$3" '
@@ -757,14 +787,14 @@ ask_between_moved() { # <file> <from-offset> <to-offset>
   ' "$1"
 }
 
-# The ask was just logged. A worker's card with no link, posted since the previous ask,
-# belongs to this event. A worker's card that was stamped onto an older ask still open
-# (nothing moved past it) was declared for this event: it moves here, so the ask shows
-# once. Once it sits on the event logged after it, a later ask does not take it. A card
-# posted from outside the worker stays where it was. A progress, a steer, or a dispatch
-# between the two asks leaves the card on the older one.
+# The ask was just logged. An open card with no link, posted since the previous ask,
+# belongs to this event. A card that was stamped onto an older ask still open (nothing
+# moved past it) was declared for this event: it moves here, so the ask shows once. Once
+# it sits on the event logged after it, a later ask does not take it. A progress, a steer,
+# or a dispatch between the two asks leaves the card on the older one. A card posted from
+# outside the worker follows the same rule.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev by f thisoff foroff thistime fortime
+  local task="$1" evid="$2" cards card id linked asked prev f thisoff foroff thistime fortime
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
   events_path "$task" || return 0
   f="$EVENTS_PATH"
@@ -776,8 +806,6 @@ ask_bind_open() { # <task> <ev-id>
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
     linked="$(jq -r '.for // empty' <<<"$card")"
-    by="$(jq -r '.asked_by // empty' <<<"$card")"
-    [[ "$by" == worker ]] || continue
     asked="$(jq -r '.asked_at // empty' <<<"$card")"
     if [[ -z "$linked" ]]; then
       if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
@@ -845,7 +873,7 @@ ask_record_steer_answer() { # <q-id> <via> <words>
 }
 
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
-# An ask (including done) binds a worker's card that was posted for it. Accept and close
+# An ask (including done) binds an open card that was posted for it. Accept and close
 # withdraw every open typed card. A steer, a dispatch, a nudge, a comment and a progress
 # line do not settle one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>

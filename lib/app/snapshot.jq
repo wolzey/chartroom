@@ -253,10 +253,12 @@ def fold_questions:
 # and including after it is answered. Every non-withdrawn card linked to that ask is one desk
 # item. Answering a live row marks it sent. Answering the card on a review row does not:
 # Accept stays until the task is accepted, and the answered card does not offer live controls.
-# The row keeps its kind. A card that belongs to a task is never its own desk item.
-# When a listed permission card replaces that row, the same cards fold onto the permission
-# card, and answering them leaves the permission listed. Only an inbox card, or a card with
-# no task, is its own desk item.
+# The row keeps its kind. A card linked to that row's current ask is folded onto it and is
+# not also its own item. Every other open, non-withdrawn card is its own desk item, with
+# its controls. A worker's typed card whose link is an older ask stays open on the task and
+# off the desk. An inbox card is its own item even when it names a task. When a listed
+# permission card replaces that row, the same cards fold onto the permission card, and
+# answering them leaves the permission listed.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
@@ -327,7 +329,19 @@ def fold_questions:
 | ([$desk_built[].fold[]] + [$permit_built[].fold[]]) as $folded
 | ([$desk_built[].row]) as $desk_tasks
 | [$in.cards[]?
-    | select((.inbox == true) or ((.task // "") == ""))
+    | . as $c
+    | (($by_id[$c.task // ""].ask.id) // null) as $ask_id
+    # Folded, or linked to a current ask whose row is off the desk: not its own item.
+    # A worker's typed card linked to an older ask stays off the desk. Both-null (no link
+    # and no current ask) is its own item. An inbox card, and a card with no task, always are.
+    | select(
+        ($c.inbox == true)
+        or (($c.task // "") == "")
+        or (
+          (($c.answer.withdrawn // false) | not)
+          and ((($c.for != null) and ($c.for == $ask_id)) | not)
+          and ((($c.asked_by == "worker") and ($c.type != null)
+                and (($c.for // "") != "") and ($c.for != $ask_id)) | not)))
     | select(({surface: "card"} | route).route == "desk")
     | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
     | .id as $cid | select(($folded | index($cid)) | not)
