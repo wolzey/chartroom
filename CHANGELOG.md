@@ -126,11 +126,14 @@ are stable from 0.1.0.
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
   marked guessed. A typed card stays open until it is answered, withdrawn by name
-  (`chartroom ask withdraw`), or its task is accepted or closed. A steer or a new dispatch
-  records the cards linked to that ask as answered from the terminal, so they leave the desk.
-  A card with no link stays open and can still bind. A comment, a nudge, or a progress report
-  leaves a card open, and answering one card does not cancel another. A later answer after
-  the task has moved on is refused.
+  (`chartroom ask withdraw`), or its task is accepted or closed. Only an answer settles a
+  card, and it settles only that card. `chartroom steer <id> --answers <q-id> "<words>"`
+  steers and records that card answered via the sender, and only that card. The app answer
+  path uses it. A plain steer (a comment, a nudge, or a second-mate steer) never settles a
+  card, and neither does a new dispatch. A card with no link stays open and can still bind.
+  A comment, a nudge, or a progress report leaves a card open, and answering one card does
+  not cancel another. A late answer on a posted card is delivered as a steer; the worker can
+  ignore it. An event card whose ask was replaced is still refused.
   A card records the ask already open when it was posted. A worker's card posted before that
   ask is logged records the ask when it is logged, and not a later one. A worker's card
   posted while an older ask is still open moves to the next ask, so that ask shows once.

@@ -37,8 +37,9 @@ home does not exist, say so in one line and stop.
 1. **Register.** From your working directory (the one this session works in), run
    `CHARTROOM_HOME=<home> $CR join --title "<short title of what you are doing>"`
    (add `--kind scout` if this session is investigating, not changing code). It prints the
-   task `id`, the `brief` path and the steps below. Running it again in this session is safe:
-   it returns the same task.
+   task `id`, the `brief` path, `CHARTROOM_TASK=<id>`, and the steps below. Export that for
+   the rest of the session (`export CHARTROOM_TASK=<id>`), so an ask you post is this task's.
+   Running it again in this session is safe: it returns the same task.
 2. **Write the brief.** Fill the brief's two placeholder sections, replacing the comments:
    - *Commander's intent*: what the user asked this session for, in their words where you
      have them (quote them), as best you know.
@@ -58,10 +59,10 @@ home does not exist, say so in one line and stop.
    stand, then continue the work under the brief's worker protocol: events (`progress`,
    `waiting`, `decision`, `blocked`, `done`, `failed`), `report.md` before `done`/`failed`,
    stop at decisions, never push or open a PR without a decision. Before an event that asks
-   the commander something, log the event first, then declare how it is answered, so the
-   card binds to that ask at once:
-   `chartroom event <id> blocked --needs human "..."` then
-   `chartroom ask <id> do "Replug the sensor straight into the Mac"`. `choose` needs two `--option`s,
+   the commander something, declare how it is answered, then log the event, so the card
+   binds to that ask at once:
+   `chartroom ask <id> do "Replug the sensor straight into the Mac"` then
+   `chartroom event <id> blocked --needs human "..."`. `choose` needs two `--option`s,
    `open` needs `--why`. Flags stay in the text: `decision --class`, `blocked|failed --needs`,
    `waiting --on`, `progress --phase`.
 5. Tell the user in one or two lines: the task id, that the XO now supervises this session,
