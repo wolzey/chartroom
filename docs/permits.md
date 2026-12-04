@@ -242,6 +242,16 @@ All the rules live in one file. **First match wins:**
 - Heredoc bodies are skipped unless they are fed to a shell.
 - `cd` is followed, and so are the line's own `VAR=value` assignments (`S=/tmp/x; cat $S/a`).
 - A word it cannot resolve (`$X`, `$(...)`) is never trusted in a command that writes.
+- A word that names what runs is never guessed. If the command, or the verb a tool is told
+  (`git push`, `npm publish`, `cargo publish`), or node's script holds `$(...)`, a backtick or
+  `$X`, or zsh's leading `=`, the command is unread and cards `commander:elsewhere` on both hooks.
+  So does an unquoted glob (`npm publis*`, `git pus?`) in the command or in a verb with no `/`,
+  since a file in the worktree can turn it into any verb. Arguments past the verb stay as they
+  were: `git commit -m "$(cat msg)"` and `ls *.md` are still local.
+- What a package runner launches is read as if run directly: `npx node -e`, `yarn node`,
+  `npm exec -- python3 -c`, `pnpm dlx`, `bunx`, `uv run python -c` and `bundle exec ruby -e` get
+  the verdict of the inline code itself. `node node_modules/npm/bin/npm-cli.js publish` is read
+  as `npm publish`.
 - Code given inline is never local: `python3 -c`, `node -e`, `perl -e`, or a heredoc or stdin
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,

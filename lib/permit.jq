@@ -529,26 +529,112 @@ def sh_groups:
           (if (.cur | length) > 0 then .g[.g | length] = {t: .cur, v: .cv, n: [.nn[][]], sep: .sep} | .cur = [] | .cv = [] | .nn = [] | .sep = $t else .sep += $t end)
         else .cur[.cur | length] = $t | .cv[.cv | length] = ($l.vals[$i] // $t) | .nn[.nn | length] = $l.nest[$i] end)
   | .g;
+# Words that name what runs: the command, and the verb a tool is told (git push, npm publish,
+# cargo publish), which the classes below compare as written. One the line cannot resolve there
+# makes its command unread (the commander's look), whether or not it holds a blank: a $ or `
+# (an expansion), an unquoted glob (* ? [...]: a file in the worktree can make it any verb) or
+# zsh's leading = (=npm is npm's path). The word is read with its quotes, as the reader gives it;
+# without <glob> a glob stays as written: node's script (node --test test/*.js), and a verb word
+# with a / in it (pnpm --filter ./packages/* test), since no verb has one.
+def unres_word($glob):
+  [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] as $p
+  | ($p | map(select(startswith("'") | not)) | join("") | test("[$`]"))
+    or ($p[0] == "=")
+    or ($glob and ($p | map(select(test("^['\"]") | not)) | join("") | test("[*?]|\\[.*\\]")));
+# The heads whose verb the policy reads, and the indexes in a command's args of the words its verb
+# may be: git's subcommand, past its global flags as git_sub reads them; for the others each word
+# up to the first that is neither a flag nor right after one (npm -w pkg publish: a flag's value
+# cannot be told from the verb here), or the word after --.
+def verb_heads: ["git","gh","glab","npm","pnpm","yarn","bun","npx","bunx","pnpx","cargo","poetry","uv","deno","hatch","pdm","flit","jsr","vsce","ovsx","twine","lerna","changeset","gem","nuget","dotnet","pod","dart","flutter","swift","mix","sbt","lein","rake","bundle","goreleaser","make","gmake","mvn","mvnw","gradle","gradlew","docker","kubectl","helm","terraform","tofu","pulumi","argocd","ansible","gcloud","az","aws","gsutil","doctl","bq","security","chartroom"];
+def verb_at:
+  .args as $a
+  | if .head == "git" then
+      [{i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
+          if ($a[.i] | IN("-C", "-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end) | .i]
+    elif (.head | IN(verb_heads[])) then
+      reduce range(0; $a | length) as $i ({at: [], stop: false, pf: false, dd: false};
+        $a[$i] as $x
+        | if .stop then .
+          elif .dd then .at += [$i] | .stop = true
+          elif $x == "--" then .dd = true
+          elif ($x | startswith("-")) then .pf = ($x | test("=") | not)
+          elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .pf = false
+          else .at += [$i] | (if .pf then .pf = false else .stop = true end) end)
+      | .at
+    else [] end;
+# A package runner launching an interpreter or a shell (npx node -e, yarn node, npm exec -- python3
+# -c, pnpm dlx, bunx, bun x, uv run, poetry run, bundle exec ruby -e): the index of the launched
+# word in [command] + args, past the runner's flags (and a word right after one) and its exec, x,
+# dlx or run; or null.
+def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle"];
+def launched_word: sub("@[^@/]*$"; "") | split("/") | last | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
+def launched_at:
+  . as $w
+  | if (($w[0] // "") | split("/") | last | IN(runner_heads[])) | not then null
+    else reduce range(1; $w | length) as $j ({at: null, stop: false, pf: false};
+        $w[$j] as $x
+        | if .stop then .
+          elif $x == "--" then .pf = false
+          elif ($x | startswith("-")) then .pf = ($x | test("=") | not)
+          elif ($x | launched_word) then .at = $j | .stop = true
+          elif .pf or ($x | IN("exec", "x", "dlx", "run")) then .pf = false
+          else .stop = true end)
+      | .at end;
+# The package manager a script names when node runs it (node node_modules/npm/bin/npm-cli.js,
+# node .yarn/releases/yarn-4.1.0.cjs): npm, npx, pnpm, pnpx or yarn; or null.
+def pm_script:
+  ([capture("(^|/)node_modules/(?<m>npm|pnpm|yarn)(/|$)") | .m]
+   + [split("/") | map(select(. != "" and . != ".")) | (last // "")
+      | capture("^(?<m>npm|npx|pnpm|pnpx|yarn)(-cli)?(\\.[cm]?js)?$|^(?<y>yarn)-[0-9][^/]*\\.[cm]?js$") | .m // .y])
+  | first // null;
+# The script node runs: its first word that is neither a flag nor the code or module of -e, -p
+# or -r (and their long forms); its index in args, or none.
+def script_at:
+  .args as $a
+  | first(range(0; $a | length) as $i
+          | select(($a[$i] | startswith("-") | not)
+                   and ($i == 0 or ($a[$i - 1] | IN("-e", "-p", "--eval", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader") | not)))
+          | $i);
+# A command (seg_cmd), unread when a word that names what runs cannot be resolved (unres_word:
+# the command, its verb, node's script); then the command a runner launches and the package
+# manager node runs by its script, each as if run directly, so their own rules apply (an inline
+# script, a publish). <raw>: [command] + args with their quotes.
+def seg_launch($raw):
+  ([.path] + .args) as $w
+  | (if (($raw[0] // "") | unres_word(true))
+        or any(verb_at[]; ($raw[. + 1] // "") | unres_word(test("/") | not))
+        or ((.head | IN("node", "nodejs")) and any(script_at; ($raw[. + 1] // "") | unres_word(false)))
+     then . + {unread: true} else . end),
+    (($w | launched_at) as $j | select($j != null)
+     | . + {wrappers: (.wrappers + [.head]), path: ($w[$j] | sub("@[^@/]*$"; "")), args: $w[($j + 1):], redirs: [], ins: []}
+     | .head = (.path | split("/") | last) | seg_launch($raw[$j:])),
+    (select(.head | IN("node", "nodejs", "bun"))
+     | script_at as $k
+     | (.args[$k] | pm_script) as $pm | select($pm != null)
+     | . + {wrappers: (.wrappers + [.head]), path: .args[$k], head: $pm, args: .args[($k + 1):], redirs: [], ins: []}
+     | seg_launch($raw[($k + 1):]));
 # One command from its tokens; none when it has no words and redirects nothing. (A line of
 # redirects alone still writes or reads: `>f` truncates f, zsh's `>>f <g` copies g into it, and
 # zsh's `<f` prints f.) <ins>: the files it reads by `<` (never a <<< string or a heredoc).
 def seg_cmd:
   . as $toks
   # Redirects come from unquoted tokens only: an arrow inside quoted text is not one.
-  | (reduce range(0; $toks | length) as $i ({w: [], r: [], in: [], skip: false};
+  | (reduce range(0; $toks | length) as $i ({w: [], rw: [], r: [], in: [], skip: false};
        if .skip then .skip = false
        elif ($toks[$i] | test("^[0-9]*>>?$")) then .r[.r | length] = (($toks[$i + 1] // "") | unq) | .skip = true
        elif ($toks[$i] | test("^[0-9]*>>?[^>]")) then .r[.r | length] = ($toks[$i] | sub("^[0-9]*>>?"; "") | unq)
        elif ($toks[$i] | test("^[0-9]*<$")) then .in[.in | length] = (($toks[$i + 1] // "") | unq) | .skip = true
        elif ($toks[$i] | test("^[0-9]*<+$")) then .skip = true
        elif ($toks[$i] | test("^[0-9]*<[^<]")) then .in[.in | length] = ($toks[$i] | sub("^[0-9]*<"; "") | unq)
-       else .w[.w | length] = ($toks[$i] | unq) end)) as $parts
+       else .w[.w | length] = ($toks[$i] | unq) | .rw[.rw | length] = $toks[$i] end)) as $parts
   | [$parts.r[] | select(. != "" and (startswith("&") | not))] as $redirs
   | [$parts.in[] | select(. != "" and (startswith("&") | not) and (test("^[0-9-]+$") | not))] as $ins
   | {w: $parts.w, env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers
   | select((.w | length) > 0 or (.env | length) > 0 or ($redirs | length) > 0 or ($ins | length) > 0)
+  | ($parts.rw[(($parts.w | length) - (.w | length)):]) as $raw
   | {env, sudo, xargs, wrappers: .wrapped, path: (.w[0] // ""), head: ((.w[0] // "") | split("/") | last // ""), args: .w[1:],
-     redirs: $redirs, ins: $ins};
+     redirs: $redirs, ins: $ins}
+  | seg_launch($raw);
 # The scripts a group of tokens (sh_groups) hands a shell, as the shell gets them (the words'
 # values, not their quoted text): a shell's -c script, wherever the shell is named (`find -exec
 # sh -c '...'`, `docker exec x bash -c '...'`), its <<< string, and eval's words.
@@ -580,7 +666,7 @@ def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", hea
 # With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
 # body that runs nowhere on its line: its commands count, its unread marks do not.
 def segments($depth; $all):
-  if type == "object" and has("lax") then [.lax | segments($depth; $all)[] | select(.unread != true)]
+  if type == "object" and has("lax") then [.lax | segments($depth; $all)[] | select(.unread != true or .head != "") | del(.unread)]
   elif type == "object" then
     . as $g
     | [.t | seg_cmd] as $c

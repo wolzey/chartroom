@@ -259,6 +259,15 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A verb the policy could not read ran as local work. `git $(echo push) --force origin main`,
+  `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
+  allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now a
+  `$(...)`, backtick, `$X`, zsh `=word` or unquoted glob in the command or its verb makes the command unread: a
+  `commander:elsewhere` card on both hooks, with or without grants. Arguments past the verb keep their verdicts
+  (`git commit -m "$(cat msg)"`, `ls *.md`). Inline code launched through a package runner (`npx node -e`,
+  `yarn node -e`, `npm exec -- node -e`, `bunx`, `pnpm exec`/`dlx`, `uv run python -c`, `bundle exec ruby -e`) now
+  gets the verdict of the same code run directly. `node $(which npm) publish` cards, and
+  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.
