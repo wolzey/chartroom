@@ -73,7 +73,7 @@ function Sidebar({ homes, filters, setFilters, counts, onPalette, link, updated,
       <button class="btn ghost icon" title=${"Switch to " + (theme === "dark" ? "light" : "dark") + " mode"} aria-label="Toggle dark mode" onClick=${toggleTheme}>${theme === "dark" ? "☀" : "☾"}</button></div>
     <div class="a-side-search"><button class="search-trigger" onClick=${onPalette}><span class="s-ic" aria-hidden="true"></span><span>Search</span><kbd>⌘K</kbd></button></div>
     <nav class="a-nav">
-      <a class=${"nav-i" + (route.name === "needs" ? " on" : "")} href="#/"><span class="nav-ic needs" aria-hidden="true"></span><span class="grow">Needs me</span>${counts.all ? html`<span class="count">${counts.all}</span>` : null}</a>
+      <a class=${"nav-i" + (route.name === "needs" ? " on" : "")} href="#/"><span class="nav-ic needs" aria-hidden="true"></span><span class="grow">Needs me</span>${(counts.desk != null ? counts.desk : counts.all) ? html`<span class="count">${counts.desk != null ? counts.desk : counts.all}</span>` : null}</a>
       <a class=${"nav-i" + (route.name === "board" ? " on" : "")} href="#/board"><span class="nav-ic board" aria-hidden="true"></span><span class="grow">Board</span></a>
       <a class=${"nav-i" + (route.name === "initiatives" || route.name === "initiative" ? " on" : "")} href="#/i"><span class="nav-ic initiatives" aria-hidden="true"></span><span class="grow">Initiatives</span></a>
       <a class=${"nav-i" + (route.name === "fleet" ? " on" : "")} href="#/fleet"><span class="nav-ic fleet" aria-hidden="true"></span><span class="grow">Fleet</span>
@@ -649,7 +649,7 @@ function App() {
     <${Sidebar} homes=${homes} filters=${filters} setFilters=${setFilters} counts=${counts} onPalette=${() => setPalette(true)} fleetBad=${fleetBad} usageOut=${usageOut} notif=${notif} onNotify=${onNotify}
       link=${link} updated=${updated} theme=${theme} toggleTheme=${toggleTheme} route=${route} inits=${inits} onNewInit=${() => setNewInit(true)} />
     ${main}${aside}
-    <${TabBar} route=${route} count=${counts.all} fleetBad=${fleetBad} />
+    <${TabBar} route=${route} count=${counts.desk != null ? counts.desk : counts.all} fleetBad=${fleetBad} />
     ${newInit ? html`<${NewInitiative} homes=${homes} home=${filters.home || (homes[0] && homes[0].name)} onClose=${() => setNewInit(false)}
         onSend=${(h, body) => {
           setOutbox((o) => o.concat([OB.create(h, "initiative-new", body, null, "New initiative", Date.now())]));

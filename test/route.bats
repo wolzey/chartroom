@@ -424,14 +424,16 @@ setup() {
     include "route";
     {"t-guarded": true} as $ta
     | [
-        ({surface: "task", id: "t-landed", kind: "ship", state: "review", landed: true} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-landed", kind: "ship", state: "review", landed: true, last_event: "done: merged to main, tests green"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-asking", kind: "ship", state: "review", landed: true, last_event: "done: merged. Please confirm the portal rule"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-qmark", kind: "ship", state: "review", landed: true, last_event: "done: landed, ready to enable the flag?"} | route({task_asks: $ta})),
         ({surface: "task", id: "t-guarded", kind: "ship", state: "review", landed: true} | route({task_asks: $ta})),
         ({surface: "task", id: "t-open", kind: "ship", state: "review", landed: false} | route({task_asks: $ta})),
         ({surface: "task", id: "t-scout", kind: "scout", state: "review", landed: true} | route({task_asks: $ta})),
         ({surface: "task", id: "t-brk", kind: "ship", state: "review", landed: true, breaking: true} | route({task_asks: $ta}))
       ]
     | map([.rule, .route, (.group // null)])')"
-  [ "$out" = '[["A13","fyi","shipped"],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A20","desk",null]]' ]
+  [ "$out" = '[["A13","fyi","shipped"],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A20","desk",null]]' ]
 }
 
 @test "A13 end-to-end: fake origin ancestor of main routes to Shipped across all three surfaces, caches landed, and honors open-ask guard" {
@@ -613,4 +615,156 @@ setup() {
   [ -n "$(meta_of "$p3" closed)" ]
   [ -z "$(meta_of "$r3" closed)" ]
   [ -d "$r3_wt" ]
+
+  # 4. blocked and failed cold reviews ARE closed by accept/close cascade; inbox-guarded sibling stays open
+  local p4 r4_blk r4_fail r4_ask wt4_blk wt4_fail wt4_ask r4_ask_sid iid4
+  p4="$(TITLE="Parent with blocked reviews" new_task --backend command --command true)"
+  set_meta "$p4" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p4" done "ready" >/dev/null
+
+  r4_blk="$(TITLE="Review blocked" new_task --kind scout --backend command --command true)"
+  wt4_blk="$(cr worktree "$r4_blk" 2>/dev/null)"
+  set_meta "$r4_blk" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_blk" blocked "diff unavailable" >/dev/null
+
+  r4_fail="$(TITLE="Review failed" new_task --kind scout --backend command --command true)"
+  wt4_fail="$(cr worktree "$r4_fail" 2>/dev/null)"
+  set_meta "$r4_fail" ".dispatched = \"2026-01-01T00:02:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_fail" failed "runner timed out" >/dev/null
+
+  r4_ask="$(TITLE="Review guarded by inbox" new_task --kind scout --backend command --command true)"
+  wt4_ask="$(cr worktree "$r4_ask" 2>/dev/null)"
+  set_meta "$r4_ask" ".dispatched = \"2026-01-01T00:03:00Z\" | .review_of = \"$p4\""
+  cr event "$r4_ask" done "Verdict: Rework" >/dev/null
+  r4_ask_sid="$(cr status --json | jq -r --arg id "$r4_ask" '.[] | select(.id == $id) | .short_id')"
+  iid4="$(cr inbox add --project proj "Confirm remaining items from $r4_ask_sid?")"
+
+  # accept refuses while a review has an open inbox ask; close closes parent without closing r4_ask
+  run cr accept "$p4"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot accept $p4"*"cold review"*"open inbox ask ($iid4)"* ]]
+
+  run cr close "$p4"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r4_blk"* ]]
+  [[ "$output" == *"closed cold review $r4_fail"* ]]
+  [[ "$output" == *"kept cold review $r4_ask open"* ]]
+  [ -n "$(meta_of "$r4_blk" closed)" ]; [ ! -d "$wt4_blk" ]
+  [ -n "$(meta_of "$r4_fail" closed)" ]; [ ! -d "$wt4_fail" ]
+  [ -z "$(meta_of "$r4_ask" closed)" ]; [ -d "$wt4_ask" ]
+
+  # Also verify accept closes blocked/failed cold reviews when no review has a desk ask
+  local p5 r5_blk wt5_blk
+  p5="$(TITLE="Parent accept blocked review" new_task --backend command --command true)"
+  set_meta "$p5" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p5" done "ready" >/dev/null
+  r5_blk="$(TITLE="Review 5 blocked" new_task --kind scout --backend command --command true)"
+  wt5_blk="$(cr worktree "$r5_blk" 2>/dev/null)"
+  set_meta "$r5_blk" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p5\""
+  cr event "$r5_blk" blocked "hc:claude could not start" >/dev/null
+  run cr accept "$p5"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r5_blk"* ]]
+  [ -n "$(meta_of "$r5_blk" closed)" ]; [ ! -d "$wt5_blk" ]
+}
+
+@test "P1/P2/P3 rework: read paths never call gh, landed=true has no TTL, stacked base needs main, asking done stays on desk, status held matches board" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare "$origin"
+  git -C "$PROJECT" branch -M main
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  # Fake gh that records every invocation and returns a squash-merged PR when FAKE_GH_MERGED is set
+  printf '#!/bin/sh\necho called >> "%s/gh.calls"\ncat "${FAKE_GH_MERGED:-/dev/null}" 2>/dev/null || echo "[]"\n' "$BATS_TEST_TMPDIR" >"$BIN/gh"
+  chmod +x "$BIN/gh"
+  export CHARTROOM_GH="$BIN/gh"
+
+  # 1. Ship task whose PR is squash-merged on GitHub (not in local origin/main):
+  #    read paths (status, board, app snapshot) MUST NOT call gh; sweep --apply refreshes .landed.json
+  local sq wt_sq b_sq sha_sq
+  sq="$(TITLE="Squash merged fix" new_task --backend command --command true)"
+  wt_sq="$(cr worktree "$sq" 2>/dev/null)"
+  b_sq="$(meta_of "$sq" branch)"
+  echo "squash change" >"$wt_sq/sq.txt"
+  git -C "$wt_sq" add sq.txt; git -C "$wt_sq" commit -qm "feat: squash fix"
+  sha_sq="$(git -C "$PROJECT" rev-parse "$b_sq")"
+  set_meta "$sq" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$sq" done "PR ready" >/dev/null
+  printf '[{"number": 77, "headRefName": "%s", "headRefOid": "%s"}]\n' "$b_sq" "$sha_sq" >"$BATS_TEST_TMPDIR/merged.json"
+  export FAKE_GH_MERGED="$BATS_TEST_TMPDIR/merged.json"
+
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed')" = false ]
+  cr board --json >/dev/null
+  cr app snapshot --json >/dev/null
+  [ ! -e "$BATS_TEST_TMPDIR/gh.calls" ]
+
+  # sweep --apply refreshes .landed.json via gh -> now landed=true
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [ -s "$BATS_TEST_TMPDIR/gh.calls" ]
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed')" = true ]
+
+  # landed=true is final for that SHA with no TTL: even with checked_at=1 and TTL=1, read stays true and never calls gh
+  rm -f "$BATS_TEST_TMPDIR/gh.calls"
+  jq '.checked_at = 1' "$CHARTROOM_HOME/tasks/$sq/.landed.json" >"$BATS_TEST_TMPDIR/l.tmp" && mv "$BATS_TEST_TMPDIR/l.tmp" "$CHARTROOM_HOME/tasks/$sq/.landed.json"
+  CHARTROOM_LANDED_CACHE_TTL=1 run cr status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r --arg id "$sq" '.[] | select(.id == $id) | .landed' <<<"$output")" = true ]
+  [ ! -e "$BATS_TEST_TMPDIR/gh.calls" ]
+
+  # 2. Stacked task merged into its parent feature branch (not origin/main) is NOT landed until merged into origin/main
+  local base_t wt_base b_base stacked wt_st b_st
+  base_t="$(TITLE="Base feature" new_task --backend command --command true)"
+  wt_base="$(cr worktree "$base_t" 2>/dev/null)"
+  b_base="$(meta_of "$base_t" branch)"
+  echo "base" >"$wt_base/base.txt"; git -C "$wt_base" add base.txt; git -C "$wt_base" commit -qm "feat: base"
+
+  stacked="$(TITLE="Stacked change" new_task --base "$b_base" --backend command --command true)"
+  wt_st="$(cr worktree "$stacked" 2>/dev/null)"
+  b_st="$(meta_of "$stacked" branch)"
+  echo "stack" >"$wt_st/stack.txt"; git -C "$wt_st" add stack.txt; git -C "$wt_st" commit -qm "feat: stack"
+  set_meta "$stacked" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$stacked" done "stacked PR ready" >/dev/null
+  # Merge stacked into parent feature branch only (NOT origin/main)
+  git -C "$wt_base" merge -q --ff-only "$b_st"
+  [ "$(cr status --json | jq -r --arg id "$stacked" '.[] | select(.id == $id) | .landed')" = false ]
+  # Now merge into main and push origin/main -> landed=true
+  git -C "$PROJECT" merge -q --ff-only "$b_base"
+  git -C "$PROJECT" push -q origin main
+  [ "$(cr status --json | jq -r --arg id "$stacked" '.[] | select(.id == $id) | .landed')" = true ]
+
+  # 3. Landed ship task whose done line asks something stays on the desk (A15) across all three surfaces
+  local ask_t wt_ask b_ask ask_sid snap board todo
+  ask_t="$(TITLE="Landed asking task" new_task --backend command --command true)"
+  wt_ask="$(cr worktree "$ask_t" 2>/dev/null)"
+  b_ask="$(meta_of "$ask_t" branch)"
+  echo "ask" >"$wt_ask/ask.txt"; git -C "$wt_ask" add ask.txt; git -C "$wt_ask" commit -qm "feat: ask"
+  git -C "$PROJECT" merge -q --ff-only "$b_ask"; git -C "$PROJECT" push -q origin main
+  set_meta "$ask_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$ask_t" done "PR merged. Please confirm the rollout rule?" >/dev/null
+  ask_sid="$(cr status --json | jq -r --arg id "$ask_t" '.[] | select(.id == $id) | .short_id')"
+
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  [ "$(jq --arg id "$ask_t" '[.needs[] | select(.task == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq --arg id "$ask_t" '[.fyi[] | select(.task == $id)] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq --arg id "$ask_t" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq --arg id "$ask_t" '[.lanes.shipped[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg sid "$ask_sid" '[.items[] | select(.ref == $sid)] | length' <<<"$todo")" -eq 1 ]
+  [ "$(jq --arg sid "$ask_sid" '[.fyi[] | select(.ref == $sid)] | length' <<<"$todo")" -eq 0 ]
+
+  # 4. Focus mode parity: status --json held matches board when an out-of-focus landed task has an open inbox ask
+  local sq_sid
+  sq_sid="$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .short_id')"
+  cr focus otherproj >/dev/null
+  # Without inbox ask: landed task routes to FYI, so held=false on both status and board
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .held')" = false ]
+  [ "$(cr board --json | jq -r --arg id "$sq" '.lanes.shipped[] | select(.id == $id) | .held')" = false ]
+  # With inbox ask naming sq_sid: guard keeps it on desk, so held=true on BOTH status and board
+  cr inbox add --project proj "Double check $sq_sid rollout?" >/dev/null
+  [ "$(cr status --json | jq -r --arg id "$sq" '.[] | select(.id == $id) | .held')" = true ]
+  [ "$(cr board --json | jq -r --arg id "$sq" '.lanes.needs_you[] | select(.id == $id) | .held')" = true ]
 }

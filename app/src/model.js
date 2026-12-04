@@ -119,7 +119,8 @@ var AppModel = (function () {
   function counts(all, opts) {
     const base = Object.assign({}, opts, { tab: "all" });
     const open = visible(all, base);
-    const c = { all: open.filter((it) => !it.fyi && it.group !== "shipped").length,
+    const desk = open.filter((it) => !it.fyi && it.group !== "shipped");
+    const c = { all: open.length, desk: desk.length,
       sent: visible(all, Object.assign({}, base, { tab: "sent" })).length,
       snoozed: visible(all, Object.assign({}, base, { tab: "snoozed" })).length };
     GROUPS.forEach((g) => { c[g.id] = open.filter((it) => it.group === g.id).length; });
@@ -748,7 +749,7 @@ var AppModel = (function () {
       if (parts.length >= 3 && lead.length > 90) { lead = parts[0]; list = parts.slice(1).concat(list); intro = null; }
       // what a finished report still asks is said as such, not as "Also"
       if (list.length && list.every((x) => /\?$/.test(x))) intro = "It still asks";
-      return { title, lead: lead || null, intro, list, more: s.more, asks: it.kind === "shipped" ? false : asks(it.summary) };
+      return { title, lead: lead || null, intro, list, more: s.more, asks: asks(it.summary) };
     }
     return { title, lead: null, list: [], more: null, asks: true };
   }

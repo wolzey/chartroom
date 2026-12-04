@@ -189,7 +189,7 @@ export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, 
   }
   return html`<main class="a-main">
     <header class="a-head">
-      <div class="a-head-l"><h1>Needs me</h1><span class="faint">${counts.all} ${counts.all === 1 ? "item" : "items"}${homesWith > 1 ? " · " + homesWith + " homes" : ""}</span></div>
+      <div class="a-head-l"><h1>Needs me</h1><span class="faint">${counts.desk != null ? counts.desk : counts.all} ${(counts.desk != null ? counts.desk : counts.all) === 1 ? "item" : "items"}${counts.shipped ? " · " + counts.shipped + " shipped" : ""}${homesWith > 1 ? " · " + homesWith + " homes" : ""}</span></div>
       <${Tabs} tabs=${tabs} active=${tab} onPick=${(t) => { setTab(t); setSel(0); }} />
     </header>
     <div class="a-toolbar">

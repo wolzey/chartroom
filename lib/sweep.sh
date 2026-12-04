@@ -313,8 +313,10 @@ sweep_orphan_reviews_json() {
   for entry in "${candidates[@]}"; do
     IFS=$'\t' read -r id parent proj <<<"$entry"
     st="$(state_of "$id")"
-    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" full; then
+    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" review_close; then
       action=skip reason="$TASK_OPEN_ASK"
+    elif task_open_ask_reason "$parent" "$inbox" "$cards" "$shorts" desk_only; then
+      action=skip reason="parent $TASK_OPEN_ASK"
     else
       action=apply reason="parent $parent is already closed"
     fi
@@ -324,8 +326,8 @@ sweep_orphan_reviews_json() {
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
 }
 
-# --apply's part for orphan cold reviews: re-check open asks now, stop if running, close with
-# its worktree, and record the result per task.
+# --apply's part for orphan cold reviews: re-check open asks now (both on the review and on its
+# closed parent), stop if running, close with its worktree, and record the result per task.
 sweep_orphan_reviews_apply() { # <plan-json> -> [{task, result}]
   local plan="$1" id parent inbox cards shorts rc out rows=() targets=() entry
   while IFS=$'\t' read -r id parent; do
@@ -335,8 +337,12 @@ sweep_orphan_reviews_apply() { # <plan-json> -> [{task, result}]
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for entry in "${targets[@]}"; do
     IFS=$'\t' read -r id parent <<<"$entry"
-    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" full; then
+    if task_open_ask_reason "$id" "$inbox" "$cards" "$shorts" review_close; then
       rows+=("$(jq -cn --arg t "$id" --arg r "skipped: $TASK_OPEN_ASK" '{task: $t, result: $r}')")
+      continue
+    fi
+    if task_open_ask_reason "$parent" "$inbox" "$cards" "$shorts" desk_only; then
+      rows+=("$(jq -cn --arg t "$id" --arg r "skipped: parent $TASK_OPEN_ASK" '{task: $t, result: $r}')")
       continue
     fi
     rc=0; out="$(stop_and_close_review "$id" "sweep: parent $parent is already closed" 2>&1)" || rc=$?
@@ -351,6 +357,20 @@ sweep_orphan_reviews_apply() { # <plan-json> -> [{task, result}]
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
 }
 
+# Refresh cached landed status (including origin fetch and merged PR lookup via gh) for open ship
+# tasks in review. Kept off status_rows' read path so board/app/status stay fast; called by
+# sweep --apply alongside sweep_leftovers_apply (sharing LANDED_SEEN per project).
+sweep_refresh_landed_reviews() {
+  task_meta_files
+  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") id
+  [[ ${#metas[@]} -gt 0 ]] || return 0
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    [[ "$(state_of "$id")" == review ]] || continue
+    task_landed_cached "$id" --refresh
+  done < <(jq -r 'select((.closed // "") == "" and (.kind // "") == "ship" and (.joined // "") != "1" and (.review_of // "") == "") | .id' "${metas[@]}" 2>/dev/null || true)
+}
+
 # One plan: the snapshot classified (lib/sweep.jq). <close-failed> is a JSON array of task
 # ids whose close failed in this run, so nothing of theirs counts as safe.
 # .parkable: the workers at rest that --apply parks (lib/park.sh); their sessions are left to that.
@@ -363,7 +383,7 @@ sweep_plan() { # [close-failed-json]
     --argjson homes "$(sweep_forms "$CR_HOME" | jq -R -s -c 'split("\n") | map(select(length > 0))')" \
     --argjson self "$$" --argjson idle "$((CR_SWEEP_IDLE_HOURS * 3600))" \
     --argjson failed "${1:-[]}" --argjson others "$(sweep_others_json)" --argjson parkable "$parkable" \
-    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson or "$(sweep_orphan_reviews_json)" '.parkable = $p | .leftovers = $l | .orphan_reviews = $or'
+    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" '.parkable = $p | .leftovers = $l | .orphan_reviews = $orph'
 }
 
 # Kill pids (TERM, then KILL whatever is still there after 5s), but only those whose argv is
@@ -428,6 +448,8 @@ sweep_apply() { # <plan-json>
   local leftover_results; leftover_results="$(sweep_leftovers_apply "$plan")"
   # 1c. orphan cold reviews whose parent is already closed (skips any with an open ask)
   local orphan_review_results; orphan_review_results="$(sweep_orphan_reviews_apply "$plan")"
+  # 1d. refresh landed cache (origin fetch + merged PRs via gh) for open ship tasks in review
+  sweep_refresh_landed_reviews
   # 2. herdr sessions of closed tasks: close the tab, but only the one herdr says the task's
   #    agent runs in (the plan carries it only when that matches the recorded tab)
   while IFS=$'\t' read -r id tab; do

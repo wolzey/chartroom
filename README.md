@@ -544,7 +544,13 @@ either. herdr's agent and pane lists add the sessions it hosts. All the rules li
 - deletes the branches of closed tasks whose work has landed since they closed (a pull request
   merged the day after, say), first removing the task's worktree if it is still there and clean.
   An unlanded branch, a worktree with changes in it, and any branch no task record names are
-  never touched. This one fetches origin (once per project) and asks `gh` about merged PRs.
+  never touched. This pass fetches origin (once per project) and asks `gh` about merged PRs;
+- closes orphan cold-review tasks (`review_of` set) whose parent task is already closed (stopping
+  any still running first and removing their clean worktrees), lists them, and skips any review
+  that still has an open ask on itself or on its closed parent;
+- refreshes the cached `landed` flag (`.landed.json`) for open ship tasks in `review` using the
+  same origin fetch and merged-PR lookup (the read paths `status`, `board`, `todo` and the app
+  never fetch on their own; they read `.landed.json` and local refs only).
 
 Kills are TERM, then KILL after 5 seconds, and only if the pid still runs what the plan saw. Every
 act is logged to `sweep.log` in the home and, when it belongs to a task, to its `events.log`.
@@ -658,10 +664,17 @@ that is recognised from Claude Code's own session record when its transcript is 
   line, and `rule list --all` still shows the whole chain. Text outside the block stays yours.
 - **Review, done, closed.** A worker's `done` report never marks the task done: it puts it in
   `review` (finished, awaiting your look), and it stays on `status`, the board's Needs you
-  lane, the app's Needs me and the panel until you say so. `chartroom close <id>` closes it (removing a clean
-  worktree); `chartroom accept <id>` marks it `done` and keeps everything (a `note: accepted`
-  event). A task from before `review` existed reads the same way: its `done` event is `review`
-  until accepted. The state is derived from the log; nothing is rewritten.
+  lane, the app's Needs me and the panel until you say so — except a ship task in `review` whose
+  branch has already landed on the project's default branch (and whose report asks nothing, with
+  no open ask on it), which routes to **FYI · Shipped** across the app, the board and `todo`
+  (row A13 in `lib/route.jq`), and non-breaking cold reviews (`review_of` set), which stay off
+  the desk under their parent. `chartroom close <id>` closes it (removing a clean worktree and
+  cascading to close its open cold reviews unless an ask is open on the parent);
+  `chartroom accept <id>` marks it `done` and keeps its worktree (a `note: accepted` event),
+  refuses while an ask is open on the task, parks its worker and cascades to close its open cold
+  reviews (stopping any still running first). A task from before `review` existed reads the same
+  way: its `done` event is `review` until accepted. The state is derived from the log; nothing is
+  rewritten.
 - **Authority is explicit.** Workers never push, open PRs, merge, or delete branches unless the
   brief grants it for that task. `close` refuses a dirty worktree, and **chartroom never deletes
   unlanded work**: a task's branch is deleted at close only once its work has landed (merged

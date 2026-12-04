@@ -457,3 +457,52 @@ closed_record() { # <id> [extra-json]
   [[ "$output" != *"$r_done"* ]]
   [[ "$output" == *"skipped  $r_ask"* ]]
 }
+
+@test "sweep closes orphan blocked/failed cold reviews, and skips reviews whose closed parent still has an open inbox ask" {
+  local p1 r_blk r_fail wt_blk wt_fail p2 p2_sid r_pguard wt_pguard iid_p2
+  # 1. Closed parent with no open asks: orphan blocked and failed reviews ARE closed
+  p1="$(TITLE="Closed clean parent" new_task --backend command --command true)"
+  set_meta "$p1" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p1" done "shipped" >/dev/null
+  cr close "$p1" >/dev/null
+
+  r_blk="$(TITLE="Orphan blocked review" new_task --kind scout --backend command --command true)"
+  wt_blk="$(cr worktree "$r_blk" 2>/dev/null)"
+  set_meta "$r_blk" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p1\""
+  cr event "$r_blk" blocked "diff unavailable" >/dev/null
+
+  r_fail="$(TITLE="Orphan failed review" new_task --kind scout --backend command --command true)"
+  wt_fail="$(cr worktree "$r_fail" 2>/dev/null)"
+  set_meta "$r_fail" ".dispatched = \"2026-01-01T00:02:00Z\" | .review_of = \"$p1\""
+  cr event "$r_fail" failed "runner timed out" >/dev/null
+
+  # 2. Closed parent whose inbox ask is still open (kept open by close guard): sweep MUST NOT close its review
+  p2="$(TITLE="Closed parent with inbox ask" new_task --backend command --command true)"
+  set_meta "$p2" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p2" done "shipped" >/dev/null
+  p2_sid="$(cr status --json | jq -r --arg id "$p2" '.[] | select(.id == $id) | .short_id')"
+  r_pguard="$(TITLE="Review kept by parent guard" new_task --kind scout --backend command --command true)"
+  wt_pguard="$(cr worktree "$r_pguard" 2>/dev/null)"
+  set_meta "$r_pguard" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p2\""
+  cr event "$r_pguard" done "Verdict: Rework" >/dev/null
+  iid_p2="$(cr inbox add --project proj "Confirm follow-up on $p2_sid?")"
+  cr close "$p2" >/dev/null
+  [ -z "$(meta_of "$r_pguard" closed)" ]
+
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"2 orphan review(s) closed"* ]]
+  [[ "$output" == *"closed  $r_blk"* ]]
+  [[ "$output" == *"closed  $r_fail"* ]]
+  [[ "$output" == *"skipped  $r_pguard"*"parent $p2 has an open inbox ask ($iid_p2)"* ]]
+  [ -n "$(meta_of "$r_blk" closed)" ]; [ ! -d "$wt_blk" ]
+  [ -n "$(meta_of "$r_fail" closed)" ]; [ ! -d "$wt_fail" ]
+  [ -z "$(meta_of "$r_pguard" closed)" ]; [ -d "$wt_pguard" ]
+
+  # Once the parent's inbox ask is answered, sweep closes r_pguard
+  cr todo done "$iid_p2" >/dev/null
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed  $r_pguard"* ]]
+  [ -n "$(meta_of "$r_pguard" closed)" ]; [ ! -d "$wt_pguard" ]
+}

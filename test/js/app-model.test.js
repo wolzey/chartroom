@@ -621,18 +621,23 @@ test("shipped group: FYI Shipped items sit in their own group, stay out of Needs
   assert.strictEqual(ship.group, "shipped");
   assert.strictEqual(ship.fyi, true);
   assert.strictEqual(ship.view.asks, false);
+  // A shipped card whose summary still asks something preserves asks=true so the hint is never hidden
+  const askingShip = M.view({ type: "task", kind: "shipped", title: "Shipped asking", summary: "done: merged. Please confirm the portal rule" });
+  assert.strictEqual(askingShip.asks, true);
   assert.strictEqual(M.kind("shipped").label, "Shipped");
   assert.strictEqual(M.primary(ship, EF).type, "accept");
   assert.strictEqual(M.bulkPlan([ship], "accept").run.length, 1);
 
-  // Desk count (`c.all`) counts only real desk items; `c.shipped` counts FYI Shipped
+  // `c.all` matches the All list length; `c.desk` counts only real desk items (excluding FYI Shipped)
   const c = M.counts(all, {});
-  assert.strictEqual(c.all, 1);
+  assert.strictEqual(c.all, 2);
+  assert.strictEqual(c.desk, 1);
   assert.strictEqual(c.decide, 1);
   assert.strictEqual(c.shipped, 1);
 
   // Visible in All (ordered after desk groups) and in the Shipped tab
   const ord = M.ordered(M.visible(all, { tab: "all" }));
+  assert.strictEqual(ord.length, c.all);
   assert.deepStrictEqual(ord.map((x) => x.id), ["ev-a-1", "t-ship"]);
   assert.deepStrictEqual(M.visible(all, { tab: "shipped" }).map((x) => x.id), ["t-ship"]);
 

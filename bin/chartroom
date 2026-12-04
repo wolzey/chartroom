@@ -1029,6 +1029,7 @@ state_of() { # derived from the last wake-worthy event; a restart re-derives the
 # follows the open work and the recent window, not the home's history.
 status_rows() { # [--all] [--id ID]... [--since EPOCH]
   local all=0 since="" id st d dirs live lastline wait shorts focus brk open_ids ment k a b
+  local focus_inbox='[]' focus_cards='[]'
   local only_list=()
   local -A only_set=()
   while [[ $# -gt 0 ]]; do
@@ -1041,6 +1042,10 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
   done
   [[ -z "$since" || "$since" =~ ^-?[0-9]+$ ]] || die "status_rows --since takes epoch seconds (got $since)"
   shorts="$(short_ids_json)"; focus="$(focus_json)"
+  if [[ "$focus" != null ]]; then
+    if declare -F inbox_items_json >/dev/null 2>&1; then focus_inbox="$(inbox_items_json | jq -c '.waiting // []')"; fi
+    if declare -F asks_json >/dev/null 2>&1; then focus_cards="$(asks_json)"; fi
+  fi
   shopt -s nullglob
   if (( ${#only_list[@]} > 0 )); then
     TASK_METAS=()
@@ -1079,8 +1084,17 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
     open_ids="${open_ids%$'\n'}"
   fi
   # Store tasks come from one read of the store (status_store_rows); with any, the rows are put
-  # in id order across both kinds, as a home of file tasks lists them.
-  if [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
+  # in id order across both kinds, as a home of file tasks lists them. When focus mode is on,
+  # compute task_asks across all rows once so focus_task_marks matches board, todo and the app.
+  if [[ "$focus" != null ]]; then
+    if [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
+      { status_file_rows; status_store_rows; }
+    else status_file_rows; fi | jq -c -s -L "$CR_ROOT/lib" --argjson focus "$focus" --argjson inbox "$focus_inbox" --argjson cards "$focus_cards" '
+      include "route";
+      sort_by(.id) as $rows
+      | task_asks($rows; $inbox; $cards) as $ta
+      | $rows[] | . + focus_task_marks($focus; {task_asks: $ta})'
+  elif [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
     { status_file_rows; status_store_rows; } | jq -c -s 'sort_by(.id)[]'
   else status_file_rows; fi
 }
@@ -1572,7 +1586,7 @@ stop_and_close_review() { # <review-id> <why>
   local rid="$1" why="$2" live rc=0
   live="$(live_of "$rid")"
   if [[ "$live" =~ ^(working|running|blocked|in-session)$ ]]; then
-    cmd_stop "$rid" >/dev/null 2>&1 || true
+    ( cmd_stop "$rid" ) >/dev/null 2>&1 || true
   fi
   ( CR_IN_CASCADE=1 CR_CLOSE_WHY="$why" cmd_close "$rid" ) || rc=$?
   return "$rc"
@@ -1589,7 +1603,7 @@ cascade_close_reviews() { # <parent> <why> [inbox_json] [cards_json] [shorts_jso
   if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
   if [[ -z "$inbox" ]] && declare -F inbox_items_json >/dev/null 2>&1; then inbox="$(inbox_items_json)"; fi
   for rid in "${rids[@]}"; do
-    if task_open_ask_reason "$rid" "$inbox" "$cards" "$shorts" full; then
+    if task_open_ask_reason "$rid" "$inbox" "$cards" "$shorts" review_close; then
       echo "kept cold review $rid open ($TASK_OPEN_ASK)"
       continue
     fi
@@ -2835,25 +2849,30 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           reap --apply; and materialize|restore <id> here
                                           (chartroom migrate-home --help)
   chartroom accept <id> [--skip-review]   the commander's word that a task in review (a worker
-                                          reported done) is done; keeps its worktree (close
-                                          removes it) and parks its worker; --skip-review
-                                          records an explicit bypass of its cold review
-  chartroom close <id> [--discard]        remove a clean worktree, close its tab, mark closed;
-                                          its branch goes only once its work has landed
-                                          (a joined task's directory is never touched)
+                                          reported done) is done; refuses while an ask is open on
+                                          the task, closes its open cold reviews (stopping any
+                                          still running first), keeps its worktree (close removes
+                                          it) and parks its worker; --skip-review records an
+                                          explicit bypass of its cold review
+  chartroom close <id> [--discard]        remove a clean worktree, close its tab, mark closed,
+                                          and close its open cold reviews unless an ask is open
+                                          on the parent; its branch goes only once its work has
+                                          landed (a joined task's directory is never touched)
                                           (--discard only on the commander's explicit word)
   chartroom sweep [--apply] [--verbose|--json] [--idle-hours N]
                                           audit what the crew left running: sessions of
-                                          finished tasks, accepted tasks safe to close, orphaned
+                                          finished tasks, accepted tasks safe to close, orphan
+                                          cold reviews whose parent is already closed, orphaned
                                           watch/listen loops, an old web dashboard, dev servers and daemons
                                           in closed or missing worktrees. A dry run by default;
                                           prints one summary line (counts, RSS, CPU, load) and
                                           one line per item that needs a human (--verbose: each
                                           item's age, CPU, RSS). --apply frees only the safe set
                                           (closes accepted tasks that are clean with nothing
-                                          unlanded, stops closed tasks' sessions, kills orphans
-                                          and those daemons), logs it to sweep.log; never
-                                          in-flight work, never --discard
+                                          unlanded, closes orphan cold reviews with no open ask,
+                                          refreshes landed status for ship reviews, stops closed
+                                          tasks' sessions, kills orphans and those daemons), logs
+                                          it to sweep.log; never in-flight work, never --discard
   chartroom install-skills [--claude|--agents|--pi|--all|--dir D] [--uninstall] [--dry-run]
   chartroom version
 EOF
