@@ -1364,6 +1364,112 @@ SH
   [ "$(decision <"$BATS_TEST_TMPDIR/out")" = allow ]
 }
 
+# A copy of chartroom whose policy is <jq program>. CR_ROOT is where the binary sits, so the copy has
+# bin/ and lib/ of its own. The task is made with the real chartroom; only stub_hook runs the copy.
+stub_policy() { # <jq program>
+  local d; STUB_ROOT="$BATS_TEST_TMPDIR/stubroot"
+  rm -rf "$STUB_ROOT"; mkdir -p "$STUB_ROOT"
+  cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$STUB_ROOT/"
+  for d in "$REPO_ROOT"/*; do [[ -e "$STUB_ROOT/${d##*/}" ]] || ln -s "$d" "$STUB_ROOT/${d##*/}"; done
+  printf '%s\n' "$1" >"$STUB_ROOT/lib/permit.jq"
+}
+stub_hook() { payload "$2" "$3" | "$STUB_ROOT/bin/chartroom" hook "$id" "$1" 3>&-; }
+# Busy for <seconds>, then an allow: what the hook prints if nothing cut it off.
+slow_policy() { printf '(now + %s) as $t | first(range(1; infinite) | select(now >= $t)) | {verdict: "allow", rule: "local:bash", why: "slow"}' "$1"; }
+
+@test "unjudged: a policy that errors holds a card at pre-tool and denies at permission" {
+  task_with_worktree --backend command --command "$STUB {id}"
+  stub_policy 'error("stub policy failure")'
+  out="$(stub_hook permission Bash "$(bash_in 'npm test')")"
+  [ "$(decision <<<"$out")" = deny ]
+  jq -e '.hookSpecificOutput.decision.message | test("could not judge this call \\(error\\).*simpler command.*`decision` event")' <<<"$out"
+  events "$id" | grep -qF 'permit: unjudged Bash "npm test" (error: the policy failed (exit 5)); denied'
+  [ -z "$(card_file)" ]
+  # PreToolUse holds a card even for an interactive worker: an "ask" would only reach the policy again
+  stub_hook pre-tool Bash "$(bash_in 'git push origin HEAD')" >"$BATS_TEST_TMPDIR/out" &
+  wait_card; p="$(card_id)"
+  jq -e '.rule == "commander:unjudged" and .reason == "chartroom could not judge this line: error" and .blocking' "$(card_file)"
+  events "$id" | grep -qF 'permit: unjudged Bash "git push origin HEAD" (error: the policy failed (exit 5)); a card holds it for the commander'
+  events "$id" | grep -qF "permit: asks $p: Bash \"git push origin HEAD\" (commander:unjudged, chartroom could not judge this line: error)"
+  answer "$p" deny
+  wait
+  [ "$(decision <"$BATS_TEST_TMPDIR/out")" = deny ]
+  # after auto mode refused a call: recorded, and no retry card (no verdict says a guard did not refuse it)
+  out="$(payload Bash "$(bash_in 'gh api repos/o/r/issues -f title=x')" | jq -c '. + {reason: "refused"}' | "$STUB_ROOT/bin/chartroom" hook "$id" denied 3>&-)"
+  [ -z "$out" ]
+  events "$id" | grep -qF 'permit: unjudged Bash "gh api repos/o/r/issues -f title=x" (error: the policy failed (exit 5)); auto mode had refused it, so no retry card'
+  [ "$(ls "$CHARTROOM_HOME/permits/$id"/p-*.json | grep -vc answer)" -eq 1 ]
+}
+
+@test "unjudged: no output, several, or one that is not a verdict is no verdict, and fails closed" {
+  task_with_worktree --backend command --command "$STUB {id}"
+  local pol
+  for pol in 'empty' '{}' 'null' '"allow"' '{verdict: "maybe", rule: "x"}' '{verdict: "allow", rule: "local:bash"}, {verdict: "allow", rule: "local:bash"}'; do
+    stub_policy "$pol"
+    out="$(stub_hook permission Bash "$(bash_in 'npm test')")"
+    [ "$(decision <<<"$out")" = deny ] || { echo "policy [$pol] gave: $out"; false; }
+  done
+  [ "$(events "$id" | grep -cF 'permit: unjudged Bash "npm test" (error: the policy gave no verdict); denied')" -eq 6 ]
+}
+
+@test "unjudged: a policy past CHARTROOM_PERMIT_EVAL_SECS is cut off, its jq is gone, and the call cards" {
+  export CHARTROOM_PERMIT_EVAL_SECS=1
+  task_with_worktree --backend command --command "$STUB {id}"
+  # The hook answers in about 1.3 s here; a hook that waits the stub out takes 10 s, then allows.
+  stub_policy "$(slow_policy 10)"
+  t0=$SECONDS
+  out="$(stub_hook permission Bash "$(bash_in 'npm test')")"
+  [ $((SECONDS - t0)) -le 5 ]
+  [ "$(decision <<<"$out")" = deny ]
+  # ... and so it does when the hook's parent ignores SIGALRM or blocks it, which exec passes on
+  local how
+  for how in ignore block; do
+    t0=$SECONDS
+    out="$(payload Bash "$(bash_in 'npm test')" | perl -e 'use POSIX (); my $how = shift;
+      if ($how eq "ignore") { $SIG{ALRM} = "IGNORE" } else { POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())) }
+      exec @ARGV or exit 127' "$how" "$STUB_ROOT/bin/chartroom" hook "$id" permission 3>&-)"
+    [ $((SECONDS - t0)) -le 5 ] || { echo "with SIGALRM $how: $((SECONDS - t0))s"; false; }
+    [ "$(decision <<<"$out")" = deny ]
+  done
+  jq -e '.hookSpecificOutput.decision.message | test("could not judge this call \\(timeout\\)")' <<<"$out"
+  events "$id" | grep -qF 'permit: unjudged Bash "npm test" (timeout: the policy ran past 1s); denied'
+  [ -z "$(pgrep -f "$STUB_ROOT/lib/permit.jq")" ]
+  t0=$SECONDS
+  stub_hook pre-tool Bash "$(bash_in 'npm test')" >"$BATS_TEST_TMPDIR/out" &
+  wait_card; p="$(card_id)"
+  [ $((SECONDS - t0)) -le 5 ]
+  jq -e '.rule == "commander:unjudged" and .reason == "chartroom could not judge this line: timeout"' "$(card_file)"
+  [ -z "$(pgrep -f "$STUB_ROOT/lib/permit.jq")" ]
+  answer "$p" once
+  wait
+  [ "$(decision <"$BATS_TEST_TMPDIR/out")" = allow ]
+}
+
+@test "unjudged: agy's PreToolUse holds a card on an unjudged call too" {
+  task_with_worktree --backend hc:agy
+  stub_policy 'error("stub policy failure")'
+  agy_payload run_command '{"CommandLine":"npm test"}' | "$STUB_ROOT/bin/chartroom" hook "$id" agy-pre-tool >"$BATS_TEST_TMPDIR/out" 3>&- &
+  wait_card; p="$(card_id)"
+  jq -e '.rule == "commander:unjudged" and .event == "agy-pre-tool"' "$(card_file)"
+  answer "$p" deny
+  wait
+  [ "$(jq -r .decision "$BATS_TEST_TMPDIR/out")" = deny ]
+}
+
+@test "unjudged: a line the policy judges in time is unchanged, and the cap takes whole seconds up to 30" {
+  export CHARTROOM_PERMIT_EVAL_SECS=1
+  task_with_worktree --backend command --command "$STUB {id}"
+  out="$(hook permission Bash "$(bash_in 'npm test')")"
+  [ "$(decision <<<"$out")" = allow ]
+  [ -z "$(hook pre-tool Bash "$(bash_in 'npm test')")" ]
+  [ -z "$(card_file)" ]
+  [ "$(events "$id" | grep -cF 'permit: unjudged')" -eq 0 ]
+  unset CHARTROOM_PERMIT_EVAL_SECS
+  run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/permit.sh'
+    for v in '' 0 abc 31 99 -1 1.5 1 30 7; do CHARTROOM_PERMIT_EVAL_SECS=\$v; permit_eval_secs s; printf '%s=%s ' \"\$v\" \"\$s\"; done"
+  [ "$output" = "=20 0=20 abc=20 31=20 99=20 -1=20 1.5=20 1=1 30=30 7=7 " ]
+}
+
 @test "denied: auto mode's refusal is recorded and a retry card pre-approves the call once" {
   task_with_worktree --backend command --command "$STUB {id}"
   set_meta "$id" '.dispatched = "2026-01-01T00:00:00Z"'
@@ -1394,17 +1500,22 @@ SH
   [ "$(cr status --json --all | jq -r --arg i "$id" '.[]? // . | select(.id == $i) | .state')" = working ]
 }
 
-@test "hooks never fail the agent: bad input gives no opinion" {
+@test "hooks never crash the agent, and never pass bad input silently: it is denied" {
   task_with_worktree --backend command --command "$STUB {id}"
   local what in
   for what in pre-tool permission denied; do
     for in in 'not json' '' '{}' '{"tool_input":{}}'; do
       run bash -c 'printf "%s" "$1" | "$0" hook "$2" "$3"' "$CHARTROOM" "$in" "$id" "$what"
-      [ "$status" -eq 0 ]; [ -z "$output" ]
+      [ "$status" -eq 0 ]
+      # (a refusal auto mode already made takes no answer)
+      if [[ "$what" == denied ]]; then [ -z "$output" ]; else [ "$(decision <<<"$output")" = deny ]; fi
     done
     run bash -c '"$0" hook no-such-task "$1" </dev/null' "$CHARTROOM" "$what"
     [ "$status" -eq 0 ]; [ -z "$output" ]
   done
+  [ "$(events "$id" | grep -cF 'permit: unjudged a call chartroom could not read (error: its input could not be built); denied')" -eq 8 ]
+  [ "$(events "$id" | grep -cF 'permit: unjudged a call chartroom could not read (error: its input could not be built); auto mode had refused it')" -eq 4 ]
+  [ -z "$(card_file)" ]
 }
 
 @test "settings: every mode carries the broker's hooks, timed to outlast the card's wait" {

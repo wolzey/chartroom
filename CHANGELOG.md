@@ -259,6 +259,10 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
+  and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
+  now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
+  in the task's events, a `commander:unjudged` card held at `PreToolUse`, and a deny at `PermissionRequest`.
 - A verb the policy could not read ran as local work. `git $(echo push) --force origin main`,
   `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
   allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now the

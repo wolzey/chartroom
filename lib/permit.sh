@@ -190,7 +190,21 @@ permit_query() { # <id> <event> <payload>
      task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}' <<<"$payload"
 }
 
-permit_decide() { jq -c -f "$CR_ROOT/lib/permit.jq" <<<"$1"; } # <query json> -> verdict json
+# The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,
+# so a card's hold still ends inside the hook's own timeout of the wait + 60). Claude lets a call run
+# when its hook times out, so a line the policy is slow on must be cut off here. perl's alarm
+# survives its exec into jq, so the alarm kills jq itself: 142 is a timeout. A SIGALRM the hook's
+# parent ignored or blocked would pass through exec too, and jq would run to its end (CI's GNU
+# parallel pool did that), so perl sets it back to default and unblocks it first.
+permit_eval_secs() { # <var>
+  cfg_set "$1" PERMIT_EVAL_SECS '' 20
+  [[ "${!1}" =~ ^[1-9][0-9]?$ ]] && (( ${!1} <= 30 )) || printf -v "$1" '%s' 20
+}
+permit_decide() { # <query json> -> verdict json
+  local s; permit_eval_secs s
+  perl -e 'use POSIX (); $SIG{ALRM} = "DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM()));
+    alarm shift; exec @ARGV or exit 127' "$s" jq -c -f "$CR_ROOT/lib/permit.jq" <<<"$1"
+}
 
 # What a hook prints for its event: allow, deny <message>, or ask <reason> (PreToolUse only).
 permit_reply() { # <event> <allow|deny|ask> [message]
@@ -235,7 +249,7 @@ permit_card() { # <id> <event> <payload> <verdict json> <blocking 1|0>
      cwd: ($p.cwd // ""), why: (($input.description // "") | cap(300)), rule: $v.rule, reason: $v.why,
      pattern: $pattern, offer: ($v.offer // null), reason_denied: ($p.reason // null), session_id: ($p.session_id // null),
      transcript: ($p.transcript_path // null), transcript_off: ($toff | tonumber)}' --arg toff "$(permit_size "$(jq -r '.transcript_path // ""' <<<"$payload")")" >"$d/$pid.json.tmp" &&
-    mv "$d/$pid.json.tmp" "$d/$pid.json"
+    mv "$d/$pid.json.tmp" "$d/$pid.json" || { rm -f "$d/$pid.json.tmp"; return 1; }
   if [[ "$blocking" == 1 ]]; then
     permit_log "$id" "asks $pid: $desc ($(jq -r '.rule' <<<"$v"), $(jq -r '.why' <<<"$v")); waits $(permit_wait_text), then denies. Answer: chartroom permit answer $pid once|always|deny [--note <text>] (always allows \`${pattern:0:160}\` until the task closes)"
   else
@@ -309,18 +323,50 @@ permit_deny_message() { # <answer json> <p-id>
     else "\(who) denied this (permission card \($p))\(if (.note // "") != "" then ": \(.note)" else "" end). Do not retry it; carry on with other work, or post a `decision` event if you are blocked." end' <<<"$1"
 }
 
-# A hook's whole job for one payload. Never fails the agent: with no verdict it prints nothing,
-# and Claude's own flow (the classifier, or the terminal's dialog) goes on as before.
+# A hook's whole job for one payload. Claude runs a call whose hook prints nothing or times out, so
+# a call the policy cannot judge fails closed: its input could not be built, the policy failed or ran
+# past permit_eval_secs, or it gave anything but one verdict. That is `permit: unjudged` in the task's
+# events, then a card held here at PreToolUse (on every runner: an "ask" would reach the policy
+# again, in the permission hook), a deny at PermissionRequest, and no retry card after a refusal.
 permit_hook() { # <event> <id> <payload>
-  local ev="$1" id="$2" payload="$3" q v verdict rule why always_by="" tool input desc pid ans a r pre_by=""
-  q="$(permit_query "$id" "$ev" "$payload" 2>/dev/null)" || return 0
-  [[ -n "$q" ]] || return 0
-  v="$(permit_decide "$q" 2>/dev/null)" || return 0
-  IFS=$'\t' read -r verdict rule why always_by < <(jq -r '[.verdict // "none", .rule // "", .why // "", .always_by // ""] | @tsv' <<<"$v")
-  if [[ "$ev" == agy-pre-tool && "$verdict" == none && "$rule" == question ]]; then permit_reply "$ev" allow; return 0; fi
-  [[ "$verdict" == none && "$ev" != denied ]] && return 0 # the common case: nothing to say or log
-  tool="$(jq -r '.tool' <<<"$q")"; input="$(jq -c '.input' <<<"$q")"; desc="$(permit_desc "$tool" "$input")"
-  if [[ "$ev" == denied ]]; then permit_denied "$id" "$payload" "$q" "$desc"; return 0; fi
+  local ev="$1" id="$2" payload="$3" q="" v="" rc=0 fail="" failwhy="" s verdict="" rule="" why="" always_by="" tool input desc pid ans a r pre_by=""
+  if ! q="$(permit_query "$id" "$ev" "$payload" 2>/dev/null)" || [[ -z "$q" ]]; then fail=error failwhy="its input could not be built"
+  else
+    v="$(permit_decide "$q" 2>/dev/null)" || rc=$?
+    if (( rc == 142 )); then permit_eval_secs s; fail=timeout failwhy="the policy ran past ${s}s"
+    elif (( rc != 0 )); then fail=error failwhy="the policy failed (exit $rc)"
+    else
+      IFS=$'\t' read -r verdict rule why always_by < <(jq -rs 'select(length == 1) | .[0] | select(type == "object" and (.verdict | IN("none", "allow", "deny", "card")))
+        | [.verdict, .rule // "", .why // "", .always_by // ""] | @tsv' <<<"$v" 2>/dev/null)
+      [[ -n "$verdict" ]] || fail=error failwhy="the policy gave no verdict"
+    fi
+  fi
+  if [[ -n "$fail" ]]; then
+    tool="$(jq -r '.tool_name | strings' <<<"$payload" 2>/dev/null)" || tool=""
+    input="$(jq -c '.tool_input // {}' <<<"$payload" 2>/dev/null)" || input=""
+    desc="a call chartroom could not read"
+    [[ -z "$tool" || -z "$input" ]] || desc="$(permit_desc "$tool" "$input")"
+    case "$ev" in
+      denied) permit_log "$id" "unjudged $desc ($fail: $failwhy); auto mode had refused it, so no retry card"; return 0 ;;
+      permission)
+        permit_log "$id" "unjudged $desc ($fail: $failwhy); denied"
+        permit_reply permission deny "chartroom could not judge this call ($fail), so it did not run. Retry it as a simpler command, or post a \`decision\` event naming what you need and why."
+        return 0 ;;
+    esac
+    if [[ -z "$tool" || -z "$input" ]]; then
+      permit_log "$id" "unjudged $desc ($fail: $failwhy); denied"
+      permit_reply "$ev" deny "chartroom could not read this call, so it did not run. Report the failure to the XO."
+      return 0
+    fi
+    permit_log "$id" "unjudged $desc ($fail: $failwhy); a card holds it for the commander"
+    verdict=card rule=commander:unjudged why="chartroom could not judge this line: $fail"
+    v="$(jq -cn --arg r "$rule" --arg w "$why" '{verdict: "card", rule: $r, why: $w}')"
+  else
+    if [[ "$ev" == agy-pre-tool && "$verdict" == none && "$rule" == question ]]; then permit_reply "$ev" allow; return 0; fi
+    [[ "$verdict" == none && "$ev" != denied ]] && return 0 # the common case: nothing to say or log
+    tool="$(jq -r '.tool' <<<"$q")"; input="$(jq -c '.input' <<<"$q")"; desc="$(permit_desc "$tool" "$input")"
+    if [[ "$ev" == denied ]]; then permit_denied "$id" "$payload" "$q" "$desc"; return 0; fi
+  fi
   case "$verdict" in
     deny)
       permit_reply "$ev" deny "chartroom refused this: it $why ($rule). A worker may not answer its own permission cards or change chartroom's records; if you need this, post a \`decision\` event saying why."
@@ -348,12 +394,17 @@ permit_hook() { # <event> <id> <payload>
       esac
       permit_log "$id" "allowed $desc $a" ;;
     card)
-      if [[ "$ev" == pre-tool && "$(backend_runner "$id")" != headless ]]; then
+      if [[ "$ev" == pre-tool && "$rule" != commander:unjudged && "$(backend_runner "$id")" != headless ]]; then
         # An interactive worker shows a prompt for "ask", which reaches the permission hook.
         permit_reply pre-tool ask "chartroom: this needs the commander ($rule: $why). A permission card is waiting for their answer."
         return 0
       fi
-      pid="$(permit_card "$id" "$ev" "$payload" "$v" 1)" || return 0
+      # No card, no hold: a call nobody can answer does not run.
+      if ! pid="$(permit_card "$id" "$ev" "$payload" "$v" 1 2>/dev/null)" || [[ -z "$pid" ]]; then
+        permit_log "$id" "could not raise a card for $desc ($rule); denied"
+        permit_reply "$ev" deny "chartroom could not raise a permission card for this call, so it did not run. Post a \`decision\` event naming what you need and why."
+        return 0
+      fi
       PERMIT_ANSWER=""; permit_wait "$id" "$pid"; ans="$PERMIT_ANSWER"
       a="$(jq -r '.answer // "expired"' <<<"$ans")"
       case "$a" in
@@ -397,9 +448,15 @@ agy_permit_hook() { # <id> <agy payload>
 # Auto mode refused a call: record it, say so when a chartroom allow should have covered it (then
 # the hook's allow did not reach the classifier), and offer the commander a retry card.
 permit_denied() { # <id> <payload> <query> <desc>
-  local id="$1" payload="$2" q="$3" desc="$4" reason v
+  local id="$1" payload="$2" q="$3" desc="$4" reason v rc=0
   reason="$(jq -r '.reason // "no reason given"' <<<"$payload" | tr '\n' ' ' | cut -c1-200)"
-  v="$(permit_decide "$(jq -c '.event = "pre-tool"' <<<"$q")" 2>/dev/null || echo '{}')"
+  v="$(permit_decide "$(jq -c '.event = "pre-tool"' <<<"$q")" 2>/dev/null)" || rc=$?
+  # No verdict, no retry card: only a verdict says whether a guard refused the call.
+  if (( rc != 0 )) || [[ -z "$(jq -rs 'select(length == 1) | .[0] | select(type == "object") | .verdict | strings' <<<"$v" 2>/dev/null)" ]]; then
+    permit_log "$id" "auto mode refused $desc. Reason: $reason"
+    permit_log "$id" "unjudged $desc ($(if (( rc == 142 )); then echo timeout; else echo error; fi): the policy gave no verdict for a retry); no retry card"
+    return 0
+  fi
   if [[ "$(jq -r '.verdict // ""' <<<"$v")" == allow ]]; then
     permit_log "$id" "auto mode refused $desc although chartroom allowed it ($(jq -r '.rule' <<<"$v")): the hook's allow did not pre-empt the classifier. Reason: $reason"
   else
