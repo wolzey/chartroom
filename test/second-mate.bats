@@ -3418,3 +3418,38 @@ STUB
   [ "$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "0" ]
   jq -e --arg id "$id" 'any(.[]; .task == $id and .outcome == "escalation-failed")' <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
 }
+
+@test "Review-21 P3-1 regression: second_mate_is_plan_ask matches decision body only, not task id containing 'plan'" {
+  local stub="$BATS_TEST_TMPDIR/sm-r21-p31.sh" calls="$BATS_TEST_TMPDIR/r21-p31-calls.log"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$CHARTROOM_SECOND_MATE_TASK" >>"$calls"
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "judged-not-plan-ask" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  local id
+  TITLE="Plan the cutover" id="$(make_dispatched_task)"
+  [[ "$id" == *plan* ]]
+  set_meta "$id" '.plan_gate = 1'
+  printf '# Cutover Plan\n' >"$CHARTROOM_HOME/tasks/$id/plan.md"
+
+  : >"$calls"
+  cr second-mate start >/dev/null
+
+  # Regular technical decision on a plan-gated task whose id contains 'plan' must reach judgment (NOT fast-escalate as plan ask).
+  cr event "$id" decision "should I use pg 15 or 16?" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .tier == "judge"' 15
+  grep -qx "$id" "$calls"
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and (.summary | contains("judged-not-plan-ask")))'
+
+  # A real plan decision on the same task still fast-escalates with 0 additional stub calls.
+  local before_calls; before_calls=$(wc -l <"$calls")
+  cr event "$id" decision "plan ready for approval — cutover steps in plan.md" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .tier == "fast-escalate"' 15
+  [ "$(wc -l <"$calls")" -eq "$before_calls" ]
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and (.summary | contains("Plan ready for approval")))'
+  cr second-mate stop >/dev/null
+}

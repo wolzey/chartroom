@@ -1607,8 +1607,9 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
 
 # ---------------------------------------------------------------- per-task wake handler
 
-second_mate_is_plan_ask() { # <task-id> <decision-text>
+second_mate_is_plan_ask() { # <task-id> <decision-text-or-wake-line>
   local id="$1" txt="$2"
+  [[ "$txt" == *" decision: "* ]] && txt="${txt#* decision: }"
   jq -rn --arg t "$txt" '$t | test("plan (is )?ready for (your )?approval|approve the plan|plan\\.md (is )?ready"; "i")' | grep -qx true && return 0
   if [[ "$(meta "$id" plan_gate 2>/dev/null || true)" == 1 && -f "$(tdir "$id")/plan.md" ]]; then
     jq -rn --arg t "$txt" '$t | test("\\bplan\\b"; "i")' | grep -qx true && return 0
