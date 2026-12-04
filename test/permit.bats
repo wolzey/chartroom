@@ -2313,3 +2313,60 @@ EOF
       || { echo "not in the write lists: $c"; false; }
   done
 }
+
+@test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# sed: w, W, e, an s flag w or e, a script file, or anything else the read-only shapes do not cover
+card commander:elsewhere|sed -n 'w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed 's/a/b/w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed -n '/x/W /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed '1e touch x' /tmp/scr/x
+card commander:elsewhere|sed 's/.*/touch x/e' /tmp/scr/x
+card commander:elsewhere|sed -f /tmp/scr/s.sed /tmp/scr/x
+card commander:elsewhere|sed -n '/zs;/p;w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed 's/[/]/x/w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed -n 'w out.txt' x
+card commander:elsewhere|sed 'y/abc/xyz/' x
+# (macOS's -i takes the next word, so the script may be the word after it)
+card commander:elsewhere|sed -i 's/a/b/' 'w /u/me/.zshrc' x
+card commander:elsewhere|sed -i -e 's/a/b/' -e 'w /u/me/.zshrc' x
+# sed scripts that only read, from anywhere, and edits in place inside the worktree
+allow local:bash|sed -n '1,5p' /u/me/other/x
+allow local:bash|sed -n '$p' x
+allow local:bash|sed '/^#/d; s|/usr|/opt|g' /u/me/other/x
+allow local:bash|sed -E ':a;N;$!ba;s/\\n/ /g' x
+allow local:bash|sed '1!G;h;$!d' x
+allow local:bash|sed -n '/start/,/end/{p;}' /u/me/other/x
+allow local:bash|sed 's/[[:space:]]*$//; s/[]x]//2g' x
+allow local:bash|sed -ne '/a/p' -e '/b/Ip' /u/me/other/x
+allow local:bash|sed -i '' 's/a/b/' x.txt
+allow local:bash|sed -i.bak -e 's/a/b/' x.txt
+# awk: a redirect or pipe after print, getline from a command, system, @, and flags whose program,
+# library or output the words do not show
+card commander:elsewhere|awk 'BEGIN{print "x" > "/u/me/.zshrc"}'
+card commander:elsewhere|awk '{printf("%s", $0) >> "/u/me/.zshrc"}' x
+card commander:elsewhere|awk 'BEGIN{print "x" | "sh"}'
+card commander:elsewhere|awk 'BEGIN{"id" | getline x}'
+card commander:elsewhere|awk 'BEGIN{system("touch /u/me/x")}'
+card commander:elsewhere|gawk 'BEGIN{f="sys" "tem"; @f("touch /u/me/x")}'
+card commander:elsewhere|gawk '{print |& "cat"}' x
+card commander:elsewhere|awk -f /tmp/scr/p.awk x
+card commander:elsewhere|gawk -o/u/me/.zshrc 'BEGIN{}'
+card commander:elsewhere|gawk --profile=/u/me/.zshrc 1 x
+card commander:elsewhere|gawk -i lib.awk 1 x
+# awk programs that only read, and gawk's in-place edit inside the worktree
+allow local:bash|awk '{print $1}' /u/me/other/x
+allow local:bash|awk -F: 'NR > 1 {print $2}' /u/me/other/x
+allow local:bash|awk '{ if ($3 > 100) print $1 }' x
+allow local:bash|awk '/a|b/ {n++} $1 == "x" || $2 == "y" {m++} END {print n, m}' x
+allow local:bash|awk -v n=5 '$1 > n' x
+allow local:bash|gawk -i inplace '{gsub(/a/, "b")} 1' x.txt
+EOF
+  [ "$bad" -eq 0 ]
+}

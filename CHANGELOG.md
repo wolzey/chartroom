@@ -204,6 +204,13 @@ are stable from 0.1.0.
   not show (the one xargs adds to uniq or xxd, yq `--split-exp`, tree `-R`) is a card. macOS's `sed -I`, a prefix of
   `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
   copies their input to it).
+- A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
+  `sed '1e cmd'`, `awk '{print > "/x"}'`, `awk '{print | "sh"}'` and `awk 'BEGIN{system("...")}'` were local work.
+  A sed script is now a read only when it holds nothing but read-only commands (an address with p, d, q, =, n, g, h,
+  x and the like, blocks, labels and branches, and `s///` with flags g, p, i, I, m, M or a number); any other script,
+  or one in a file (`-f`), is a card, from the worktree too. An awk program with print or printf to a file or command,
+  getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
+  or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.

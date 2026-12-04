@@ -1000,13 +1000,75 @@ def getopt($short; $long):
         end)
   | {vals, ops};
 
+# sed's scripts: -e's, or else the first word that is no option, as GNU reads the words and as
+# macOS does (no option past the first file; -i and -I take the next word: -i '' 's/a/b/' x).
+# null for -f's file, a script the words do not show.
+def sed_scripts:
+  .args as $a
+  | getopt(["e", "f", "l"]; ["expression", "file", "line-length"]) as $g
+  | (reduce range(0; $a | length) as $i ({skip: false, end: false, e: [], op: null};
+       $a[$i] as $w
+       | if .end or .skip then .skip = false
+         elif $w == "--" then .end = true | .op = ($a[$i + 1] // null)
+         elif $w == "-" or ($w | startswith("-") | not) then .end = true | .op = $w
+         elif ($w | startswith("--")) then .
+         else ($w[1:] | split("")) as $cs
+           | (first(range(0; $cs | length) as $j | select($cs[$j] | IN("e", "f", "i", "I")) | $j) // null) as $j
+           | if $j == null then .
+             else ($w[($j + 2):]) as $v
+               | .skip = ($v == "")
+               | if $cs[$j] == "e" then .e += [if $v == "" then ($a[$i + 1] // "") else $v end]
+                 elif $cs[$j] == "f" then .e += [null] else . end end
+         end)) as $b
+  | ($g.vals | map(select(.[0] | IN("-e", "--expression", "-f", "--file")))) as $ge
+  | [($ge[] | if .[0] | IN("-f", "--file") then null else .[1] end),
+     (if ($ge | length) == 0 and ($g.ops | length) > 0 then $a[$g.ops[0]] else empty end),
+     $b.e[],
+     (if ($b.e | length) == 0 and $b.op != null then $b.op else empty end)];
+# A sed script that only reads: commands from p, d, q, =, n, N, g, G, h, H, x, l, z, F, {}, labels
+# and branches, and s/re/new/ with flags g, p, i, I, m, M or a number, each after an address (a line,
+# $, /re/, first~step, a range, !). Never w, W, e, r, R, a, i, c, y or an s flag w or e, which write,
+# run or read a file. A bracket in a regex holds no delimiter, backslash or nested bracket but
+# [:class:], so GNU's sed and macOS's (which reads [/] as one) end the regex at the same place.
+def sed_reads:
+  ("(?:\\\\[^\\n]|\\[\\^?\\]?(?:\\[:[a-z]+:\\]|[^\\]\\[\\\\\\n/])*\\]|[^\\\\\\[\\n/])*") as $re
+  | ("(?:[0-9]+(?:~[0-9]+)?|\\$|/" + $re + "/[IM]*)") as $a1
+  | ("(?:[0-9]+|\\$|/" + $re + "/[IM]*|[+~][0-9]+)") as $a2
+  | ("s(?<d>[^\\\\\\n\\[\\]A-Za-z0-9 \\t])"
+     + "(?:\\\\[^\\n]|\\[\\^?\\]?(?:\\[:[a-z]+:\\]|(?!\\k<d>)[^\\]\\[\\\\\\n])*\\]|(?!\\k<d>)[^\\\\\\[\\n])*\\k<d>"
+     + "(?:\\\\[\\s\\S]|(?!\\k<d>)[^\\\\\\n])*\\k<d>[gpiImM0-9]*") as $s
+  | ("(?:#[^\\n]*|\\}|:[ \\t]*[A-Za-z0-9_.]+|(?:" + $a1 + "(?:[ \\t]*,[ \\t]*" + $a2 + ")?)?(?:[ \\t]*!)?[ \\t]*"
+     + "(?:" + $s + "|[pPdDnNgGhHxzF=]|[qQl](?:[ \\t]*[0-9]+)?|[btT](?:[ \\t]*[A-Za-z0-9_.]+)?|\\{))") as $cmd
+  # (each command atomic and each separator possessive: no backtracking to try on a long script)
+  | test("\\A[ \\t\\n;]*+(?:(?>" + $cmd + ")[ \\t\\n;]*+)*\\z");
+# An awk program that may write or run something: print or printf to a file (>) or a command (|),
+# a command's output into getline, system(), gawk's coprocess (|&) and indirect calls (@f, which
+# can name system), or a flag whose program, library or output file the words do not show (-f,
+# -E, -i other than inplace, -l, -o, -p, -d, -D and their long names). Read on the text with the
+# shell's quotes gone, so a literal | or > printed after print counts too.
+def awk_writes:
+  .args as $a
+  | any(range(0; $a | length) as $i | $a[$i] as $w
+      | if ($w | test("\\A--.")) then
+          ($w[2:] | split("=")[0]) as $k
+          | $k != "" and any(("file", "exec", "include", "load", "pretty-print", "profile", "dump-variables", "debug"); startswith($k))
+            and ((($k | test("\\Ainc")) and (($w | sub("\\A[^=]*=?"; "") | if . == "" then ($a[$i + 1] // "") else . end) | test("\\Ainplace(\\.awk)?\\z"))) | not)
+        elif ($w | test("\\A-[^-]")) then
+          ($w[1:] | split("")) as $cs
+          | (first(range(0; $cs | length) as $j | select($cs[$j] | IN("b", "c", "C", "g", "h", "I", "k", "M", "n", "N", "O", "P", "r", "s", "S", "t", "V") | not) | $j) // null) as $j
+          | $j != null and ($cs[$j] | IN("F", "v", "e", "L") | not)
+            and ($cs[$j] != "i" or ((($w[($j + 2):]) | if . == "" then ($a[$i + 1] // "") else . end) | test("\\Ainplace(\\.awk)?\\z") | not))
+        else false end)
+  or ($a | join("\n") | test("system|@|\\|&|print[\\s\\S]*?(>|(?<!\\|)\\|(?!\\|))") or (test("getline") and test("(?<!\\|)\\|(?!\\|)")));
+
 # The files a command on the read-only list writes through its own words, each checked as a
 # redirect's target is (in the work roots, never a control file): sort's -o and -T; uniq's or
 # xxd's second file, and every word past their first (macOS reads `uniq in -c` as two files);
 # tree's -o; yq's files when it edits in place; git's --output; gh's download -D and -O.
 # /__unresolved__/<head>, under no root, is a write the words do not show: the file xargs adds to
 # uniq, xxd or yq -i, yq --split-exp's files (named by an expression), tree -R's page in each
-# directory. Read on the words with the line's variables in place (`F=-o; sort $F ...`).
+# directory, a sed script or awk program that may write or run something (sed_reads, awk_writes).
+# Read on the words with the line's variables in place (`F=-o; sort $F ...`).
 def ro_writes:
   .head as $h | .args as $a | ("/__unresolved__/" + $h) as $unk
   | if $h == "sort" then
@@ -1042,6 +1104,10 @@ def ro_writes:
         elif ($a[:$dd] | any(test("^-[A-Za-z]*i|^--(inplace|in-)"))) then
           [$a[:$dd][] | select(startswith("-") | not)] + $a[($dd + 1):] + (if .xargs then [$unk] else [] end)
         else [] end
+    elif $h == "sed" then
+      if (sed_scripts | any(. == null or (sed_reads | not))) then [$unk] else [] end
+    elif $h == "awk" or $h == "gawk" then
+      if awk_writes then [$unk] else [] end
     elif $h == "git" then
       [range(0; $a | length) as $i | $a[$i]
        | if . == "--output" then ($a[$i + 1] // "") elif startswith("--output=") then ltrimstr("--output=") else empty end]
