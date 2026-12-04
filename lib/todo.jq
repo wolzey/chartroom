@@ -21,8 +21,11 @@
 #                               the list: it clears when it is answered with
 #                               `chartroom permit answer <p-id> once|always|deny`. Its command is
 #                               not scanned for urgent or a due date. The label names the decision.
-#   card                        a posted card the router put on the desk
-#   stories                     proposed initiative stories the router put on the desk
+#   card                        an open posted card the router put on the desk. An answered or
+#                               withdrawn card is not listed. It is answered with
+#                               `chartroom ask show` and `chartroom ask answer`, not ticked here.
+#   stories                     proposed initiative stories the router put on the desk. Approved
+#                               on the initiative page (`chartroom initiative show`), not ticked here.
 # Each is {ref, type, kind, owner, project, title, text, label, why, since, due, breaking, held,
 # tickable, path, artifacts, kept_at, cold_at, cold}: ref is what `todo done` takes (null on an
 # untagged inbox line), owner what `show` and /continue take, label the one line the views print,
@@ -91,7 +94,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end),
         _kept: kept_at_of($kept; [.short_id]; null)}]
-   + [$b.lanes.needs_you[] | select(.type == "card")
+   + [$b.lanes.needs_you[] | select(.type == "card" and .answer == null)
      | {ref: .short_id, type: "card", kind: (if .reason == "round" then "round" else "decide" end),
         owner: (.short_id // null), project, title, text: (.text // .title // ""),
         since: .last_at, held: (.held // false), card_breaking: false, _ask_key: null,

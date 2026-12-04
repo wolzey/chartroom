@@ -19,7 +19,8 @@
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
 #                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
-#                a posted card, proposed initiative stories, and a permission card the router has
+#                an open posted card (an answered or withdrawn card is not), proposed initiative
+#                stories, and a permission card the router has
 #                put on the desk. That card replaces a decision that is not breaking; the decision
 #                stays on the card (its .decision). A card still inside the hold is on no lane.
 #                Live blocking permission cards lead the lane, nearest expiry first.
@@ -140,7 +141,7 @@ now as $now
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}] as $desk_artifacts
 | [$inbox.cards[]?
-    | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > $now - 48 * 3600))
+    | select(.answer == null)
     | select(({surface: "card"} | route).route == "desk")
     | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
        title, project: (.project // null),

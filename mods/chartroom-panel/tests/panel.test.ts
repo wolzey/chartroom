@@ -198,6 +198,44 @@ test('a permission card is answered, not closed or accepted', async ($, on) => {
   await ui.unmount()
 })
 
+test('a posted card is answered, not closed or accepted', async ($, on) => {
+  const world = XO_WORLD()
+  world.board = () => ({
+    exitCode: 0,
+    stdout: boardJson([
+      { id: 'q-1111', short_id: 'q-1111', type: 'card', state: 'card', title: 'Ship now?', reason: 'posted card' },
+    ]),
+    stderr: '',
+  })
+  const w = install(on, world)
+  await startXo($)
+  await w.clock.settle()
+  const ui = await mountPane($, 90, { isFocused: true })
+  await ui.press({ key: 'act-close' })
+  expect(await ui.find({ type: 'Text', text: /chartroom ask show q-1111 and chartroom ask answer q-1111/ })).toBeDefined()
+  expect(w.runs.some(r => r[1] === 'close' || r[1] === 'accept')).toBe(false)
+  await ui.unmount()
+})
+
+test('proposed stories are approved on the initiative page, not closed or accepted', async ($, on) => {
+  const world = XO_WORLD()
+  world.board = () => ({
+    exitCode: 0,
+    stdout: boardJson([
+      { id: 'stories-in-1111', short_id: 'stories-in-1111', type: 'initiative', state: 'initiative', title: 'Approve the stories of Checkout', reason: 'stories' },
+    ]),
+    stderr: '',
+  })
+  const w = install(on, world)
+  await startXo($)
+  await w.clock.settle()
+  const ui = await mountPane($, 90, { isFocused: true })
+  await ui.press({ key: 'act-close' })
+  expect(await ui.find({ type: 'Text', text: /chartroom initiative show in-1111/ })).toBeDefined()
+  expect(w.runs.some(r => r[1] === 'close' || r[1] === 'accept')).toBe(false)
+  await ui.unmount()
+})
+
 test('a refresh failure keeps the last known tasks, shown STALE — never an empty fleet', async ($, on) => {
   const world = XO_WORLD()
   world.board = () => ({ exitCode: 0, stdout: boardJson([{ id: 'auth-108a', state: 'blocked', title: 'Auth' }]), stderr: '' })
