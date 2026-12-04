@@ -272,7 +272,10 @@ are stable from 0.1.0.
   the verdict of `sh -c` with that script. The program a runner launches is unread when it is substituted
   (`pnpm exec $(echo node) -e ...`). Other programs a runner launches (`uv run git ...`) are not read yet.
   `node $(which npm) publish` cards, including past an option such as `--title x`, and
-  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
+  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`. git's verb is read past `--attr-source <tree>`
+  and `--config-env <name>=<var>`, which take the next word, so `git --attr-source HEAD push --force origin main` cards
+  as a push (it was allowed), and `git --config-env ... log` is no longer read-only. A Bash line the policy fails to
+  read still meets the guards that read its text, so an error in the reader cannot turn a guard's deny into a card.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.

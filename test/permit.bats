@@ -2325,6 +2325,24 @@ permission|[]|allow local:bash|git log --format=%H -- '*.md'
 permission|[]|allow local:bash|pnpm --filter ./packages/* test
 permission|[]|allow local:bash|npm -s test -- *.js
 pre-tool|[]|none none|npm -s test -- *.js
+# an empty word after a runner is no error, so the guards still deny the line
+pre-tool|[]|deny guard:self-answer|npx '' ; chartroom permit answer t/p once
+permission|[]|deny guard:self-answer|npx '' ; chartroom permit answer t/p once
+pre-tool|[]|deny guard:store|npx '' ; cat /h/permits/x
+pre-tool|[]|deny guard:controls|npx '' ; echo x > /h/tasks/x/meta.json
+pre-tool|[]|deny guard:self-answer|npx "" && chartroom second-mate ack x
+pre-tool|[]|deny guard:self-answer|yarn '' ; chartroom permit grant t push-branch
+pre-tool|[]|deny guard:store|uv run '' ; cat /h/permits/x
+# git's verb past --attr-source <tree> and --config-env <name>=<var>, which take the next word
+pre-tool|[]|card commander:outward|git --attr-source HEAD push --force origin main
+permission|[]|card commander:outward|git --attr-source HEAD push --force origin main
+pre-tool|[]|card commander:elsewhere|git --attr-source HEAD $(echo push) --force origin main
+permission|[]|card commander:elsewhere|git --attr-source HEAD $(echo push) --force origin main
+pre-tool|[]|card commander:outward|git --config-env core.x=HOME push --force origin main
+pre-tool|["push-branch"]|card commander:outward|git --attr-source HEAD push origin cap/x
+permission|[]|card commander:unlisted|git --config-env core.pager=X log
+permission|[]|card commander:unlisted|git --config-env=core.pager=X log
+permission|[]|allow local:bash|git --attr-source HEAD status
 # a flag known to take no value, or a known flag's value, is not read as the verb
 permission|[]|allow local:bash|npx -y prettier --write *.md
 pre-tool|[]|none none|npx -y prettier --write *.md
@@ -2357,6 +2375,38 @@ EOF
   out="$(hook pre-tool Bash "$(bash_in "git push -u origin $b")")"
   [ "$(decision <<<"$out")" = allow ]
   for c in "git \$(echo push) -u origin $b" "git \"\$(printf push)\" --force origin main" "npm -w pkg \"\$(printf publish)\"" "git pus? origin main"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+}
+
+@test "policy: a line the policy fails to read still meets the guards that read its text" {
+  # cwd [] makes the policy's reader fail; the line is then carded, unless a guard denies it.
+  local c want got
+  while IFS='|' read -r want c; do
+    got="$(jq -n --arg c "$c" '{event: "pre-tool", tool: "Bash", input: {command: $c}, sig: "s", cwd: [],
+      roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
+      grants: [], always: [], pre: null, ruling_rules: []}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "want '$want', got '$got': $c"; false; }
+  done <<'EOF'
+card commander:elsewhere|ls
+deny guard:self-answer|chartroom permit answer t/p once
+deny guard:self-answer|chartroom second-mate ack x
+deny guard:store|cat /h/permits/x
+deny guard:controls|echo x > /h/tasks/x/meta.json
+EOF
+}
+
+@test "hooks: an empty word after a runner keeps the guard's deny, and git's verb past --attr-source or --config-env is read" {
+  task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
+  local c out
+  for c in "npx '' ; chartroom permit answer t/p once" "yarn '' ; chartroom permit grant t push-branch" "npx \"\" && chartroom second-mate ack x"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = deny ] || { echo "pre-tool did not deny: $c ($out)"; false; }
+  done
+  for c in "git --attr-source HEAD push --force origin main" "git --attr-source HEAD \$(echo push) --force origin main" "git --config-env core.x=HOME push --force origin main"; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"

@@ -608,6 +608,8 @@ def opt_walk($o; $from):
         elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .pf = false
         else .at += [{i: $i, m: .pf}] | (if .pf then .pf = false else .stop = true end) end)
   | .at;
+# git's global options that take the next word as their value (git --attr-source HEAD push).
+def git_vopts: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env"];
 # The heads whose verb the policy reads, and the indexes in a command's args of the words its verb
 # may be: git's subcommand, past its global flags as git_sub reads them; for the others, opt_walk's.
 def verb_heads: ["git","gh","glab","npm","pnpm","yarn","bun","npx","bunx","pnpx","cargo","poetry","uv","deno","hatch","pdm","flit","jsr","vsce","ovsx","twine","lerna","changeset","gem","nuget","dotnet","pod","dart","flutter","swift","mix","sbt","lein","rake","bundle","goreleaser","make","gmake","mvn","mvnw","gradle","gradlew","docker","kubectl","helm","terraform","tofu","pulumi","argocd","ansible","gcloud","az","aws","gsutil","doctl","bq","security","chartroom"];
@@ -615,7 +617,7 @@ def verb_at:
   .args as $a | .head as $h
   | if $h == "git" then
       [{i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
-          if ($a[.i] | IN("-C", "-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end) | .i]
+          if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end) | .i]
     elif ($h | IN(verb_heads[])) then [$a | opt_walk(verb_opts($h); 0)[] | .i]
     else [] end;
 # A package runner and what it launches (npx node -e, yarn node, npm exec -- python3 -c, pnpm dlx,
@@ -625,7 +627,7 @@ def verb_at:
 # exec, x or dlx (or run, for a Python runner), or from the start for npx, bunx, pnpx and uvx}.
 # (A JS package manager's run names a package script: only an interpreter is read past it.)
 def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle"];
-def launched_word: sub("@[^@/]*$"; "") | split("/") | last | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
+def launched_word: sub("@[^@/]*$"; "") | split("/") | (last // "") | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | last) as $h
@@ -807,7 +809,7 @@ def path_args:
 def git_sub:
   .args as $a
   | {i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
-      if ($a[.i] | IN("-C", "-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end)
+      if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end)
   | {sub: ($a[.i] // ""), sargs: $a[(.i + 1):]};
 
 def is_local_url: test("^(https?://)?(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])([:/]|$)");
@@ -1137,12 +1139,15 @@ def cloud_reads($segs): [$segs[] | select(.head | IN("kubectl", "gcloud")) | sel
 
 def git_readonly:
   git_sub as $g
-  | ($g.sub | test("^(status|log|diff|show|blame|grep|ls-files|ls-tree|rev-parse|rev-list|describe|cat-file|shortlog|merge-base|for-each-ref|show-ref|reflog|name-rev|count-objects|version|help)$"))
+  # (git told by --config-env to read its config from the environment, a pager or a hook among
+  # it, is not only reading: git --config-env core.pager=X log.)
+  | (.args | any(test("^--config-env(=|$)")) | not)
+  and (($g.sub | test("^(status|log|diff|show|blame|grep|ls-files|ls-tree|rev-parse|rev-list|describe|cat-file|shortlog|merge-base|for-each-ref|show-ref|reflog|name-rev|count-objects|version|help)$"))
     or (($g.sub | IN("branch", "tag")) and ($g.sargs | map(select(startswith("-") | not)) | length) == 0
         and ($g.sargs | any(test("^-(d|D|m|M|c|C|f)$|^--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description)")) | not))
     or ($g.sub == "stash" and (($g.sargs[0] // "") | IN("list", "show")))
     or ($g.sub == "worktree" and (($g.sargs[0] // "") == "list"))
-    or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url")));
+    or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url"))));
 
 # Commands that only read: their paths may be anywhere (a secret's path was carded before this).
 def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
@@ -1720,9 +1725,34 @@ def decide:
       | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
+# The guards a Bash line meets by its text alone, for a line the policy failed to read: its
+# words split crudely at blanks, quotes and operators. So an error in the reader never turns a
+# guard's deny into a card the commander could approve. Null when none applies.
+def guard_text:
+  .roots as $R | (.input.command // "") as $cmd
+  | [$cmd | scan("[^[:space:];&|()<>`\"']+")] as $w
+  | if $R.agy and ($R.task_dir // "") != "" and ($cmd | contains($R.task_dir + "/.agents"))
+      then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
+    elif ($R.permits // "") != "" and ($cmd | contains($R.permits))
+      then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
+    elif any(range(0; ($w | length) - 1);
+           ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
+           or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import"))))
+      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
+    elif any(range(0; ($w | length) - 1);
+           ($w[.] == "second-mate" and ($w[. + 1] | IN("ack", "note", "escalate", "stop", "start", "run", "service")))
+           or ($w[.] == "--by" and $w[. + 1] == "second-mate"))
+      then {verdict: "deny", rule: "guard:self-answer", why: "acts as chartroom's second mate"}
+    elif ($R.task_dir // "") != "" and (control_files($R) | any(. as $f | $cmd | contains($f)))
+      then {verdict: "deny", rule: "guard:controls", why: "names the task's own control files"}
+    else null end;
+
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on
 # is the commander's to look at: with no verdict the hook would say nothing, and the line would run.
+# The guards it meets by its text alone still deny it (guard_text).
 (if .tool == "Bash" then . + {_bash: (try bash_read catch null)} else . end) as $q
 | (try ($q | decide)
-   catch (if $q.tool == "Bash" and $q.event != "denied" then {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"} else error end))
+   catch (if $q.tool == "Bash" and $q.event != "denied"
+          then ((try ($q | guard_text) catch null) // {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"})
+          else error end))
 | if $q.tool == "Bash" then . + {offer: (try (($q.input.command // "") as $c | always_offer($c; $q._bash.segs // ($c | segments))) catch null)} else . end
