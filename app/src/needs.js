@@ -83,7 +83,7 @@ function Clock({ it, short }) {
 // A worker's tool call waiting on the commander (the permission broker, lib/permit.sh). It leads
 // with what the worker wants, in plain words, and why it came to the commander; the call itself is
 // one line, unfolded on request. Nothing here is allowed by a key: only these buttons answer it.
-function PermitBody({ it, note, setNote, noteRef, busy, onAct }) {
+function PermitBody({ it, note, setNote, noteRef, busy, onAct, toast, onDoneArtifact }) {
   const [, tick] = useState(0);
   const [showCmd, setShowCmd] = useState(false);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
@@ -107,7 +107,7 @@ function PermitBody({ it, note, setNote, noteRef, busy, onAct }) {
     </div>
     ${late ? html`<p class="perm-late">The wait ran out. An allow still works: the worker is told to run it again.</p>` : null}
     ${(it.artifacts || []).length ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-      <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
+      <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${onDoneArtifact ? (a) => onDoneArtifact(it.home, a) : null} /></div>` : null}
     <textarea class="input note" rows="2" ref=${noteRef} data-note="1" placeholder=${late || !it.blocking ? "A note for the worker (optional)" : "A note for the worker, sent with a deny (optional)"}
       value=${note || ""} onInput=${(e) => setNote(e.target.value)} disabled=${busy}></textarea>
     <div class="perm-acts">
@@ -207,10 +207,11 @@ export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, 
 
 // An item's question and the controls that answer it: the quick view's body, and the ticket's
 // banner when the task waits on the commander.
-export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDetails, snoozeAnchorRef, snoozeOpen, setSnoozeOpen, prs, hidePrs, undelivered }) {
+export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDetails, snoozeAnchorRef, snoozeOpen, setSnoozeOpen, prs, hidePrs, undelivered, toast, onDoneArtifact }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const noteRef = useRef(null);
   useEffect(() => { setConfirmClose(false); }, [it && it.key]);
+  const doneArt = onDoneArtifact ? (a) => onDoneArtifact(it.home, a) : null;
   const qs = M.questions(it, EF);
   const q = qs[0];
   const blocks = M.details(it, EF);
@@ -228,7 +229,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
         : " Not read by the XO yet; it waits in the home's mailbox until an XO session reads it."}</span>
       ${sent.words ? html`<span class="words faint"><${Linked} text=${sent.words} /></span>` : null}</div>`}
       ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}`;
+        <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${doneArt} /></div>` : null}`;
   } else if (it.kind === "round") {
     // a round is never answered in the side panel: one line, and it opens in the main area
     body = html`
@@ -238,7 +239,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
       ${it.view ? html`<${ViewBody} v=${it.view} lead=${true} />` : html`<p class="a-detail-sum qv-ask"><${Linked} text=${it.summary || "The worker reported done."} /></p>`}
       ${it.view && it.view.asks ? html`<p class="qv-asks">The report still asks you something: read it before you accept.</p>` : null}
       ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
+        <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${doneArt} /></div>` : null}
       ${(it.prs || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pull requests <span class="count">${it.prs.length}</span></div>
         ${it.prs.map((u) => html`<${PrCard} key=${u} url=${u} pr=${(prs || {})[u]} compact=${true} />`)}</div>` : null}
       <div class="a-detail-actions">
@@ -254,7 +255,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
     body = html`<p class="a-detail-sum">${it.summary}</p>
       <div class="a-detail-actions"><button class="btn primary" onClick=${() => onDetails(it)}>Review the stories <kbd>↵</kbd></button>${snoozeBtn}</div>`;
   } else if (it.kind === "permission") {
-    body = html`<${PermitBody} it=${it} note=${note} setNote=${setNote} noteRef=${noteRef} busy=${busy} onAct=${onAct} />`;
+    body = html`<${PermitBody} it=${it} note=${note} setNote=${setNote} noteRef=${noteRef} busy=${busy} onAct=${onAct} toast=${toast} onDoneArtifact=${onDoneArtifact} />`;
   } else if (it.kind === "login") {
     // only the commander can sign in again; it leaves Needs me by itself at the next fleet check
     const cmd = (it.summary || "").replace(/^Sign in again on [^:]+: /, "").replace(/\. Until then.*$/, "");
@@ -266,7 +267,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
   } else if (it.kind === "artifact") {
     body = html`
       <p class="a-detail-sum">A ${it.sub || "draft"} for you to send or run, kept with ${it.owner}.</p>
-      ${it.slug ? html`<${DraftText} home=${it.home} a=${{ owner_type: it.owner_type, owner: it.owner, slug: it.slug, kind: it.sub, updated: it.at }} />` : null}
+      ${it.slug ? html`<${DraftText} home=${it.home} a=${{ owner_type: it.owner_type, owner: it.owner, slug: it.slug, kind: it.sub, updated: it.at }} toast=${toast} />` : null}
       <div class="a-detail-actions"><button class="btn primary" disabled=${busy} onClick=${() => onAct(it, { type: "done" })}>Mark done <kbd>a</kbd></button>${snoozeBtn}</div>`;
   } else if (it.kind === "approve") {
     body = html`
@@ -274,7 +275,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
       ${blocks.length ? html`<div class="qv-blocks">${blocks.map((b, k) => html`<p key=${k}>${b.label ? html`<b>${b.label}: </b>` : null}<${Linked} text=${b.text} /></p>`)}</div>` : null}
       ${it.files && it.files.includes("plan.md") ? html`<button class="link" onClick=${() => onDetails(it, "plan")}>Read the plan</button>` : null}
       ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
+        <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${doneArt} /></div>` : null}
       ${noteBox("A note for the worker, or what to change")}
       <div class="a-detail-actions">
         <button class="btn primary" disabled=${busy} onClick=${() => onAct(it, { type: "approve" })}>Approve <kbd>↵</kbd></button>
@@ -298,7 +299,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
         ${blocks.length ? html`<div class="qv-blocks">${blocks.map((b, k) => html`<p key=${k}>${b.label ? html`<b>${b.label}: </b>` : null}<${Linked} text=${M.plain(b.text)} /></p>`)}</div>` : null}`}
       ${q.options.length ? html`<${Options} options=${q.options} picked=${picks && picks[1]} onPick=${(l) => setPick(1, l)} />` : null}
       ${(it.artifacts || []).length && !hidePrs ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-        <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
+        <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${doneArt} /></div>` : null}
       <${Why} text=${q.why} />
       ${noteBox(q.options.length ? "Add a note, or answer in your own words" : "Your answer, in your own words")}
       <div class="a-detail-actions">

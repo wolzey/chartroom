@@ -22,12 +22,14 @@ setup() {
         ({surface: "task", id: "t-p", state: "awaiting-input"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "message", owner_type: "inbox", owner: "i-10a1"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "runbook", owner_type: "task", owner: "t-ask"} | route({open_asks: $open})),
+        ({kind: "message", owner_type: "task", owner: "t-ask", title: "[breaking] Send outage notice"} | route_artifact($open)),
+        ({kind: "note", owner_type: "task", owner: "t-ask", title: "[breaking] Scratch"} | route_artifact($open)),
         ({surface: "artifact", kind: "message", owner_type: "task", owner: "t-work"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "page", owner_type: "task", owner: "t-ask"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -79,10 +81,12 @@ setup() {
   [ "$board_desk" = "$want" ]
   [ "$todo_desk" = "$want" ]
 
-  # B1: cold reviews stay in snapshot.tasks with review_of intact, in on_hold/in_progress (never needs_you or ready)
+  # B1: cold reviews stay in snapshot.tasks with review_of intact; finished ones stay out of board
+  # lanes (under their parent's .reviews), while failed/stopped-silent stay in on_hold (never ready)
   [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
   [ "$(jq -r '.lanes.ready | length' <<<"$board")" -eq 0 ]
-  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-rev") | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq '[.lanes[][] | select(.id == "r-rev")] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-review") | [.reviews[].id] | sort' <<<"$board")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-fail") | .reason' <<<"$board")" = "cold review (failed)" ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-silent") | .reason' <<<"$board")" = "stopped without reporting" ]
   # A5: awaiting-input leaves needs_you for in_progress on the board and working in the app
@@ -211,10 +215,11 @@ setup() {
   [ "$(jq -c '[.items[] | .ref] | sort' <<<"$todo")" = "$want_todo" ]
   [ "$(jq -c --arg t "$tag" '.items[] | select(.ref == $t) | .artifacts | map(.ref)' <<<"$todo")" = "[\"$tag/release-note\"]" ]
 
-  # Non-breaking cold reviews stay visible on their parent's ticket and in on_hold (never ready)
+  # Non-breaking cold reviews stay visible on their parent's ticket and board card; finished ones stay out of on_hold and ready
   [ "$(cr app task "$parent" --json | jq -c '[.reviews[].id] | sort')" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
   [ "$(jq '.lanes.ready | length' <<<"$board")" -eq 0 ]
-  [ "$(jq -r --arg id "$rev_done" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq --arg id "$rev_done" '[.lanes[][] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq -c --arg id "$parent" '.lanes.needs_you[] | select(.id == $id) | [.reviews[].id] | sort' <<<"$board")" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
   [ "$(jq -r --arg id "$rev_fail" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review (failed)" ]
 
   # Focus mode does not hold non-breaking cold reviews, and status/board/todo/app agree on held count
@@ -231,11 +236,67 @@ setup() {
   [ "$t_held" = "$a_held" ]
 }
 
+@test "breaking draft on a held open ask reaches the desk unheld, and awaiting-input ask kind maps to input" {
+  local focus rows inbox artifacts snap_in snap board todo
+  focus='{"projects":["shop"],"scope":[],"since":"2026-01-01T00:00:00Z","until":null}'
+  rows='[
+    {"id":"t-held","short_id":"t-held","title":"Held API ask","project":"api","kind":"ship","backend":"subagent","state":"decision","live":"working","created":"2026-01-01T00:00:00Z","last":"decision: pick option","last_at":"2026-01-02T00:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":false,"held":true},
+    {"id":"t-blk-in","short_id":"t-blk-in","title":"Blocked at prompt","project":"shop","kind":"ship","backend":"hc:codex","state":"blocked","live":"blocked","created":"2026-01-01T00:00:00Z","last":"blocked: needs creds","last_at":"2026-01-02T01:00:00Z","ask":{"id":"ev-t-blk-in-1","kind":"awaiting-input","line":"2026-01-02T01:00:00Z agent: awaiting-input: allow?"},"prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-prompt","short_id":"t-prompt","title":"Pure prompt","project":"shop","kind":"ship","backend":"hc:codex","state":"awaiting-input","live":"blocked","created":"2026-01-01T00:00:00Z","last":"agent: awaiting-input: allow?","last_at":"2026-01-02T02:00:00Z","ask":{"id":"ev-t-prompt-1","kind":"awaiting-input","line":"2026-01-02T02:00:00Z agent: awaiting-input: allow?"},"prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false}
+  ]'
+  inbox='{"waiting":[],"approvals":[],"relays":[]}'
+  artifacts='[
+    {"ref":"t-held/outage","owner_type":"task","owner":"t-held","slug":"outage","title":"[breaking] Send outage notice","kind":"message","project":"api","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/outage.md"},
+    {"ref":"t-held/normal","owner_type":"task","owner":"t-held","slug":"normal","title":"Follow-up note","kind":"message","project":"api","created":"2026-01-02T03:05:00Z","updated":"2026-01-02T03:05:00Z","path":"/x/normal.md"}
+  ]'
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson focus "$focus" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[],permits:[]}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":2,"message":2,"runbook":0,"note":0,"page":0}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+
+  # A20: [breaking] draft leads the desk unheld across all three surfaces, while the non-breaking draft stays folded
+  [ "$(jq -r '.needs[0] | [.id, .breaking, .held] | @tsv' <<<"$snap")" = $'t-held/outage\ttrue\tfalse' ]
+  [ "$(jq -r '.lanes.needs_you[0] | [.id, .breaking, .held] | @tsv' <<<"$board")" = $'t-held/outage\ttrue\tfalse' ]
+  [ "$(jq -r '.todo.items[0] | [.ref, .breaking, .held] | @tsv' <<<"$todo")" = $'t-held/outage\ttrue\tfalse' ]
+  [ "$(jq -c '.needs[] | select(.task == "t-held") | .artifacts | map(.ref)' <<<"$snap")" = '["t-held/normal"]' ]
+  [ "$(jq -c '.todo.items[] | select(.ref == "t-held") | .artifacts | map(.ref)' <<<"$todo")" = '["t-held/normal"]' ]
+  [ "$(jq -c '.tasks[] | select(.id == "t-held") | .artifacts | map(.ref) | sort' <<<"$snap")" = '["t-held/normal","t-held/outage"]' ]
+
+  # awaiting-input ask kind still maps to "input" for blocked tasks, while state == awaiting-input stays off Needs me
+  [ "$(jq -r '.needs[] | select(.task == "t-blk-in") | .kind' <<<"$snap")" = "input" ]
+  [ "$(jq '[.needs[] | select(.task == "t-prompt")] | length' <<<"$snap")" -eq 0 ]
+}
+
+@test "focus --scope held count agrees across status, board, todo and app for a draft on a recently closed in-scope task" {
+  local closed_t
+  closed_t="$(TITLE="Fix IR-006 outage" new_task --backend command --command true)"
+  set_meta "$closed_t" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$closed_t" done "fixed" >/dev/null
+  cr artifact add "$closed_t" --kind message --title "Send status update" - <<<"all clear" >/dev/null
+  cr close "$closed_t" >/dev/null
+
+  cr focus proj --scope IR-006 >/dev/null
+  local st_held b_held t_held a_held
+  st_held="$(cr status | sed -n '1s/.* · \([0-9]*\) held.*/\1/p')"
+  b_held="$(cr board --json | jq -r '.focus.held')"
+  t_held="$(cr todo --json | jq -r '.held')"
+  a_held="$(cr app snapshot --json | jq -r '.counts.held')"
+  [ "$st_held" = "0" ]
+  [ "$b_held" = "0" ]
+  [ "$t_held" = "0" ]
+  [ "$a_held" = "0" ]
+}
+
 @test "focus rules in lib/route.jq match FOCUS_JQ in lib/focus.sh" {
   local a b
   norm() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
   a="$(awk '/^def focus_in\(\$f\):/,/^def focus_marks/' "$REPO_ROOT/lib/focus.sh" | grep -v '^def focus_marks' | norm)"
-  b="$(awk '/^def focus_in\(\$f\):/,/^# Whether a desk artifact/' "$REPO_ROOT/lib/route.jq" | grep -v '^#' | norm)"
+  b="$(awk '/^def focus_in\(\$f\):/,/^# Whether an artifact/' "$REPO_ROOT/lib/route.jq" | grep -v '^#' | norm)"
   [ -n "$a" ]
   [ "$a" = "$b" ]
 }

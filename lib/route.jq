@@ -34,9 +34,15 @@ def focus_item($f):
     and (($f.scope // []) | length == 0
          or any(.[]; . as $w | $t | test("(^|[^A-Za-z0-9])" + ($w | gsub("\\."; "\\.")) + "($|[^A-Za-z0-9])"; "i")));
 
-# Whether a desk artifact (F2) is held by focus mode $f, given its owner's card (or null).
+# Whether an artifact is a breaking draft (A20): only actionable drafts (message/runbook) carry
+# breaking to the desk; pages and notes stay below.
+def artifact_breaking:
+  (.kind == "message" or .kind == "runbook")
+  and ((.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i")));
+
+# Whether a desk artifact (F2 or A20) is held by focus mode $f, given its owner's card (or null).
 def artifact_held($f; $owner_card):
-  if $f == null or ($owner_card.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i")) then false
+  if $f == null or ($owner_card.breaking // false) or artifact_breaking then false
   elif $owner_card != null then ($owner_card.in_focus == false)
   else ({project: (.project // null), title: (.title // "")} | focus_item($f) | not) end;
 
@@ -125,7 +131,45 @@ def route_approval:
 
 def route_artifact($open_asks):
   {surface: "artifact", kind: (.kind // ""), owner_type: (.owner_type // ""),
-   owner: (.owner // ""), re: (.re // null)} | route({open_asks: $open_asks});
+   owner: (.owner // ""), re: (.re // null),
+   breaking: artifact_breaking} | route({open_asks: $open_asks});
+
+# Board lane and reason for a task row (used by lib/lanes.jq so B1/A20/A5 placement lives in the
+# router, never in the caller). Non-breaking cold reviews (B1): active ones stay in in_progress;
+# stalled/failed/blocked/decision ones go to on_hold (for the XO / second mate); finished ones
+# (review, done) stay out of the lanes (null) and live under their parent rather than piling into
+# On hold or Ready.
+def board_task_lane($rt; $closed_recent; $merged; $in_review; $waits_on_person; $said_waiting):
+  if .state == "closed" then
+    (if $closed_recent then "recent" else null end)
+  elif $rt.route == "desk" then "needs_you"
+  elif $rt.rule == "B1" then
+    (if .state == "review" or .state == "done" then null
+     elif .state == "working" or .state == "drafting" or .state == "waiting" or .state == "awaiting-input" then "in_progress"
+     else "on_hold" end)
+  elif .state == "stopped-silent" or .state == "waiting-overdue" then "on_hold"
+  elif .state == "waiting" or .state == "awaiting-input" then "in_progress"
+  elif .state == "done" then
+    (if $merged then "recent" elif $in_review or $waits_on_person then "on_hold" else "ready" end)
+  elif $waits_on_person and ($said_waiting | not) then "on_hold"
+  else "in_progress" end;
+
+def board_task_reason($rt; $lane; $pr_count; $merged; $in_review):
+  if $lane == "needs_you" and .state == "review" then
+    (if $merged then "PR merged" elif $pr_count > 0 then "PR to review" elif .has_report then "report to read" else "awaiting review" end)
+  elif $lane == "needs_you" then .state
+  elif $lane == "on_hold" then
+    (if .state == "stopped-silent" then "stopped without reporting"
+     elif .state == "waiting-overdue" then "waiting overdue"
+     elif $rt.rule == "B1" then "cold review (\(.state))"
+     elif $in_review then "PR awaiting review"
+     else "waiting on someone" end)
+  elif $lane == "ready" then "accepted"
+  elif $lane == "recent" then (if $merged then "merged" else "closed" end)
+  elif .state == "drafting" then "drafting the brief"
+  elif .state == "waiting" then "waiting"
+  elif .state == "awaiting-input" then "at a prompt (XO)"
+  else .live end;
 
 # One shared open-asks set builder, fed the same task and inbox arrays by snapshot.jq, lanes.jq
 # and todo.jq. Only tasks whose own route is "desk" and tagged inbox waiting items whose route is

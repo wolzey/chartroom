@@ -18,8 +18,8 @@ function copy(text, toast, what) {
   else if (toast) toast("Could not copy: select the text instead");
 }
 
-// A draft's text, read when shown, with Copy.
-export function DraftText({ home, a, toast }) {
+// A draft's text, read when shown, with Copy (and Mark done when editable in place).
+export function DraftText({ home, a, toast, onDone }) {
   const [text, setText] = useState(null), [err, setErr] = useState(null);
   useEffect(() => {
     let live = true;
@@ -33,26 +33,38 @@ export function DraftText({ home, a, toast }) {
   if (text == null) return html`<p class="faint">Reading the ${a.kind || "draft"}…</p>`;
   return html`<div class="draft">
     <div class="row-flex"><span class="faint">${a.kind === "runbook" ? "Steps to run" : a.kind === "message" ? "A message to send" : "A draft"}</span><span class="grow"></span>
-      <button class="btn sm" onClick=${() => copy(text, toast, "the " + (a.kind || "draft"))}>Copy</button></div>
+      <button class="btn sm" onClick=${() => copy(text, toast, "the " + (a.kind || "draft"))}>Copy</button>
+      ${onDone ? html`<button class="btn sm" onClick=${onDone}>Mark done</button>` : null}</div>
     <pre class="draft-t">${text}</pre></div>`;
 }
 
 // A task's or an inbox item's artifacts: a page opens in the viewer; a draft unfolds with its text.
-export function ArtifactList({ home, items, toast }) {
+export function ArtifactList({ home, items, toast, onDone }) {
   const [open, setOpen] = useState(null);
+  const [doneRefs, setDoneRefs] = useState({});
   if (!items || !items.length) return null;
+  const markDone = (a) => {
+    if (!onDone || !a.ref) return;
+    setDoneRefs((d) => Object.assign({}, d, { [a.ref]: true }));
+    if (open === a.owner + "/" + a.slug) setOpen(null);
+    onDone(a);
+  };
   return html`<ul class="art-list">${items.map((a) => {
     const key = a.owner + "/" + a.slug;
-    return html`<li key=${key} class=${"art-i" + (a.done ? " art-done" : "")}>
+    const isDone = !!(a.done || (a.ref && doneRefs[a.ref]));
+    const canDone = !!onDone && !isDone && !!a.ref && (a.kind === "message" || a.kind === "runbook");
+    return html`<li key=${key} class=${"art-i" + (isDone ? " art-done" : "")}>
       <div class="row-flex wrap">
         <span class=${"art-k art-" + (a.kind || "note")}>${a.kind === "page" ? "Page" : a.kind === "runbook" ? "Runbook" : a.kind === "message" ? "Message" : "Note"}</span>
         ${a.kind === "page"
           ? html`<a class="art-t" href=${pageHash(home, a)}>${a.title}</a>`
           : html`<button class="link art-t" aria-expanded=${open === key} onClick=${() => setOpen(open === key ? null : key)}>${a.title}</button>`}
-        <span class="faint">${a.done ? "done" : ""}</span>
+        <span class="grow"></span>
+        ${isDone ? html`<span class="faint">done</span>`
+          : canDone ? html`<button class="btn ghost sm" onClick=${() => markDone(a)}>Mark done</button>` : null}
       </div>
       ${a.description ? html`<p class="faint art-d">${a.description}</p>` : null}
-      ${open === key ? html`<${DraftText} home=${home} a=${a} toast=${toast} />` : null}
+      ${open === key ? html`<${DraftText} home=${home} a=${a} toast=${toast} onDone=${canDone ? () => markDone(a) : null} />` : null}
     </li>`;
   })}</ul>`;
 }

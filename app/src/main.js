@@ -227,6 +227,12 @@ function App() {
     setOutbox((o) => o.concat([e]));
     return e;
   };
+  // Mark a folded draft done without dismissing the owning ask card.
+  const doneArtifact = (home, a) => {
+    if (!a || !a.ref) return;
+    setOutbox((o) => o.concat([OB.create(home, "done", { ref: a.ref }, null, "Marked draft done: " + (a.title || a.ref), Date.now())]));
+    toast("Marked draft done");
+  };
   const perform = (it, what) => {
     const n = (notes[it.key] || {})[1] || "";
     let action, body, msg = "Sent to the " + it.home + " XO, as your words";
@@ -563,7 +569,7 @@ function App() {
     const act = (home, action, body, label) => { setOutbox((o) => o.concat([OB.create(home, action, body, item ? item.key : null, label, Date.now())])); if (action === "accept") toast(label); };
     return item ? html`<${QuickView} it=${item} open=${qvOpen} undelivered=${undelivered} onClose=${close}
         picks=${picks[item.key]} setPick=${(q, l) => pick(item.key, q, l)} note=${(notes[item.key] || {})[1]} setNote=${(x) => note(item.key, 1, x)} busy=${false}
-        onAct=${perform} onDetails=${openDetails} prs=${(data && data.prs) || {}} />`
+        onAct=${perform} onDetails=${openDetails} prs=${(data && data.prs) || {}} toast=${toast} onDoneArtifact=${doneArtifact} />`
       : html`<${TaskQuick} t=${t} open=${qvOpen} toast=${toast} onAct=${act} onClose=${close}
         onOpen=${(x) => go("#/t/" + encodeURIComponent(x.home) + "/" + encodeURIComponent(x.task))} />`;
   };
@@ -623,12 +629,12 @@ function App() {
     const ticketAct = (action, body, label) => {
       const key = (action === "accept" || action === "close") && raw ? raw.key : null;
       setOutbox((o) => o.concat([OB.create(route.home, action, body, key, label, Date.now())]));
-      if (action === "accept" || action === "close") toast(label);
+      if (action === "accept" || action === "close" || action === "done") toast(label);
     };
     main = html`<${TicketPage} home=${route.home} hue=${hueOf(route.home)} id=${route.id} version=${data && data.version} prs=${(data && data.prs) || {}} cardHref=${cardHref}
       item=${it} machine=${h && h.snapshot ? h.snapshot.machine : null} onAct=${ticketAct} onBack=${() => go("#/")} toast=${toast}
       askProps=${{ picks: raw && picks[raw.key], setPick: (q, l) => raw && pick(raw.key, q, l), note: raw && (notes[raw.key] || {})[1],
-        setNote: (t) => raw && note(raw.key, 1, t), busy: false, onAct: perform, onDetails: openDetails, prs: (data && data.prs) || {}, undelivered }} />`;
+        setNote: (t) => raw && note(raw.key, 1, t), busy: false, onAct: perform, onDetails: openDetails, prs: (data && data.prs) || {}, undelivered, toast, onDoneArtifact: doneArtifact }} />`;
   } else {
     main = html`<${NeedsList} all=${all} list=${list} tab=${tab} setTab=${setTab} filters=${filters} setFilters=${setFilters} homes=${homes}
       counts=${counts} sel=${sel} setSel=${setSel} ob=${obState} onQuick=${quick} notices=${notices}
@@ -637,7 +643,7 @@ function App() {
     aside = html`<${QuickView} it=${shown} open=${qvOpen} onClose=${() => setQvOpen(false)} undelivered=${undelivered}
       picks=${cur && picks[cur.key]} setPick=${(q, l) => pick(cur.key, q, l)}
       note=${cur && (notes[cur.key] || {})[1]} setNote=${(t) => note(cur.key, 1, t)} busy=${false}
-      onAct=${perform} onDetails=${openDetails} snoozeAnchorRef=${snoozeAnchor} snoozeOpen=${snoozeOpen} setSnoozeOpen=${setSnoozeOpen} prs=${(data && data.prs) || {}} />`;
+      onAct=${perform} onDetails=${openDetails} snoozeAnchorRef=${snoozeAnchor} snoozeOpen=${snoozeOpen} setSnoozeOpen=${setSnoozeOpen} prs=${(data && data.prs) || {}} toast=${toast} onDoneArtifact=${doneArtifact} />`;
   }
   return html`<div class="a-app">
     <${Sidebar} homes=${homes} filters=${filters} setFilters=${setFilters} counts=${counts} onPalette=${() => setPalette(true)} fleetBad=${fleetBad} usageOut=${usageOut} notif=${notif} onNotify=${onNotify}

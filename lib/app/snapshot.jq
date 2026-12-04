@@ -103,12 +103,15 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
          {kind: (if $t.state == "decision" then "decide" else $t.state end),
           group: (if $t.state == "decision" then "decide" else "unblock" end), ref: $t.id, summary: ($t.last_event | cut(900))}
        else ($ask.line | askline) as $text
-         | {kind: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end) else $ask.kind end),
+         | {kind: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end)
+                   elif $ask.kind == "awaiting-input" then "input"
+                   else $ask.kind end),
             group: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end) else "unblock" end),
             ref: $ask.id, card: $ask.id, text: $text, summary: ($text | cut(4000)), asked_at: $ask.line[0:20]} end) as $it
     | $it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
              at: ($it.asked_at // $t.last_at), breaking: $t.breaking, held: $t.held,
-             prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent, artifacts: $t.artifacts,
+             prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent,
+             artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route != "desk")],
              live: $t.live, state: $t.state}] as $desk_tasks
 | [$in.cards[]? | select(({surface: "card"} | route).route == "desk")
     | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
@@ -120,7 +123,8 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | select((route_inbox).route == "desk")
     | {id: .short_id, type: "inbox", kind: "inbox", group: "decide", ref: .short_id, card: .short_id,
        title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
-       breaking: (.text | startswith("[breaking] ")), held: (.held // false), artifacts: arts_of("inbox"; .short_id)}] as $desk_inbox
+       breaking: (.text | startswith("[breaking] ")), held: (.held // false),
+       artifacts: [arts_of("inbox"; .short_id)[] | select((route_artifact($open_asks)).route != "desk")]}] as $desk_inbox
 | [$in.inbox.approvals[]? | select((route_approval).route == "desk")
     | {id: ("approval-" + (.text | @base64 | gsub("[^A-Za-z0-9]"; "") | .[0:20])), type: "approval", kind: "approval", group: "approve",
        ref: null, title: (.text | headline), text, summary: .text, project, at: (if .date then .date + "T00:00:00Z" else null end),
@@ -135,7 +139,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | (if .owner_type == "task" then ($by_id[.owner] // null) else null end) as $oc
     | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title,
        project: (.project // $oc.project // null), owner_type, owner, slug, at: .updated,
-       breaking: (($oc.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i"))),
+       breaking: (($oc.breaking // false) or artifact_breaking),
        held: artifact_held($in.focus; $oc)}] as $desk_artifacts
 | ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
 | ($all | map(. + {sent: (if .card then sent(.card) else null end),

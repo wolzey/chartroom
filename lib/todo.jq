@@ -67,7 +67,8 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | ([$asks[] | . + {artifacts: (if ._ask_key != null then ($folded[._ask_key] // []) else [] end)} | del(._ask_key)]
    + [$artifacts[] | select((route_artifact($open_asks)).route == "desk") | card_of(.) as $c
      | {ref, type: "artifact", kind, owner: (.ref | split("/") | .[0]), project: (.project // $c.project),
-        title, text: .title, since: .created, path, artifacts: [], card_breaking: ($c.breaking // false),
+        title, text: .title, since: .created, path, artifacts: [],
+        card_breaking: (($c.breaking // false) or artifact_breaking),
         held: artifact_held($f; $c)}])
 | map(.title = (.title // .ref // .owner // "") | .text = (if (.text // "") == "" then .title else .text end)
     | .breaking = (.card_breaking or (.text | urgent)) | del(.card_breaking)

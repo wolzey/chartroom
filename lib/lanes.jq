@@ -13,17 +13,19 @@
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
-#                commander's accept or close); any --breaking task (A20, even a cold review);
-#                inbox "Waiting ..." items; unowned message/runbook artifacts (F2). Non-breaking
-#                cold reviews (review_of set, B1) stay in non-desk lanes; awaiting-input (A5),
-#                approvals (E3) and drafts owned by an open ask (F1) never land here.
+#                commander's accept or close); any --breaking task or [breaking] draft (A20, even
+#                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2).
+#                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
+#                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
+#                here.
 #   in_progress  working, drafting, awaiting-input (for the second mate / XO), or waiting (a
 #                stopped worker inside its `waiting` window; the card carries what it waits on
 #                and until when)
-#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in review, done,
-#                failed, blocked or decision; working/done whose last event (other than the
-#                worker's own `waiting` event) says it waits on a person; done with an open PR
-#                that still needs someone's review (from gh)
+#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in failed, blocked
+#                or decision (finished cold reviews in review/done stay out of the lanes, under
+#                their parent); working/done whose last event (other than the worker's own
+#                `waiting` event) says it waits on a person; done with an open PR that still needs
+#                someone's review (from gh)
 #   ready        done (accepted by the commander), not closed, nothing above applies
 #   recent       closed within $hours, or done with every known PR merged/closed (gh)
 #
@@ -43,6 +45,13 @@ def attached($type; $owner): [$artifacts[] | select(.owner_type == $type and .ow
 now as $now
 | ($now - ($hours * 3600)) as $since
 | . as $raw_rows
+| ([$raw_rows[] | select((.review_of // "") != "" and .state != "closed")
+    | {parent: .review_of,
+       item: {id, short_id: (.short_id // .id), title, state,
+              last_event: (.last_event // .last),
+              last_at: (.last_event_at // .last_at // .dispatched // .created),
+              has_report}}]
+   | group_by(.parent) | map({key: .[0].parent, value: map(.item)}) | from_entries) as $reviews_by_parent
 | map(
     . as $t
     | ($t | route_task) as $rt
@@ -52,40 +61,16 @@ now as $now
     | (($t.closed | ts) // null) as $closed_at
     | ($pr | length > 0 and all(.[]; .state == "MERGED" or .state == "CLOSED") and any(.[]; .state == "MERGED")) as $merged
     | ($pr | any(.[]; .state == "OPEN" and (.reviewDecision == "REVIEW_REQUIRED" or .reviewDecision == "CHANGES_REQUESTED"))) as $in_review
+    | ($t | board_task_lane($rt; ($closed_at != null and $closed_at >= $since); $merged; $in_review; ($ev | waits_on_person); $said_waiting)) as $lane
     | {type: "task", id, short_id: ($t.short_id // $t.id), title, project, kind, backend, state, live, created, closed,
        review_of: ($t.review_of // null),
+       reviews: ($reviews_by_parent[$t.id] // []),
        last_event: $ev, last_at: ($t.last_event_at // $t.last_at // $t.dispatched // $t.created),
        prs: $pr, files, has_report, waiting_on: ($t.waiting_on // null), waiting_until: ($t.waiting_until // null),
        artifacts: attached("task"; $t.id),
-       breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: ($t.held // false)}
-    | .lane = (
-        if $t.state == "closed" then (if $closed_at != null and $closed_at >= $since then "recent" else null end)
-        elif $rt.route == "desk" then "needs_you"
-        elif $rt.rule == "B1" then
-          (if $t.state == "working" or $t.state == "drafting" or $t.state == "waiting" or $t.state == "awaiting-input" then "in_progress"
-           else "on_hold" end)
-        elif $t.state == "stopped-silent" or $t.state == "waiting-overdue" then "on_hold"
-        elif $t.state == "waiting" or $t.state == "awaiting-input" then "in_progress"
-        elif $t.state == "done" then
-          (if $merged then "recent" elif $in_review or ($ev | waits_on_person) then "on_hold" else "ready" end)
-        elif ($ev | waits_on_person) and ($said_waiting | not) then "on_hold"
-        else "in_progress" end)
-    | .reason = (
-        if .lane == "needs_you" and $t.state == "review" then
-          (if $merged then "PR merged" elif ($pr | length) > 0 then "PR to review" elif $t.has_report then "report to read" else "awaiting review" end)
-        elif .lane == "needs_you" then .state
-        elif .lane == "on_hold" then
-          (if $t.state == "stopped-silent" then "stopped without reporting"
-           elif $t.state == "waiting-overdue" then "waiting overdue"
-           elif $rt.rule == "B1" and ($t.state == "review" or $t.state == "done") then "cold review"
-           elif $rt.rule == "B1" and ($t.state == "failed" or $t.state == "blocked" or $t.state == "decision") then "cold review (\($t.state))"
-           elif $in_review then "PR awaiting review" else "waiting on someone" end)
-        elif .lane == "ready" then "accepted"
-        elif .lane == "recent" then (if $merged then "merged" else "closed" end)
-        elif $t.state == "drafting" then "drafting the brief"
-        elif $t.state == "waiting" then "waiting"
-        elif $t.state == "awaiting-input" then "at a prompt (XO)"
-        else .live end)
+       breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: ($t.held // false),
+       lane: $lane,
+       reason: ($t | board_task_reason($rt; $lane; ($pr | length); $merged; $in_review))}
     | select(.lane != null))
 | . as $tasks
 | ($inbox.waiting | to_entries | map(select((.value | route_inbox).route == "desk")
@@ -99,7 +84,7 @@ now as $now
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
     | (first($tasks[] | select(.id == $a.owner and $a.owner_type == "task")) // null) as $oc
-    | (((.title // "") | test("^\\[breaking\\] "; "i")) or ($oc.breaking // false)) as $brk
+    | (artifact_breaking or ($oc.breaking // false)) as $brk
     | artifact_held($focus; $oc) as $held
     | {type: "artifact", id: .ref, short_id: .ref, kind: .kind,
        owner_type: .owner_type, owner: .owner, slug: .slug,

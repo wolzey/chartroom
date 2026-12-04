@@ -260,7 +260,7 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
       ${report ? html`<section class="t-sec"><div class="sec-h"><h2 class="i-h">Report</h2></div><${Doc} text=${report.replace(/^\s*#\s+Report\s*\n/i, "")} /></section>` : null}
 
       ${(t.artifacts || []).length ? html`<section class="t-sec"><div class="sec-h"><h2 class="i-h">Pages and drafts <span class="count">${t.artifacts.length}</span></h2></div>
-        <${ArtifactList} home=${home} items=${t.artifacts} toast=${toast} /></section>` : null}
+        <${ArtifactList} home=${home} items=${t.artifacts} toast=${toast} onDone=${(a) => onAct("done", { ref: a.ref }, "Marked draft done")} /></section>` : null}
 
       <section class="t-sec"
           onDragOver=${(e) => { e.preventDefault(); }} onDrop=${(e) => { e.preventDefault(); attach([...(e.dataTransfer.files || [])], "drop"); }}>

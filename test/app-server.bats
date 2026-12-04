@@ -137,6 +137,11 @@ state() { # waits for both homes' first snapshot
   [ "$(outcome a-test-0005)" = "done	" ]
   events "$task" | grep -q ' note: accepted'
   inbox="$(jq -r '[.homes[0].snapshot.needs[] | select(.kind == "inbox") | .ref] | first' "$BATS_TEST_TMPDIR/app-state")"
+  cr artifact add "$inbox" --kind message --title "Launch note" - <<<"hello team" >/dev/null
+  [ "$(act acme "done" "{\"ref\":\"$inbox/launch-note\"}" a-test-0006a)" = 202 ]
+  [ "$(outcome a-test-0006a)" = "done	" ]
+  [ "$(cr artifact list --json | jq -r --arg r "$inbox/launch-note" 'any(.[]; .ref == $r)')" = false ]
+  grep -q "$inbox" "$CHARTROOM_HOME/inbox.md"
   [ "$(act acme "done" "{\"ref\":\"$inbox\"}" a-test-0006)" = 202 ]
   [ "$(outcome a-test-0006)" = "done	" ]
   run grep -q "$inbox" "$CHARTROOM_HOME/inbox.md"

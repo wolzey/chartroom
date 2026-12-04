@@ -105,11 +105,33 @@ focus_line() { # <focus json> <held count>
 # How many items the focus holds: the held task rows on stdin (status_rows), the held inbox items,
 # and any held unowned drafts (F2 via lib/route.jq), so status, board, todo and the app agree.
 focus_held_count() {
-  jq -s -L "$CR_ROOT/lib" --argjson inbox "$(inbox_items_json)" --argjson artifacts "$(artifacts_json --open)" --argjson focus "$(focus_json)" '
+  local focus rows arts hours since missing oid extra_rows='[]'
+  focus="$(focus_json)"
+  if [[ "$focus" == null ]]; then cat >/dev/null; echo 0; return 0; fi
+  rows="$(jq -s -c .)"
+  arts="$(artifacts_json --open)"
+  if [[ "$arts" != '[]' ]]; then
+    hours="$(cfg DASHBOARD_RECENT_HOURS '' 48)"
+    [[ "$hours" =~ ^[0-9]+$ ]] || hours=48
+    printf -v since '%(%s)T' -1; since=$((since - 10#$hours * 3600))
+    missing="$(jq -r -n --argjson rows "$rows" --argjson arts "$arts" '
+      ([$rows[].id] | map({key: ., value: true}) | from_entries) as $seen
+      | [$arts[] | select(.owner_type == "task" and (.kind == "message" or .kind == "runbook") and ($seen[.owner] | not)) | .owner]
+      | unique[]')"
+    if [[ -n "$missing" ]]; then
+      extra_rows="$({
+        while IFS= read -r oid; do
+          [[ -n "$oid" ]] || continue
+          status_rows --all --since "$since" --id "$oid" 2>/dev/null || true
+        done <<<"$missing"
+      } | jq -s -c '.')"
+    fi
+  fi
+  jq -n -L "$CR_ROOT/lib" --argjson rows "$rows" --argjson extra "$extra_rows" \
+    --argjson inbox "$(inbox_items_json)" --argjson artifacts "$arts" --argjson focus "$focus" '
     include "route";
-    . as $rows
-    | open_asks($rows; ($inbox.waiting // [])) as $open
-    | ([$rows[] | {key: .id, value: .}] | from_entries) as $by_id
+    open_asks($rows; ($inbox.waiting // [])) as $open
+    | ([($rows + $extra)[] | {key: .id, value: .}] | from_entries) as $by_id
     | ([$rows[] | select(.held)] | length)
       + ([$inbox.waiting[] | select(.held)] | length)
       + ([$artifacts[] | select((route_artifact($open)).route == "desk")
