@@ -1589,12 +1589,13 @@ cmd_steer() {
   [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   local id="$1" inbox="" by="xo" if_unchanged="" answers=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
+  # Off: only --inbox and --answers are flags. `--` and `--by` stay in the message,
+  # which is what a steer looked like before those flags existed.
   if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 ]]; then
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --inbox) inbox=--inbox; shift ;;
         --answers) [[ $# -ge 2 ]] || die "steer: --answers needs a card id"; answers="$2"; shift 2 ;;
-        --) shift; break ;;
         *) break ;;
       esac
     done
