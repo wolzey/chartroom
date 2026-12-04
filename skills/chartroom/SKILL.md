@@ -524,7 +524,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   settles only that card. A plain steer (a comment, a nudge, or a second-mate steer) never
   settles a card, and neither does a new dispatch or a progress line. A card with no link
   stays open and can still bind. Answering one card does not cancel another. A late answer
-  is delivered as a steer; the worker can ignore it. Accepting or closing the task withdraws
+  is delivered as a steer; the worker can ignore it. A task's typed card follows that task's
+  row, and an answer to an ask that was moved past starts `this may be late; the task has moved on`.
+  Accepting or closing the task withdraws
   its open cards (`chartroom ask withdraw <q-id>` still takes one back by name).
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:

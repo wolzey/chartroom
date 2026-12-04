@@ -535,7 +535,16 @@ ask_answer() {
       # write a second one, and it does not settle any other card.
       local -a steer_cmd=("$CR_BIN" steer "$re")
       [[ "$id" =~ ^q- ]] && steer_cmd+=(--answers "$id")
-      "${steer_cmd[@]}" "The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
+      # An answer whose ask is no longer the open one says so. A card still on the open
+      # ask, including a cold review whose ask is current, is steered in the usual words.
+      local prefix="" coff cur=""
+      if [[ "$id" =~ ^q- && "$linked" == ev-* ]]; then
+        if IFS=$'\t' read -r coff _ < <(ask_open_ask "$re"); then
+          cur="ev-${re}-${coff}"
+        fi
+        [[ "$cur" == "$linked" ]] || prefix="this may be late; the task has moved on. "
+      fi
+      "${steer_cmd[@]}" "${prefix}The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
       sp=$!
       for ((i = 0; i < wait_s * 4; i++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.25; done
       if kill -0 "$sp" 2>/dev/null; then

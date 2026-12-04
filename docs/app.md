@@ -71,13 +71,17 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   answer to a typed ask, the XO uses `chartroom steer <id> --answers <q-id> "<their words>"`:
   it steers and records that card answered via the sender, and only that card. A card with no
   link stays open and can still bind. A comment, a nudge, or a progress report leaves a card
-  open, and answering one card does not cancel another. A late answer is delivered as a steer;
+  open, and answering one card does not cancel another. A late answer is delivered as a steer
+  that starts "this may be late; the task has moved on" when that ask is no longer the open one;
   the worker can ignore it. A card stays on the ask it was posted for. A worker's card posted while an older
   ask is still open moves to the next ask, so that ask shows once. A progress report, a
   steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
   after it, a later ask does not take it. A worker's card still unlinked when `done` is
-  logged stays on the review row, and one posted after that `done` does too. A card posted
-  from outside the worker, while no ask is open, stays its own card. A progress report or a
+  logged stays on the review row, and one posted after that `done` does too. A typed card
+  that belongs to a task follows that task's row and is not its own desk item. When a steer
+  or a dispatch moves past its ask, the card stays open on the task and off the desk. A
+  listed permission card carries it. A cold review's card stays off the desk. Only an inbox
+  card, or a card with no task, is its own desk item. A progress report or a
   waiting line leaves the question, the card and the answer on the row while the task is
   still decision, blocked or failed. Two typed asks on that one event are one desk item.
   The row keeps its kind. Answering the last open card on a live row marks that row sent.

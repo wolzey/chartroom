@@ -214,6 +214,14 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
     banner = html`<div class=${"q-line q-" + o.status + " big"}><${Status} status=${o.status} only=${true} /><span class="grow">${line}</span>
       ${o.status === "review" && !coldRev ? html`<button class="btn primary sm" onClick=${() => onAct("accept", { task: id }, "Accepted " + o.short_id)}>Accept</button>` : null}</div>`;
   }
+  // A typed card folded into the desk row is already the banner. A permission card's banner
+  // is the call, so the question still shows here. A card whose row has left the desk does too.
+  const shown = new Set();
+  if (item && item.kind !== "permission") {
+    if (item.card) shown.add(item.card);
+    for (const q of item.questions || []) if (q && q.card) shown.add(q.card);
+  }
+  const openCards = (o.cards || []).filter((c) => c && c.id && !shown.has(c.id));
 
   const main = html`<main class="a-main">
     <header class="a-head">
@@ -227,6 +235,9 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
       ${o.review_of ? html`<p class="faint">Cold review of <a class="link" href=${"#/t/" + encodeURIComponent(home) + "/" + encodeURIComponent(o.review_of)}>${o.review_of}</a></p>` : null}
       ${o.warning ? html`<p class="warn-t">${o.warning}</p>` : null}
       <div class="ticket-banner">${banner}</div>
+      ${openCards.length ? html`<section class="t-sec"><div class="sec-h"><h2 class="i-h">Open questions <span class="count">${openCards.length}</span></h2></div>
+        <ul class="art-list">${openCards.map((c) => html`<li key=${c.id} class="art-i"><div class="row-flex wrap">
+          <span class="art-k">${c.type || "ask"}</span><span class="art-t">${c.text || c.title || c.id}</span></div></li>`)}</ul></section>` : null}
 
       ${prUrls.length ? html`<section class="t-sec t-prs"><div class="sec-h"><h2 class="i-h">Pull requests <span class="count">${prUrls.length}</span></h2></div>
         <div class="pr-list">${prUrls.map((u) => html`<${PrCard} key=${u} url=${u} pr=${prs[u]} />`)}</div></section>` : null}
