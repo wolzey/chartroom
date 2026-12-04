@@ -2256,6 +2256,7 @@ card commander:elsewhere|sort -o $f x
 allow local:bash|sort -to /u/me/other/x
 allow local:bash|for f in *.txt; do sort $f | head; done
 allow local:bash|ls | xargs sort
+card commander:elsewhere|echo /u/me/.zshrc | xargs -I{} sort -o {} /tmp/scr/x
 # uniq: stdin as the first file, a flag's value, -- and every word past the first file
 card commander:elsewhere|uniq - /u/me/.zshrc
 card commander:elsewhere|uniq -f 2 /tmp/scr/x /u/me/.zshrc
@@ -2288,6 +2289,8 @@ allow local:bash|yq --input-format=xml . /u/me/x.xml
 card commander:elsewhere|git diff --output=/u/me/.zshrc
 card commander:elsewhere|git log -1 --output /u/me/.zshrc
 allow local:bash|git diff --output=x.patch
+card commander:elsewhere|git -C /u/me diff --output=.zshrc
+allow local:bash|git -C sub diff --output=x.patch
 allow local:bash|git show $sha
 # gh: a download's directory or file
 card commander:elsewhere|gh release download v1 -O /u/me/.zshrc
@@ -2336,6 +2339,7 @@ card commander:elsewhere|sed 'y/abc/xyz/' x
 # (macOS's -i takes the next word, so the script may be the word after it)
 card commander:elsewhere|sed -i 's/a/b/' 'w /u/me/.zshrc' x
 card commander:elsewhere|sed -i -e 's/a/b/' -e 'w /u/me/.zshrc' x
+card commander:elsewhere|sed -n --expression='w /u/me/.zshrc' x
 # sed scripts that only read, from anywhere, and edits in place inside the worktree
 allow local:bash|sed -n '1,5p' /u/me/other/x
 allow local:bash|sed -n '$p' x
@@ -2347,6 +2351,7 @@ allow local:bash|sed 's/[[:space:]]*$//; s/[]x]//2g' x
 allow local:bash|sed -ne '/a/p' -e '/b/Ip' /u/me/other/x
 allow local:bash|sed -i '' 's/a/b/' x.txt
 allow local:bash|sed -i.bak -e 's/a/b/' x.txt
+allow local:bash|sed --expression=s/a/b/ foo.txt
 # awk: a redirect or pipe after print, getline from a command, system, @, and flags whose program,
 # library or output the words do not show
 card commander:elsewhere|awk 'BEGIN{print "x" > "/u/me/.zshrc"}'

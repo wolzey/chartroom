@@ -200,8 +200,9 @@ are stable from 0.1.0.
   --output=...` and `gh release download -O ...` overwrote files outside the worktree, or a task's control files, with
   no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
   them a `commander:elsewhere` card, a control file denied. Every spelling getopt takes counts (`-o/x`, `-uo x`,
-  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, and a file the words do
-  not show (the one xargs adds to uniq or xxd, yq `--split-exp`, tree `-R`) is a card. macOS's `sed -I`, a prefix of
+  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, a relative `git
+  --output` is read from git's `-C` directory, and a file the words do not show (one xargs reads from its input, as
+  in `xargs -I{} sort -o {}`, or adds to uniq or xxd; yq `--split-exp`; tree `-R`) is a card. macOS's `sed -I`, a prefix of
   `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
   copies their input to it).
 - A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
