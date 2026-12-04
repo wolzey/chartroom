@@ -1249,21 +1249,22 @@ def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOP
 # Network clients that stay forbidden to the second mate (must go to the XO).
 def sm_net_clients: ["curl","wget","http","https","xh","httpie","nc","ncat","socat","telnet","ftp","sftp","ssh","scp","rsync","tsh","rclone","s3cmd","azcopy"];
 # Explicit known-safe allowlist for second-mate commander:unlisted / commander:elsewhere Bash cards:
-# only programs that cannot execute arbitrary subcommands or recipes (read-only tools, plain shell /
-# local file utilities guarded by bad_write/unreadable/wrappers, direct test runners, linters,
-# formatters, and type checkers). Recipe runners and command-executing tools (awk, gawk, sed, zip,
-# make, cmake, ninja, gradle, mvn, npm/yarn/pnpm/bun, etc.) stay OFF this list and go to the XO.
+# only programs that cannot execute arbitrary subcommands or recipes and (for ro_heads tools) cannot
+# write to a path given as a flag or operand (read-only tools, plain shell / local file utilities
+# guarded by bad_write/unreadable/wrappers, direct test runners, linters, formatters, type checkers).
+# Recipe runners, command-executing tools, and file-writing read-only tools (awk, gawk, sed, zip,
+# sort, uniq, xxd, tree, yq, base64, file, make, cmake, ninja, gradle, mvn, npm/yarn/pnpm/bun, etc.)
+# stay OFF this list and go to the XO.
 def sm_safe_ro_util_heads: [
-  "ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file",
-  "du","df","tree","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum",
+  "ls","cat","head","tail","wc","grep","egrep","fgrep","rg","diff","cmp","comm","stat",
+  "du","df","od","hexdump","strings","md5","md5sum","shasum","sha1sum",
   "sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf",
-  "test","[","[[","]]","jq","yq","sort","uniq","cut","tr","paste","join","column",
+  "test","[","[[","]]","jq","cut","tr","paste","join","column",
   "fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc",
-  "date","sleep","pwd","true","false",":","seq","bc","expr","uptime","base64","envsubst","yes",
+  "date","sleep","pwd","true","false",":","seq","bc","expr","uptime","envsubst","yes",
   "cd","pushd","popd","export","unset","set","local","read","wait","exit","return","break","continue",
   "shift","for","case","esac","in","done","fi","then","do","declare","typeset","readonly",
-  "mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","gzip","gunzip",
-  "bzip2","xz","zcat","mktemp"
+  "mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zcat","mktemp"
 ];
 def sm_safe_dev_heads: [
   "pytest","bats","vitest","jest","mocha","ava","playwright","cypress","rspec","minitest","phpunit",
@@ -1277,19 +1278,18 @@ def sm_safe_dev_heads: [
 def sm_safe_seg:
   if .head == "" then true
   elif (.path | test("/")) then false
-  elif .head == "git" then git_readonly
+  elif .head == "git" then
+    git_readonly and (.args | any(test("^--(out|ext|exec|textconv|no-in|upload-pack)"; "i")) | not)
   elif (.head | test("^python[0-9.]*$")) then
     (.args[0] // "") == "-m"
     and ((.args[1] // "") | IN("pytest","unittest","mypy","ruff","flake8","pylint","black","isort","pyright","compileall"))
     and (.args | any(inline_code_flag) | not)
   elif .head == "find" then
-    (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not)
+    (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$")) | not)
   elif .head == "fd" then
     (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not)
   elif .head == "rg" then
     (.args | any(test("^--pre(=|$)")) | not)
-  elif .head == "sort" then
-    (.args | any(test("^--compress-program(=|$)")) | not)
   elif .head == "tar" then
     (.args | any(test("^(--to-command|--checkpoint-action|--use-compress-program|--rsh-command|-I)(=|$)")) | not)
   elif (.head | IN(sm_safe_ro_util_heads[])) then true
