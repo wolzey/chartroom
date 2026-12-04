@@ -64,11 +64,13 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   (`chartroom ask <task|--inbox> do|choose|approve|read|open`) names its controls: Done it /
   Couldn't do it, one button per option, Yes / No, Got it, or a text box. The snapshot carries
   that type, the options (recommended first) and whether the ask returns output. An older event
-  with no type is still shown, and marked guessed. A typed card stays on the ask it was posted
-  for. A card still unlinked when `done` is logged, or posted after it, stays on the review
-  row. The row keeps its kind. Answering the card keeps that row sent. A newer ask (a `done`
-  that replaces an earlier one counts), a steer, or accept or close withdraws an open typed
-  card. Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
+  with no type is still shown, and marked guessed. A typed card stays open until it is
+  answered, withdrawn by name, or its task is accepted or closed. A steer, a comment, a
+  nudge, or a progress report does not close it, and answering one card does not cancel
+  another. A card stays on the ask it was posted for. A later ask does not take its buttons,
+  and a card still unlinked when `done` is logged, or posted after it, stays on the review
+  row. The row keeps its kind. Answering the card keeps that row sent. Only an explicit
+  marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
   or a trailing `RECOMMENDED`, one per question at most. An ask with
   several questions is a grilling round, answered on its own page and submitted together. The
   first answer wins, from the app or the terminal (`chartroom ask answer`).

@@ -32,7 +32,7 @@ stdin), so the CLI stays the one writer of the records and a client home's rules
   POST /api/v1/device/rotate     a device swaps its token for one it made: `chartroom fleet rotate`
   POST /api/v1/device/commands   long-poll (up to 25 s): the commands queued for that device
   POST /api/v1/device/result     a device's answer to one of its own commands
-  POST /api/v1/device/<events|files|permits>   what a worker there wrote, for a task pinned to that
+  POST /api/v1/device/<events|files|permits|asks>   what a worker there wrote, for a task pinned to that
                                  device at that attempt: `chartroom fleet ingest` in the task's home
   POST /api/v1/device/bundle     a pinned task's branch, as a git bundle (raw body; X-Home, X-Task,
                                  X-Attempt, X-Branch, X-Sha, X-Device): fetched into its own branch
@@ -1727,7 +1727,7 @@ def make_handler(hub, args, root, actions, prs, fleet, pusher, devices=None):
                 if code != 0:
                     return self.json(DEVICE_EXIT.get(code, 500), {"error": last_line(err) or "the join failed"})
                 return self.send(200, out.strip() + "\n", "application/json")
-            if route not in ("heartbeat", "rotate", "commands", "result", "events", "files", "permits"):
+            if route not in ("heartbeat", "rotate", "commands", "result", "events", "files", "permits", "asks"):
                 return self.json(404, {"error": "not found"})
             auth = h.get("Authorization") or ""
             token = auth[7:].strip() if auth.startswith("Bearer ") else ""
@@ -1739,9 +1739,10 @@ def make_handler(hub, args, root, actions, prs, fleet, pusher, devices=None):
                 return self.json(401, {"error": "revoked" if rec and rec.get("revoked") else "unauthorized"})
             if body.get("protocol") != DEVICE_PROTOCOL:
                 return self.json(409, {"error": "this brain speaks device protocol %d; update chartroom on the device" % DEVICE_PROTOCOL})
-            if route in ("events", "files", "permits"):
+            if route in ("events", "files", "permits", "asks"):
                 attempt = body.get("attempt")
-                keep = {"events": ("offset", "lines"), "files": ("name", "content"), "permits": ("cards",)}[route]
+                keep = {"events": ("offset", "lines"), "files": ("name", "content"), "permits": ("cards",),
+                        "asks": ("card", "for_line")}[route]
                 return self.ingest(route, did, body.get("home"), body.get("task"), attempt if isinstance(attempt, int) else -1,
                                    {k: body.get(k) for k in keep})
             if route == "commands":

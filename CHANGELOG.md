@@ -101,19 +101,25 @@ are stable from 0.1.0.
   another task's id still raise a card. Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
-  marked guessed. A card posted from outside the worker records only the ask already open, and
-  only when the worker has not reported past it. A worker's card records the ask when that ask
-  is logged. A card posted from outside the worker while the task is still working stays its
-  own card. A worker's card still unlinked when `done` is logged stays on the review row, and
-  a card posted after that `done` does too. A card already tied to an earlier ask is withdrawn
-  when `done` lands, because that `done` is a newer ask. A declaration is not withdrawn
-  because an older ask was never steered. Answering a folded typed card from the app steers
-  the worker and names the task. An awaiting-input line after a blocked ask does not take the
-  typed card off that row. On a store home, `waiting --on` leaves the flag token out of
-  waiting_on. The desk row keeps its kind (decide,
+  marked guessed. A typed card stays open until it is answered, withdrawn by name
+  (`chartroom ask withdraw`), or its task is accepted or closed. A steer, a comment, a nudge,
+  or a progress report does not close it, and answering one card does not cancel another.
+  A card records the ask already open when it was posted. A worker's card posted before that
+  ask is logged records the ask when it is logged, and not a later one. A card posted while
+  the task is still working, with no ask open, stays its own card. A card tied to an earlier
+  ask stays open when a later ask or a `done` is logged, and does not take that row's buttons.
+  A worker's card still unlinked when `done` is logged stays on the review row, and a card
+  posted after that `done` does too. Answering a card on a live task from the app steers that
+  worker and names the task. Answering a card on a finished task records the answer and
+  reports it; it does not steer the worker or take the task out of review. An awaiting-input
+  line after a blocked ask does not take the typed card off that row. A progress report after
+  that ask does: the desk shows the prompt, and the card stays open on its own. On a store
+  home, `waiting --on` leaves the flag token out of waiting_on, and accepting several finished
+  tasks closes each one's typed cards. A flag counts only as a token right after the kind.
+  A declared type beats plan-like wording. A typed ask from a worker on another machine
+  reaches the desk with that worker's events. The desk row keeps its kind (decide,
   approve, blocked, review) and the type rides on the answer. Answering the card keeps that
-  row sent. A newer ask withdraws a typed card already tied to an earlier ask. A steer, or
-  accept or close, withdraws every open typed card, so it cannot replace a later ask. Approving a typed approve card records the
+  row sent. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
   a JSON card is refused when any question has a type, and whenever it is an inbox card. The
   card's own `asked_by` is ignored. Option markers accept `(1, recommended)` and a trailing

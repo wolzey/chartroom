@@ -279,16 +279,18 @@ JSON
   run cr steer "$id" "use the near bin"
   [ "$status" -eq 0 ]
   wait_event "$id" ' exited: '
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
   cr event "$id" decision "Which region? Options: (1) RECOMMENDED: east (2) west"
   s="$(cr app snapshot --json)"
   open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
-  [ "$(jq 'length' <<<"$open")" -eq 1 ]
-  [ "$(jq -r '.[0].kind' <<<"$open")" = decide ]
-  [[ "$(jq -r '.[0].card' <<<"$open")" == ev-* ]]
-  [ "$(jq -r '.[0].card' <<<"$open")" != "$q" ]
-  [ "$(jq -c '.[0].answer.controls' <<<"$open")" = '["east","west"]' ]
-  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
-  [ "$(jq -c --arg id "$id" --arg q "$q" '[.needs[] | select(.task == $id and .sent == null and .card == $q)] | length' <<<"$s")" -eq 0 ]
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, controls: .answer.controls}]' <<<"$open")" = '[{"kind":"decide","controls":["east","west"]}]' ]
+  [[ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" == ev-* ]]
+  [ "$(jq -r --arg q "$q" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != "$q" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"do", card:$q}]')" ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
 }
 
 @test "approving a typed approve card records the approval" {
@@ -379,20 +381,21 @@ JSON
   [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
 }
 
-@test "a card already tied to an earlier ask is withdrawn when done lands" {
+@test "a card already tied to an earlier ask stays open when done lands" {
   id="$(TITLE="Plug the lead" new_task --backend command --command true)"
   dispatch_mark "$id"
   cr event "$id" blocked --needs human "The lead is out."
   q="$(cr ask "$id" do "Plug the lead back in")"
-  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
   cr event "$id" done "Shipped the bins. Need: turn the flag on"
   printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
-  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r .for)" = "$forid" ]
   open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
-  [ "$(jq 'length' <<<"$open")" -eq 1 ]
-  [ "$(jq -r '.[0].kind' <<<"$open")" = review ]
-  [ "$(jq -c '.[0].answer | {type, guessed}' <<<"$open")" = '{"type":"do","guessed":true}' ]
-  [ "$(jq -r '.[0].card // "none"' <<<"$open")" = none ]
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card: (.card // "none")}]' <<<"$open")" = '[{"kind":"review","type":"do","guessed":true,"card":"none"}]' ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"do", card:$q}]')" ]
 }
 
 @test "a typed ask posted after its event stays on that ask" {
@@ -404,17 +407,19 @@ JSON
   open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
   [ "$(jq 'length' <<<"$open")" -eq 1 ]
   [ "$(jq -c '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"blocked", type:"do", guessed:false, controls:["Done it","Couldn'"'"'t do it"], card:$q}')" ]
-  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
   cr event "$id" progress "Carrying on."
   cr event "$id" decision "Which region? Options: (1) RECOMMENDED: east (2) west"
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r .for)" = "$forid" ]
   s="$(cr app snapshot --json)"
   open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
-  [ "$(jq 'length' <<<"$open")" -eq 1 ]
-  [ "$(jq -r '.[0].kind' <<<"$open")" = decide ]
-  [ "$(jq -c '.[0].answer | {type, guessed, controls}' <<<"$open")" = '{"type":"choose","guessed":true,"controls":["east","west"]}' ]
-  [[ "$(jq -r '.[0].card' <<<"$open")" == ev-* ]]
-  [ "$(jq -r '.[0].card' <<<"$open")" != "$q" ]
-  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls}]' <<<"$open")" = '[{"kind":"decide","type":"choose","guessed":true,"controls":["east","west"]}]' ]
+  [[ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" == ev-* ]]
+  [ "$(jq -r --arg q "$q" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != "$q" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"do", card:$q}]')" ]
 }
 
 @test "a typed card older than the previous ask does not bind to a newer one" {
@@ -646,20 +651,25 @@ JSON
   [ "$(jq -c '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"decide", type:"choose", guessed:false, controls:["east","west"], card:$q}')" ]
   [ "$(jq -r '.[0].id' <<<"$open")" = "$forid" ]
 
-  # Declared while an older blocked ask is still unsteered: it belongs to the next blocked, not the old one.
+  # Declared while a blocked ask is still open: it stays on that ask. A later blocked does not take it.
   id2="$(TITLE="Spare lead" new_task --backend command --command true)"
   dispatch_mark "$id2"
   cr event "$id2" blocked "The lead is out."
   export CHARTROOM_TASK="$id2"
   q2="$(cr ask "$id2" do "Plug the lead back in")"
   unset CHARTROOM_TASK
-  [ "$(cr ask show "$q2" --json | jq -r '.for // "none"')" = none ]
+  first="$(cr ask show "$q2" --json | jq -r .for)"
+  [[ "$first" == ev-"$id2"-* ]]
   cr event "$id2" blocked --needs human "The spare lead is out."
   [ "$(cr ask show "$q2" --json | jq -r '.answer')" = null ]
-  [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
+  [ "$(cr ask show "$q2" --json | jq -r .for)" = "$first" ]
   one="$(cr app snapshot --json | jq -c --arg id "$id2" '[.needs[] | select(.task == $id and .sent == null)]')"
-  [ "$(jq 'length' <<<"$one")" -eq 1 ]
-  [ "$(jq -c --arg q "$q2" '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, card}' <<<"$one")" = "$(jq -nc --arg q "$q2" '{kind:"blocked", type:"do", guessed:false, card:$q}')" ]
+  [ "$(jq 'length' <<<"$one")" -eq 2 ]
+  [[ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$one")" == ev-* ]]
+  [ "$(jq -r --arg q "$q2" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$one")" != "$q2" ]
+  [ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$one")" != "$first" ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed}]' <<<"$one")" = '[{"kind":"blocked","type":"do","guessed":false}]' ]
+  [ "$(jq -c --arg q "$q2" '[.[] | select(.type == "card") | {kind, card}]' <<<"$one")" = "$(jq -nc --arg q "$q2" '[{kind:"do", card:$q}]')" ]
 }
 
 @test "answering a folded typed card from the app steers the worker" {
@@ -719,4 +729,251 @@ JSON
   grep -q 'Replug the sensor straight into the Mac' "$b"
   grep -q -- '--needs human' "$b"
   grep -q -- '--phase' "$b"
+}
+
+@test "a steer does not close a typed card, and answering one does not cancel another" {
+  id="$(TITLE="Ship the draft" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" approve "Ship the draft?")"
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  run cr steer "$id" "carry on with the east bin"
+  [ "$status" -eq 0 ]
+  wait_event "$id" ' exited: '
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  run cr ask withdraw "$q" "no longer needed"
+  [ "$status" -eq 0 ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.note')" = "no longer needed" ]
+
+  id2="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  cr event "$id2" blocked --needs human "The lead is out."
+  qd="$(cr ask "$id2" do "Plug the lead back in")"
+  qc="$(cr ask "$id2" choose "Which region?" --option east --recommended --option west)"
+  forid="$(cr ask show "$qd" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id2"-* ]]
+  [ "$(cr ask show "$qc" --json | jq -r .for)" = "$forid" ]
+  run cr ask answer "$qd" --via app --note "Done it"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"(steered to the worker)"* ]]
+  [ "$(events "$id2" | grep -c ' steered: ')" -eq 1 ]
+  [ "$(cr ask show "$qc" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$qd" --json | jq -r '.answer.withdrawn // false')" = false ]
+  open="$(cr app snapshot --json | jq -c --arg id "$id2" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq -r --arg q "$qc" '[.[] | select(.card == $q) | .card] | .[0]' <<<"$open")" = "$qc" ]
+}
+
+@test "a steer before the event does not withdraw the card, and the event binds it" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q" --json | jq -r '.asked_by')" = worker ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  run cr steer "$id" "carry on with the east bin"
+  [ "$status" -eq 0 ]
+  wait_event "$id" ' exited: '
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  cr event "$id" blocked --needs human "The lead is out."
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"blocked", type:"do", card:$q}')" ]
+}
+
+@test "a progress report after a blocked ask shows the prompt, and the card stays open" {
+  id="$(TITLE="The lead is out" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" blocked --needs human "The lead is out."
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
+  cr event "$id" progress "Got past it myself."
+  printf '%s agent: awaiting-input: hc: waiting on the lead\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$CHARTROOM_HOME/tasks/$id/events.log"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" = blocked ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r .for)" = "$forid" ]
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -r '[.[] | select(.type == "task") | .kind] | .[0]' <<<"$open")" = input ]
+  [ "$(jq -r --arg q "$q" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != "$q" ]
+  [[ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" == ev-* ]]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"do", card:$q}]')" ]
+}
+
+@test "answering a card on a finished task records it and does not steer" {
+  id="$(TITLE="Read the note" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" read "Read the note")"
+  unset CHARTROOM_TASK
+  cr event "$id" done "The note is written."
+  printf '# Report\n\nThe note.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" = review ]
+  run cr ask answer "$q" --via app --note "Got it"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *steered* ]]
+  [[ "$output" == *told* ]]
+  ! grep -q 'steered:' "$CHARTROOM_HOME/tasks/$id/events.log"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" = review ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn // false')" = false ]
+  [[ "$(cr ask show "$q" --json | jq -r '.answer.words')" == *"Got it"* ]]
+  [ "$(cr tell list --json | jq -r '.[-1].re')" = "$id" ]
+  [[ "$(cr tell list --json | jq -r '.[-1].text')" == *"Got it"* ]]
+}
+
+@test "a declared type beats plan wording" {
+  id="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" choose "Which region?" --option east --recommended --option west)"
+  unset CHARTROOM_TASK
+  cr event "$id" decision "The plan is ready for approval: pick the region first."
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"decide", type:"choose", guessed:false, controls:["east","west"], card:$q}')" ]
+
+  id2="$(TITLE="Ship the draft" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  cr event "$id2" decision --class plan "The bins are packed."
+  [ "$(cr app snapshot --json | jq -c --arg id "$id2" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls}')" = '{"kind":"approve","type":"approve","guessed":false,"controls":["Yes","No"]}' ]
+}
+
+@test "a worker card posted after its blocked event stays on that event" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" blocked "The lead is out."
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Replug the lead")"
+  unset CHARTROOM_TASK
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
+  [ "$(cr ask show "$q" --json | jq -r '.asked_by')" = worker ]
+  cr event "$id" progress "Carrying on."
+  cr event "$id" decision "Which region? Options: (1) RECOMMENDED: east (2) west"
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  [ "$(cr ask show "$q" --json | jq -r .for)" = "$forid" ]
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, controls: .answer.controls}]' <<<"$open")" = '[{"kind":"decide","controls":["east","west"]}]' ]
+  [ "$(jq -r --arg q "$q" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != "$q" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"do", card:$q}]')" ]
+}
+
+@test "only a flag token right after the kind counts" {
+  id="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" decision "The spare sits in [class:plan] the east bin. Options: (1) RECOMMENDED: east (2) west"
+  [ "$(cr app snapshot --json | jq -c --arg id "$id" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls}')" = '{"kind":"decide","type":"choose","guessed":true,"controls":["east","west"]}' ]
+
+  id2="$(TITLE="Ship the draft" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  cr event "$id2" decision --class plan "Ready for a look."
+  [ "$(cr app snapshot --json | jq -c --arg id "$id2" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed}')" = '{"kind":"approve","type":"approve","guessed":false}' ]
+}
+
+@test "accepting several finished tasks on a store home closes their typed cards" {
+  command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null || skip "no python3 with sqlite3"
+  export CHARTROOM_DB="$BATS_TEST_TMPDIR/state/chartroom/chartroom.db"
+  cr init >/dev/null
+  printf 'CHARTROOM_STORE=sqlite\n' >>"$CHARTROOM_HOME/config"
+  finish() {
+    local id q
+    id="$(TITLE="$1" new_task --backend command --command true)"
+    [ ! -e "$CHARTROOM_HOME/tasks/$id/meta.json" ]
+    dispatch_mark "$id"
+    export CHARTROOM_TASK="$id"
+    q="$(cr ask "$id" read "Read the note")"
+    unset CHARTROOM_TASK
+    cr event "$id" done "The note is written."
+    printf '# Report\n\nThe note.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+    printf '%s\n' "$id $q"
+  }
+  read -r id1 q1 <<<"$(finish "Read the east note")"
+  read -r id2 q2 <<<"$(finish "Read the west note")"
+  [[ "$(cr ask show "$q1" --json | jq -r .for)" == ev-"$id1"-* ]]
+  [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
+  run cr accept "$id1" "$id2"
+  [ "$status" -eq 0 ]
+  [ "$(cr ask show "$q1" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q1" --json | jq -r '.answer.note')" = settled ]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer.note')" = settled ]
+}
+
+@test "the skill does not tell anyone to withdraw a card after a steer" {
+  grep -q 'chartroom ask withdraw' "$REPO_ROOT/skills/chartroom/SKILL.md"
+  grep -q 'Do not withdraw a card because a steer landed' "$REPO_ROOT/skills/chartroom/SKILL.md"
+  ! grep -q 'When a steer settles a typed ask' "$REPO_ROOT/skills/chartroom/SKILL.md"
+  ! grep -q 'withdraw that card' "$REPO_ROOT/skills/chartroom/SKILL.md"
+}
+
+# A typed card pushed the way a device pushes events: fleet ingest, no live device.
+pin_device() { # <id>
+  mkdir -p "$BATS_TEST_TMPDIR/fleet/tasks/acme"
+  jq -nc --arg h "$CHARTROOM_HOME" '{device:"n-0123456789ab", attempt:1, home_path:$h}' \
+    >"$BATS_TEST_TMPDIR/fleet/tasks/acme/$1.json"
+}
+
+@test "a typed ask from another machine reaches the desk with its event" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  pin_device "$id"
+  miss="$(jq -nc --arg id "$id" --arg line "2026-01-01T00:00:00Z blocked: The spare is out." \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0ff1", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-01T00:00:00Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:$line}')"
+  run cr fleet ingest asks <<<"$miss"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not here yet"* ]]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0ff1.json" ]
+
+  early="$(jq -nc --arg id "$id" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0aa1", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-01T00:00:00Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:""}')"
+  run cr fleet ingest asks <<<"$early"
+  [ "$status" -eq 0 ]
+  [ "$(cr ask show q-0aa1 --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show q-0aa1 --json | jq -r .asked_by)" = worker ]
+  blocked="2026-01-02T00:00:00Z blocked: The lead is out."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id" --arg line "$blocked" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:0, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  [[ "$(cr ask show q-0aa1 --json | jq -r .for)" == ev-"$id"-* ]]
+  bound="$(cr ask show q-0aa1 --json | jq -r .for)"
+  decision="2026-01-03T00:00:00Z decision: Which region? Options: (1) RECOMMENDED: east (2) west"
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id" --arg line "$decision" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:1, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  [ "$(cr ask show q-0aa1 --json | jq -r .for)" = "$bound" ]
+  [ "$(cr ask show q-0aa1 --json | jq -r '.answer')" = null ]
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, controls: .answer.controls}]' <<<"$open")" = '[{"kind":"decide","controls":["east","west"]}]' ]
+  [ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != q-0aa1 ]
+
+  id2="$(TITLE="Spare lead" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  pin_device "$id2"
+  line2="2026-01-02T00:00:00Z blocked: The lead is out."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id2" --arg line "$line2" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:0, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$id2" --arg line "$line2" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0bb2", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:$line}')"
+  [ "$status" -eq 0 ]
+  [[ "$(cr ask show q-0bb2 --json | jq -r .for)" == ev-"$id2"-* ]]
+  one="$(cr app snapshot --json | jq -c --arg id "$id2" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$one")" -eq 1 ]
+  [ "$(jq -c '.[0] | {kind, type: .answer.type, card, controls: .answer.controls}' <<<"$one")" = '{"kind":"blocked","type":"do","card":"q-0bb2","controls":["Done it","Couldn'"'"'t do it"]}' ]
 }

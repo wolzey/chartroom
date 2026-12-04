@@ -88,8 +88,9 @@ ask_event_at() { # <task> <offset>
 # A question's type (do|choose|approve|read|open), when set, is how that question is answered.
 # Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
-# asked_by is ignored. An outside card is stamped onto the ask that is already open. A worker's
-# card is linked when that ask is logged. Never from input.
+# asked_by is ignored. A typed card with one type is stamped onto the ask already open.
+# A worker's card posted before that ask is logged is linked when the ask is logged, and
+# not to a later one. Never from input.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -486,14 +487,13 @@ ask_answer() {
   if ! ask_answer_put "$id" "$rec"; then
     die "ask answer: $id was already answered ($(ask_answer_get "$id" | jq -r '"by \(.via) at \(.at)"' 2>/dev/null || echo "just now"))"
   fi
-  # From the app, the XO hears it as the commander's words; in the terminal it already has them.
-  # A worker's own ask (ev-) answered from the app goes to the worker directly, after the answer
-  # is kept (the steer closes the ask), and the XO is told it as done, not to relay. A steer
-  # that cannot be delivered (the worker mid-run, gone, or not steerable from here) leaves the
-  # XO to relay it, as before: the answer stands either way.
+  # From the app, the answer is told after it is kept. A live task's folded card is also
+  # steered to its worker. A finished task (in review, or already accepted or closed) is
+  # not steered, and the answer does not take it out of review. A steer that cannot be
+  # delivered is still told, and the answer stands either way.
   local steered=false
   if [[ "$via" == app ]]; then
-    local re project linked steer_kind=""
+    local re project linked steer_kind="" finished=""
     linked="$(jq -r '.for // empty' <<<"$card")"
     if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
       re="$(jq -r .task <<<"$card")"
@@ -505,6 +505,12 @@ ask_answer() {
       steer_kind="ask"
     else
       re="$(jq -r .id <<<"$card")"
+    fi
+    if [[ -n "$steer_kind" ]]; then
+      finished="$(state_of "$re" 2>/dev/null || true)"
+      case "$finished" in
+        review|done|closed) steer_kind="" ;;
+      esac
     fi
     project="$(jq -r '.project // empty' <<<"$card")"
     [[ -n "$project" ]] || { [[ "$re" == "$id" ]] || project="$(project_label "$re" 2>/dev/null || true)"; }
@@ -686,14 +692,12 @@ ask_prev_ask_time() { # <task> <ev-id>
   ' "$f"
 }
 
-# An outside typed card posted while an ask is already open belongs to that ask. A worker's
-# card stays unlinked until the ask it declares is logged: stamping it onto an older ask that
-# was never steered would withdraw it when that ask lands. An untyped card stays unlinked.
+# A typed card posted while an ask is already open belongs to that ask, whoever posted it.
+# An untyped card, or a card posted while no ask is open, stays unlinked. Never from input.
 ask_stamp_for() { # <json>
-  local card="$1" task off by
+  local card="$1" task off
   task="$(jq -r '.task // empty' <<<"$card")"
-  by="$(jq -r '.asked_by // empty' <<<"$card")"
-  if [[ -z "$task" || "$by" != xo ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
+  if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
     printf '%s\n' "$card"
     return 0
   fi
@@ -706,9 +710,10 @@ ask_stamp_for() { # <json>
 }
 
 # The ask was just logged. A worker's card posted since the previous ask has no link yet: it
-# belongs to this event. A card posted from outside the worker stays unlinked, so it cannot take
-# the buttons of an ask it was not posted for. One already linked to an older event is withdrawn.
-# A card older than the previous ask stays unlinked.
+# belongs to this event, the one it was posted for. A card posted from outside the worker stays
+# unlinked, so it cannot take the buttons of an ask it was not posted for. A card that already
+# has a link stays on that ask: a newer ask does not cancel it. A card older than the previous
+# ask, or one with no asked_at, stays unlinked.
 ask_bind_open() { # <task> <ev-id>
   local task="$1" evid="$2" cards card id linked asked prev by
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
@@ -718,21 +723,18 @@ ask_bind_open() { # <task> <ev-id>
     id="$(jq -r .id <<<"$card")"
     linked="$(jq -r '.for // empty' <<<"$card")"
     by="$(jq -r '.asked_by // empty' <<<"$card")"
-    if [[ -z "$linked" ]]; then
-      [[ "$by" == worker ]] || continue
-      asked="$(jq -r '.asked_at // empty' <<<"$card")"
-      if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
-        card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"
-        ask_card_write "$id" "$card" || return 1
-      fi
-    elif [[ "$linked" != "$evid" ]]; then
-      ask_withdraw "$id" "a newer ask replaced it" >/dev/null || return 1
+    [[ -z "$linked" && "$by" == worker ]] || continue
+    asked="$(jq -r '.asked_at // empty' <<<"$card")"
+    if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
+      card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"
+      ask_card_write "$id" "$card" || return 1
     fi
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# A steer, accept and close settle every open typed card on the task. done does not: it is an ask,
-# and the card stays on the review row.
+# Accept and close settle every open typed card on the task. A steer, a comment, a nudge,
+# a progress line and a newer ask do not: a card closes when it is answered, withdrawn by
+# name, or the task is accepted or closed.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -742,9 +744,10 @@ ask_release_open() { # <task> <reason>
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
-# Called from log_event after the line is kept. An ask (including done) binds open typed cards.
-# A steer, or the notes that accept or close a task, withdraws them. Other notes (a trust dialog,
-# a closed review, a re-dispatch) are left alone.
+# Called from log_event after the line is kept, and from a forwarded line (log_event_line).
+# An ask (including done) binds a worker's card that was posted for it. Accept and close
+# withdraw every open typed card. A steer, a comment, a nudge and a progress line do not.
+# Other notes (a trust dialog, a closed review, a re-dispatch) are left alone.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -753,13 +756,27 @@ ask_on_event() { # <task> <kind> <text>
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
       ask_bind_open "$id" "ev-${id}-${off}" ;;
-    steered)
-      ask_release_open "$id" "settled" ;;
     note)
       case "$text" in
         accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
       esac ;;
   esac
+}
+
+# Byte offset of a forwarded event line in the task's log, or empty. A store home restamps
+# the time, so a line that matches after the timestamp counts too. The last match wins.
+ask_line_off() { # <task> <line>
+  local f line="$2"
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" && -n "$line" ]] || return 0
+  awk -v exact="$line" -v suffix="${line:20}" '
+    {
+      if ($0 == exact || (length(suffix) > 0 && substr($0, 21) == suffix)) at = pos
+      pos += length($0) + 1
+    }
+    END { if (at != "") print at }
+  ' "$f"
 }
 
 cmd_ask() {

@@ -338,8 +338,8 @@ meta_set_json() { # <id> <key> <json value | "">
   else jq --arg k "$2" --argjson v "$3" '.[$k]=$v | .updated=(now|todate)' "$f" >"$f.tmp"; fi && mv "$f.tmp" "$f" && stamp_changed
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
-# After the line is kept, an ask, a steer, done, accept or close updates typed cards (lib/ask.sh).
-# A failure there is warned and the event stands: the hook never writes another event.
+# After the line is kept, an ask, done, accept or close updates typed cards (lib/ask.sh).
+# A steer does not. A failure there is warned and the event stands: the hook never writes another event.
 log_event() {
   local text="${3//$'\n'/ }"
   STORE_EVENT_KEPT=1
@@ -351,7 +351,7 @@ log_event() {
   # command or drop the line, and it never writes another event.
   if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
     case "$2" in
-      decision|blocked|failed|steered|done|note)
+      decision|blocked|failed|done|note)
         ( ask_on_event "$1" "$2" "$text" ) || warn "could not update typed asks on $1" ;;
     esac
   fi
@@ -375,11 +375,17 @@ second_mate_clear_env() {
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
 # task's device: lib/backends/node.sh). A store task takes its kind and text (the store stamps it).
 log_event_line() { # <id> <line>
-  if is_store_task "$1"; then local rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
+  local rest=""
+  if is_store_task "$1"; then rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
   else printf '%s\n' "$2" >>"$(tdir "$1")/events.log"; fi
   stamp_changed; bell_ring "" watch
   # Remote pushes must return before the node can answer the review diff request.
   # The watch consumes this done event and creates the review outside the push handler.
+  # A forwarded ask binds a typed card the same way a local one does. The hook writes no event.
+  if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done):\  ]]; then
+    rest="${2:21}"
+    ( ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || warn "could not update typed asks on $1"
+  fi
 }
 pid_alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }
 

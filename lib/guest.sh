@@ -7,7 +7,7 @@
 # with this machine's chartroom, hc, claude/codex, git and gh logins. Nothing of the brain's is
 # copied here but the task's brief (its paths moved to the guest home) and its grants. What the
 # worker writes goes back to the brain from the agent's loop (guest_push_all): its event lines
-# from the dispatch on, report.md and plan.md, and its permission cards; an answer given on the
+# from the dispatch on, report.md and plan.md, its permission cards, and its typed ask cards; an answer given on the
 # brain comes back as a permit-sync command. Push state: <guest>/.push/<id>.json.
 
 guest_root() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/chartroom/node/guests"; }
@@ -550,7 +550,7 @@ guest_post() { # <route> <json>
 }
 
 guest_push_task() { # <home> <id>
-  local home="$1" id="$2" g sf st att off n lines res name f m pid t
+  local home="$1" id="$2" g sf st att off n lines res name f m pid t qf qid qcard fline byte lno
   g="$(guest_dir "$home")"; sf="$g/.push/$id.json"; [[ -f "$sf" ]] || return 0
   st="$(cat "$sf")"; att="$(jq -r .attempt <<<"$st")"; off="$(jq -r .off <<<"$st")"
   t="$(jq -cn --arg id "$(device_cfg ID)" --argjson p "$CR_FLEET_PROTOCOL" --arg h "$home" --arg t "$id" --argjson a "$att" \
@@ -572,6 +572,28 @@ guest_push_task() { # <home> <id>
     [[ "$(jq -r --arg n "$name" '.files[$n] // ""' <<<"$st")" != "$m" ]] || continue
     if guest_post files "$(jq -c --arg n "$name" --rawfile c "$f" '. + {name: $n, content: $c}' <<<"$t")"; then
       st="$(jq -c --arg n "$name" --arg m "$m" '.files[$n] = $m' <<<"$st")"
+    fi
+  done
+  # typed ask cards for this task, after the event lines they were posted for
+  for qf in "$g/questions"/q-*.json; do
+    [[ -f "$qf" ]] || continue
+    qid="${qf##*/}"; qid="${qid%.json}"
+    [[ "$qid" =~ ^q-[0-9a-f]{4,}$ ]] || continue
+    jq -e --arg t "$id" '.task == $t and .type != null' "$qf" >/dev/null 2>&1 || continue
+    jq -e --arg q "$qid" '(.asks // []) | index($q)' >/dev/null <<<"$st" && continue
+    fline=""
+    byte="$(jq -r '.for // empty' "$qf")"
+    if [[ "$byte" == ev-"$id"-* ]]; then
+      byte="${byte##*-}"
+      if [[ "$byte" =~ ^[0-9]+$ && -f "$(guest_log_file "$g" "$id")" ]]; then
+        lno="$(awk -v target="$byte" 'BEGIN { n = 1 } { if (pos + 0 >= target + 0) { print n; exit } pos += length($0) + 1; n++ }' "$(guest_log_file "$g" "$id")")"
+        [[ "$lno" =~ ^[0-9]+$ && "$lno" -le "$off" ]] || continue
+        fline="$(tail -c +"$((byte + 1))" "$(guest_log_file "$g" "$id")" | head -n 1)"
+      fi
+    fi
+    qcard="$(jq -c 'del(.for)' "$qf")"
+    if guest_post asks "$(jq -c --argjson c "$qcard" --arg l "$fline" '. + {card: $c, for_line: $l}' <<<"$t")"; then
+      st="$(jq -c --arg q "$qid" '.asks = ((.asks // []) + [$q])' <<<"$st")"
     fi
   done
   # permission cards not sent yet (never an answer: answers are the brain's)
