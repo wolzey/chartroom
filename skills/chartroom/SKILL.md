@@ -69,7 +69,9 @@ Run this once at the start of every session, before taking new work:
    - `review`: the worker reported `done` and the work waits on the commander's look. Read
      `report.md` and check the evidence (see Verify). Queue the outcome. It stays in `review`
      (on the board, in the app's Needs me and on the panel) until the commander's word: never accept or
-     close it on your own.
+     close it on your own. (Cold review tasks with `review_of` set are the exception: they stay off
+     Needs me, the board's lanes and the panel, and appear under **Reviews** on their parent task's
+     ticket and `.reviews` in `board --json`.)
    - `done`: the commander accepted it (`chartroom accept`) but it is not closed yet: close it
      once it has landed.
    - `failed`, `stopped-silent`, `waiting-overdue`, `awaiting-input`, `lost`: run

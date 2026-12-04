@@ -66,7 +66,12 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 | open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
    | select($t != null and ($t.status | IN("done", "closed") | not))
-   | select(({surface: "permit", review_of: $t.review_of, breaking: $t.breaking} | route).route == "desk")
+   # the XO handed it over (permit escalate): pushed at once, and reaches the desk even on a cold
+   # review. (The second mate hands cards to the XO, never to the commander: its record is no hand-over.)
+   | (if $p.escalated and ($p.escalated.by // "xo") != "second-mate"
+      then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")}
+      else null end) as $esc
+   | select(({surface: "permit", review_of: $t.review_of, breaking: $t.breaking, escalated: ($esc != null)} | route).route == "desk")
    | {id: $p.id, type: "permit", kind: "permission", group: "decide", ref: null, permit: $p.id,
       task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
       at: $p.created, expires_epoch: $p.expires_epoch, blocking: ($p.blocking == true), missed: ($p.state != "open"),
@@ -75,9 +80,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
       desc: $p.desc, why: ($p.why // ""), cwd: ($p.cwd // ""), rule: $p.rule, reason: $p.reason, pattern: $p.pattern,
       reason_denied: ($p.reason_denied // null), summary: $p.desc, live: $t.live, state: $t.state,
       artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route == "fold")],
-      # the XO handed it over (permit escalate): pushed at once, and the card says so. (The second
-      # mate hands cards to the XO, never to the commander: an old record of its own is no hand-over.)
-      escalated: (if $p.escalated and ($p.escalated.by // "xo") != "second-mate" then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
+      escalated: $esc,
       breaking: false, held: $t.held}] as $permits
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 

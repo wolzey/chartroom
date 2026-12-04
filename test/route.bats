@@ -18,6 +18,8 @@ setup() {
         ({surface: "task", id: "r1", state: "review", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r2", state: "failed", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r3", state: "stopped-silent", review_of: "t-ask"} | route({open_asks: $open})),
+        ({surface: "permit", review_of: "t-ask", escalated: false} | route({open_asks: $open})),
+        ({surface: "permit", review_of: "t-ask", escalated: true} | route({open_asks: $open})),
         ({surface: "approval"} | route({open_asks: $open})),
         ({surface: "task", id: "t-p", state: "awaiting-input"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "message", owner_type: "inbox", owner: "i-10a1"} | route({open_asks: $open})),
@@ -29,7 +31,7 @@ setup() {
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["B1","below",null],["C4","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -268,6 +270,7 @@ setup() {
   [ "$(jq -r '.lanes.needs_you[0] | [.id, .breaking, .held] | @tsv' <<<"$board")" = $'t-held/outage\ttrue\tfalse' ]
   [ "$(jq -r '.todo.items[0] | [.ref, .breaking, .held] | @tsv' <<<"$todo")" = $'t-held/outage\ttrue\tfalse' ]
   [ "$(jq -c '.needs[] | select(.task == "t-held") | .artifacts | map(.ref)' <<<"$snap")" = '["t-held/normal"]' ]
+  [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-held") | .artifacts | map(.ref)' <<<"$board")" = '["t-held/normal"]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "t-held") | .artifacts | map(.ref)' <<<"$todo")" = '["t-held/normal"]' ]
   [ "$(jq -c '.tasks[] | select(.id == "t-held") | .artifacts | map(.ref) | sort' <<<"$snap")" = '["t-held/normal","t-held/outage"]' ]
 
@@ -327,17 +330,20 @@ setup() {
   [ "$a_held" = "0" ]
 }
 
-@test "parity: a cold review's permission card stays off the desk on app, board and todo" {
+@test "parity: a cold review's un-escalated permission card stays off the desk, while an XO-escalated one reaches Needs me" {
   local now rows inbox permits snap_in snap board todo
   now="$(date +%s)"
   rows='[
     {"id":"t-parent","short_id":"t-parent","title":"Parent work","project":"shop","kind":"ship","backend":"hc:claude","state":"review","live":"done","created":"2026-01-01T00:00:00Z","last":"done: PR ready","last_at":"2026-01-02T00:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
     {"id":"r-perm","short_id":"r-perm","title":"Cold review 1","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: allow tool?","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-esc","short_id":"r-esc","title":"Cold review escalated","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: allow tool?","last_at":"2026-01-02T01:30:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
     {"id":"r-brk-perm","short_id":"r-brk-perm","title":"Cold review breaking","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: [breaking] secret leaked","last_at":"2026-01-02T02:00:00Z","prs":[],"files":[],"has_report":false,"breaking":true,"in_focus":true,"held":false}
   ]'
   inbox='{"waiting":[],"approvals":[],"relays":[]}'
   permits="$(jq -nc --argjson now "$now" '[
     {id:"p-rev",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
+    {id:"p-sm",task:"r-perm",created:"2026-01-02T01:06:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git diff"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git diff:*",state:"open",escalated:{at:"2026-01-02T01:07:00Z",by:"second-mate",note:"to xo"}},
+    {id:"p-esc",task:"r-esc",created:"2026-01-02T01:35:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git push:*",state:"open",escalated:{at:"2026-01-02T01:36:00Z",by:"xo",note:"needs your call"}},
     {id:"p-brk",task:"r-brk-perm",created:"2026-01-02T02:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"}
   ]')"
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson permits "$permits" '
@@ -350,12 +356,14 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts '[]' -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # Full desk-set parity: r-perm (and its permission card p-rev) stays off all three surfaces;
-  # r-brk-perm (breaking) and t-parent stay on all three
-  local want='["r-brk-perm","t-parent"]'
-  [ "$(jq -c '[.needs[] | .task // .id] | sort' <<<"$snap")" = "$want" ]
-  [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = "$want" ]
-  [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = "$want" ]
+  # Un-escalated (p-rev) and second-mate-escalated (p-sm) cards on a cold review stay off all three
+  # surfaces; an XO-escalated card (p-esc) reaches Needs me (app-only permit surface) while board
+  # and todo keep the review task off their desk
+  [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["t-parent"]' ]
+  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-brk","p-esc"]' ]
+  [ "$(jq -r '.needs[] | select(.id == "p-esc") | .escalated.by' <<<"$snap")" = "xo" ]
+  [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = '["r-brk-perm","t-parent"]' ]
+  [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = '["r-brk-perm","t-parent"]' ]
   [ "$(jq -r '.tasks[] | select(.id == "r-perm") | [.status, .warning] | @tsv' <<<"$snap")" = $'waiting\tcold review (decision)' ]
   [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-perm") | .reason' <<<"$board")" = "cold review (decision)" ]
 }
