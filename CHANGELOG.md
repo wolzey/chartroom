@@ -224,6 +224,10 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
+  and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
+  now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
+  in the task's events, a `commander:unjudged` card held at `PreToolUse`, and a deny at `PermissionRequest`.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.

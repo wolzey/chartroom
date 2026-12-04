@@ -36,7 +36,8 @@ modes an allowed hook returns no opinion, so agy still decides whether to prompt
 therefore ask twice: once on a chartroom card, then again in agy’s own approval dialog.
 
 The agy hook timeout is the card wait plus 60 seconds; the wait is pinned at launch. Invalid
-payloads, unavailable task records and broker errors deny. Its launcher refuses to start if
+payloads, unavailable task records and broker errors deny; a call the policy cannot judge is held
+on a `commander:unjudged` card (see Security). Its launcher refuses to start if
 hook creation fails. The [backend notes](../skills/chartroom/references/backends.md#agy-antigravity-cli-hcagy-herdragy-nodeagy)
 cover tool names and limits. The later discussion of Claude's classifier, transcripts and
 fail-open hook behavior describes Claude only.
@@ -310,8 +311,13 @@ sandbox:
 - **A worker cannot loosen its own settings.** Settings are rewritten at every launch and resume.
   Edits to the task's control files are denied, and edits to the worktree's `.claude/` are cards.
 - **The audit trail.** Every answer records who gave it (`by`) and how (`via`).
-- **The hooks never fail the worker.** Bad input or a crash gives no opinion, and Claude's own
-  flow decides as before.
+- **A call the policy cannot judge fails closed.** The policy runs for at most
+  `CHARTROOM_PERMIT_EVAL_SECS` (20; whole seconds up to 30), and its jq is killed at the limit.
+  When the policy's input cannot be built, or the policy fails, runs out of time or gives anything
+  but one verdict, the hook logs `permit: unjudged` and never stays silent: `PreToolUse` holds a
+  `commander:unjudged` card (on every runner, agy included), `PermissionRequest` denies and tells
+  the worker to retry with a simpler command or post a `decision`, and an auto-mode refusal gets
+  no retry card. A payload the hook cannot read is denied.
 - **The one fail-open path.** A `PreToolUse` hold that dies (a stopped worker) falls through to
   Claude's flow, because a timed-out `PreToolUse` does not block. The hold therefore denies itself
   before its timeout (the settings give `CHARTROOM_PERMIT_WAIT_SECONDS` + 60).
