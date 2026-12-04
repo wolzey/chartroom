@@ -1619,34 +1619,13 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     primary_pid="${jpids[0]:-}"
   fi
 
-  # Usage-limit check (for real Claude runs)
+  # Usage-limit check (for real Claude runs): route through second_mate_escalate_batch so every
+  # wake's text, severity-chosen reason, and review parent routing are preserved, and any
+  # escalation failure propagates up without advancing .committed (Review-20 P3-1).
   if [[ -z "${CHARTROOM_SECOND_MATE_CMD:-}" ]] && declare -F usage_agent_out >/dev/null 2>&1 && usage_agent_out claude >/dev/null 2>&1; then
     local unote="Claude usage limit reached; escalating $kind wake to XO"
-    local act="escalate"
-    [[ "$mode" == on ]] || act="would_escalate"
-    if [[ "$kind" == permit && ${#jpids[@]} -gt 0 ]]; then
-      local jp
-      for jp in "${jpids[@]}"; do
-        if [[ "$mode" == on ]]; then
-          ( CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$jp" --by second-mate --note "$unote" ) >/dev/null 2>&1 || true
-        fi
-        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
-          --arg act "$act" --arg ref "$jp" --argjson dur "$dur" --arg note "$unote" \
-          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-            ref:$ref, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"usage-limit", note:$note}')"
-      done
-    else
-      if [[ "$mode" == on ]]; then
-        ( second_mate_emit_escalation --task "$id" --reason "$([[ "$kind" == decision ]] && echo decision || echo stuck)" --summary "$unote" ) >/dev/null 2>&1 || true
-      fi
-      t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-      second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$kind" --arg mode "$mode" \
-        --arg act "$act" --argjson dur "$dur" --arg note "$unote" \
-        '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-          ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"usage-limit", note:$note}')"
-    fi
-    return 0
+    second_mate_escalate_batch "$id" "$wfile" "usage-limit" "$unote"
+    return $?
   fi
 
   local model="$CR_SECOND_MATE_MODEL" timeout="$CR_SECOND_MATE_TIMEOUT"
@@ -2003,6 +1982,7 @@ second_mate_escalate_batch() { # <task-id> <wfile> <outcome> <why>
       card="$(permit_rows "$id" 1 | jq -c --arg p "$pid" 'select(.id == $p)' 2>/dev/null || true)"
       card_state="$(jq -r '.state // "missing"' <<<"${card:-"{}"}")"
       [[ "$card_state" == open ]] || continue
+      ! second_mate_card_handed "$pid" || continue
       act="escalate"; row_out="$outcome"
       if [[ "$mode" == on ]]; then
         if ! ( CHARTROOM_SECOND_MATE_RUN=1 permit_cmd_escalate "$id/$pid" --by second-mate --note "$why" ) >/dev/null 2>&1; then
@@ -2110,22 +2090,32 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
     [[ -n "$lt_kinds_csv" ]] && lock_msg+=" (kinds: $lt_kinds_csv"
     [[ -n "$lt_pids_csv" ]] && lock_msg+="; cards: $lt_pids_csv"
     [[ -n "$lt_kinds_csv" ]] && lock_msg+=")"
-    local lt_act="escalate"
+    local lt_act="escalate" lt_out="lock-timeout" lt_err=0
     [[ "$mode" == on ]] || lt_act="would_escalate"
     if [[ "$mode" == on ]]; then
       local lt_p
       for lt_p in "${lt_pids[@]+"${lt_pids[@]}"}"; do
-        ( CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" permit_cmd_escalate "$id/$lt_p" --by second-mate --note "$lock_msg" ) >/dev/null 2>&1 || true
+        if ! ( CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" permit_cmd_escalate "$id/$lt_p" --by second-mate --note "$lock_msg" ) >/dev/null 2>&1; then
+          warn "second-mate: lock-timeout escalation failed for permit $id/$lt_p"
+          lt_err=1
+        fi
       done
       if (( lt_non_permit == 1 || ${#lt_pids[@]} == 0 )); then
-        second_mate_emit_escalation --task "$id" --reason stuck --summary "$lock_msg" >/dev/null || true
+        if ! ( second_mate_emit_escalation --task "$id" --reason stuck --summary "$lock_msg" ) >/dev/null 2>&1; then
+          warn "second-mate: lock-timeout escalation failed for $id"
+          lt_err=1
+        fi
       fi
     fi
+    (( lt_err == 1 )) && lt_out="escalation-failed"
     second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg mode "$mode" \
-      --arg act "$lt_act" --arg ref "$lt_pids_csv" --arg note "$lock_msg" \
+      --arg act "$lt_act" --arg ref "$lt_pids_csv" --arg out "$lt_out" --arg note "$lock_msg" \
       '{ts:$ts, task:$task, wake_kind:"other", mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-        ref:(if $ref == "" then null else $ref end), duration_ms:0, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"lock-timeout", note:$note}')"
-    rm -f "$wfile"
+        ref:(if $ref == "" then null else $ref end), duration_ms:0, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:$out, note:$note}')"
+    # Keep $wfile intact when escalation failed so the supervisor's fallback/breaking backstop runs (Review-20 P3-1).
+    if (( lt_err == 0 )); then
+      rm -f "$wfile"
+    fi
     return 1
   fi
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/chartroom-sm.XXXXXX")"

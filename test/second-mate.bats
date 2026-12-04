@@ -3292,3 +3292,129 @@ STUB
   [ "$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "0" ]
   jq -e --arg id "$id" 'any(.[]; .task == $id and .outcome == "escalation-failed")' <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
 }
+
+@test "Review-20 P3-1a regression: usage-limit fail-safe preserves wake text, severity reason, and review parent routing, and leaves watermark uncommitted on failed escalation" {
+  local id parent rev log_sz wf="$BATS_TEST_TMPDIR/r20-usage-wake.txt" rwf="$BATS_TEST_TMPDIR/r20-usage-rev.txt"
+  id="$(make_dispatched_task)"
+  cr event "$id" blocked "needs urgent db choice" >/dev/null
+  log_sz=$(($(wc -c <"$(log_of "$id")")))
+  printf '[%s] [proj] %s blocked: needs urgent db choice\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$wf"
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+
+  # 1a. Usage-limit hit on blocked wake: routes through second_mate_escalate_batch with reason=blocked and wake text.
+  run env -u CHARTROOM_SECOND_MATE_CMD bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    usage_agent_out() { return 0; }
+    second_mate_handle_task "'"$id"'" "'"$log_sz"'" "'"$wf"'" "" "'"$log_sz"'"
+  '
+  [ "$status" -eq 0 ]
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and .reason == "blocked" and (.summary | contains("needs urgent db choice")))'
+  [ "$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "$log_sz" ]
+
+  # 1b. Usage-limit hit on cold-review done wake: escalates against the PARENT task with reason=review and wake text.
+  parent="$(make_dispatched_task)"
+  rev="$(make_dispatched_task)"
+  set_meta "$rev" ".review_of = \"$parent\""
+  cr event "$rev" done "Rework: 1 finding in router" >/dev/null
+  local rsz; rsz=$(($(wc -c <"$(log_of "$rev")")))
+  printf '[%s] [proj] %s done: Rework: 1 finding in router\n' "$rev" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$rwf"
+  printf '%s\t0\n' "$rev" >>"$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+
+  run env -u CHARTROOM_SECOND_MATE_CMD bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    usage_agent_out() { return 0; }
+    second_mate_handle_task "'"$rev"'" "'"$rsz"'" "'"$rwf"'" "" "'"$rsz"'"
+  '
+  [ "$status" -eq 0 ]
+  cr second-mate escalations --json | jq -e --arg p "$parent" 'any(.[]; .task == $p and .reason == "review" and (.summary | contains("Rework: 1 finding in router")))'
+
+  # 2. Usage-limit hit + mailbox_put failure: returns non-zero, does NOT advance .committed, logs escalation-failed.
+  local id2; id2="$(make_dispatched_task)"
+  cr event "$id2" decision "pick storage backend" >/dev/null
+  local sz2 wf2="$BATS_TEST_TMPDIR/r20-usage-fail.txt"
+  sz2=$(($(wc -c <"$(log_of "$id2")")))
+  printf '[%s] [proj] %s decision: pick storage backend\n' "$id2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$wf2"
+  printf '%s\t0\n' "$id2" >>"$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+
+  run env -u CHARTROOM_SECOND_MATE_CMD bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    usage_agent_out() { return 0; }
+    mailbox_put() { return 1; }
+    second_mate_handle_task "'"$id2"'" "'"$sz2"'" "'"$wf2"'" "" "'"$sz2"'"
+  '
+  [ "$status" -ne 0 ]
+  [ "$(awk -F'\t' -v id="$id2" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "0" ]
+  jq -e --arg id "$id2" 'any(.[]; .task == $id and .outcome == "escalation-failed")' <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
+}
+
+@test "Review-20 P3-1b regression: lock-timeout fail-safe keeps wake file intact and leaves watermark uncommitted when escalation fails" {
+  local id log_sz wf="$BATS_TEST_TMPDIR/r20-lock-fail.txt"
+  id="$(make_dispatched_task)"
+  cr event "$id" blocked "waiting on approval" >/dev/null
+  log_sz=$(($(wc -c <"$(log_of "$id")")))
+  printf '[%s] [proj] %s blocked: waiting on approval\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$wf"
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+  # Hold .sm-lock with our own live PID so second_mate_task_lock times out after 1s.
+  ln -s "$$" "$CHARTROOM_HOME/tasks/$id/.sm-lock"
+
+  run env CHARTROOM_SECOND_MATE_LOCK_TIMEOUT=1 bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    mailbox_put() { return 1; }
+    second_mate_handle_task "'"$id"'" "'"$log_sz"'" "'"$wf"'" "" "'"$log_sz"'"
+  '
+  rm -f "$CHARTROOM_HOME/tasks/$id/.sm-lock"
+  [ "$status" -ne 0 ]
+  # Wake file MUST remain intact for the supervisor fallback/breaking backstop.
+  [ -s "$wf" ]
+  # Watermark MUST stay at 0.
+  [ "$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "0" ]
+  jq -e --arg id "$id" 'any(.[]; .task == $id and .outcome == "escalation-failed")' <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
+}
