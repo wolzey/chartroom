@@ -204,7 +204,7 @@ test("gone cold: 13 days stays, 14 folds, Keep at day 20 brings it back, Drop ta
   assert.strictEqual(M.localStanding({ action: "snooze", body: { ref: "i-0d14", for: "1h" } }), "snoozed");
   // Drop: the done endpoint's drop (the server's todo drop ticks it off and tells the XO); it leaves Needs me at once
   const d = M.coldAction(old, "drop");
-  assert.deepStrictEqual(d, { action: "done", body: { ref: "i-0d14", drop: true } });
+  assert.deepStrictEqual(d, { action: "done", body: { item: "i-0d14", drop: true } });
   const dropped = { [old.key]: M.localStanding(d) };
   assert.strictEqual(M.standing(old, dropped), "sent");
   assert.ok(!M.visible(all, { tab: "all", local: dropped }).some((x) => x.id === "i-0d14"));
@@ -212,7 +212,7 @@ test("gone cold: 13 days stays, 14 folds, Keep at day 20 brings it back, Drop ta
   // Drop on a task, its ask or a card: the same done/drop, but the server only tells the XO (nothing
   // is closed from here); an inbox item or a draft is ticked off as well
   assert.deepStrictEqual([M.droppable(task), M.dropTellsOnly(task), M.dropTellsOnly(old)], [true, true, false]);
-  assert.deepStrictEqual(M.coldAction(task, "drop"), { action: "done", body: { ref: "rev-1", drop: true } });
+  assert.deepStrictEqual(M.coldAction(task, "drop"), { action: "done", body: { item: "rev-1", drop: true } });
   assert.deepStrictEqual(M.coldAction(task, "keep"), { action: "snooze", body: { ref: "rev-1", keep: true } });
   const card = Object.assign(coldItem("q-0c01", "decide", 20, now), { type: "card" });
   assert.deepStrictEqual([M.droppable(card), M.dropTellsOnly(card)], [true, true]);

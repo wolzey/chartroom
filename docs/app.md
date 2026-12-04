@@ -218,7 +218,7 @@ The server never writes a record itself. Each write runs one chartroom verb in t
 | Snooze, undo | `snooze <ref> --for/--until`, `snooze off <ref>` |
 | Keep (an item gone cold) | `snooze keep <ref>` (`POST snooze` with `{"ref", "keep": true}`) |
 | Mark done | `todo done <i-id>`, `artifact done <ref>` |
-| Drop (an item gone cold) | `todo drop <ref> --via app` (`POST done` with `{"ref", "drop": true}`): an inbox item or an artifact ticked off, and the XO told; a task, its ask (`ev-`) or a card (`q-`) only told, and shown sent until the XO acts |
+| Drop (an item gone cold) | `todo drop <ref> --via app` (`POST done` with `{"item", "drop": true}`; a server older than Drop answers 400): an inbox item or an artifact ticked off, and the XO told; a task, its ask (`ev-`) or a card (`q-`) only told, and shown sent until the XO acts |
 | New initiative, approve its stories | `initiative new --via app`, `initiative approve <id> - --via app` |
 | A comment on the plan, a proposed edit | `initiative comment <id> --section S --via app -`, `initiative propose <id> -` |
 | Confirm a close | `initiative close <id> --confirm --via app` |

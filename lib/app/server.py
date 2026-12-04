@@ -1103,8 +1103,11 @@ def verb_for(action, body):
             # Drop, on an item gone cold: the XO told the commander dropped it (lib/todo.sh, todo
             # drop). An inbox item or an artifact is ticked off as done first; a task, a task's ask
             # (ev-) or a card (q-) is only told about, and the XO withdraws or closes it.
+            # (the ref comes as "item", which an older server's done never reads, so a page newer
+            # than its server gets a 400 rather than a plain done; "ref" is still taken)
             if body["drop"] is not True:
                 raise ValueError("drop: true")
+            ref = body.get("item", ref)
             if isinstance(ref, str) and (INBOX_ID.match(ref) or ARTIFACT_REF.match(ref) or CARD.match(ref) or TASK_ID.match(ref)):
                 return ["todo", "drop", ref, "--via", "app"], None
             raise ValueError("ref: an inbox item (i-xxxx), an artifact (<id>/<slug>), a task, its ask (ev-) or a card (q-)")

@@ -68,7 +68,9 @@ are stable from 0.1.0.
     `chartroom todo` dates a task's question from its own line, as the app does, so a later
     progress line does not make the two disagree. `chartroom board` marks gone-cold items in Needs
     you. `todo keep` (and `snooze keep`) refuses a ref that names no item, and takes an id typed in
-    upper case.
+    upper case. Drop sends its ref as `item`, so a server older than it refuses (400) rather than
+    ticking an item off with nobody told. After updating, restart the app server
+    (`chartroom app stop && chartroom app serve --daemon`).
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus

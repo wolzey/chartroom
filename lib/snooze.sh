@@ -56,11 +56,12 @@ keep_ref() { # <ref>
   t="$(jq -r --arg q "$q" '[to_entries[] | select(.value == $q) | .key] | if length == 1 then .[0] else empty end' <<<"$(short_ids_json)")"
   if [[ -n "$t" ]]; then printf '%s' "$t"; return; fi
   case "$q" in
+    # (an artifact first: a draft of an inbox item or a task, i-xxxx/<slug> or <task>/<slug>, is no inbox id or ask)
+    */*) artifacts_json --open | jq -e --arg r "$q" 'any(.[]; .ref == $r)' >/dev/null && { printf '%s' "$q"; return; } ;;
     ev-*) [[ "$q" =~ ^ev-(.+)-[0-9]+$ ]] && task_exists "${BASH_REMATCH[1]}" && { printf '%s' "$q"; return; } ;;
     q-*) ask_posted_card "$q" >/dev/null 2>&1 && { printf '%s' "$q"; return; } ;;
     i-*) inbox_items_json | jq -e --arg q "$q" 'any(.waiting[]?; .short_id == $q)' >/dev/null && { printf '%s' "$q"; return; } ;;
     stories-*) [[ -f "$(init_file "${q#stories-}")" ]] && { printf '%s' "$q"; return; } ;;
-    */*) artifacts_json --open | jq -e --arg r "$q" 'any(.[]; .ref == $r)' >/dev/null && { printf '%s' "$q"; return; } ;;
   esac
   die "snooze keep: no item '$1' to keep (a task, its ask ev-<task>-<n>, a card q-xxxx, an open inbox item i-xxxx or an open artifact <id>/<slug>); nothing was kept"
 }

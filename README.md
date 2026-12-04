@@ -182,6 +182,7 @@ Each machine has its own install and its own home. To set one up, or to update i
 curl -fsSL https://raw.githubusercontent.com/wolzey/chartroom/main/install.sh | bash   # update = re-run
 chartroom install-skills --claude --agents   # once; the links follow the checkout, so updates need no re-link
 chartroom doctor
+chartroom app stop && chartroom app serve --daemon   # after an update: the app server runs the new code
 ```
 
 - **Share settings, not state.** `~/.config/chartroom/config` (home path, project roots,

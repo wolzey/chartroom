@@ -166,7 +166,7 @@ state() { # waits for both homes' first snapshot
   [ "$(outcome a-test-cold1)" = "done	" ]
   [ "$(cr app snapshot --json | jq -c '.needs[] | select(.ref == "i-0d21") | [(.kept_at != null), (.cold_at > (now | todate)), .snoozed_until]')" = '[true,true,null]' ]
   # Drop: done's drop; the item and its draft are ticked off, and the XO is told it was dropped
-  [ "$(act acme "done" '{"ref":"i-0d20","drop":true}' a-test-cold2)" = 202 ]
+  [ "$(act acme "done" '{"item":"i-0d20","drop":true}' a-test-cold2)" = 202 ]
   [ "$(outcome a-test-cold2)" = "done	" ]
   run grep -q 'i-0d20' "$CHARTROOM_HOME/inbox.md"
   [ "$status" -ne 0 ]
@@ -179,20 +179,24 @@ state() { # waits for both homes' first snapshot
   local task ref
   task="$(jq -r '[.homes[] | select(.name == "acme") | .snapshot.needs[] | select(.kind == "review") | .task] | first' "$BATS_TEST_TMPDIR/app-state")"
   ref="$(jq -r --arg t "$task" '[.homes[] | select(.name == "acme") | .snapshot.needs[] | select(.task == $t) | .ref] | first' "$BATS_TEST_TMPDIR/app-state")"
-  [ "$(act acme "done" "{\"ref\":\"$ref\",\"drop\":true}" a-test-cold3)" = 202 ]
+  [ "$(act acme "done" "{\"item\":\"$ref\",\"drop\":true}" a-test-cold3)" = 202 ]
   [ "$(outcome a-test-cold3)" = "done	" ]
   [ "$(cr status --json | jq -r --arg t "$task" '.[] | select(.id == $t) | .state')" = review ]
   [ "$(cr tell list --json | jq -c --arg t "$task" '[.[] | select(.re == $t) | [.via, (.text | startswith("The commander dropped task "))]]')" = '[["app",true]]' ]
   [ "$(cr app snapshot --json | jq -c --arg r "$ref" '.needs[] | select(.ref == $r) | [.sent.dropped, .sent.via]')" = '[true,"app"]' ]
   # a second Drop (a stale page) is refused by the verb: nobody more is told
-  [ "$(act acme "done" "{\"ref\":\"$ref\",\"drop\":true}" a-test-cold4)" = 202 ]
+  [ "$(act acme "done" "{\"item\":\"$ref\",\"drop\":true}" a-test-cold4)" = 202 ]
   [[ "$(outcome a-test-cold4)" == "failed	"*"dropped already"* ]]
 
   # what they cannot take is refused before any verb runs
   [ "$(act acme snooze '{"ref":"i-0d21","keep":"yes"}')" = 400 ]
   [ "$(act acme snooze '{"ref":"i-0d21","keep":true,"for":"1h"}')" = 400 ]
   [ "$(act acme "done" '{"ref":"i-0d21","drop":false}')" = 400 ]
-  [ "$(act acme "done" '{"ref":"not a ref","drop":true}')" = 400 ]
+  [ "$(act acme "done" '{"item":"not a ref","drop":true}')" = 400 ]
+  # Drop's ref comes as "item": a server older than Drop reads only "ref", so it answers this 400
+  # (the page shows the error) and never ticks the item off as a plain done
+  [ "$(act acme "done" '{"item":"i-0d21"}')" = 400 ]
+  grep -q 'i-0d21' "$CHARTROOM_HOME/inbox.md"
   [ "$(cr tell list --json | jq -r '[.[] | select(.text | startswith("The commander dropped"))] | length')" = 2 ]
 }
 

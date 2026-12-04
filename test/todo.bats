@@ -190,6 +190,13 @@ EOF
   run cr snooze keep no/such-thing
   [ "$status" -ne 0 ]
   [ "$(wc -l <"$CHARTROOM_HOME/keeps.ndjson")" = "$keeps" ]
+  # a draft is kept by its ref, an inbox item's (i-xxxx/<slug>) or a task's, through either command
+  local r; for r in "$draft" "$art"; do
+    run cr todo keep "$r"; [ "$status" -eq 0 ]; [[ "$output" == "kept $r at "* ]]
+    run cr snooze keep "$r"; [ "$status" -eq 0 ]; [[ "$output" == "kept $r at "* ]]
+  done
+  [[ "$draft" == i-0c20/* ]]
+  [ "$(jq -r .ref "$CHARTROOM_HOME/keeps.ndjson" | grep -cxF -e "$draft" -e "$art")" = 4 ]
 
   # drop: ticked off as todo done ticks it, its folded draft with it, and the XO told in the commander's words
   run cr todo drop i-0c20

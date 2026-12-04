@@ -198,7 +198,9 @@ var AppModel = (function () {
   // -> {action, body} or null when the item cannot take it.
   function coldAction(it, verb) {
     if (verb === "keep" && it && it.ref) return { action: "snooze", body: { ref: it.ref, keep: true } };
-    if (verb === "drop" && droppable(it)) return { action: "done", body: { ref: it.ref, drop: true } };
+    // (the ref goes as "item", which an older server's done never reads: it refuses with a 400, and
+    // the page says so, rather than ticking an item off with nobody told)
+    if (verb === "drop" && droppable(it)) return { action: "done", body: { item: it.ref, drop: true } };
     return null;
   }
   // What an outbox entry on its way does to its item here: "snoozed", "kept" (back on the desk), or
