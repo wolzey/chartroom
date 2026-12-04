@@ -319,8 +319,9 @@ are stable from 0.1.0.
   (`sort $(echo -o) ~/.zshrc x`, a loop's `$F`, zsh's `$=F`, `git show $sha`), one whose first character an expansion
   or a glob gives (`git diff "$BASE"...HEAD`, a `*` that a file named `-o` would fill), or an option whose name one
   gives. A word whose first character is a literal other than `-` is read as it is (`git log "refs/heads/$b"`,
-  `sed -n 1p docs/*.md`), as is a variable the line sets to a word (`S=/tmp/scr; sort -o $S/out x`) and git's
-  `$(git merge-base ...)`, `$(git rev-parse ...)` and `$(git symbolic-ref ...)` forms that print a SHA or a full ref
+  `sed -n 1p docs/*.md`), as is a variable the line surely sets to a word (`S=/tmp/scr; sort -o $S/out x`: once, as
+  its own command at the start of a list, in the line's own shell, on a line with no group, loop or if) and git's
+  `$(git merge-base ...)`, `$(git rev-parse ...)` and `$(git symbolic-ref HEAD)` forms that print a SHA or a full ref
   name (`git log $(git merge-base HEAD main)..HEAD`, `BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD`).
   A sed or awk script and a gh word are read only with no expansion left in them (`N=5; sed -n "${N}p" x` is a read).
   A short ref name is not (a branch may be named `--output=...`), nor such a substitution where printing nothing would
