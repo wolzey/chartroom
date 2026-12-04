@@ -484,6 +484,23 @@ card commander:elsewhere|F=-o; X=$(F=ok); sort $F /u/me/.zshrc y
 card commander:elsewhere|F=-o; false && F=ok; G=$F; sort $G /u/me/.zshrc y
 card commander:elsewhere|F=/u/me/.zshrc; false && F=/tmp/scr/x; sort -o $F y
 card commander:elsewhere|git diff $(git symbolic-ref FOO)
+# (and not when anything else on the line may set it: a builtin that assigns, ${F:=x}, arithmetic,
+# an array, a decoy F=, a trap's text, a name the shell sets itself, or a name zsh ties to another)
+card commander:elsewhere|printf -v F %s -o; F=ok | true; echo F=1; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; echo ${F::=-o}; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; : ${F:=-o}; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; F=-o export F; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; F+=" -o /u/me/.zshrc"; sort $F y
+card commander:elsewhere|F=ok; F[1]=-; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; echo $((F=-1)); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=(-o); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; declare -n G=F; G=-o; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; trap "F=-o" DEBUG; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; read F <<< -o; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; [[ 1 -eq F ]]; sort $F /u/me/.zshrc y
+card commander:elsewhere|_=ok; echo -o; sort $_ /u/me/.zshrc y
+card commander:elsewhere|cd "/tmp/scr/a -o /u/me/.zshrc"; sort $PWD y
+allow local:bash|BASE=$(git merge-base HEAD main); cd /w/wt && git diff "$BASE"...HEAD
 allow local:bash|git diff $(git symbolic-ref HEAD)
 allow local:bash|BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD | head
 card commander:elsewhere|S=/u/me; sort -o $S/.zshrc x

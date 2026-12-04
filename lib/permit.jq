@@ -1308,25 +1308,42 @@ def word_vars($sure):
       if ($v["\u0001" + $k] // null) != null then .[$k] = $v["\u0001" + $k]
       elif ($v[$k] | type) == "string" and ($v[$k] | test("\\A[^\\s*?\\[\\]()$`'\"\\\\]+\\z")) then .[$k] = $v[$k]
       else . end);
-# The names whose value the line's tracking is sure of where they are used: ones it assigns once
-# (counting commands nested in $(...)), in a command of their own at the start of a list (the line's
-# start, or after ; or a newline) that runs in the line's shell (no | or & after it), to a value with
-# no $ but a whole git_sha_subs substitution; and HOME, PWD and the like when the line assigns none.
-# None on a line with a group, a subshell, a function, a loop, an if or a case, whose bodies may run
-# or not (`false && F=x`, `(F=x)`, `F=x | true` and `if ...; then F=x; fi` leave F as it was).
+# Heads that never set a variable of the line's shell: the read-only tools but the builtins among
+# them that may (printf -v, read, export, set -A, wait -p, zsh's test and [[ evaluating arithmetic,
+# a loop, and stat, a zsh builtin with -A once zsh/stat is loaded), and cd, which sets only PWD and
+# OLDPWD (shell_names).
+def sure_heads:
+  (ro_heads - ["printf", "export", "unset", "set", "local", "read", "wait", "exit", "return", "break", "continue", "shift", "for", "case", "esac", "in", "done", "fi", "then", "do", "test", "[", "[[", "]]", "stat"])
+  + ["", "cd"];
+# Names the shell sets on its own (`_` after every command, PWD on cd, REPLY on read, ...).
+def shell_names:
+  ["_", "PWD", "OLDPWD", "REPLY", "OPTARG", "OPTIND", "IFS", "SECONDS", "RANDOM", "SRANDOM", "LINENO", "HISTCMD", "COLUMNS", "LINES", "BASH_REMATCH", "MATCH", "MBEGIN", "MEND", "EPOCHSECONDS", "EPOCHREALTIME", "BASHPID", "PPID", "UID", "EUID", "SHLVL", "ERRNO", "TTYIDLE", "STATUS", "ARGV", "PIPESTATUS"];
+# The names whose value the line's tracking is sure of where they are used, for rule (b): ones the
+# line assigns once, in a command of their own at the start of a list (the line's start, or after ;
+# or a newline) that runs in the line's shell (no | or & after it), to a value with no $ but a whole
+# git_sha_subs substitution; and HOME and the like when the line assigns none. "Once" is read from
+# the text: any NAME=, NAME+= or NAME[...]= anywhere (in a quote, a $(...), a trap's text, another
+# letter case for zsh's tied path/PATH) counts. None on a line where something else may set one:
+# - a command other than a read-only tool that sets nothing (sure_heads);
+# - a group, a subshell, a function, a loop, an if or a case, whose bodies may run or not
+#   (`false && F=x`, `(F=x)`, `F=x | true`, `if ...; then F=x; fi` leave F as it was);
+# - ${F:=x}, ${F::=x}, bash's ${ cmd; }, arithmetic ($((F=1)), ((...)), $[...]) and an array or
+#   element assignment (=(...), A[i]=x, whose subscript is arithmetic).
 def sure_names($cmd; $segs):
-  [$segs[] | . as $s | (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end))
-   | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k] as $all
-  | ($cmd | sh_read | sh_groups) as $gs
-  | if ($gs | any(.sep | test("[(){}`]"))) or ($gs | any((.t[0] // "") | IN("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "case", "esac", "for", "select", "function", "coproc", "{", "}", "!")))
+  def sets($n): [$cmd | match("(?<![A-Za-z0-9_])" + $n + "(?:\\[[^\\]]*\\])?\\+?="; "gi")] | length;
+  ($cmd | sh_read | sh_groups) as $gs
+  | if ($gs | any(.sep | test("[(){}`]")))
+       or ($gs | any((.t[0] // "") | IN("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "case", "esac", "for", "select", "function", "coproc", "{", "}", "!")))
+       or ($segs | any((.head // null) as $h | ($h | IN(sure_heads[])) | not))
+       or ($cmd | test("\\$\\(\\(|\\(\\(|\\$\\[|\\$\\{[^}]*=|\\$\\{[\\s|]|=\\(|[A-Za-z_][A-Za-z0-9_]*\\[[^\\]]*\\]\\+?="))
     then []
     else
       [range(0; $gs | length) as $j | $gs[$j] as $g | ($gs[$j + 1].sep // "") as $next
        | select(($g.sep | test("\\A;?\\n*\\z")) and ($next | test("\\A(;|&&|\\|\\|)?\\n*\\z")) and ($g.t | length) > 0
-                and ($g.t | all(capture("\\A[A-Za-z_][A-Za-z0-9_]*=(?<v>[\\s\\S]*)\\z").v | (test("[$`]") | not) or test("\\A" + git_sha_subs + "\\z"))))
-       | $g.t[] | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k]
-      + (["HOME", "PWD", "CHARTROOM_HOME", "CR_HOME"] - $all)
-      | [.[] | . as $n | select(([$all[] | select(. == $n)] | length) <= 1)] | unique
+                and ($g.t | all(test("\\A[A-Za-z_][A-Za-z0-9_]*=") and (capture("\\A[A-Za-z_][A-Za-z0-9_]*=(?<v>[\\s\\S]*)\\z").v | (test("[$`]") | not) or test("\\A" + git_sha_subs + "\\z")))))
+       | $g.t[] | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k] as $gn
+      | ([$gn[] | select(sets(.) == 1)] + [("HOME", "CHARTROOM_HOME", "CR_HOME") | select(sets(.) == 0)])
+      | [.[] | select((ascii_upcase | IN(shell_names[])) | not)] | unique
     end;
 # A line on which a word's variables (word_vars) and git's ref substitutions (git_sha_subs) read as
 # they look: one that defines no function (a function called later may set any variable, and one

@@ -320,7 +320,8 @@ are stable from 0.1.0.
   or a glob gives (`git diff "$BASE"...HEAD`, a `*` that a file named `-o` would fill), or an option whose name one
   gives. A word whose first character is a literal other than `-` is read as it is (`git log "refs/heads/$b"`,
   `sed -n 1p docs/*.md`), as is a variable the line surely sets to a word (`S=/tmp/scr; sort -o $S/out x`: once, as
-  its own command at the start of a list, in the line's own shell, on a line with no group, loop or if) and git's
+  its own command at the start of a list, in the line's own shell, on a line whose other commands are read-only
+  tools that set no variable, with no group, loop, if, `${F:=x}` or arithmetic) and git's
   `$(git merge-base ...)`, `$(git rev-parse ...)` and `$(git symbolic-ref HEAD)` forms that print a SHA or a full ref
   name (`git log $(git merge-base HEAD main)..HEAD`, `BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD`).
   A sed or awk script and a gh word are read only with no expansion left in them (`N=5; sed -n "${N}p" x` is a read).
