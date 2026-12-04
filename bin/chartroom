@@ -1871,6 +1871,32 @@ watch_probe_wake() {
     wake "$1" "$2"
   fi
 }
+# Durable note-backed probe wake (`note: lost: ...`, `note: stalled: ...`, `note: waiting overdue: ...`):
+# always logs the note; when WATCH_ROLE=second-mate, flags LOOK_LOGGED=1 instead of calling wake directly
+# so watch_scan_lines emits it with an exact `[@off:<pos>]` offset and replays it on fast crash-restart
+# or XO fallback rewind (Review-16 P2). Outside second-mate, emits directly via wake as before.
+watch_note_wake() { # <id> <log_msg> [wake_msg]
+  log_event "$1" note "$2"
+  if [[ "${WATCH_ROLE:-}" == second-mate ]]; then
+    LOOK_LOGGED=1
+  else
+    wake "$1" "${3:-$2}"
+  fi
+}
+watch_rescan_logged() { # <id>
+  [[ "${LOOK_LOGGED:-0}" == 1 ]] || return 0
+  LOOK_LOGGED=0
+  local id="$1" f size
+  if is_store_task "$id"; then store_render_events open; fi
+  events_path "$id"; f="$EVENTS_PATH"
+  if [[ -f "$f" ]]; then
+    size=$(($(wc -c <"$f")))
+    if (( size > ${OFF[$id]:-0} )); then
+      watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
+      OFF[$id]=$size
+    fi
+  fi
+}
 
 # The XO's own context (the session that runs this watch: CLAUDE_CODE_SESSION_ID, its transcript under
 # ~/.claude/projects): once its last turn held more than CHARTROOM_XO_HANDOFF_TOKENS (200000), one wake
@@ -1922,7 +1948,7 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
           wake "$id" "$line"
         elif [[ "$line" == *" note: probe: "* ]] && [[ "$WATCH_ROLE" == second-mate || "${SM_FALLBACK_SCAN:-0}" -eq 1 ]]; then
           wake "$id" "$line"
-        elif [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 || ( "$WATCH_ROLE" == second-mate && "${WATCH_PROBES:-1}" -eq 0 ) ]]; then
+        elif [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 || "$WATCH_ROLE" == second-mate ]]; then
           case "$line" in
             *" note: lost: "*|*" note: gone: "*|*" note: waiting overdue: "*|*" note: stalled: "*)
               wake "$id" "$line" ;;
@@ -1994,8 +2020,7 @@ watch_overdue() { # <id>
   if [[ ! "$live" =~ ^(stopped|gone|idle|done|listening|parked)$ ]]; then clock_ms; WAIT_DUE[$id]=$((NOW_MS + WATCH_SLOW_MS)); return 0; fi
   unset "WAIT_DUE[$id]"
   local msg; msg="waiting overdue: $(jq -r '"\(.on) (since \(.since)" + (if .until then ", until \(.until)" else "" end) + ")"' <<<"$wait")"
-  log_event "$id" note "$msg"
-  wake "$id" "$msg"
+  watch_note_wake "$id" "$msg"
 }
 
 # The hc/herdr agent state a watch compares against (HST, and hc's HC_TURNS). --once picks up
@@ -2108,6 +2133,23 @@ watch_sm_rewind() { # [fresh]
       OFF[$id]="$sm_off"
     fi
   done
+  # On actual takeover (up -> down or up -> off, not `fresh` when another XO already took over),
+  # seed HST/HC_TURNS from .watch-cursor.second-mate so an hc/herdr turn-end or loss during the
+  # outage is detected immediately on the XO's fallback round instead of waiting for stall_check
+  # (Review-16 P3).
+  if [[ "$mode" != fresh ]]; then
+    local sm_cur st_id st_val st_turn
+    sm_cur="$(second_mate_cursor_file)"
+    if [[ -f "$sm_cur" ]]; then
+      while IFS=$'\t' read -r st_id st_val st_turn; do
+        [[ "$st_id" == @state:* && -n "$st_val" ]] || continue
+        st_id="${st_id#@state:}"
+        is_closed "$st_id" && continue
+        HST[$st_id]="$st_val"
+        if [[ "$st_turn" =~ ^[0-9]+$ ]]; then HC_TURNS[$st_id]="$st_turn"; fi
+      done <"$sm_cur"
+    fi
+  fi
 }
 
 # Emit any currently open, unescalated blocking permission card that was not already emitted
@@ -2327,17 +2369,7 @@ cmd_watch() {
             esac
             # Its own cadence (lib/stuck.sh): a prompt nothing reports, a brief behind a dialog, a stall, a usage-limit stop.
             watch_look "$id" "$r" || true
-            if [[ "${LOOK_LOGGED:-0}" == 1 ]]; then
-              if is_store_task "$id"; then store_render_events open; fi
-              events_path "$id"; f="$EVENTS_PATH"
-              if [[ -f "$f" ]]; then
-                size=$(($(wc -c <"$f")))
-                if (( size > ${OFF[$id]:-0} )); then
-                  watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
-                  OFF[$id]=$size
-                fi
-              fi
-            fi
+            watch_rescan_logged "$id"
           fi
         fi
       done
@@ -2366,7 +2398,7 @@ cmd_watch() {
         if (( size > ${OFF[$id]:-0} )); then
           watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
           OFF[$id]=$size
-          [[ "$WATCH_PROBES" -eq 1 ]] && watch_overdue "$id"
+          if [[ "$WATCH_PROBES" -eq 1 ]]; then LOOK_LOGGED=0; watch_overdue "$id"; watch_rescan_logged "$id"; fi
         fi
       done
       if [[ -n "$BELL_PREV" ]]; then
@@ -2386,7 +2418,7 @@ cmd_watch() {
             if (( size > ${OFF[$id]:-0} )); then
               watch_scan_lines "$id" "${OFF[$id]:-0}" "$size"
               OFF[$id]=$size
-              [[ "$WATCH_PROBES" -eq 1 ]] && watch_overdue "$id"
+              if [[ "$WATCH_PROBES" -eq 1 ]]; then LOOK_LOGGED=0; watch_overdue "$id"; watch_rescan_logged "$id"; fi
             fi
           done <"$STORE_D/.sizes"
         fi
@@ -2394,7 +2426,9 @@ cmd_watch() {
       [[ "$WATCH_ROLE" == second-mate ]] || watch_relays light "$BELL_PREV"
       clock_ms
       if [[ "$WATCH_PROBES" -eq 1 ]]; then
-        for id in "${!WAIT_DUE[@]}"; do (( WAIT_DUE[$id] > NOW_MS )) || watch_overdue "$id"; done
+        for id in "${!WAIT_DUE[@]}"; do
+          if (( WAIT_DUE[$id] <= NOW_MS )); then LOOK_LOGGED=0; watch_overdue "$id"; watch_rescan_logged "$id"; fi
+        done
       fi
     fi
     if [[ -n "$cursor" ]]; then

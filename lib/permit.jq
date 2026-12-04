@@ -1246,6 +1246,72 @@ def ruling_seg_match($p):
                 and ($p[1:] | any(inline_code_flag) | not)
                 and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
 def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
+# Network clients that stay forbidden to the second mate (must go to the XO).
+def sm_net_clients: ["curl","wget","http","https","xh","httpie","nc","ncat","socat","telnet","ftp","sftp","ssh","scp","rsync","tsh","rclone","s3cmd","azcopy"];
+# Explicit known-safe allowlist for second-mate commander:unlisted / commander:elsewhere Bash cards:
+# read-only tools, plain shell/local file utilities (guarded by bad_write/unreadable/wrappers),
+# test runners, linters, formatters, type checkers, and local build tools. Unknown = forbidden.
+def sm_safe_ro_util_heads: [
+  "ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file",
+  "du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum",
+  "sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf",
+  "test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column",
+  "fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc",
+  "date","sleep","pwd","true","false",":","seq","bc","expr","uptime","base64","envsubst","yes",
+  "cd","pushd","popd","export","unset","set","local","read","wait","exit","return","break","continue",
+  "shift","for","case","esac","in","done","fi","then","do","declare","typeset","readonly",
+  "mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zip","unzip","gzip","gunzip",
+  "bzip2","xz","zcat","patch","mktemp"
+];
+def sm_safe_dev_heads: [
+  "pytest","bats","vitest","jest","mocha","ava","playwright","cypress","rspec","minitest","phpunit",
+  "ctest","tox","nox","nextest","cargo-nextest","gotestsum",
+  "shellcheck","shfmt","eslint","prettier","biome","oxlint","stylelint","tsc","tslint","ruff",
+  "flake8","pylint","mypy","pyright","black","isort","bandit","rubocop","standardrb","golangci-lint",
+  "staticcheck","gofmt","goimports","rustfmt","clippy","hadolint","yamllint","markdownlint",
+  "actionlint","checkmake","ktlint","detekt","swiftlint","swiftformat","clang-format","clang-tidy",
+  "cppcheck","buf","sqlfluff",
+  "npm","pnpm","yarn","bun","go","cargo","rustc","make","gmake","cmake","ninja","mvn","gradle",
+  "javac","dotnet","swift","rake","bundle","poetry","uv"
+];
+def sm_safe_seg:
+  if .head == "" then true
+  elif (.path | test("/")) then false
+  elif .head == "git" then git_readonly
+  elif (.head | test("^python[0-9.]*$")) then
+    (.args[0] // "") == "-m"
+    and ((.args[1] // "") | IN("pytest","unittest","mypy","ruff","flake8","pylint","black","isort","pyright","compileall"))
+    and (.args | any(inline_code_flag) | not)
+  elif .head == "find" then
+    (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not)
+  elif .head == "fd" then
+    (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not)
+  elif (.head | IN("awk", "gawk")) then
+    (.args | any(test("inplace|system")) | not)
+  elif .head == "rg" then
+    (.args | any(test("^--pre(=|$)")) | not)
+  elif .head == "sort" then
+    (.args | any(test("^--compress-program(=|$)")) | not)
+  elif .head == "tar" then
+    (.args | any(test("^(--to-command|--checkpoint-action|--use-compress-program|-I)(=|$)")) | not)
+  elif (.head | IN("npm", "pnpm", "yarn", "bun")) then
+    ((.args | any(test("^(dlx|x|publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|exec)$"))) | not)
+    and (publish_kind == null)
+  elif .head == "dotnet" then
+    ((.args[0] // "") | IN("build","test","format","clean","restore"))
+    and (publish_kind == null)
+  elif .head == "bundle" then
+    (.args[0] // "") == "exec"
+    and ((.args[1] // "") | IN(sm_safe_dev_heads[]))
+    and (publish_kind == null)
+  elif (.head | IN("poetry", "uv")) then
+    (if (.args[0] // "") == "run" then ((.args[1] // "") | IN(sm_safe_dev_heads[]))
+     elif (.args[0] // "") == "tool" then false
+     else ((.args[0] // "") | IN("check","lock","build","export","version","show","tree")) end)
+    and (publish_kind == null)
+  elif (.head | IN(sm_safe_ro_util_heads[])) then true
+  elif (.head | IN(sm_safe_dev_heads[])) then (publish_kind == null)
+  else false end;
 def second_mate_unreadable($cmd; $segs; $tw; $R):
   work_roots($R) as $wr
   | if ($segs | any(.unread == true)) then
@@ -1556,7 +1622,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), non_local_http: ([$segs[] | select((.head | test("^(curl|wget|http|https|xh|httpie)$")) and ((urls as $u | ($u | length) > 0 and ($u | all(is_local_url))) | not)) | .head] | unique), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" elif $s.head != "" and (($s.head | test("/")) or (((ro_heads + rw_heads + infra_heads + known_heads) | index($s.head)) == null)) and (($al | test("(^|[^A-Za-z0-9])(push|deploy|deployment|release|publish|ship|submit|upload|migrate|migration|ssh|scp|sftp|prod|production|prd|secret|secrets|credential|credentials|password|passwd|token|apikey|api_key|stripe|billing|terraform|kubectl|helm|gcloud|aws|az|sudo|doas|eval|exec)([^A-Za-z0-9]|$)"; "i")) or ($s.args | any(test("^(git|gh|docker|podman|curl|wget|ssh|scp|sh|bash|zsh|sudo|doas)$")))) then "unlisted command '\($s.head)' carries outward, deploy, remote or production arguments" else empty end] | first // null) else null end), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on

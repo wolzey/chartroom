@@ -640,11 +640,12 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
   fi
-  # Any network call (curl/wget/http/xh/httpie) to a non-local host counts as outward for second-mate.
-  local nl_http
-  nl_http="$(jq -r '[.non_local_http[]?] | first // empty' <<<"$v")"
-  if [[ -n "$nl_http" ]]; then
-    echo "commander:outward (network call via $nl_http to a non-local host) requires the commander; escalate instead"; return 0
+  # Any network client (curl/wget/http/xh/nc/ssh/scp/rsync/tsh/rclone/... or WebFetch) stays
+  # forbidden to the second mate and goes to the XO.
+  local net_cli
+  net_cli="$(jq -r '[.sm_net_clients[]?] | first // empty' <<<"$v")"
+  if [[ -n "$net_cli" || "$tool" == WebFetch ]]; then
+    echo "commander:outward (network client '${net_cli:-$tool}') requires the commander; escalate instead"; return 0
   fi
   # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
   # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
@@ -707,10 +708,11 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # only the cited ruling's own structured permit rules. Eligible when:
   #   1. chartroom's policy allows it as local work (local:*) or under the cited ruling's own
   #      structured permit rule; OR
-  #   2. the call is commander:unlisted or commander:elsewhere (safe outside-worktree file/write)
-  #      with no forbidden class (outward, production, flags, secrets, money, controls) anywhere on
-  #      the line, so a live standing ruling may cover it by judgment (ruling r-9f49, 2026-12-03).
-  local tproj="${project%/}" rr qa va vrule vverdict non_eligible
+  #   2. the call is commander:unlisted or commander:elsewhere with no forbidden class anywhere on
+  #      the line AND every program in the Bash command is on the explicit known-safe allowlist
+  #      (read-only tools, test runners, linters, local builds, plain shell utilities — unknown =
+  #      forbidden), or the tool is a safe file tool (outside protected targets).
+  local tproj="${project%/}" rr qa va vrule vverdict non_eligible dis
   tproj="${tproj##*/}"
   # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)
   rr="$(permit_ruling_rules_json 2>/dev/null | jq -c --arg r "$ruling" '[.[]? | select($r == "" or .ruling == $r)]' 2>/dev/null)" || rr='[]'
@@ -729,7 +731,17 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "commander:$non_eligible requires the commander; escalate instead"; return 0
   fi
   if [[ "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ]]; then
-    return 1
+    if [[ "$tool" == Bash ]]; then
+      dis="$(jq -r '[.sm_disallowed[]?] | join(", ")' <<<"$v")"
+      if [[ -n "$dis" ]]; then
+        echo "program not on second-mate safe allowlist ($dis) requires the commander; escalate instead"; return 0
+      fi
+      return 1
+    fi
+    case "$tool" in
+      Read|Glob|Grep|LS|NotebookRead|Write|Edit|MultiEdit|NotebookEdit) return 1 ;;
+      *) echo "tool '$tool' is not on second-mate safe allowlist and requires the commander; escalate instead"; return 0 ;;
+    esac
   fi
   echo "$(jq -r '"\(.rule // "commander:unlisted") (\(.why // "no rule covers it"))"' <<<"$va" 2>/dev/null || echo "commander:unlisted") requires the commander; escalate instead"
   return 0

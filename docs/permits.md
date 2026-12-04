@@ -88,17 +88,23 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   and checks every matched class (never just the card's headline rule): it may answer a call when
   chartroom's policy allows it as local work (`local:*`) or under the cited ruling's own structured
   permit rule (`chartroom rule permit`), **or** when the call falls in `commander:unlisted` or
-  `commander:elsewhere` (safe outside-worktree reads/writes) with no forbidden class anywhere on the
-  line so a live standing ruling can cover it by judgment. Everything else is refused and must be
-  escalated (`permit escalate --by second-mate`, which hands the card to the XO and keeps the app's
-  push hold): `guard:*`, `commander:secrets`, `commander:money`, `commander:controls` (including
-  `crontab`, `launchctl`, `systemctl`, `at`, `chsh`, `defaults write`), `sudo`, remote machines
-  (`ssh`/`scp`/`rsync`), protected write targets (system dirs, shell rc/profile files, `~/.gitconfig`,
-  outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs, agent-config/Library/secrets dirs, or
-  chartroom-home paths outside the task's work roots), unreadable lines/scripts, commands behind a
-  precommand wrapper (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `noglob`,
-  `stdbuf`, ...), non-local `curl`/`wget`/`http`/`xh` network calls, and any `outward`, `production`
-  (including production reads) or `flags` call not covered by an explicit structured ruling rule.
+  `commander:elsewhere` with no forbidden class anywhere on the line **and** every program in the
+  Bash command is on the explicit known-safe allowlist (read-only tools, test runners, linters,
+  local builds, and plain shell utilities; or a safe file tool outside protected targets) so a live
+  standing ruling can cover it by judgment. **Unknown means forbidden**: any program not on the
+  allowlist (including cloud/cluster/infra CLIs such as `aws`, `gcloud`, `az`, `kubectl`, `helm`,
+  `terraform`, `pulumi`, `flyctl`, `vercel`, and unknown tools), any network client (`curl`, `wget`,
+  `http`, `xh`, `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`, `WebFetch`, ...), any `mcp__*` or
+  unknown tool, and everything else is refused and must be escalated (`permit escalate --by
+  second-mate`, which hands the card to the XO and keeps the app's push hold): `guard:*`,
+  `commander:secrets`, `commander:money`, `commander:controls` (including `crontab`, `launchctl`,
+  `systemctl`, `at`, `chsh`, `defaults write`), `sudo`, protected write targets (system dirs, shell
+  rc/profile files, `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
+  agent-config/Library/secrets dirs, or chartroom-home paths outside the task's work roots —
+  compared case-insensitively), unreadable lines/scripts, commands behind a precommand wrapper
+  (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `arch`, `flock`, `script`,
+  `watch`, `parallel`, `noglob`, `stdbuf`, ...), and any `outward`, `production` (including
+  production reads) or `flags` call not covered by an explicit structured ruling rule.
   `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
   cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
   Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always
