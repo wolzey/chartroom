@@ -796,7 +796,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       return 1
     fi
     case "$tool" in
-      Read|Glob|Grep|LS|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|WebSearch) return 1 ;;
+      Read|Glob|Grep|LS|NotebookRead|Write|Edit|MultiEdit|NotebookEdit) return 1 ;;
       *) echo "tool '$tool' is not on second-mate safe allowlist and requires the commander; escalate instead"; return 0 ;;
     esac
   fi

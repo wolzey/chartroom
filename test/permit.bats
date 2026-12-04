@@ -4196,8 +4196,30 @@ find /var/tmp/smprobe -name x -exec git push origin main \;
 tar --to-command='git push origin main' -xf /var/tmp/smprobe/a.tar
 rg --pre=sh pattern /var/tmp/smprobe/x
 sort --compress-program=sh /var/tmp/smprobe/x
+sort -o ~/.zshrc /var/tmp/smprobe/x
+uniq /var/tmp/smprobe/x ~/.zshrc
+xxd -r /var/tmp/smprobe/x ~/.zshrc
+tree -o ~/.zshrc /var/tmp/smprobe
+sort -o ~/Library/LaunchAgents/x.plist /var/tmp/smprobe/x
+cp a /var/tmp/out && sort -o ~/.zshrc b
+yq -i '.a = 1' ~/.config/gh/hosts.yml
+base64 -o ~/.zshrc /var/tmp/smprobe/x
+file -C -m /var/tmp/smprobe/m
+git diff --output=/var/tmp/smprobe/out.diff
 EOF
   done
+
+  # Review-18 P3-1: WebSearch is outward and stays off the second-mate allowlist.
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "WebSearch", input: {query: "chartroom"}, sig: "s",
+      desc: "WebSearch \"chartroom\"", cwd: $wt, why: "", rule: "commander:unlisted", reason: "", pattern: "WebSearch"}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
 
   # Positive controls: read-only tools that cannot execute subcommands remain eligible.
   for c in \
