@@ -843,3 +843,87 @@ setup() {
   [ "$(cr status --json | jq -r --arg id "$main_t" '.[] | select(.id == $id) | .landed')" = true ]
   [ "$(cr board --json | jq --arg id "$main_t" '[.lanes.shipped[] | select(.id == $id)] | length')" -eq 1 ]
 }
+
+@test "P3 review 3: status focus held matches board after trailing exited line, and landed uses remote default ref" {
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git init -q --bare -b main "$origin"
+  git -C "$PROJECT" remote add origin "$origin"
+  git -C "$PROJECT" push -q origin main
+  git -C "$PROJECT" remote set-head origin main
+
+  # 1. Focus held parity with trailing exited: line after an asking done line
+  local t_ask wt_a b_a
+  t_ask="$(TITLE="Landed ask with exit" new_task --backend command --command true)"
+  wt_a="$(cr worktree "$t_ask" 2>/dev/null)"
+  b_a="$(meta_of "$t_ask" branch)"
+  echo "ask exit" >"$wt_a/ask.txt"
+  git -C "$wt_a" add ask.txt; git -C "$wt_a" commit -qm "feat: ask exit"
+  git -C "$PROJECT" merge -q --ff-only "$b_a"
+  git -C "$PROJECT" push -q origin main
+  set_meta "$t_ask" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_ask" done "Merged to main. Should I also enable the flag?" >/dev/null
+  cr event "$t_ask" exited "process ended (exit 0)" >/dev/null
+
+  cr focus otherproj >/dev/null
+  local st board snap
+  st="$(cr status --json)"
+  board="$(cr board --json)"
+  snap="$(cr app snapshot --json)"
+  [ "$(jq -r --arg id "$t_ask" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_ask" '.[] | select(.id == $id) | .held' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_ask" '.lanes.needs_you[] | select(.id == $id) | .held' <<<"$board")" = true ]
+  [ "$(jq -r '.focus.held' <<<"$board")" = 1 ]
+  [ "$(jq -r '.counts.held' <<<"$snap")" = 1 ]
+  [ "$(jq -r '.counts.fyi' <<<"$snap")" = 0 ]
+  run cr status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 held"* ]]
+
+  cr focus off >/dev/null
+
+  # 2. Consistent remote default ref: both main-based and SHA-pinned tasks require origin/main (not local-only main)
+  local head_sha t_main wt_m b_m t_sha wt_s b_s
+  head_sha="$(git -C "$PROJECT" rev-parse HEAD)"
+  t_main="$(TITLE="Main based task" new_task --base main --backend command --command true)"
+  wt_m="$(cr worktree "$t_main" 2>/dev/null)"
+  b_m="$(meta_of "$t_main" branch)"
+  echo "m1" >"$wt_m/m1.txt"; git -C "$wt_m" add m1.txt; git -C "$wt_m" commit -qm "feat: m1"
+  set_meta "$t_main" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_main" done "ready" >/dev/null
+
+  t_sha="$(TITLE="SHA pinned task" new_task --base "$head_sha" --backend command --command true)"
+  wt_s="$(cr worktree "$t_sha" 2>/dev/null)"
+  b_s="$(meta_of "$t_sha" branch)"
+  echo "s1" >"$wt_s/s1.txt"; git -C "$wt_s" add s1.txt; git -C "$wt_s" commit -qm "feat: s1"
+  set_meta "$t_sha" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_sha" done "ready" >/dev/null
+
+  # Merge both into local main only (NOT pushed to origin/main): both stay landed=false
+  git -C "$PROJECT" merge -q --no-edit "$b_m"
+  git -C "$PROJECT" merge -q --no-edit "$b_s"
+  st="$(cr status --json)"
+  [ "$(jq -r --arg id "$t_main" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+  [ "$(jq -r --arg id "$t_sha" '.[] | select(.id == $id) | .landed' <<<"$st")" = false ]
+
+  # Once pushed to origin/main: both flip to landed=true
+  git -C "$PROJECT" push -q origin main
+  st="$(cr status --json)"
+  [ "$(jq -r --arg id "$t_main" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+  [ "$(jq -r --arg id "$t_sha" '.[] | select(.id == $id) | .landed' <<<"$st")" = true ]
+
+  # 3. Local-only repo (no remote) falls back to local main
+  local local_proj="$BATS_TEST_TMPDIR/localproj"
+  git init -q "$local_proj"; echo hi >"$local_proj/README"
+  git -C "$local_proj" add README; git -C "$local_proj" commit -qm init
+  local out t_loc wt_l b_l
+  out="$(cr new --project "$local_proj" --title "Local repo task" --backend command --command true)"
+  t_loc="$(sed -n 's/^id=//p' <<<"$out")"
+  wt_l="$(cr worktree "$t_loc" 2>/dev/null)"
+  b_l="$(meta_of "$t_loc" branch)"
+  echo "loc" >"$wt_l/loc.txt"; git -C "$wt_l" add loc.txt; git -C "$wt_l" commit -qm "feat: loc"
+  set_meta "$t_loc" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$t_loc" done "merged locally" >/dev/null
+  [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = false ]
+  git -C "$local_proj" merge -q --ff-only "$b_l"
+  [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = true ]
+}

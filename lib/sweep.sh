@@ -362,13 +362,14 @@ sweep_orphan_reviews_apply() { # <plan-json> -> [{task, result}]
 # sweep --apply alongside sweep_leftovers_apply (sharing LANDED_SEEN per project).
 sweep_refresh_landed_reviews() {
   task_meta_files
-  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") id
+  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") id f_proj f_branch f_base f_bsha
   [[ ${#metas[@]} -gt 0 ]] || return 0
-  while IFS= read -r id; do
+  while IFS=$'\t' read -r id f_proj f_branch f_base f_bsha; do
     [[ -n "$id" ]] || continue
     [[ "$(state_of "$id")" == review ]] || continue
-    task_landed_cached "$id" --refresh
-  done < <(jq -r 'select((.closed // "") == "" and (.kind // "") == "ship" and (.joined // "") != "1" and (.review_of // "") == "") | .id' "${metas[@]}" 2>/dev/null || true)
+    task_landed_cached "$id" --refresh "${f_proj#:}" "${f_branch#:}" "${f_base#:}" "${f_bsha#:}"
+  done < <(jq -r 'select((.closed // "") == "" and (.kind // "") == "ship" and ((.joined // "") | tostring) != "1" and (.review_of // "") == "")
+    | [.id, (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))] | @tsv' "${metas[@]}" 2>/dev/null || true)
 }
 
 # One plan: the snapshot classified (lib/sweep.jq). <close-failed> is a JSON array of task

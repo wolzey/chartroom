@@ -248,6 +248,10 @@ load_config() {
   # How long a permission card holds the worker's call before it is denied (lib/permit.sh).
   cfg_set CR_PERMIT_WAIT PERMIT_WAIT_SECONDS '' 900
   [[ "$CR_PERMIT_WAIT" =~ ^[0-9]+$ && "$CR_PERMIT_WAIT" -ge 1 ]] || die "CHARTROOM_PERMIT_WAIT_SECONDS must be whole seconds, such as 900"
+  # How long a negative (not-yet-landed) .landed.json cache entry is reused on `sweep --apply`
+  # before asking origin/gh again (seconds; 0 disables the TTL). landed=true has no TTL.
+  cfg_set CR_LANDED_CACHE_TTL LANDED_CACHE_TTL '' 120
+  [[ "$CR_LANDED_CACHE_TTL" =~ ^[0-9]+$ ]] || CR_LANDED_CACHE_TTL=120
   [[ "$CR_CODEX_HOOKS_DIALOG" =~ ^(ask|skip)$ ]] || die "CHARTROOM_CODEX_HOOKS_DIALOG must be ask or skip (got $CR_CODEX_HOOKS_DIALOG)"
   # Subscription usage thresholds (lib/usage.sh): percent used at which an agent is considered out
   # or near its limit, how old a reading may be before it is marked stale, how often cached
@@ -400,6 +404,7 @@ landed_facts() { # <project>
   git -C "$p" config --get remote.origin.url >/dev/null 2>&1 || return 0
   # (never a credential prompt: one that would need a person keeps the branch instead)
   GIT_TERMINAL_PROMPT=0 run_bounded 60 git -C "$p" fetch --quiet origin </dev/null >/dev/null 2>&1 || true
+  unset 'LANDED_PROJ_LOADED[$p]' 'LANDED_TARGET_BASE[$p]' 'LANDED_TARGET_SHA[$p]'
   if out="$(GIT_TERMINAL_PROMPT=0 run_bounded 30 git -C "$p" ls-remote --heads origin </dev/null 2>/dev/null)"; then
     LANDED_HEADS[$p]="$(awk '{ sub("^refs/heads/", "", $2); print $1, $2 }' <<<"$out")"
   fi
@@ -465,60 +470,156 @@ task_branch_judge() { # <id> [its own worktree, clean, that may go first] [pr ba
   JUDGE=landed JUDGE_LINE="branch $branch: landed ($LANDED_WHY)"
 }
 
-# The project's default/main ref to judge A13 "landed on main" against (so a stacked task whose
-# meta.base is another feature branch is not treated as Shipped merely for merging into its parent
-# feature branch).
-task_landed_target_base() { # <project> <base>
-  local project="$1" base="$2" def_ref=""
-  def_ref="$(git -C "$project" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+declare -gA LANDED_PROJ_LOADED=() LANDED_REF_SHA=() LANDED_TARGET_BASE=() LANDED_TARGET_SHA=()
+TASK_TARGET_BASE=""
+TASK_TARGET_SHA=""
+# Load a project's local branch SHAs and remote default branch ref/SHA in ONE `git for-each-ref`
+# call, cached per project in memory for the current run. Always prefers the remote default branch
+# (origin/HEAD, else origin/main or origin/master) when a remote exists, so every task in the same
+# project is judged against the same ref regardless of how meta.base was recorded. Falls back to
+# local main/master only when the project has no remote.
+task_landed_load_project() { # <project>
+  local project="$1" ref sha sym def_ref="" def_sha=""
+  [[ -z "${LANDED_PROJ_LOADED[$project]+x}" ]] || return 0
+  LANDED_PROJ_LOADED[$project]=1
+  while read -r ref sha sym; do
+    [[ -n "$ref" ]] || continue
+    LANDED_REF_SHA["$project/$ref"]="$sha"
+    if [[ "$ref" == refs/remotes/origin/HEAD && -n "$sym" ]]; then
+      def_ref="${sym#refs/remotes/}"
+      def_sha="$sha"
+    fi
+  done < <(git -C "$project" for-each-ref --format='%(refname) %(objectname) %(symref)' \
+    refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master refs/heads 2>/dev/null || true)
   if [[ -n "$def_ref" ]]; then
-    if [[ "$base" == "$def_ref" || "$base" == "${def_ref#origin/}" ]]; then printf '%s' "$base"
-    else printf '%s' "$def_ref"; fi
+    LANDED_TARGET_BASE[$project]="$def_ref"
+    LANDED_TARGET_SHA[$project]="$def_sha"
     return 0
   fi
-  if [[ "$base" == main || "$base" == master ]]; then printf '%s' "$base"; return 0; fi
-  if git -C "$project" rev-parse --verify --quiet "refs/heads/main^{commit}" >/dev/null 2>&1; then printf 'main'; return 0; fi
-  if git -C "$project" rev-parse --verify --quiet "refs/heads/master^{commit}" >/dev/null 2>&1; then printf 'master'; return 0; fi
-  printf '%s' "$base"
+  if [[ -n "${LANDED_REF_SHA["$project/refs/remotes/origin/main"]:-}" ]]; then
+    LANDED_TARGET_BASE[$project]="origin/main"
+    LANDED_TARGET_SHA[$project]="${LANDED_REF_SHA["$project/refs/remotes/origin/main"]}"
+    return 0
+  fi
+  if [[ -n "${LANDED_REF_SHA["$project/refs/remotes/origin/master"]:-}" ]]; then
+    LANDED_TARGET_BASE[$project]="origin/master"
+    LANDED_TARGET_SHA[$project]="${LANDED_REF_SHA["$project/refs/remotes/origin/master"]}"
+    return 0
+  fi
+  if git -C "$project" config --get remote.origin.url >/dev/null 2>&1; then
+    LANDED_TARGET_BASE[$project]="NONE"
+    LANDED_TARGET_SHA[$project]=""
+    return 0
+  fi
+  if [[ -n "${LANDED_REF_SHA["$project/refs/heads/main"]:-}" ]]; then
+    LANDED_TARGET_BASE[$project]="main"
+    LANDED_TARGET_SHA[$project]="${LANDED_REF_SHA["$project/refs/heads/main"]}"
+    return 0
+  fi
+  if [[ -n "${LANDED_REF_SHA["$project/refs/heads/master"]:-}" ]]; then
+    LANDED_TARGET_BASE[$project]="master"
+    LANDED_TARGET_SHA[$project]="${LANDED_REF_SHA["$project/refs/heads/master"]}"
+    return 0
+  fi
+  LANDED_TARGET_BASE[$project]="LOCAL"
+  LANDED_TARGET_SHA[$project]=""
 }
 
-# Cached landed check for a ship task in review, computed with task_branch_judge / branch_landed
-# (no new git logic). Sets TASK_LANDED=true|false without a subshell so landed_facts' per-project
-# cache stays warm across tasks.
+task_landed_target_base() { # <project> [fallback base]
+  local project="$1" base="${2:-}" cached
+  task_landed_load_project "$project"
+  cached="${LANDED_TARGET_BASE[$project]}"
+  case "$cached" in
+    NONE)
+      if [[ "$base" == origin/* ]]; then
+        TASK_TARGET_BASE="$base"
+        TASK_TARGET_SHA="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+      else
+        TASK_TARGET_BASE=""
+        TASK_TARGET_SHA=""
+      fi
+      ;;
+    LOCAL)
+      TASK_TARGET_BASE="$base"
+      TASK_TARGET_SHA="${LANDED_REF_SHA["$project/refs/heads/$base"]:-}"
+      if [[ -z "$TASK_TARGET_SHA" && -n "$base" ]]; then
+        TASK_TARGET_SHA="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+      fi
+      ;;
+    *)
+      TASK_TARGET_BASE="$cached"
+      TASK_TARGET_SHA="${LANDED_TARGET_SHA[$project]:-}"
+      ;;
+  esac
+}
+
+# Cached landed check for a ship task in review, computed with branch_landed (same landed logic as
+# task_branch_judge). Sets TASK_LANDED=true|false without a subshell so LANDED_SEEN and
+# LANDED_PROJ_LOADED stay warm across tasks.
+# - Callers that already hold row metadata pass <project> <branch> <base> <base_sha> so reads pay
+#   zero meta forks; standalone callers read all needed meta fields in one jq.
 # - `landed=true` is final for that SHA and target base with no TTL (landing never reverses).
-# - On the read path (default, no --refresh), never runs git fetch, ls-remote or gh: it reads
-#   <task-dir>/.landed.json and on a miss checks only local refs (CR_LANDED_NO_NET=1).
+# - On the read path (default, no --refresh), never runs git fetch, ls-remote or gh: a project's
+#   branch and default-ref SHAs are loaded once via `git for-each-ref`, <task-dir>/.landed.json is
+#   read in bash (jq fallback), and a cache miss checks only local refs (CR_LANDED_NO_NET=1).
 # - With --refresh (called from `sweep --apply`), runs the full network-capable check (fetch + gh
 #   for squash-merged PRs, gated by CHARTROOM_LANDED_CACHE_TTL for false entries) and stamps
 #   `.changed` when a task newly becomes landed.
-# Only a real merge into the default branch ("merged into ...") or a merged PR ("PR #... merged")
-# counts as landed; "no commits of its own" and "on origin as <branch>" (an open PR) do not.
+# Only a real merge into the default branch ("merged into ...") or a merged PR into that default
+# branch ("PR #... merged") counts as landed; "no commits of its own" and "on origin as <branch>"
+# (an open PR) do not.
 TASK_LANDED=false
-task_landed_cached() { # <id> [--refresh]
-  local id="$1" refresh=0 project branch base base_sha target_base pr_base kind wt sha base_ref_sha cache ttl now_s
+task_landed_cached() { # <id> [--refresh] [project branch base base_sha]
+  local id="$1" refresh=0 project branch base base_sha target_base pr_base kind joined rev_of
+  local sha="" base_ref_sha="" cache ttl now_s cline=""
   local c_sha="" c_base="" c_bsha="" c_bref="" c_at="" c_landed="" c_net="" prev_landed=false
+  local f_proj f_branch f_base f_bsha f_kind f_joined f_rev
+  local re='^\{"sha":"([^"]*)","base":"([^"]*)","base_sha":"([^"]*)","base_ref_sha":"([^"]*)","checked_at":([0-9]+),"landed":(true|false),"net":(true|false)[,}]'
   [[ "${2:-}" == --refresh ]] && refresh=1
   TASK_LANDED=false
-  project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base="$(meta "$id" base)"
-  base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"
-  [[ -n "$branch" && -n "$project" && -d "$project" && "$kind" == ship && "$(meta "$id" joined)" != 1 ]] || return 0
-  sha="$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)"
-  [[ -n "$sha" && "$sha" != "$base_sha" ]] || return 0
-  target_base="$(task_landed_target_base "$project" "$base")"
+  if (( $# >= 6 )); then
+    project="$3"; branch="$4"; base="$5"; base_sha="$6"
+  else
+    meta_path "$id"
+    [[ -f "$META_PATH" ]] || return 0
+    IFS=$'\t' read -r f_proj f_branch f_base f_bsha f_kind f_joined f_rev < <(
+      jq -r '[(":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // "")), (":" + (.kind // "")), (":" + ((.joined // "") | tostring)), (":" + (.review_of // ""))] | @tsv' "$META_PATH" 2>/dev/null || true)
+    project="${f_proj#:}"; branch="${f_branch#:}"; base="${f_base#:}"; base_sha="${f_bsha#:}"
+    kind="${f_kind#:}"; joined="${f_joined#:}"; rev_of="${f_rev#:}"
+    [[ "$kind" == ship && "$joined" != 1 && -z "$rev_of" ]] || return 0
+  fi
+  [[ -n "$branch" && -n "$project" && -d "$project" ]] || return 0
+  task_landed_target_base "$project" "$base"
+  target_base="$TASK_TARGET_BASE"
+  base_ref_sha="$TASK_TARGET_SHA"
   pr_base="$target_base"
   pr_base="${pr_base#refs/remotes/origin/}"
   pr_base="${pr_base#refs/heads/}"
   pr_base="${pr_base#origin/}"
   [[ -n "$pr_base" ]] || return 0
-  base_ref_sha=""
-  [[ -n "$target_base" ]] && base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$target_base^{commit}" 2>/dev/null || true)"
-  ttl="$(cfg LANDED_CACHE_TTL '' 120)"
+  sha="${LANDED_REF_SHA["$project/refs/heads/$branch"]:-}"
+  [[ -n "$sha" && "$sha" != "$base_sha" ]] || return 0
+  ttl="${CR_LANDED_CACHE_TTL:-120}"
   [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=120
   printf -v now_s '%(%s)T' -1
-  cache="$(tdir "$id")/.landed.json"
+  cache="$CR_HOME/tasks/$id/.landed.json"
   if [[ -s "$cache" ]]; then
-    IFS=$'\t' read -r c_sha c_base c_bsha c_bref c_at c_landed c_net < <(
-      jq -r '[(.sha // ""), (.base // ""), (.base_sha // ""), (.base_ref_sha // ""), ((.checked_at // 0) | tostring), ((.landed // false) | tostring), ((.net // false) | tostring)] | @tsv' "$cache" 2>/dev/null || true)
+    IFS= read -r cline <"$cache" || true
+    if [[ "$cline" =~ $re ]]; then
+      c_sha="${BASH_REMATCH[1]}"
+      c_base="${BASH_REMATCH[2]}"
+      c_bsha="${BASH_REMATCH[3]}"
+      c_bref="${BASH_REMATCH[4]}"
+      c_at="${BASH_REMATCH[5]}"
+      c_landed="${BASH_REMATCH[6]}"
+      c_net="${BASH_REMATCH[7]}"
+    else
+      local _cs="" _cb="" _cbs="" _cbr="" _ca="" _cl="" _cn=""
+      IFS=$'\t' read -r _cs _cb _cbs _cbr _ca _cl _cn < <(
+        jq -r '[(":" + (.sha // "")), (":" + (.base // "")), (":" + (.base_sha // "")), (":" + (.base_ref_sha // "")), (":" + ((.checked_at // 0) | tostring)), (":" + ((.landed // false) | tostring)), (":" + ((.net // false) | tostring))] | @tsv' "$cache" 2>/dev/null || true)
+      c_sha="${_cs#:}"; c_base="${_cb#:}"; c_bsha="${_cbs#:}"; c_bref="${_cbr#:}"
+      c_at="${_ca#:}"; c_landed="${_cl#:}"; c_net="${_cn#:}"
+    fi
     [[ "$c_landed" == true ]] && prev_landed=true
     # landed=true is final per SHA and target base (no TTL expiry).
     if [[ "$c_sha" == "$sha" && "$c_base" == "$target_base" && "$c_landed" == true ]]; then
@@ -533,30 +634,19 @@ task_landed_cached() { # <id> [--refresh]
       fi
     fi
   fi
-  wt="$(meta "$id" worktree)"
-  if [[ "$target_base" == "$base" ]]; then
-    if (( refresh == 0 )); then
-      CR_LANDED_NO_NET=1 task_branch_judge "$id" "$wt" "$pr_base"
-    else
-      task_branch_judge "$id" "$wt" "$pr_base"
-    fi
-    if [[ ( "$JUDGE" == landed || "$JUDGE_LINE" == *"(landed: "* ) && ( "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ) ]]; then
-      TASK_LANDED=true
-    fi
+  LANDED_WHY=""
+  if (( refresh == 0 )); then
+    CR_LANDED_NO_NET=1 branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
   else
-    # Stacked task: check against the project's default branch rather than the parent feature branch.
-    LANDED_WHY=""
-    if (( refresh == 0 )); then
-      CR_LANDED_NO_NET=1 branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
-    else
-      branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
-    fi
-    if [[ "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ]]; then
-      TASK_LANDED=true
-    fi
+    branch_landed "$project" "$branch" "$sha" "$target_base" "$pr_base" || true
   fi
-  [[ -n "$target_base" ]] && base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$target_base^{commit}" 2>/dev/null || true)"
-  if [[ -d "$(tdir "$id")" ]]; then
+  if [[ "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ]]; then
+    TASK_LANDED=true
+  fi
+  if (( refresh == 1 )); then
+    base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$target_base^{commit}" 2>/dev/null || true)"
+  fi
+  if [[ -d "$CR_HOME/tasks/$id" ]]; then
     jq -cn --arg sha "$sha" --arg base "$target_base" --arg bsha "$base_sha" --arg bref "$base_ref_sha" \
       --argjson at "$now_s" --argjson landed "$TASK_LANDED" --argjson net "$( (( refresh == 1 )) && echo true || echo false )" \
       --arg why "${LANDED_WHY:-}" \

@@ -1069,16 +1069,30 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
   # closed task by its directory, so the rows below skip one without a fork of its own: always
   # without --all, and with --since when it closed before then. A record this jq does not reach
   # (a malformed meta.json ends it there) is read on its own below, as every record once was.
-  local -A skip=()
+  local -A skip=() meta_loaded=() meta_kind=() meta_joined=() meta_rev=() meta_proj=() meta_branch=() meta_base=() meta_bsha=()
+  local f_kind f_joined f_rev f_proj f_branch f_base f_bsha
   open_ids=""
   if [[ ${#metas[@]} -gt 0 ]]; then
-    while IFS=$'\t' read -r k a b; do
+    while IFS=$'\t' read -r k a b f_kind f_joined f_rev f_proj f_branch f_base f_bsha; do
       case "$k" in
-        open) open_ids+="$b"$'\n' ;;
+        open)
+          open_ids+="$b"$'\n'
+          meta_loaded[$a]=1
+          meta_kind[$a]="${f_kind#:}"
+          meta_joined[$a]="${f_joined#:}"
+          meta_rev[$a]="${f_rev#:}"
+          meta_proj[$a]="${f_proj#:}"
+          meta_branch[$a]="${f_branch#:}"
+          meta_base[$a]="${f_base#:}"
+          meta_bsha[$a]="${f_bsha#:}"
+          ;;
         closed) [[ $all -eq 1 && ( -z "$since" || "$b" == recent ) ]] || skip[$a]=1 ;;
       esac
     done < <(jq -r --argjson since "${since:-0}" '(input_filename | split("/") | .[-2]) as $dir
-      | if (.closed // "") == "" then ["open", $dir, (.id | tostring)]
+      | if (.closed // "") == "" then
+          ["open", $dir, (.id | tostring),
+           (":" + (.kind // "")), (":" + ((.joined // "") | tostring)), (":" + (.review_of // "")),
+           (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))]
         else ["closed", $dir, (if ((.closed | tostring | try fromdateiso8601 catch null) // -1) >= $since then "recent" else "old" end)] end
       | @tsv' "${metas[@]}" 2>/dev/null || true)
     open_ids="${open_ids%$'\n'}"
@@ -1121,18 +1135,36 @@ status_file_rows() {
     [[ "$st" == working && "$live" =~ ^(stopped|gone|idle|done|parked)$ ]] && st="stopped-silent"
     [[ "$st" == working && "$live" == blocked ]] && st="awaiting-input"
     events_path "$id"
-    lastline="$(grep -vE ' note: ' "$EVENTS_PATH" 2>/dev/null | tail -1 || true)"
+    lastline=""
+    local last_ev="" _ll="" _le=""
+    if [[ -s "$EVENTS_PATH" ]]; then
+      { IFS= read -r _ll || true; IFS= read -r _le || true; } < <(awk '
+        !/ note: / { last = $0 }
+        /^[^ ]+ (progress|waiting|decision|blocked|done|failed|steered): / { ev = $0 }
+        END { printf ":%s\n:%s\n", last, ev }
+      ' "$EVENTS_PATH" 2>/dev/null || true)
+      lastline="${_ll#:}"; last_ev="${_le#:}"
+    fi
     brk=false; breaking_of "$id" "$st" && brk=true
     ment=""
     [[ "$st" != closed && -n "$open_ids" ]] &&
       ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"
     TASK_LANDED=false
-    [[ "$st" == review ]] && task_landed_cached "$id"
-    jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" \
+    if [[ "$st" == review ]]; then
+      if [[ -n "${meta_loaded[$id]+x}" ]]; then
+        if [[ "${meta_kind[$id]}" == ship && "${meta_joined[$id]}" != 1 && -z "${meta_rev[$id]}" && -n "${meta_branch[$id]}" && -n "${meta_proj[$id]}" ]]; then
+          task_landed_cached "$id" "" "${meta_proj[$id]}" "${meta_branch[$id]}" "${meta_base[$id]}" "${meta_bsha[$id]}"
+        fi
+      else
+        task_landed_cached "$id"
+      fi
+    fi
+    jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" --arg last_ev "${last_ev:21}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
       --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" --argjson landed "$TASK_LANDED" \
       'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
+        last_event:(if $last_ev=="" then null else $last_ev end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
@@ -1168,15 +1200,15 @@ status_store_rows() {
       | select($want[.id])' <<<"$raw")"
     [[ -n "$raw" ]] || return 0
   fi
-  local closed=() landed_lines="" kind
-  while IFS=$'\t' read -r id st kind; do
+  local closed=() landed_lines="" f_kind f_joined f_rev f_proj f_branch f_base f_bsha
+  while IFS=$'\t' read -r id st f_kind f_joined f_rev f_proj f_branch f_base f_bsha; do
     [[ "$st" == closed ]] && { closed+=("$id"); continue; }
     lives+="$id"$'\t'"$(live_of "$id")"$'\n'
-    if [[ "$st" == review && "$kind" == ship ]]; then
-      task_landed_cached "$id"
+    if [[ "$st" == review && "${f_kind#:}" == ship && "${f_joined#:}" != 1 && -z "${f_rev#:}" && -n "${f_branch#:}" && -n "${f_proj#:}" ]]; then
+      task_landed_cached "$id" "" "${f_proj#:}" "${f_branch#:}" "${f_base#:}" "${f_bsha#:}"
       [[ "$TASK_LANDED" == true ]] && landed_lines+="$id"$'\n'
     fi
-  done < <(jq -r '[.id, ._cr.state, (.kind // "")] | @tsv' <<<"$raw")
+  done < <(jq -r '[.id, ._cr.state, (":" + (.kind // "")), (":" + ((.joined // "") | tostring)), (":" + (.review_of // "")), (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))] | @tsv' <<<"$raw")
   # The closed ones listed (--all: the board's recent lane) are read next for their extras
   # (task_extra_json): their events rendered now, at once, instead of one read each.
   (( ${#closed[@]} == 0 )) || store_render "${closed[@]}"
@@ -1192,6 +1224,7 @@ status_store_rows() {
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
+        last_event:($c.last_event // null),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
