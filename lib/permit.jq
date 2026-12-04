@@ -953,12 +953,20 @@ def git_readonly:
     or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url")));
 
 # Commands that only read: their paths may be anywhere (a secret's path was carded before this).
-def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
+# Those that can also write a file their words name (sort -o, uniq's second file) have that file
+# checked as a redirect's target is (ro_writes). Not less or more: `-o file`, or the same in $LESS,
+# copies their input to a file.
+def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
+# find's actions that change files or run commands (GNU's -fprint0 among them).
+def find_writes: "^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$";
+# sed editing in place: -i (in a cluster too), macOS's -I, and --in-place or any prefix getopt
+# takes for it (--in, --i).
+def sed_in_place: "^-[a-zA-Z]*[iI]|^--i(n(-(p(l(a(c(e)?)?)?)?)?)?)?(=|$)";
 def seg_readonly:
   .head as $h | (ro_heads | index($h)) != null
-  and (.head != "find" or (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not))
+  and (.head != "find" or (.args | any(test(find_writes)) | not))
   and (.head != "fd" or (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not))
-  and (.head != "sed" or (.args | any(test("^-[a-zA-Z]*i|^--in-place")) | not))
+  and (.head != "sed" or (.args | any(test(sed_in_place)) | not))
   and (((.head | IN("awk", "gawk")) | not) or (.args | any(test("inplace|system")) | not))
   and (.head != "git" or git_readonly)
   and (.head != "gh" or (gh_words as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
@@ -966,6 +974,84 @@ def seg_readonly:
          or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
   and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
+
+# A command's words as GNU's getopt reads them, up to `--`: <short> the option letters that take a
+# value (glued, -ofile, or the next word: -o file, last in a cluster: -uo file), <long> the long
+# options that do (--output=file, --output file, or any prefix of the name: --out file).
+# {vals: [[option, value]], ops: [the index of each operand]}.
+def getopt($short; $long):
+  .args as $a
+  | reduce range(0; $a | length) as $i ({skip: false, end: false, vals: [], ops: []};
+      $a[$i] as $w
+      | if .skip then .skip = false
+        elif .end or $w == "-" or ($w | startswith("-") | not) then .ops += [$i]
+        elif $w == "--" then .end = true
+        elif ($w | startswith("--")) then
+          ($w[2:] | split("=")[0]) as $k | ($w | contains("=")) as $eq
+          | (if $eq then ($w | sub("^[^=]*="; "")) else ($a[$i + 1] // "") end) as $v
+          | [$long[] | select(startswith($k))] as $m
+          | if ($m | length) == 0 then . else .vals += [$m[] | ["--" + ., $v]] | .skip = ($eq | not) end
+        else
+          ($w[1:] | split("")) as $cs
+          | (first(range(0; $cs | length) as $j | select(any($short[]; . == $cs[$j])) | $j) // null) as $j
+          | if $j == null then .
+            else ($w[($j + 2):]) as $g
+              | .vals += [["-" + $cs[$j], (if $g != "" then $g else ($a[$i + 1] // "") end)]] | .skip = ($g == "") end
+        end)
+  | {vals, ops};
+
+# The files a command on the read-only list writes through its own words, each checked as a
+# redirect's target is (in the work roots, never a control file): sort's -o and -T; uniq's or
+# xxd's second file, and every word past their first (macOS reads `uniq in -c` as two files);
+# tree's -o; yq's files when it edits in place; git's --output; gh's download -D and -O.
+# /__unresolved__/<head>, under no root, is a write the words do not show: the file xargs adds to
+# uniq, xxd or yq -i, yq --split-exp's files (named by an expression), tree -R's page in each
+# directory. Read on the words with the line's variables in place (`F=-o; sort $F ...`).
+def ro_writes:
+  .head as $h | .args as $a | ("/__unresolved__/" + $h) as $unk
+  | if $h == "sort" then
+      [getopt(["k", "o", "S", "t", "T", "y"]; ["key", "output", "buffer-size", "field-separator", "temporary-directory", "files0-from", "random-source", "compress-program", "batch-size", "parallel"]).vals[]
+       | select(.[0] | IN("-o", "--output", "-T", "--temporary-directory")) | .[1]]
+    elif $h == "uniq" then
+      (getopt(["f", "s", "w"]; ["skip-fields", "skip-chars", "check-chars"]).ops[0]) as $f
+      | (if $f == null then [] else $a[($f + 1):] end) + (if .xargs then [$unk] else [] end)
+    elif $h == "xxd" then
+      # xxd reads one option a word, its value the next word (-c 8, -cols 8, --cols 8) or glued (-c8).
+      (first(foreach range(0; $a | length) as $i ({skip: false, end: false, hit: null};
+          if .skip then .skip = false
+          elif .end or $a[$i] == "-" or ($a[$i] | startswith("-") | not) then .hit = $i
+          elif $a[$i] == "--" then .end = true
+          else .skip = ($a[$i] | sub("^--"; "-") | IN("-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name", "-o", "-s", "-seek", "-R")) end;
+          .hit | select(. != null))) // null) as $f
+      | (if $f == null then [] else $a[($f + 1):] end) + (if .xargs then [$unk] else [] end)
+    elif $h == "tree" then
+      # Each letter of a cluster that takes a value takes the next word not yet taken (-oL f 2).
+      reduce range(0; $a | length) as $i ({skip: 0, end: false, out: []};
+        $a[$i] as $w
+        | if .skip > 0 then .skip -= 1
+          elif .end or $w == "-" or ($w | startswith("-") | not) or ($w | startswith("--") and $w != "--") then .
+          elif $w == "--" then .end = true
+          else ($w[1:] | split("")) as $cs | [$cs[] | select(IN("P", "I", "L", "o", "H", "T"))] as $vl
+            | .out += [range(0; $vl | length) as $k | select($vl[$k] == "o") | ($a[$i + 1 + $k] // "")]
+              + (if ($cs | index("R")) != null then [$unk] else [] end)
+            | .skip = ($vl | length) end)
+      | .out
+    elif $h == "yq" then
+      (($a | index("--")) // ($a | length)) as $dd
+      | if ($a[:$dd] | any(test("^-[A-Za-z]*s|^--split-exp"))) then [$unk]
+        elif ($a[:$dd] | any(test("^-[A-Za-z]*i|^--(inplace|in-)"))) then
+          [$a[:$dd][] | select(startswith("-") | not)] + $a[($dd + 1):] + (if .xargs then [$unk] else [] end)
+        else [] end
+    elif $h == "git" then
+      [range(0; $a | length) as $i | $a[$i]
+       | if . == "--output" then ($a[$i + 1] // "") elif startswith("--output=") then ltrimstr("--output=") else empty end]
+    elif $h == "gh" and ((gh_words[1] // "") == "download") then
+      [range(0; $a | length) as $i | $a[$i]
+       | if test("^--(dir|output)$") then ($a[$i + 1] // "")
+         elif test("^--(dir|output)=") then sub("^--[a-z]+="; "")
+         elif test("^-[A-Za-z]*[DO]") then (sub("^-[A-Za-z]*?[DO]=?"; "") as $g | if $g == "" then ($a[$i + 1] // "") else $g end)
+         else empty end]
+    else [] end;
 
 # Programs the policy knows beyond the read-only and local lists: the shell's own words.
 def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
@@ -1048,9 +1134,11 @@ def bash_local_wr($R; $covered; $wr):
       # or after export/declare/typeset/local/readonly
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | (.v) as $vars | (.cwds) as $cs
-      # its redirects, with the line's variables
+      # its redirects, and the files a read-only command's words write (sort -o), with the line's
+      # variables
       | if (.ok | not) then .
-        elif ($s.redirs | any(expand_vars($vars) as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
+        elif (($s.redirs | map(expand_vars($vars))) + ($s | .args |= map(expand_vars($vars)) | ro_writes)
+              | any(. as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
         # A command a grant covers runs where the task works, from every directory it may run in:
         # git and gh act on the repository there (push-branch, open-pr, merge-auto, comment-pr), so
@@ -1317,7 +1405,8 @@ def bash_tracked_writes($segs; $R):
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
       | ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $sx
-      | [ $s.redirs[] | expand_vars($vars) | . as $rp
+      # its redirects, and the files a read-only command's words write (sort -o)
+      | [ (($s.redirs[] | expand_vars($vars)), ($sx | ro_writes)[]) | . as $rp
           | if ($rp | test("[$`]")) then "/__unresolved__/" + $rp
             elif ($rp | startswith("/") or startswith("~/") or . == "~") then ($rp | resolve("/"; $R.user_home))
             elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $rp | resolve($c; $R.user_home))
@@ -1335,9 +1424,9 @@ def bash_tracked_writes($segs; $R):
                else "/__unresolved__/" + $ep end ]
          else [] end) as $seg_epaths
       | (if ($s.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
-            or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
+            or ($s.head == "sed" and ($s.args | any(test(sed_in_place))))
             or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
-            or ($s.head == "find" and ($s.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$"))))
+            or ($s.head == "find" and ($s.args | any(test(find_writes))))
             or ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$"))))
          then
            [($sx | path_args[]), ($sx.args[] | select((startswith("-") or test("[[:space:]/]")) | not))]

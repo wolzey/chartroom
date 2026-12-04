@@ -2216,3 +2216,100 @@ EOF
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
 }
+
+@test "read-only tools: a file sort, uniq, xxd, tree, yq, git or gh writes through its own words is checked as a redirect's target" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# each writes a file its words name, outside the work roots
+card commander:elsewhere|sort -o /u/me/.zshrc /tmp/scr/x
+card commander:elsewhere|uniq /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -r /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|tree -o /u/me/.zshrc /tmp
+card commander:elsewhere|yq -i '.a = 1' /u/me/.config/gh/hosts.yml
+# the same writes inside the worktree, the scratchpad and the task dir, reading from anywhere
+allow local:bash|sort -o out.txt in.txt
+allow local:bash|uniq in.txt out.txt
+allow local:bash|xxd -r in.hex out.bin
+allow local:bash|tree -o out.txt .
+allow local:bash|yq -i '.a = 1' x.yml
+allow local:bash|sort -o /tmp/scr/out.txt /u/me/other/in.txt
+allow local:bash|uniq /u/me/other/in.txt /h/tasks/x/out.txt
+# a control file or the worker's own settings, as for a redirect
+deny guard:controls|sort -o /h/tasks/x/meta.json x
+deny guard:controls|cd /h/tasks/x && sort -o meta.json x
+card commander:controls|sort -o .claude/settings.json x
+# sort: every spelling getopt takes (glued, in a cluster, a long option or its prefix), -T's
+# directory, and a file named by the line's variables
+card commander:elsewhere|sort -o/u/me/.zshrc x
+card commander:elsewhere|sort -uo /u/me/.zshrc x
+card commander:elsewhere|sort --output /u/me/.zshrc x
+card commander:elsewhere|sort --output=/u/me/.zshrc x
+card commander:elsewhere|sort --outp=/u/me/.zshrc x
+card commander:elsewhere|sort -o "/u/me/my dir/x" y
+card commander:elsewhere|sort -T /u/me/Library x
+card commander:elsewhere|F=-o; sort $F /u/me/.zshrc x
+card commander:elsewhere|sort -o $f x
+allow local:bash|sort -to /u/me/other/x
+allow local:bash|for f in *.txt; do sort $f | head; done
+allow local:bash|ls | xargs sort
+# uniq: stdin as the first file, a flag's value, -- and every word past the first file
+card commander:elsewhere|uniq - /u/me/.zshrc
+card commander:elsewhere|uniq -f 2 /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|uniq /tmp/scr/x -c /u/me/.zshrc
+card commander:elsewhere|uniq -- -x /u/me/.zshrc
+card commander:elsewhere|uniq $a $b
+card commander:elsewhere|echo /u/me/.zshrc | xargs uniq /tmp/scr/x
+allow local:bash|uniq -c $f
+allow local:bash|sort /u/me/other/x | uniq -c
+# xxd: one option a word (-ac is -a), a value the next word, -- and stdin
+card commander:elsewhere|xxd -r - /u/me/.zshrc
+card commander:elsewhere|xxd -ac /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -c 8 /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -- -r /u/me/.zshrc
+card commander:elsewhere|echo /u/me/.zshrc | xargs xxd -r /tmp/scr/x
+allow local:bash|xxd -s -0x10 /u/me/other/bin | head
+# tree: -o in a cluster takes its own word, and -R writes a page in each directory
+card commander:elsewhere|tree -aoL /u/me/.zshrc 2 /tmp
+card commander:elsewhere|tree -R -L 1 -H . /tmp/scr
+allow local:bash|tree -L 2 /u/me/other
+# yq: in place in a cluster or a long option, --split-exp's files, and the files xargs adds
+card commander:elsewhere|yq -Pi '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq --inplace '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq --in-place '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq -s '"part"' x.yml
+card commander:elsewhere|echo x.yml | xargs yq -i '.a = 1'
+allow local:bash|yq '.a' /u/me/x.yml
+allow local:bash|yq --input-format=xml . /u/me/x.xml
+# git: --output, which log, show, diff, blame and the like take
+card commander:elsewhere|git diff --output=/u/me/.zshrc
+card commander:elsewhere|git log -1 --output /u/me/.zshrc
+allow local:bash|git diff --output=x.patch
+allow local:bash|git show $sha
+# gh: a download's directory or file
+card commander:elsewhere|gh release download v1 -O /u/me/.zshrc
+card commander:elsewhere|gh release download v1 -O=/u/me/.zshrc
+card commander:elsewhere|gh run download 1 -D /u/me/Library/LaunchAgents
+card commander:elsewhere|gh run download 1 --dir=/u/me/x
+allow local:bash|gh release download v1 -D dist
+# sed in place by macOS's -I or a prefix of --in-place; find -fprint0; less and more are no reads
+card commander:unlisted|sed -I '' 's/a/b/' /u/me/.zshrc
+card commander:unlisted|sed --in 's/a/b/' /u/me/.zshrc
+allow local:bash|sed -I '' 's/a/b/' x.txt
+card commander:unlisted|find . -fprint0 /u/me/.zshrc
+card commander:unlisted|less -o /u/me/.zshrc x
+card commander:unlisted|more x
+EOF
+  [ "$bad" -eq 0 ]
+  # The second mate's fence reads the same write lists.
+  for c in "sort -o /u/me/.zshrc x" "uniq x /u/me/.zshrc" "xxd -r x /u/me/.zshrc" "tree -o /u/me/.zshrc ." "yq -i .a=1 /u/me/.zshrc"; do
+    jq -n --arg c "$c" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt", inspect_classes: true,
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" \
+      | jq -e '(.non_ro_paths | index("/u/me/.zshrc")) != null and (.wpaths | index("/u/me/.zshrc")) != null' >/dev/null \
+      || { echo "not in the write lists: $c"; false; }
+  done
+}

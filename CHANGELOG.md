@@ -195,6 +195,15 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Read-only tools that write a file their own words name were local work wherever the file was: `sort -o ~/.zshrc x`,
+  `uniq x ~/.zshrc`, `xxd -r x ~/.zshrc`, `tree -o ~/.zshrc .`, `yq -i ... ~/.config/gh/hosts.yml`, `git diff
+  --output=...` and `gh release download -O ...` overwrote files outside the worktree, or a task's control files, with
+  no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
+  them a `commander:elsewhere` card, a control file denied. Every spelling getopt takes counts (`-o/x`, `-uo x`,
+  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, and a file the words do
+  not show (the one xargs adds to uniq or xxd, yq `--split-exp`, tree `-R`) is a card. macOS's `sed -I`, a prefix of
+  `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
+  copies their input to it).
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.
