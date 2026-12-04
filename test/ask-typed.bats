@@ -940,6 +940,10 @@ pin_device() { # <id>
       for_line:""}')"
   run cr fleet ingest asks <<<"$early"
   [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = true ]
+  run cr fleet ingest asks <<<"$early"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = false ]
   [ "$(cr ask show q-0aa1 --json | jq -r '.for // "none"')" = none ]
   [ "$(cr ask show q-0aa1 --json | jq -r .asked_by)" = worker ]
   blocked="2026-01-02T00:00:00Z blocked: The lead is out."

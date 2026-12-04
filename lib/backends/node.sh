@@ -432,7 +432,8 @@ node_ingest() { # <events|files|permits|asks|bundle>
       jq -e --arg id "$id" '(.id | test("^q-[0-9a-f]{4,}$")) and .task == $id and .type != null and (.questions | type) == "array"' >/dev/null <<<"$card" ||
         fleet_fail 2 "a typed ask card for this task is needed"
       qid="$(jq -r .id <<<"$card")"
-      if [[ -f "$(ask_dir)/$qid.json" ]] || [[ -n "$(store_doc_list card "$qid")" ]]; then
+      # ask_posted_card owns the file and the store. A card already here stays.
+      if ask_posted_card "$qid" >/dev/null; then
         jq -cn '{ok: true, kept: false}'; return 0
       fi
       line="$(jq -r '.for_line // empty' <<<"$in")"
