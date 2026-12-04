@@ -28,29 +28,28 @@ app_pidfile() { printf '%s/app.pid' "$(app_state_dir)"; }
 app_logfile() { printf '%s/app.log' "$(app_state_dir)"; }
 app_port() { cfg APP_PORT '' "$CR_APP_PORT_DEFAULT"; }
 
-# A worker's latest ask in a task's events.log: "<byte offset>\t<line>". The same rule as
-# ask_open_ask: a decision, blocked, failed or done stays the ask until a steer, a dispatch,
-# or a progress or waiting line moves past it. A later agent awaiting-input line does not
-# take that row, so a typed card folded onto the ask stays on it. Once the ask is moved past,
-# a later awaiting-input line is the ask (the prompt), and the card stays open on its own.
-# An awaiting-input line with no report yet is the ask. A done line is the open ask while
-# the task is in review, so a typed card can fold onto that row.
+# A worker's latest ask in a task's events.log: "<byte offset>\t<line>". A decision, blocked,
+# failed or done stays the ask while the task is still that state. A progress or waiting line
+# does not move past it: the desk, the ticket and ask answer keep that question. Where a new
+# card links is ask_open_ask, which still treats progress and waiting as moved on. A steer or
+# a dispatch does move past it. A later awaiting-input line does not take the row from an ask
+# that is still open. Once a steer or a dispatch has moved past it, a later awaiting-input
+# line is the ask. An awaiting-input line with no report yet is the ask. A done line is the
+# open ask while the task is in review, so a typed card can fold onto that row.
 app_last_ask() { # <task>
   local f; events_path "$1"; f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
   LC_ALL=C awk '
-    BEGIN { boundary = -1; aoff = -1; ioff = -1; moved = 0 }
+    BEGIN { boundary = -1; aoff = -1; ioff = -1 }
     {
-      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) { boundary = pos; moved = 0 }
-      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0; moved = 0 }
-      if (aoff > boundary && ($2 == "progress:" || $2 == "waiting:")) moved = 1
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
       if ($2 == "agent:" && $3 ~ /^awaiting-input/) { ioff = pos; iline = $0 }
       pos += length($0) + 1
     }
     END {
-      if (aoff > boundary && moved == 0) { print aoff "\t" aline; exit }
-      if (ioff > aoff && ioff >= 0 && (moved == 1 || aoff <= boundary)) { print ioff "\t" iline; exit }
-      if (aoff > boundary && moved == 1) exit
+      if (aoff > boundary) { print aoff "\t" aline; exit }
+      if (ioff > aoff && ioff >= 0 && aoff <= boundary) { print ioff "\t" iline; exit }
       if (ioff >= 0 && aoff < 0) { print ioff "\t" iline; exit }
       if (aoff >= 0) print aoff "\t" aline
     }' "$f"

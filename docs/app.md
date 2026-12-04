@@ -72,9 +72,16 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
   after it, a later ask does not take it. A worker's card still unlinked when `done` is
   logged stays on the review row, and one posted after that `done` does too. A card posted
-  from outside the worker, while no ask is open, stays its own card. The
-  row keeps its kind. Answering a card on a live row marks that row sent. Answering one on
-  a review row does not: the task stays until it is accepted. A card on its own uses decide
+  from outside the worker, while no ask is open, stays its own card. A progress report or a
+  waiting line leaves the question, the card and the answer on the row while the task is
+  still decision, blocked or failed. Two typed asks on that one event are one desk item.
+  The row keeps its kind. Answering the last open card on a live row marks that row sent.
+  Answering one while another card on the same ask is still open leaves the row, with that
+  card's controls. Answering one on
+  a review row does not: the task stays until it is accepted, and that answered card does not
+  offer its live controls again. A blocked or failed line is a do even when the words look
+  like a plan. Plan wording is a guessed approve only on a decision. An explicit class of
+  plan is an approve and not a guess. An explicit human needs flag is not a guess. A card on its own uses decide
   or approve as its kind. A report that says Need: is a guessed do. A decision that says
   Need:, and has no options, is not. Only an explicit
   marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
