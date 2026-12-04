@@ -1199,9 +1199,12 @@ status_file_rows() {
     jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" --arg last_ev "${last_ev:21}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
       --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" --argjson landed "$TASK_LANDED" \
-      'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
-        state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
-        last_event:(if $last_ev=="" then null else $last_ev end),
+      'include "route";
+      def strip_flag_display:
+        sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
+      {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
+        state:$st,live:$live,created,last:($last | strip_flag_display),last_at:(if $last_at=="" then null else $last_at end),
+        last_event:(if $last_ev=="" then null else ($last_ev | strip_flag_display) end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
@@ -1253,6 +1256,8 @@ status_store_rows() {
     --argjson landed_map "$(jq -R -s -c 'split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries' <<<"$landed_lines")" \
     --argjson shorts "$shorts" --argjson focus "$focus" '
     include "route";
+    def strip_flag_display:
+      sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
     ._cr as $c | ($lives[.id] // "-") as $live | $c.wait as $wait
     | (if $wait != null and ($live | test("^(stopped|gone|idle|done|listening|parked)$")) then (if $wait.overdue then "waiting-overdue" else "waiting" end)
        elif $wait != null then "working" else $c.state end) as $st1
@@ -1260,13 +1265,13 @@ status_store_rows() {
        elif $st1 == "working" and $live == "blocked" then "awaiting-input" else $st1 end) as $st
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
-        state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
-        last_event:($c.last_event // null),
+        state:$st,live:$live,created,last:(if ($c.last | type) == "string" then ($c.last | strip_flag_display) else $c.last end),last_at:(if $c.last_at=="" then null else $c.last_at end),
+        last_event:(if ($c.last_event | type) == "string" then ($c.last_event | strip_flag_display) else ($c.last_event // null) end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_task_marks($focus)
-    | if $c.extra then . + {_extra: $c.extra} else . end' <<<"$raw"
+    | if $c.extra then . + {_extra: ($c.extra | if (.last_event | type) == "string" then .last_event |= strip_flag_display else . end)} else . end' <<<"$raw"
 }
 
 cmd_status() {

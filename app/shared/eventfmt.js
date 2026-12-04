@@ -346,6 +346,10 @@ var EventFmt = (function () {
       let t = String(text == null ? "" : text).replace(/\s*\n\s*/g, "\n").trim();
       const b = /^\[breaking\]\s*/i.exec(t);
       if (b) { base.breaking = true; t = t.slice(b[0].length); }
+      // The same token mark() lifts off a log line. A caller that still has it (a status
+      // line, a headline) shows the words, not the token. The log line is unchanged.
+      const flag = /^\[(class|needs|on|phase):[a-z0-9-]+\]\s*/.exec(t);
+      if (flag) t = t.slice(flag[0].length);
       const tg = takeTags(t, kind);
       base.tags = tg.tags; base.speaker = tg.speaker; t = tg.text.replace(/\n/g, " ");
       if (!t) return base;

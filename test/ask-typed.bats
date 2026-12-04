@@ -222,6 +222,217 @@ JSON
   [ "$(cr app snapshot --json | jq -c --arg id "$xid" '.needs[] | select(.task == $id) | {kind, type: .answer.type, controls: .answer.controls}')" = '{"kind":"decide","type":null,"controls":[]}' ]
 }
 
+@test "answering a folded typed card keeps that row sent" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  cr event "$id" blocked --needs human "The lead is out."
+  run cr ask answer "$q" --note "Done it"
+  [ "$status" -eq 0 ]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 0 ]
+  row="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$row")" -eq 1 ]
+  [ "$(jq -r '.[0].kind' <<<"$row")" = do ]
+  [ "$(jq -r '.[0].card' <<<"$row")" = "$q" ]
+  [ "$(jq -r '.[0].sent' <<<"$row")" != null ]
+}
+
+@test "a typed card on a store task links to the ask the store kept" {
+  command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null || skip "no python3 with sqlite3"
+  export CHARTROOM_DB="$BATS_TEST_TMPDIR/state/chartroom/chartroom.db"
+  cr init >/dev/null
+  printf 'CHARTROOM_STORE=sqlite\n' >>"$CHARTROOM_HOME/config"
+  id="$(TITLE="Spare bin" new_task --backend command --command true)"
+  [ ! -e "$CHARTROOM_HOME/tasks/$id/meta.json" ]
+  dispatch_mark "$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  cr event "$id" blocked --needs human "The lead is out."
+  card="$(cr ask show "$q" --json)"
+  [[ "$(jq -r .for <<<"$card")" == ev-"$id"-* ]]
+  run cr ask answer "$q" --note "Done it"
+  [ "$status" -eq 0 ]
+  s="$(cr app snapshot --json)"
+  [ "$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)] | length' <<<"$s")" -eq 0 ]
+  [ "$(jq -r --arg id "$id" '.needs[] | select(.task == $id) | .card' <<<"$s")" = "$q" ]
+}
+
+@test "a typed card does not answer a later ask" {
+  id="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  cr event "$id" blocked --needs human "The lead is out."
+  run cr steer "$id" "use the near bin"
+  [ "$status" -eq 0 ]
+  wait_event "$id" ' exited: '
+  cr event "$id" decision "Which region? Options: (1) RECOMMENDED: east (2) west"
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -r '.[0].kind' <<<"$open")" = decide ]
+  [[ "$(jq -r '.[0].card' <<<"$open")" == ev-* ]]
+  [ "$(jq -r '.[0].card' <<<"$open")" != "$q" ]
+  [ "$(jq -c '.[0].answer.controls' <<<"$open")" = '["east","west"]' ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(jq -c --arg id "$id" --arg q "$q" '[.needs[] | select(.task == $id and .sent == null and .card == $q)] | length' <<<"$s")" -eq 0 ]
+}
+
+@test "approving a typed approve card records the approval" {
+  qid="$(cr ask --inbox approve "Ship the draft?")"
+  run cr ask answer "$qid" --via app - <<<'{"action":"approve"}'
+  [ "$status" -eq 0 ]
+  words="$(cr ask show "$qid" --json | jq -r .answer.words)"
+  [[ "$words" == *"Approved"* ]]
+  [[ "$words" == *"Ship the draft?"* ]]
+  cid="$(cr ask --inbox approve "Hold the other draft?")"
+  run cr ask answer "$cid" --via app - <<<'{"action":"changes","note":"hold the label"}'
+  [ "$status" -eq 0 ]
+  [[ "$(cr ask show "$cid" --json | jq -r .answer.words)" == *"Requested changes: hold the label"* ]]
+  id="$(TITLE="Ship the draft" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  tid="$(cr ask "$id" approve "Ship the draft?")"
+  cr event "$id" decision --class plan "Ready for a look."
+  run cr ask answer "$tid" --via app - <<<'{"action":"approve"}'
+  [ "$status" -eq 0 ]
+  [[ "$(cr ask show "$tid" --json | jq -r .answer.words)" == *"Approved Ship the draft?"* ]]
+}
+
+@test "a worker cannot post a typed card as JSON on another task or the inbox" {
+  own="$(new_task --backend command --command true)"
+  other="$(new_task --backend command --command true)"
+  export CHARTROOM_TASK="$own"
+  run cr ask - <<<"$(jq -nc --arg t "$other" '{title:"Keep it", task:$t, asked_by:"xo", questions:[{text:"Plug the lead back in", type:"do"}]}')"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only on its own task"* ]]
+  run cr ask - <<<'{"title":"Inbox","inbox":true,"questions":[{"text":"Plug the lead back in","type":"do"}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"may not post --inbox"* ]]
+  [ "$(cr ask list --all --json | jq '[.[] | select(.title == "Keep it" or .title == "Inbox")] | length')" -eq 0 ]
+  qid="$(cr ask - <<<"$(jq -nc --arg t "$own" '{title:"Own lead", task:$t, asked_by:"xo", questions:[{text:"Plug the lead back in", type:"do"}]}')")"
+  [ "$(cr ask show "$qid" --json | jq -r .asked_by)" = worker ]
+  unset CHARTROOM_TASK
+  spoof="$(cr ask - <<<'{"title":"Spoofed","asked_by":"worker","questions":[{"text":"Keep the old form?","type":"approve"}]}')"
+  [ "$(cr ask show "$spoof" --json | jq -r .asked_by)" = xo ]
+}
+
+@test "a word in parentheses stays inside the option" {
+  id="$(TITLE="Which call" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" decision "Which call? Options: (1) RECOMMENDED: call the API (v2) directly (2) keep the old call"
+  [ "$(cr app snapshot --json | jq -c --arg id "$id" '.needs[] | select(.task == $id) | .answer.controls')" = '["call the API (v2) directly","keep the old call"]' ]
+  fid="$(TITLE="How fast" new_task --backend command --command true)"
+  dispatch_mark "$fid"
+  cr event "$fid" decision "Which pace? Options: (1) keep the old call (fast) (2) call the API"
+  [ "$(cr app snapshot --json | jq -c --arg id "$fid" '.needs[] | select(.task == $id) | .answer.controls')" = '["keep the old call (fast)","call the API"]' ]
+}
+
+@test "an explicit class other than plan is not a plan approval" {
+  id="$(TITLE="Spare bin" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" decision --class product "Approve the plan for the spare bin"
+  [ "$(cr app snapshot --json | jq -c --arg id "$id" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed}')" = '{"kind":"decide","type":null,"guessed":true}' ]
+}
+
+@test "a finished task keeps its review row" {
+  id="$(TITLE="Read the note" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" read "Read the note")"
+  cr event "$id" done "The note is written."
+  printf '# Report\n\nThe note.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  s="$(cr app snapshot --json)"
+  [ "$(jq -r --arg id "$id" '[.needs[] | select(.task == $id and .sent == null) | .kind] | join(",")' <<<"$s")" = review ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+}
+
+@test "flag tokens stay in the log and leave the status text" {
+  id="$(TITLE="Wire the parser" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" progress --phase building "Wiring the parser."
+  cr event "$id" blocked --needs human "The lead is out."
+  log="$(events "$id")"
+  grep -F -q ' progress: [phase:building] Wiring the parser.' <<<"$log"
+  grep -F -q ' blocked: [needs:human] The lead is out.' <<<"$log"
+  last="$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .last')"
+  [[ "$last" != *'[needs:'* ]]
+  [[ "$last" != *'[phase:'* ]]
+  [[ "$last" == *'The lead is out.'* ]]
+  lev="$(cr app snapshot --json | jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .last_event')"
+  [[ "$lev" != *'[needs:'* ]]
+  [[ "$lev" != *'[phase:'* ]]
+  [[ "$lev" == *'The lead is out.'* ]]
+  bev="$(cr board --json | jq -r --arg id "$id" '.lanes.needs_you[] | select(.id == $id) | .last_event')"
+  [[ "$bev" != *'[needs:'* ]]
+  [[ "$bev" == *'The lead is out.'* ]]
+}
+
+@test "typed ask and event flags refuse a bad form" {
+  id="$(new_task --backend command --command true)"
+  run cr ask no-such-task-zz do "Plug the lead back in"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not a task"* ]]
+  run cr ask "$id" do
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"needs its text"* ]]
+  run cr ask "$id" choose "Which bin?" --option
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--option needs a label"* ]]
+  run cr ask "$id" open "What should the label say?" --why
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--why needs its reason"* ]]
+  run cr ask "$id" choose "Which bin?" --note --option A --option B
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--note follows an --option"* ]]
+  run cr ask "$id" do "Plug the lead back in" --attach noslash
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--attach takes an artifact ref"* ]]
+  run cr ask "$id" do "Plug the lead back in" --nope
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown flag"* ]]
+  run cr ask "$id" do "Plug the lead back in" leftover
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unexpected argument"* ]]
+  run cr ask - <<<'{"title":"Bad","questions":[{"text":"Keep it?","type":"shrug"}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"type is do, choose, approve, read or open"* ]]
+  run cr ask - <<<'{"title":"One","questions":[{"text":"Which bin?","type":"choose","options":["Only one"]}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"choose needs at least two options"* ]]
+  run cr ask - <<<'{"title":"Open","questions":[{"text":"What should the label say?","type":"open"}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"open needs why"* ]]
+  run cr ask - <<<'{"title":"Back","returns":"paste","questions":[{"text":"Plug the lead back in","type":"do"}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"returns is output"* ]]
+  run cr ask - <<<'{"title":"Clip","attach":["noslash"],"questions":[{"text":"Plug the lead back in","type":"do"}]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"attach is a list of artifact refs"* ]]
+  run cr event "$id" decision --on ci "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--on goes with waiting"* ]]
+  run cr event "$id" blocked --phase building "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--phase goes with progress"* ]]
+  run cr event "$id" decision --class finance "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--class is plan"* ]]
+  run cr event "$id" blocked --needs vendor "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--needs is human or crew"* ]]
+  run cr event "$id" decision --class plan --class product "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--class given twice"* ]]
+  run cr event "$id" blocked --needs human --needs crew "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--needs given twice"* ]]
+  run cr event "$id" waiting --on ci --on review "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--on given twice"* ]]
+  run cr event "$id" progress --phase building --phase ci "no"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--phase given twice"* ]]
+}
+
 @test "the brief teaches the typed ask and still shows the Options form" {
   id="$(new_task --backend command --command true)"
   b="$CHARTROOM_HOME/tasks/$id/brief.md"

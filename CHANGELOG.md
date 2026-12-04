@@ -261,6 +261,13 @@ are stable from 0.1.0.
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
   now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
   in the task's events, a `commander:unjudged` card held at `PreToolUse`, and a deny at `PermissionRequest`.
+- A typed card stays on the ask it was posted for. Answering it keeps that row sent, and a newer
+  ask, a steer, or done or close withdraws an open typed card so it cannot replace a later ask.
+  Approving a typed approve card records the approval. A worker cannot post a typed card, positional
+  or JSON, on another task or the inbox, and the card's own `asked_by` is ignored. A word in
+  parentheses inside an option stays in that option. An explicit decision class other than plan is
+  not read as a plan approval. Flag tokens stay in the event line and are left off status, the
+  board and the desk text.
 - A verb the policy could not read ran as local work. `git $(echo push) --force origin main`,
   `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
   allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now the
