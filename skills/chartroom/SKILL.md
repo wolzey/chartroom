@@ -514,7 +514,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   neither (the worker could not take it then) is yours to relay with `steer`, as before. `chartroom ask withdraw
   <q-id>` takes back a card you no longer need. When a steer settles a typed ask, withdraw that
   card (`chartroom ask withdraw <q-id>`) so a later ask does not keep the old buttons. An open
-  typed card is also withdrawn when a newer ask, a steer, or done or close lands.
+  typed card is also withdrawn when a newer ask, a steer, or accept or close lands. A `done`
+  is that newer ask when the card was already tied to an earlier one. A card still unlinked,
+  or posted after `done`, stays on the review row.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

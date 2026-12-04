@@ -97,7 +97,19 @@ are stable from 0.1.0.
   posts only on its own task. Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
-  marked guessed.
+  marked guessed. A typed card records the event it belongs to when that ask is already open,
+  and when the ask is logged otherwise. A card still unlinked when `done` is logged, or posted
+  after it, stays on the review row. A card already tied to an earlier ask is withdrawn when
+  `done` lands, because that `done` is a newer ask. The desk row keeps its kind (decide,
+  approve, blocked, review) and the type rides on the answer. Answering the card keeps that
+  row sent. A newer ask, a steer, or accept or close withdraws an open typed card, so it
+  cannot replace a later ask. Approving a typed approve card records the
+  approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
+  a JSON card is refused when any question has a type, and whenever it is an inbox card. The
+  card's own `asked_by` is ignored. Option markers accept `(1, recommended)` and a trailing
+  RECOMMENDED, and a word in parentheses inside an option stays in that option. An explicit
+  decision class other than plan is not read as a plan approval. Flag tokens stay in the event
+  line and are left off status, the board and the desk text.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown
@@ -309,6 +321,15 @@ are stable from 0.1.0.
   `git --attr-source HEAD push --force origin main` cards as a push (it was allowed), and `git --config-env ... log` is
   no longer read-only. A Bash line the policy fails to read still meets the guards that read its text, so an error in
   the reader cannot turn a guard's deny into a card.
+||||||| parent of 0b7d55f (fix(ask): keep a typed declaration on the review row)
+- A typed card stays on the ask it was posted for. Answering it keeps that row sent, and a newer
+  ask, a steer, or done or close withdraws an open typed card so it cannot replace a later ask.
+  Approving a typed approve card records the approval. A worker cannot post a typed card, positional
+  or JSON, on another task or the inbox, and the card's own `asked_by` is ignored. A word in
+  parentheses inside an option stays in that option. An explicit decision class other than plan is
+  not read as a plan approval. Flag tokens stay in the event line and are left off status, the
+  board and the desk text.
+=======
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.
