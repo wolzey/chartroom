@@ -45,7 +45,7 @@ usage: chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
        chartroom ask list [--all] [--json]          open cards (--all: answered ones too)
        chartroom ask show <id> [--json]
 A typed ask is a card whose question carries a type. choose needs at least two --option labels
-(one of them --recommended; --note on an option asks for a short note with that button). open
+(mark one --recommended; --note on an option asks for a short note with that button). open
 needs --why. --returns output asks for a paste after Done it. A worker posts only on its own
 task; the XO may also use --inbox for a question that belongs to no task.
 A card (JSON):
@@ -430,16 +430,18 @@ ask_answer() {
   if [[ -n "$had" ]]; then
     die "ask answer: $id was already answered ($(jq -r '"by \(.via) at \(.at)" + (if .withdrawn then ", withdrawn" else "" end)' <<<"$had" 2>/dev/null || echo "earlier"))"
   fi
-  # A worker's ask is answerable only while it is the worker's open question: once the task moved
-  # on (the XO answered it in the terminal with steer, or the worker asked something newer), an
-  # answer from a view opened before then would reach the XO about a question already settled.
+  # An ask is answerable only while it is still the open question. Once the task moved on
+  # (a steer or a dispatch settled it, or a newer ask replaced it), an answer from a view
+  # opened before then would reach a question already settled. A posted card linked to an
+  # ask follows the same rule as the ask's own card. An unlinked card does not.
   if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
-    local task off last st
-    task="$(jq -r .task <<<"$card")"; off="${id##*-}"
-    IFS=$'\t' read -r last _ < <(app_last_ask "$task") || true
-    st="$(status_rows --id "$task" | jq -r '.state // empty')"
-    [[ "$last" == "$off" && "$st" =~ ^(decision|blocked|failed|awaiting-input)$ ]] ||
-      die "ask answer: $task has moved on since that question (it is ${st:-unknown} now$([[ "$last" != "$off" ]] && echo ", with a newer ask")); nothing was sent"
+    ask_refuse_moved "$(jq -r .task <<<"$card")" "${id##*-}"
+  else
+    local linked
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    if [[ "$linked" =~ ^ev-(.+)-([0-9]+)$ ]]; then
+      ask_refuse_moved "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" finished
+    fi
   fi
   local ans
   if [[ -n "$src" ]]; then
@@ -777,9 +779,10 @@ ask_bind_open() { # <task> <ev-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# Accept and close settle every open typed card on the task. A steer, a comment, a nudge,
-# a progress line and a newer ask do not: a card closes when it is answered, withdrawn by
-# name, or the task is accepted or closed.
+# Accept and close withdraw every open typed card. A steer or a dispatch records a terminal
+# answer on typed cards already linked to an earlier ask, so they leave the desk. An unlinked
+# card stays open and can still bind. A nudge, a comment, a progress line and a newer ask
+# do not answer one.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -789,10 +792,56 @@ ask_release_open() { # <task> <reason>
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
+# The steer or dispatch just logged is the boundary. Typed cards linked to an earlier ask
+# are answered from the terminal. An unlinked card stays open. The first answer wins.
+ask_settle_linked() { # <task>
+  local task="$1" f boundary cards card id linked off rec wrote=0
+  events_path_fresh "$task" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  boundary="$(LC_ALL=C awk '
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) at = pos
+      pos += length($0) + 1
+    }
+    END { if (at != "") print at }
+  ' "$f")"
+  [[ "$boundary" =~ ^[0-9]+$ ]] || return 0
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == ev-"$task"-* ]] || continue
+    off="${linked##*-}"
+    [[ "$off" =~ ^[0-9]+$ ]] || continue
+    if (( off < boundary )); then
+      rec="$(jq -n -c --arg id "$id" --arg at "$(now)" \
+        '{schema: 1, id: $id, at: $at, via: "terminal", answers: [], note: "the ask was settled", words: "the ask was settled"}')"
+      if ask_answer_put "$id" "$rec"; then wrote=1; fi
+    fi
+  done < <(jq -c '.[]' <<<"$cards")
+  [[ "$wrote" -eq 0 ]] || stamp_changed
+}
+
+# An ask is answerable only while that offset is still the open question and the task is
+# still on it. A posted card on a finished task is still that ask: review, done and closed
+# keep it (the answer is recorded and nothing is steered). Anything else is a stale tap.
+ask_refuse_moved() { # <task> <offset> [finished]
+  local task="$1" off="$2" last st states
+  IFS=$'\t' read -r last _ < <(app_last_ask "$task") || true
+  st="$(status_rows --id "$task" | jq -r '.state // empty')"
+  states='decision|blocked|failed|awaiting-input'
+  [[ "${3:-}" == finished ]] && states="${states}|review|done|closed"
+  [[ "$last" == "$off" && "$st" =~ ^($states)$ ]] ||
+    die "ask answer: $task has moved on since that question (it is ${st:-unknown} now$([[ "$last" != "$off" ]] && echo ", with a newer ask")); nothing was sent"
+}
+
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds a worker's card that was posted for it. Accept and close
-# withdraw every open typed card. A steer, a comment, a nudge and a progress line do not.
-# Other notes (a trust dialog, a closed review, a re-dispatch) are left alone.
+# withdraw every open typed card. A steer or a dispatch records a terminal answer on cards
+# linked to an earlier ask. A nudge, a comment, a progress line and other notes (a trust
+# dialog, a closed review) do not. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -801,9 +850,14 @@ ask_on_event() { # <task> <kind> <text>
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
       ask_bind_open "$id" "ev-${id}-${off}" ;;
+    steered)
+      # A nudge carries this prefix. It is not an answer, so the linked card stays open.
+      case "$text" in "[second-mate] "*) return 0 ;; esac
+      ask_settle_linked "$id" ;;
     note)
       case "$text" in
         accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
+        dispatched|dispatched\ *) ask_settle_linked "$id" ;;
       esac ;;
   esac
 }

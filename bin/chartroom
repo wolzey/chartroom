@@ -496,9 +496,10 @@ brief_report_steps() { # <id>
    is needed. Details follow under labels the app shows as blocks: \`Cause:\`,
    \`Options: (1) ... (2) ...\` (mark one RECOMMENDED), \`Need:\`, \`Report:\`; or pass them as
    \`--detail "<the rest>"\`, before the headline. Anything longer than a few lines goes in report.md.
-   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, declare how it is answered, one command per ask:
+   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, log the event first, then declare how it is answered, so the card binds to that ask. One command per ask:
+     CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
      CHARTROOM_HOME=$CR_HOME $CR_BIN ask $id do|choose|approve|read|open "<the ask>"
-   For example: \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\` then \`$CR_BIN event $id blocked --needs human "..."\`.
+   For example: \`$CR_BIN event $id blocked --needs human "..."\` then \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\`.
    \`choose\` needs at least two \`--option\` labels (mark one \`--recommended\`; \`--note\` on an option asks for a short note). \`open\` needs \`--why "<reason>"\`. \`--returns output\` asks them to paste a result after Done it. A worker asks only on its own task.
    Flags on the event, after the kind: \`decision --class plan|product|scope|authority|risk|technical\`, \`blocked\` or \`failed --needs human|crew\`, \`waiting --on ci|review|release|outside|crew\`, \`progress --phase <phase>\` (shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating, report-ready). The line format is unchanged.
    The commander reads your headline as a card in their app, often on a phone. Write it as one
@@ -1813,7 +1814,8 @@ accept_many() {
     local sid skind stext
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue
-      ask_on_event "$sid" "$skind" "$stext" || true
+      # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
+      ( ask_on_event "$sid" "$skind" "$stext" ) || true
     done <<<"$lines"
   fi
   for id in "${accepted[@]+"${accepted[@]}"}"; do
