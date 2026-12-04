@@ -2691,3 +2691,422 @@ EOF
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done
 }
+
+@test "Workspace, flag-prefixed, abbreviated and wrapper-launched publish forms card outward (additive over main)" {
+  local ev g want c got bad=0
+  while IFS='|' read -r ev g want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(review_verdict "$ev" "$g" "$c")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': [$ev $g] $c"; bad=1; }
+  done <<'EOF'
+# --- Existing publish rules remain intact (monotonicity over main) ---
+permission|[]|card commander:outward|npm publish
+permission|[]|card commander:outward|npm unpublish pkg@1.0.0
+permission|[]|card commander:outward|npm deprecate pkg@1.0.0 "old"
+permission|[]|card commander:outward|npm dist-tag add pkg@1.0.0 latest
+permission|[]|card commander:outward|npm owner add someone pkg
+permission|[]|card commander:outward|npm access public pkg
+permission|[]|card commander:outward|npm login
+permission|[]|card commander:outward|npm adduser
+permission|[]|card commander:outward|npm token create
+permission|[]|card commander:outward|npm team create @org:dev
+permission|[]|card commander:outward|npm org set org user
+permission|[]|card commander:outward|npm star pkg
+permission|[]|card commander:outward|npm run deploy
+permission|[]|card commander:outward|npm run publish
+permission|[]|card commander:outward|npm run release:patch
+permission|[]|card commander:outward|pnpm publish
+permission|[]|card commander:outward|pnpm -r publish
+permission|[]|card commander:outward|pnpm --recursive publish
+permission|[]|card commander:outward|pnpm --filter=pkg publish
+permission|[]|card commander:outward|yarn publish
+permission|[]|card commander:outward|yarn deploy
+permission|[]|card commander:outward|yarn release
+permission|[]|card commander:outward|bun publish
+permission|[]|card commander:outward|deno publish
+permission|[]|card commander:outward|jsr publish
+permission|[]|card commander:outward|cargo publish
+permission|[]|card commander:outward|poetry publish --build
+permission|[]|card commander:outward|uv publish
+permission|[]|card commander:outward|flit publish
+permission|[]|card commander:outward|hatch publish
+permission|[]|card commander:outward|pdm publish
+permission|[]|card commander:outward|gem push foo-1.0.gem
+permission|[]|card commander:outward|twine upload dist/*
+permission|[]|card commander:outward|dotnet nuget push pkg.nupkg
+permission|[]|card commander:outward|mvn deploy
+permission|[]|card commander:outward|./gradlew publish
+permission|[]|card commander:outward|gradle publish
+permission|[]|card commander:outward|npx semantic-release
+# --- Launcher catch-all for third-party CLIs (permission + pre-tool) ---
+permission|[]|card commander:outward|npx @changesets/cli publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npx @changesets/cli publish
+permission|[]|card commander:outward|npx nx release publish
+permission|[]|card commander:outward|npx sst deploy
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npx sst deploy
+permission|[]|card commander:outward|npx turbo run deploy
+permission|[]|card commander:outward|npx turbo run publish
+permission|[]|card commander:outward|npx lerna run publish
+permission|[]|card commander:outward|npx sls deploy
+permission|[]|card commander:outward|npx some-tool publish
+permission|[]|card commander:outward|bunx foo publish
+permission|[]|card commander:outward|pnpm dlx foo upload
+permission|[]|card commander:outward|yarn dlx @scope/cli deploy
+pre-tool|[]|card commander:outward|yarn dlx @scope/cli deploy
+permission|[]|card commander:outward|npx publish
+pre-tool|[]|card commander:outward|npx publish
+permission|[]|card commander:outward|npx -y publish
+permission|[]|card commander:outward|bunx publish
+permission|[]|card commander:outward|pnpm dlx publish
+permission|[]|card commander:outward|yarn dlx publish
+permission|[]|card commander:outward|npx deploy
+permission|[]|card commander:outward|npx upload
+permission|[]|card commander:outward|npx --from npm publish
+permission|[]|card commander:outward|npx --with npm publish
+permission|[]|card commander:outward|npx --dir npm publish
+permission|[]|card commander:outward|npx --python npm publish
+permission|[]|card commander:outward|npx --from semantic-release
+permission|[]|card commander:outward|npx --with release-it
+permission|[]|card commander:outward|bunx --from npm publish
+# --- Workspace and yarn npm publish forms (permission + pre-tool with grants) ---
+permission|[]|card commander:outward|yarn npm publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn npm publish
+permission|[]|card commander:outward|yarn npm publish --access public
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn npm publish --access public
+permission|[]|card commander:outward|yarn workspaces foreach -A npm publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn workspaces foreach -A npm publish
+permission|[]|card commander:outward|yarn workspaces foreach -A publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn workspaces foreach -A publish
+permission|[]|card commander:outward|yarn workspaces run publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn workspaces run publish
+permission|[]|card commander:outward|yarn workspaces run deploy
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn workspaces run deploy
+permission|[]|card commander:outward|npm -w pkg publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm -w pkg publish
+permission|[]|card commander:outward|npm --workspace pkg publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm --workspace pkg publish
+permission|[]|card commander:outward|npm -C dir publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm -C dir publish
+# --- Workspace flags after run / run-script ---
+permission|[]|card commander:outward|npm run -w pkg deploy
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm run -w pkg deploy
+permission|[]|card commander:outward|npm run -w pkg publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm run -w pkg publish
+permission|[]|card commander:outward|npm run --workspace pkg publish
+permission|[]|card commander:outward|npm run-script -w pkg release
+permission|[]|card commander:outward|pnpm run --filter pkg deploy
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|pnpm run --filter pkg deploy
+permission|[]|card commander:outward|bun run --filter pkg publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|bun run --filter pkg publish
+permission|[]|card commander:outward|yarn run --cwd x deploy
+permission|[]|card commander:outward|npm -p run deploy
+permission|[]|card commander:outward|npm run -p deploy
+permission|[]|card commander:outward|npm -w pkg run deploy
+permission|[]|card commander:outward|pnpm --filter pkg run deploy
+# --- Workspace forms of yarn/pnpm <script> shorthand ---
+permission|[]|card commander:outward|yarn workspace pkg deploy
+permission|[]|card commander:outward|yarn workspace pkg release
+permission|[]|card commander:outward|yarn workspaces foreach -A deploy
+permission|[]|card commander:outward|yarn workspaces foreach -A release
+permission|[]|card commander:outward|pnpm recursive release
+permission|[]|card commander:outward|pnpm --filter pkg release
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|pnpm --filter pkg release
+permission|[]|card commander:outward|yarn --cwd pkg release
+# --- Command word after '--' when no operand precedes it ---
+permission|[]|card commander:outward|npm -- publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm -- publish
+permission|[]|card commander:outward|npm -- publish --access public
+permission|[]|card commander:outward|npm -w pkg -- publish
+permission|[]|card commander:outward|npm --workspaces -- publish
+permission|[]|card commander:outward|npm -w pkg -- unpublish pkg@1
+permission|[]|card commander:outward|npm -- dist-tag add pkg@1 latest
+permission|[]|card commander:outward|npm -- deprecate pkg x
+permission|[]|card commander:outward|NODE_AUTH_TOKEN=x npm -- publish
+permission|[]|card commander:outward|env npm -- publish
+permission|[]|card commander:outward|bun -- publish
+permission|[]|card commander:outward|yarn -- npm publish
+permission|[]|card commander:outward|yarn npm -- publish
+permission|[]|card commander:outward|yarn workspaces foreach -A -- npm publish
+# --- Workspace, global-flag, corepack, and wrapper forms ---
+permission|[]|card commander:outward|npm --workspaces publish
+permission|[]|card commander:outward|npm --ws publish
+permission|[]|card commander:outward|npm --workspace=pkg publish
+permission|[]|card commander:outward|npm -wpkg publish
+permission|[]|card commander:outward|npm --prefix dir publish
+permission|[]|card commander:outward|npm -g publish
+permission|[]|card commander:outward|npm -p publish
+permission|[]|card commander:outward|npm -p -w pkg publish
+permission|[]|card commander:outward|npm -r publish
+permission|[]|card commander:outward|npm --recursive publish
+permission|[]|card commander:outward|npm --filter pkg publish
+permission|[]|card commander:outward|npm --filter publish
+permission|[]|card commander:outward|npm -F publish
+permission|[]|card commander:outward|npm --logdir publish
+permission|[]|card commander:outward|npm -w pkg --filter publish
+permission|[]|card commander:outward|npm --filter unpublish pkg@1
+permission|[]|card commander:outward|npm --filter deprecate pkg@1 old
+permission|[]|card commander:outward|npm --logdir dist-tag add pkg@1 latest
+permission|[]|card commander:outward|npm --loglevel=verbose publish
+permission|[]|card commander:outward|npm -w pkg unpublish foo@1.0.0
+permission|[]|card commander:outward|npm -w pkg deprecate foo@1.0.0 "old"
+permission|[]|card commander:outward|npm -w pkg dist-tag add foo@1.0.0 latest
+permission|[]|card commander:outward|npm -w pkg access set status=public pkg
+permission|[]|card commander:outward|npm --registry http://r owner add u pkg
+permission|[]|card commander:outward|pnpm -C dir publish
+permission|[]|card commander:outward|pnpm --filter pkg publish
+permission|[]|card commander:outward|pnpm -r --filter pkg publish
+permission|[]|card commander:outward|pnpm recursive publish
+permission|[]|card commander:outward|pnpm m publish
+permission|[]|card commander:outward|pnpm multi publish
+permission|[]|card commander:outward|pnpm multi release
+permission|[]|card commander:outward|yarn --cwd dir publish
+permission|[]|card commander:outward|yarn workspace pkg npm publish
+permission|[]|card commander:outward|yarn npm tag add foo@1.0.0 latest
+permission|[]|card commander:outward|yarn tag add pkg@1.0.0 latest
+permission|[]|card commander:outward|yarn workspaces foreach --all -pt npm publish
+permission|[]|card commander:outward|yarn workspaces foreach -A run deploy
+permission|[]|card commander:outward|yarn workspaces foreach -A --since deploy
+permission|[]|card commander:outward|yarn workspaces foreach -A --since publish
+permission|[]|card commander:outward|bun --cwd dir publish
+permission|[]|card commander:outward|bun --config publish
+permission|[]|card commander:outward|bun --workspace publish
+permission|[]|card commander:outward|bun -w publish
+permission|[]|card commander:outward|bun --filter pkg publish
+permission|[]|card commander:outward|deno --config deno.json publish
+permission|[]|card commander:outward|jsr --token x publish
+permission|[]|card commander:outward|hatch --color publish
+pre-tool|[]|card commander:outward|hatch --color publish
+permission|[]|card commander:outward|pdm -I publish
+pre-tool|[]|card commander:outward|pdm -I publish
+permission|[]|card commander:outward|cargo +nightly publish
+permission|[]|card commander:outward|cargo --manifest-path a/Cargo.toml publish
+permission|[]|card commander:outward|cargo -Z unstable-options publish
+permission|[]|card commander:outward|corepack npm -w pkg publish
+permission|[]|card commander:outward|corepack npm -- publish
+permission|[]|card commander:outward|corepack yarn npm publish
+permission|[]|card commander:outward|corepack yarn@4 npm publish
+permission|[]|card commander:outward|corepack pnpm -r publish
+permission|[]|card commander:outward|env NODE_AUTH_TOKEN=x npm -w pkg publish
+permission|[]|card commander:outward|NODE_AUTH_TOKEN=x npm -w pkg publish
+permission|[]|card commander:outward|time npm -w pkg publish
+permission|[]|card commander:outward|nice npm -w pkg publish
+permission|[]|card commander:outward|nice -n5 npm -w pkg publish
+permission|[]|card commander:unlisted|nice -n 5 npm -w pkg publish
+permission|[]|card commander:unlisted|nice -n 5 true
+permission|[]|card commander:unlisted|nice -n 5 npm test
+permission|[]|card commander:unlisted|nice 5 true
+permission|[]|card commander:unlisted|nice 10 git status
+permission|[]|card commander:outward|timeout 60 npm -w pkg publish
+permission|[]|card commander:outward|nohup npm -w pkg publish
+permission|[]|card commander:outward|command npm -w pkg publish
+permission|[]|card commander:outward|exec npm -w pkg publish
+permission|[]|card commander:outward|caffeinate npm -w pkg publish
+permission|[]|card commander:outward|stdbuf -oL npm -w pkg publish
+permission|[]|card commander:outward|xargs npm -w pkg publish
+permission|[]|card commander:outward|/usr/local/bin/npm -w pkg publish
+permission|[]|card commander:outward|bash -c 'npm -w pkg publish'
+# --- Arbitrary and unknown valued flags before the verb ---
+permission|[]|card commander:outward|npm --proxy http://127.0.0.1:9 publish
+permission|[]|card commander:outward|npm --editor vi publish
+permission|[]|card commander:outward|npm --omit dev publish
+permission|[]|card commander:outward|npm --before 2020-01-01 publish
+permission|[]|card commander:outward|npm --fetch-retries 0 publish
+permission|[]|card commander:outward|npm --auth-type web publish
+permission|[]|card commander:outward|npm -w a --fetch-timeout 1 publish
+permission|[]|card commander:outward|npm --userconfig x publish
+permission|[]|card commander:outward|npm -w x publish
+permission|[]|card commander:outward|npm --unknown-flag x publish
+permission|[]|card commander:outward|pnpm --virtual-store-dir x publish
+permission|[]|card commander:outward|uv --allow-insecure-host x publish
+permission|[]|card commander:outward|yarn --proxy http://127.0.0.1:9 publish
+permission|[]|card commander:outward|yarn --mutex network publish
+# --- Explicit true/false values after npm boolean switches ---
+permission|[]|card commander:outward|npm --workspaces true publish
+permission|[]|card commander:outward|npm --dry-run false publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npm --dry-run false publish
+permission|[]|card commander:outward|npm --json true publish
+permission|[]|card commander:outward|npm -w pkg --json true publish
+permission|[]|card commander:outward|npm --if-present true run deploy
+permission|[]|card commander:outward|npm --ignore-scripts false dist-tag add p@1 latest
+# --- npm publish/unpublish/deprecate abbreviations, camelCase, and run aliases ---
+permission|[]|card commander:outward|npm pu
+permission|[]|card commander:outward|npm pub
+permission|[]|card commander:outward|npm publ
+permission|[]|card commander:outward|npm publis
+permission|[]|card commander:outward|npm unp pkg@1.0.0
+permission|[]|card commander:outward|npm unpub pkg@1.0.0
+permission|[]|card commander:outward|npm dep pkg@1.0.0 "old"
+permission|[]|card commander:outward|npm depr pkg@1.0.0 "old"
+permission|[]|card commander:outward|npm -w pkg dep pkg@1.0.0 "old"
+permission|[]|card commander:outward|npm und pkg@1.0.0
+permission|[]|card commander:outward|npm unde pkg@1.0.0
+permission|[]|card commander:outward|npm undep pkg@1.0.0
+permission|[]|card commander:outward|npm -w pkg undep pkg@1.0.0
+permission|[]|card commander:outward|npm undeprecate pkg@1.0.0
+permission|[]|card commander:outward|npm distTag add pkg@1.0.0 latest
+permission|[]|card commander:outward|npm rum deploy
+permission|[]|card commander:outward|npm urn deploy
+permission|[]|card commander:outward|npm run-s deploy
+permission|[]|card commander:outward|npm run-sc deploy
+permission|[]|card commander:outward|npm -w pkg run-s publish
+# --- npm exec, npx, and pnpm/yarn known publish CLIs ---
+permission|[]|card commander:outward|npx npm publish
+permission|[]|card commander:outward|npm exec -- env npm unpublish p
+permission|[]|card commander:outward|npm exec foo publish
+permission|[]|card commander:outward|npm exec npm publish
+permission|[]|card commander:outward|npm exec -- npm publish
+permission|[]|card commander:outward|npm x -- npm publish
+permission|[]|card commander:outward|npm exe -- npm publish
+permission|[]|card commander:outward|npm exec -- semantic-release
+permission|[]|card commander:outward|npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm unpublish pkg@1.0.0
+permission|[]|card commander:outward|npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- npm exec -- semantic-release
+permission|[]|card commander:outward|pnpm changeset publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|pnpm changeset publish
+permission|[]|card commander:outward|yarn changeset publish
+permission|[]|card commander:outward|yarn lerna publish
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|yarn lerna publish
+permission|[]|card commander:outward|pnpm lerna publish
+permission|[]|card commander:outward|yarn run lerna publish
+permission|[]|card commander:outward|pnpm jsr publish
+# --- Non-publish invocations of release CLIs stay unlisted ---
+permission|[]|card commander:unlisted|goreleaser check
+permission|[]|card commander:unlisted|goreleaser build --snapshot
+permission|[]|card commander:unlisted|semantic-release --dry-run
+# --- Workspaces named like registry verbs stay allowed ---
+permission|[]|allow local:bash|npm -w auth test
+permission|[]|allow local:bash|npm -w auth run build
+permission|[]|allow local:bash|npm --workspace auth run build
+permission|[]|allow local:bash|npm -w org test
+permission|[]|allow local:bash|npm --prefix org run build
+permission|[]|allow local:bash|npm -w team run lint
+permission|[]|allow local:bash|npm -w access test
+permission|[]|allow local:bash|npm -w token run build
+permission|[]|allow local:bash|npm -w pub run build
+permission|[]|allow local:bash|npm -w login run dev
+permission|[]|allow local:bash|npm -w publish run build
+permission|[]|allow local:bash|npm run -w auth build
+permission|[]|allow local:bash|pnpm --filter org build
+permission|[]|allow local:bash|pnpm -C org test
+permission|[]|allow local:bash|pnpm --filter team test
+permission|[]|allow local:bash|pnpm -F access run build
+permission|[]|allow local:bash|yarn --cwd token test
+permission|[]|allow local:bash|bun --cwd star test
+# --- Ordinary bin invocations and dev commands stay allowed ---
+permission|[]|allow local:bash|yarn jest publish
+permission|[]|allow local:bash|pnpm vitest publish
+permission|[]|allow local:bash|pnpm tsc --outDir publish
+permission|[]|allow local:bash|yarn workspaces run test
+permission|[]|allow local:bash|yarn workspaces run build
+permission|[]|allow local:bash|yarn workspaces foreach -A --exclude deploy run build
+permission|[]|allow local:bash|yarn workspaces foreach --from release run build
+permission|[]|allow local:bash|yarn workspaces foreach -A --include publish run test
+permission|[]|allow local:bash|yarn workspace pkg --cwd deploy test
+permission|[]|allow local:bash|npm --prefix publish run build
+permission|[]|allow local:bash|yarn workspace release test
+permission|[]|allow local:bash|pnpm recursive --filter web test
+# On main (3633b9e), publish_kind strips pnpm recursive|m|multi before positional, so a ship-named filter cards outward
+permission|[]|card commander:outward|pnpm recursive --filter deploy test
+permission|[]|card commander:outward|pnpm m -F release build
+permission|[]|card commander:outward|pnpm multi --filter deploy test
+permission|[]|allow local:bash|npm view react dist-tags
+permission|[]|allow local:bash|npm -w pkg view react dist-tags
+permission|[]|allow local:bash|npm --json view react dist-tags
+permission|[]|allow local:bash|npm info react dist-tags
+permission|[]|allow local:bash|pnpm view react dist-tags
+permission|[]|allow local:bash|pnpm --filter pkg view react dist-tags
+permission|[]|allow local:bash|yarn info react dist-tags
+permission|[]|allow local:bash|yarn --cwd dir info react dist-tags
+permission|[]|allow local:bash|npm i deprecate
+permission|[]|allow local:bash|npm ls deprecate
+permission|[]|allow local:bash|npm install publish
+permission|[]|allow local:bash|npm run pub
+permission|[]|allow local:bash|npm profile get
+permission|[]|allow local:bash|npm -w pkg profile get
+permission|[]|allow local:bash|bun test publish
+permission|[]|allow local:bash|deno test publish
+permission|[]|allow local:bash|cargo test login
+permission|[]|allow local:bash|cargo test owner
+permission|[]|allow local:bash|cargo test pub
+permission|[]|allow local:bash|cargo test release
+permission|[]|allow local:bash|npx jest token
+permission|[]|allow local:bash|npx playwright test login
+permission|[]|allow local:bash|uv run pytest -k login
+permission|[]|allow local:bash|dotnet test --filter login
+permission|[]|allow local:bash|bun test login
+permission|[]|allow local:bash|deno test login
+permission|[]|allow local:bash|pnpm test access
+permission|[]|allow local:bash|npm test -- --grep access
+permission|[]|allow local:bash|npm i -D wrangler
+permission|[]|allow local:bash|pnpm add -D aws-cdk
+permission|[]|allow local:bash|yarn add firebase-tools
+permission|[]|allow local:bash|npm i serverless
+permission|[]|allow local:bash|npm uninstall vercel
+permission|[]|allow local:bash|npm ls wrangler
+permission|[]|allow local:bash|npm install acc
+permission|[]|allow local:bash|npm ls org
+permission|[]|allow local:bash|npx eslint src/deploy
+permission|[]|allow local:bash|npx vitest run test/publish
+permission|[]|allow local:bash|pnpm exec tsc -p packages/upload
+permission|[]|allow local:bash|npx prettier --check scripts/publish
+permission|[]|allow local:bash|yarn workspace deploy run build
+permission|[]|allow local:bash|uv run python manage.py upload
+permission|[]|allow local:bash|npm test
+permission|[]|allow local:bash|npm ci
+permission|[]|allow local:bash|npm pack
+permission|[]|allow local:bash|npm version
+permission|[]|allow local:bash|npm -w pkg run build
+permission|[]|allow local:bash|yarn workspaces foreach -A run test
+permission|[]|allow local:bash|pnpm -r test
+permission|[]|allow local:bash|pnpm exec vitest
+permission|[]|allow local:bash|npx jest
+permission|[]|allow local:bash|npx jest -c jest.config.js
+permission|[]|allow local:bash|npx eslint -c .eslintrc
+permission|[]|allow local:bash|npx -y eslint -c .eslintrc
+permission|[]|allow local:bash|npm exec -- tsc
+permission|[]|allow local:bash|npm exec -- eslint -c .eslintrc
+permission|[]|allow local:bash|cargo +stable clippy
+permission|[]|allow local:bash|bun test
+# --- Bare, empty, or cut-off invocations return valid verdicts without error ---
+permission|[]|card commander:elsewhere|npm ''
+permission|[]|allow local:bash|npm --
+permission|[]|allow local:bash|npx
+permission|[]|allow local:bash|pnpm -r
+permission|[]|allow local:bash|yarn workspaces foreach
+permission|[]|allow local:bash|yarn workspace
+permission|[]|allow local:bash|bun --
+permission|[]|allow local:bash|cargo +x
+EOF
+  [ "$bad" -eq 0 ]
+
+  # Deeply nested npm exec / pnpm m with unknown flags must hit the depth cap, card outward, and finish well under 1s
+  local nested32="npm" nested200="npm" nested_pnpm="pnpm" i t0 t1 elapsed got
+  for ((i = 0; i < 32; i++)); do
+    nested32+=" exec --u npm"
+    nested_pnpm+=" m --u m"
+  done
+  for ((i = 0; i < 66; i++)); do
+    nested200+=" exec --u npm"
+  done
+  for c in "$nested32 test; npm publish" "$nested32 test" "$nested200 test" "$nested_pnpm test"; do
+    t0="$(jq -n 'now * 1000 | floor')"
+    got="$(review_verdict pre-tool '[]' "$c")"
+    t1="$(jq -n 'now * 1000 | floor')"
+    elapsed=$((t1 - t0))
+    [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
+    [ "$elapsed" -lt 1000 ] || { echo "nested line took ${elapsed}ms (>= 1000ms)"; return 1; }
+  done
+
+  # Long leading-flag chains hit lead_cap, card as unreadable (elsewhere), and stay linear (under 1s on Mac, <5s on CI)
+  local long_opts="npm"
+  for ((i = 0; i < 3000; i++)); do
+    long_opts+=" --u a"
+  done
+  for c in "$long_opts publish" "$long_opts test"; do
+    t0="$(jq -n 'now * 1000 | floor')"
+    got="$(review_verdict pre-tool '[]' "$c")"
+    t1="$(jq -n 'now * 1000 | floor')"
+    elapsed=$((t1 - t0))
+    [[ "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:elsewhere, got '$got' for long-opts line"; return 1; }
+    [ "$elapsed" -lt 5000 ] || { echo "3000-pair line took ${elapsed}ms (>= 5000ms)"; return 1; }
+  done
+}

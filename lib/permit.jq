@@ -611,23 +611,27 @@ def verb_opts($h):
 # arity, or the word after --. As [{i (its index), m (right after such an option: maybe a value)}].
 # Also from <o>: w, words that act as options there (pnpm recursive); plus, a leading +word is one
 # (cargo +nightly); tf, a true or false after a no-value option is its value (npm --json false).
+def lead_cap: 64;
 def opt_walk_st($o; $from):
-  . as $a
-  | reduce range($from; $a | length) as $i ({at: [], vals: [], stop: false, pf: false, sk: false, dd: false};
-      $a[$i] as $x
-      | if .stop then .
-        elif .sk then .sk = false | .vals += [$i]
-        elif .dd then .at += [{i: $i, m: false}] | .stop = true
-        elif $x == "--" then .dd = true | .pf = false
-        elif ($x | startswith("-")) then
-          (if ($x | test("=")) then .pf = false | .bt = false
-           elif ($x | startswith("--no-")) or ($x | IN($o.b[])) then .pf = false | .bt = ($o.tf // false)
-           elif ($x | IN($o.v[])) then .sk = true | .pf = false | .bt = false
-           else .pf = true | .bt = false end)
-        elif .bt and ($x | IN("true", "false")) then .bt = false
-        elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) or ($x | IN(($o.w // [])[]))
-             or (($o.plus // false) and ($x | startswith("+")) and (.at | length) == 0) then .pf = false | .bt = false
-        else .at += [{i: $i, m: .pf}] | .bt = false | (if .pf then .pf = false else .stop = true end) end);
+  . as $a | ($a | length) as $n
+  | {i: $from, at: [], vals: [], stop: false, pf: false, sk: false, dd: false, bt: false, cap: false}
+  | until(.i >= $n or .stop or .cap;
+      if (.i - $from) >= lead_cap then .cap = true
+      else $a[.i] as $x
+        | .i += 1
+        | if .sk then .sk = false | .vals += [.i - 1]
+          elif .dd then .at += [{i: (.i - 1), m: false}] | .stop = true
+          elif $x == "--" then .dd = true | .pf = false
+          elif ($x | startswith("-")) then
+            (if ($x | test("=")) then .pf = false | .bt = false
+             elif ($x | startswith("--no-")) or ($x | IN($o.b[])) then .pf = false | .bt = ($o.tf // false)
+             elif ($x | IN($o.v[])) then .sk = true | .pf = false | .bt = false
+             else .pf = true | .bt = false end)
+          elif .bt and ($x | IN("true", "false")) then .bt = false
+          elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) or ($x | IN(($o.w // [])[]))
+               or (($o.plus // false) and ($x | startswith("+")) and (.at | length) == 0) then .pf = false | .bt = false
+          else .at += [{i: (.i - 1), m: .pf}] | .bt = false | (if .pf then .pf = false else .stop = true end) end
+      end);
 def opt_walk($o; $from): opt_walk_st($o; $from) | .at;
 # git's global options that take the next word as their value (git --attr-source HEAD push).
 def git_vopts: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env"];
@@ -764,12 +768,17 @@ def pm_script:
 # The words that may be the script node (or bun) runs, past its options as opt_walk reads them
 # (the code or module of -e, -p, -r, --import is never one); their indexes in args.
 def script_at: .head as $h | [.args | opt_walk(verb_opts($h); 0)[] | .i];
+# How deep the reader follows nested commands or launchers. Past it, and wherever the reader
+# could not be sure of the line, it adds an unread mark: the commander's look (seg_classes).
+def sh_cap: 8;
 # A command (seg_cmd), unread when a word that names what runs cannot be resolved (unres_word:
 # the command, its verb, the program a runner launches, node's script); then what a runner
 # launches (launched), a runner's own shell script as sh -c (runner_sh), and the package
 # manager node runs by its script, each as if run directly, so their own rules apply (an inline
 # script, a publish). <raw>: [command] + args with their quotes.
-def seg_launch($raw):
+def seg_launch($raw; $d):
+  if $d > sh_cap then . + {unread: true}
+  else
   ([.path] + .args) as $w
   | ($w | launched) as $l
   | (if (($raw | length) > 0 and ($raw[0] | unres_word(true)))
@@ -779,20 +788,26 @@ def seg_launch($raw):
      then . + {unread: true} else . end)
     | ([val_at[] | $raw[. + 1] | select(. != null and (value_reads({}) | not))] as $vx
        | if ($vx | length) > 0 then . + {valx: $vx} else . end),
-    ((($l.at[] | [., false]), ($l.soft[] | [., true])) as [$j, $soft]
-     | ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
-     | select(($sw.w | length) > 0)
+    (. as $cur
+     | ([((($l.at[] | [., false]), ($l.soft[] | [., true])) as [$j, $soft]
+         | (if $w[$j] == "exec" then {w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []}
+            else ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) end) as $sw
+         | select(($sw.w | length) > 0)
+         | {sw: $sw, soft: $soft})] | unique_by([.sw.w, .soft])[])
+     | .sw as $sw | .soft as $soft
      | ($raw[(($w | length) - ($sw.w | length)):]) as $r
-     | . + {env: (.env + $sw.env), sudo: (.sudo or $sw.sudo), xargs: (.xargs or $sw.xargs), soft: ((.soft // false) or $soft),
-            wrappers: (.wrappers + [.head] + $sw.wrapped), path: ($sw.w[0] | sub("@[^@/]*$"; "")), args: $sw.w[1:], redirs: [], ins: []}
-     | .head = (.path | split("/") | (last // "")) | seg_launch($r)),
+     | $cur + {env: ($cur.env + $sw.env), sudo: ($cur.sudo or $sw.sudo), xargs: ($cur.xargs or $sw.xargs), soft: (($cur.soft // false) or $soft),
+               wrappers: ($cur.wrappers + [$cur.head] + $sw.wrapped), path: ($sw.w[0] | sub("@[^@/]*$"; "")), args: $sw.w[1:], redirs: [], ins: []}
+     | .head = (.path | split("/") | (last // "")) | seg_launch($r; $d + 1)),
     (($w | runner_script($w)) as $sc
      | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: []}),
     (select(.head | IN("node", "nodejs", "bun"))
      | script_at[] as $k
      | (.args[$k] | pm_script) as $pm | select($pm != null)
      | . + {wrappers: (.wrappers + [.head]), path: .args[$k], head: $pm, args: .args[($k + 1):], redirs: [], ins: []}
-     | seg_launch($raw[($k + 1):]));
+     | seg_launch($raw[($k + 1):]; $d + 1))
+  end;
+def seg_launch($raw): seg_launch($raw; 0);
 # One command from its tokens; none when it has no words and redirects nothing. (A line of
 # redirects alone still writes or reads: `>f` truncates f, zsh's `>>f <g` copies g into it, and
 # zsh's `<f` prints f.) <ins>: the files it reads by `<` (never a <<< string or a heredoc).
@@ -840,9 +855,6 @@ def sh_scripts:
     (if any($x.w[]; split("/") | last | IN(shells[])) then range(0; $x.w | length) as $i | select($x.w[$i] == "<<<") | $x.v[$i] else empty end),
     (if $k < ($x.w | length) and $x.w[$k] == "eval" then $x.v[$k + 1:] | join(" ") else empty end),
     ($x.w[$k:] | runner_script($x.v[$k:]));
-# How deep the reader follows nested commands. Past it, and wherever the reader could not be
-# sure of the line, it adds an unread command: the commander's look (seg_classes).
-def sh_cap: 8;
 def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], ins: [], unread: true};
 # A line, or one group of its tokens (sh_groups): each command, then the commands nested in it.
 # With <all>, the line's output may be a shell's script (see sh_lex). A {lax} text is a heredoc
@@ -998,6 +1010,145 @@ def publish_kind:
               else ($p1 | test("^(view|list|ls|diff|status|show|get|search|checkout|trace|lint|issues|ci-view)$") | not) end)
       then "glab \($p0) \($p1)"
     else null end;
+# Additive publish rules: never remove a card main's publish_kind already raises.
+# Strip workspace/directory flags (including after run/run-script) and workspace wrappers, then
+# apply main's existing publish rules to the stripped command. Known value flags consume their
+# value; unknown flags without "=" are read both ways so a valued flag never hides a publish.
+def pm_vopts($h):
+  if $h == "npm" then
+    IN("-w", "--workspace", "-C", "--prefix", "--cwd",
+       "--userconfig", "--globalconfig", "--cache", "--registry", "--loglevel",
+       "--scope", "--tag", "--otp", "--access", "--provenance-file", "--proxy", "--https-proxy",
+       "--ca", "--cafile", "--cert", "--key", "--editor", "--omit", "--include", "--before",
+       "--fetch-retries", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout", "--fetch-timeout",
+       "--auth-type", "--heading", "--user-agent", "--node-options")
+  elif $h == "pnpm" then
+    IN("-C", "--dir", "--filter", "-F", "--filter-prod", "--test-pattern",
+       "--changed-files-ignore-pattern", "--workspace-concurrency", "--loglevel", "--reporter",
+       "--config", "--store-dir", "--virtual-store-dir", "--lockfile-dir", "--modules-dir",
+       "--prefix", "--cwd")
+  elif $h == "yarn" then
+    IN("--cwd", "-C", "--prefix", "--filter", "-F", "--mutex", "--proxy", "--https-proxy",
+       "--link-folder", "--modules-folder", "--cache-folder", "--global-folder",
+       "--network-concurrency", "--network-timeout", "--registry",
+       "--from", "--include", "--exclude", "--jobs", "-j")
+  elif $h == "bun" then
+    IN("--cwd", "-C", "--filter", "-F", "--env-file", "--preload", "-r", "--define", "--port")
+  elif $h == "deno" then
+    IN("--config", "-c", "--import-map", "--lock", "--cert", "--location", "--log-level", "--token")
+  elif $h == "jsr" then IN("--token", "--config", "-c")
+  elif $h == "cargo" then IN("--manifest-path", "-Z", "--config", "-C", "--color", "--target-dir")
+  else false end;
+def pm_switches($h):
+  test("^--no-") or
+  (if $h == "npm" then
+     IN("-p", "--parseable", "-g", "--global", "-r", "--recursive", "--workspaces", "--ws",
+        "--dry-run", "--json", "--if-present", "--ignore-scripts", "--offline", "--prefer-offline",
+        "--prefer-online", "-y", "--yes", "-q", "--quiet", "-s", "--silent", "-d", "-dd", "-ddd", "-l", "--long")
+   elif $h == "pnpm" then
+     IN("-r", "--recursive", "-w", "--workspace-root", "-g", "--global", "--offline", "--silent", "-s", "--if-present")
+   elif $h == "yarn" then
+     IN("-A", "--all", "-p", "-t", "-pt", "-Apt", "--parallel", "--topological", "--topological-dev",
+        "--interlaced", "--verbose", "-v", "-s", "--silent", "--offline", "--json", "--recursive", "-r")
+   elif $h == "bun" then
+     IN("-w", "--workspace", "-g", "--global", "--silent", "--smol")
+   else false end);
+def lead_starts($h; $a):
+  ($a | length) as $n
+  | {i: 0, cur: true, nxt: false, out: [], cap: false}
+  | until(.i >= $n or ((.cur | not) and (.nxt | not)) or .cap;
+      if .i >= lead_cap then .cap = true
+      elif .cur | not then .i += 1 | .cur = true | .nxt = false
+      else $a[.i] as $t
+        | if $t == "--" then
+            (if .i + 1 < $n then .out += [.i + 1] else . end) | .i += 1 | .cur = false | .nxt = false
+          elif ($t | startswith("-")) or ($h == "cargo" and ($t | startswith("+"))) then
+            if ($t | contains("=")) or (($a[.i + 1] // "-") | startswith("-")) or ($h == "cargo" and ($t | startswith("+"))) then
+              .i += 1 | .cur = true | .nxt = false
+            elif ($t | pm_vopts($h)) then .i += 1 | .cur = false | .nxt = true
+            elif ($t | pm_switches($h)) then
+              if $h == "npm" and (($a[.i + 1] // "") | IN("true", "false")) then .i += 1 | .cur = false | .nxt = true
+              else .i += 1 | .cur = true | .nxt = false end
+            else .i += 1 | .cur = true | .nxt = true end
+          else
+            .out += [.i] | .i += 1 | .cur = .nxt | .nxt = false
+          end
+      end);
+def npm_pub_canon:
+  if test("^pu(b(l(i(s(h)?)?)?)?)?$") then "publish"
+  elif test("^unp(u(b(l(i(s(h)?)?)?)?)?)?$") then "unpublish"
+  elif test("^dep(r(e(c(a(t(e)?)?)?)?)?)?$") then "deprecate"
+  elif test("^und(e(p(r(e(c(a(t(e)?)?)?)?)?)?)?)?$") then "deprecate"
+  elif IN("dist-tags", "distTag", "distTags") then "dist-tag"
+  elif test("^run-s(c(r(i(p(t)?)?)?)?)?$") or IN("rum", "urn", "runScript") then "run"
+  else . end;
+def strip_env:
+  if length == 0 then .
+  elif (.[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .[1:] | strip_env
+  elif ((.[0] | split("/") | last // "") == "env") then
+    .[1:] | until(length == 0 or (.[0] | startswith("-") | not); .[1:]) | strip_env
+  else . end;
+def main_publish:
+  (.head as $h | (.args[0] // "") as $a0
+   | if ($h | IN("npm", "pnpm", "yarn", "bun")) and ($a0 | test(publish_verbs)) then "\($h) \($a0)"
+     else null end) // publish_kind;
+def publish_kind_extra($d):
+  if $d >= sh_cap then "nested package launcher"
+  else
+  .head as $h | .args as $a
+  | if $h == "corepack" then
+      lead_starts("corepack"; $a) as $ls
+      | if $ls.cap then "__unread__"
+        else (first($ls.out[] as $i
+           | ($a[$i] | sub("@[^@]*$"; "")) as $pm
+           | select($pm | IN("npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx"))
+           | {head: $pm, args: $a[($i + 1):]}
+           | (if ($pm | IN("npx", "pnpx", "bunx")) then main_publish else publish_kind_extra($d + 1) end)
+           | select(. != null)) // null) end
+    elif ($h | IN("npm", "pnpm", "yarn", "bun", "deno", "jsr", "cargo", "poetry", "uv", "flit", "hatch", "pdm")) then
+      lead_starts($h; $a) as $ls
+      | if $ls.cap then "__unread__"
+        else (first($ls.out[] as $i
+           | $a[$i:] as $s
+           | (if $h == "npm" then ($s[0] | npm_pub_canon) else $s[0] end) as $w
+           | ([$w] + $s[1:]) as $ns
+           | ({head: $h, args: $ns} | main_publish) as $mp
+           | if $mp != null then $mp
+             elif ($h | IN("npm", "pnpm", "yarn", "bun")) and ($w | IN("run", "run-script")) then
+               lead_starts($h; $s[1:]) as $rls
+               | if $rls.cap then "__unread__"
+                 else first($rls.out[] as $j
+                   | $s[(1 + $j):] as $rs
+                   | ({head: $h, args: ([$w] + $rs)} | main_publish)
+                     // (if $h == "yarn" and (($rs[0] // "") | IN("changeset", "lerna", "jsr")) then ({head: $rs[0], args: $rs[1:]} | main_publish) else null end)
+                   | select(. != null)) end
+             elif $h == "npm" and ($w | IN("exec", "exe", "x")) then
+               lead_starts("npm"; $s[1:]) as $els
+               | if $els.cap then "__unread__"
+                 else
+                   ([$els.out[] | $s[(1 + .):]] | unique) as $ess
+                   | (first($ess[] as $es | ({head: "npx", args: $es} | main_publish) | select(. != null) | "npm exec")
+                      // first([$ess[] | strip_env | select(length > 0)
+                                | (.[0] | split("/") | last // "") as $eh
+                                | select($eh | IN("npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx"))
+                                | {head: $eh, args: .[1:]}] | unique[]
+                               | (if (.head | IN("npx", "pnpx", "bunx")) then main_publish else publish_kind_extra($d + 1) end)
+                               | select(. != null))) end
+             elif $h == "yarn" and $w == "npm" then
+               ({head: "yarn", args: $s[1:]} | publish_kind_extra($d + 1) | select(. != null))
+             elif $h == "yarn" and $w == "tag" and ((first($s[1:][] | select(startswith("-") | not)) // "") | IN("add", "remove", "rm")) then "yarn tag"
+             elif $h == "yarn" and $w == "workspace" and ($s | length) >= 3 then
+               ({head: "yarn", args: $s[2:]} | publish_kind_extra($d + 1) | select(. != null))
+             elif $h == "yarn" and $w == "workspaces" and (($s[1] // "") | IN("foreach", "run")) then
+               ({head: "yarn", args: $s[2:]} | publish_kind_extra($d + 1) | select(. != null))
+             elif $h == "pnpm" and ($w | IN("recursive", "m", "multi")) then
+               ({head: "pnpm", args: $s[1:]} | publish_kind_extra($d + 1) | select(. != null))
+             elif ($h | IN("pnpm", "yarn")) and ($w | IN("changeset", "lerna", "jsr")) then
+               ({head: $w, args: $s[1:]} | main_publish | select(. != null))
+             else empty end) // null) end
+    else null end
+  end;
+def publish_kind_extra: publish_kind_extra(0);
 
 # Each commander match of one command, as {class, kind, seg}.
 # gh's words past its repository flag (-R/--repo <[HOST/]OWNER/REPO>, anywhere on the line: gh
@@ -1047,7 +1198,7 @@ def seg_classes:
         elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test("^(-f|-F|--field|--raw-field|--input)$|^--(field|raw-field|input)=")))) then {class: "outward", kind: "gh api write"}
         else empty end else empty end),
       (if $s | pm_publishes then {class: "outward", kind: "\($h) \([$s | verb_at[] | $s.args[.] | select(. != null and test(publish_verbs))] + [$a0] | first)"} else empty end),
-      ($s | publish_kind | if . != null then {class: "outward", kind: .} else empty end),
+      ($s | (publish_kind // publish_kind_extra) | if . == "__unread__" then {class: "elsewhere", kind: "a command line the policy cannot read"} elif . != null then {class: "outward", kind: .} else empty end),
       (if $h == "docker" and (($a0 | test("^(push|login|logout)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "docker push"} else empty end),
       (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
       (if ($h | test("^(slack|gog|mail|mailx|mutt|sendmail|msmtp|twilio|jira|acli|linear|osascript|terminal-notifier)$")) then {class: "outward", kind: "message (\($h))"} else empty end),
@@ -1417,6 +1568,7 @@ def bash_local_wr($R; $covered; $wr):
         then .ok = false
       elif $s.head == "git" and ($s | git_sub | .sub | test("^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$")) then .ok = false
       elif $s | pm_publishes then .ok = false
+      elif ($s | (publish_kind // publish_kind_extra)) != null then .ok = false
       elif ($s.head | IN("curl", "wget")) and (($s | urls) as $u | ($u | length) == 0 or ($u | all(is_local_url) | not)) then .ok = false
       elif $s.head == "open" and ($s.args | all(startswith("-") or is_local_url) | not) then .ok = false
       elif ($s | path_args | all(. as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) | not then .ok = false
