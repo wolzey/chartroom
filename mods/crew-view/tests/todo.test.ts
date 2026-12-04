@@ -78,7 +78,7 @@ describe('todoBandLines', () => {
     expect(doneRefusal({
       ref: 'p-a11a', type: 'permit', kind: 'permission', owner: 't-push', project: 'shop',
       text: 'Bash', label: 'allow: Bash', due: null, since: null, breaking: false, held: false, tickable: false,
-    })).toBe('a permission card clears when it is answered (Allow once, Always, or Deny), not from the list')
+    })).toBe('a permission card clears when it is answered with chartroom permit answer p-a11a once|always|deny, not from the list')
     // removeTodoRef handles items without an `artifacts` field (parsed from `artifacts: []`) without throwing
     expect(parsed.items[1]!.artifacts).toBeUndefined()
     const afterSub = removeTodoRef(parsed, 'i-7f3a/cover-note')

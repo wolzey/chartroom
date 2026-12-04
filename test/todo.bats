@@ -109,7 +109,7 @@ EOF
   [[ "$output" == *"t-decision waits on your decision: it clears when the XO relays your answer (/continue t-decision)"* ]]
   run cr todo done p-a11a
   [ "$status" -ne 0 ]
-  [[ "$output" == *"a permission card clears when it is answered (Allow once, Always, or Deny), not from the list"* ]]
+  [[ "$output" == *"a permission card clears when it is answered with chartroom permit answer p-a11a once|always|deny, not from the list"* ]]
   [ "$(cr todo --json | jq -c '[.items[].ref]')" = '["t-decision"]' ]
 }
 

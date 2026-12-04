@@ -95,12 +95,13 @@ board_json() { # [pr-states-file]
   local prs='{}'
   if [[ -n "$prs_file" && -s "$prs_file" ]]; then prs="$(jq -c 'if type == "object" then . else {} end' "$prs_file" 2>/dev/null || echo '{}')"; fi
   arts="$(artifacts_json --open)"
-  local _agents _usage _rows_json _inbox _cards='[]' permits permit_at permit_hold
+  local _agents _usage _rows_json _inbox _cards='[]' _inits='[]' permits permit_at permit_hold
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
-  if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json)"; fi
-  _inbox="$(jq -c --argjson cards "$_cards" '. + {cards: $cards}' <<<"$(inbox_with_relays)")"
+  if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json --all)"; fi
+  if declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
+  _inbox="$(jq -c --argjson cards "$_cards" --argjson initiatives "$_inits" '. + {cards: $cards, initiatives: $initiatives}' <<<"$(inbox_with_relays)")"
   # The same cards and the same hold as Needs me. lanes.jq requires the three arguments.
   permits='[]'
   if declare -F app_permits_json >/dev/null; then

@@ -1420,6 +1420,30 @@ cmd_resolve() {
   for a in "$@"; do case "$a" in --json) json=1 ;; *) q="$a" ;; esac; done
   q="$(tr '[:upper:]' '[:lower:]' <<<"$q" | sed -E 's/^[[:space:]]*\[?//; s/\]?[[:space:]]*$//')"
   [[ -n "$q" ]] || die "usage: chartroom resolve <id|short id> [--json]"
+  # A permission card: --json names the card and the task it stands in for. Plain output is the
+  # card id, so close and accept cannot treat it as the task.
+  if [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+    declare -F permit_ref >/dev/null 2>&1 || die "unknown id '$q' (not a task or an open inbox item)"
+    permit_ref "$q" || die "$PR_ERR"
+    if [[ $json -eq 1 ]]; then
+      local short title decision
+      short="$(jq -r --arg id "$PR_TASK" '.[$id] // $id' <<<"$(short_ids_json)")"
+      title="$(meta "$PR_TASK" title 2>/dev/null || true)"
+      events_path "$PR_TASK"
+      decision=""
+      if [[ -f "$EVENTS_PATH" ]]; then
+        decision="$(grep -E '^[^ ]+ decision: ' "$EVENTS_PATH" 2>/dev/null | tail -n 1 || true)"
+        decision="${decision#* decision: }"
+      fi
+      jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" --arg decision "$decision" \
+        '{type:"permit", id:$id, short_id:$id, task:$task, task_short:$short,
+          title:(if $title == "" then null else $title end), state:"permission",
+          decision:(if $decision == "" then null else $decision end)}'
+    else
+      printf '%s\n' "$PR_ID"
+    fi
+    return 0
+  fi
   local item="" task="" shorts
   if [[ "$q" =~ ^i-[0-9a-f]{4,}$ ]]; then
     item="$(inbox_items_json | jq -c --arg q "$q" '.waiting[] | select(.short_id == $q) | {type: "inbox", id: .short_id, short_id, section: "waiting", date, project, text}' | head -1)"
@@ -1656,12 +1680,21 @@ cmd_close() {
     local a rc=0 r
     for a in "$@"; do [[ "$a" != --discard ]] || die "close --discard takes one task, on the commander's explicit word"; done
     for a in "$@"; do
+      if [[ "$a" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+        echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
+        rc=1
+        continue
+      fi
       r=0; ( cmd_close "$(cmd_resolve "$a" 2>/dev/null || printf '%s' "$a")" ) || r=$?
       (( r == 0 )) || { rc=1; echo "chartroom: $a: not closed (above)" >&2; }
     done
     return "$rc"
   fi
-  local id="${1:-}" discard=0; [[ -n "$id" ]] || die "usage: chartroom close <id>... [--discard]"; need_task "$id"
+  local id="${1:-}" discard=0; [[ -n "$id" ]] || die "usage: chartroom close <id>... [--discard]"
+  if [[ "$id" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+    die "a permission card is answered with chartroom permit answer $id once|always|deny, not closed or accepted"
+  fi
+  need_task "$id"
   [[ "${2:-}" == --discard ]] && discard=1
   if [[ $discard -eq 0 && "$(state_of "$id")" == review ]]; then
     review_ready "$id" || die "cold review for $id has not finished; cannot close it yet"
@@ -1725,6 +1758,9 @@ cmd_accept() {
   [[ $skip -eq 0 || $# -eq 1 ]] || die "accept --skip-review takes exactly one task"
   [[ $# -gt 1 ]] && { accept_many "$@"; return; }
   local id st; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
+  if [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+    die "a permission card is answered with chartroom permit answer $1 once|always|deny, not closed or accepted"
+  fi
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
@@ -1754,6 +1790,11 @@ accept_many() {
   local a id st accepted=() lines="" rc=0 inbox cards shorts
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
+    if [[ "$a" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+      echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
+      rc=1
+      continue
+    fi
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }

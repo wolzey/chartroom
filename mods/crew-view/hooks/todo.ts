@@ -237,7 +237,7 @@ export function todoActions(item: TodoItem | null, list: TodoList, withHeld: boo
 export function doneRefusal(item: TodoItem): string | null {
   if (item.tickable && item.ref) return null
   if (item.type === 'permit' || item.kind === 'permission') {
-    return 'a permission card clears when it is answered (Allow once, Always, or Deny), not from the list'
+    return `a permission card clears when it is answered with chartroom permit answer ${item.ref ?? 'p-id'} once|always|deny, not from the list`
   }
   if (item.type === 'task') {
     if (item.kind === 'ready') return `${item.owner ?? 'this task'} is finished work awaiting your review: it clears when you accept or close it (o: /continue ${item.owner ?? ''})`.replace(/ \)$/, ')')
