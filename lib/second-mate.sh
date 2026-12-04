@@ -446,13 +446,12 @@ second_mate_state_get() { # <id>
 }
 
 second_mate_state_bump() { # <id> <stall_nudges|done_bounces|review_reworks>
-  local id="$1" key="$2" f lock i owner cur tmp log_sz=0
+  local id="$1" key="$2" f lock i owner me="${BASHPID:-$$}" cur tmp log_sz=0
   f="$(second_mate_state_file "$id")"
   lock="$(tdir "$id")/.sm-state.lock"
   mkdir -p "$(tdir "$id")"
-  for i in $(seq 1 100); do
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "${BASHPID:-$$}" >"$lock/pid"
+  for i in $(seq 1 200); do
+    if ln -s "$me" "$lock" 2>/dev/null; then
       cur="$(second_mate_state_get "$id")"
       if [[ "$key" == stall_nudges ]] && task_exists "$id"; then
         events_path_fresh "$id"
@@ -463,24 +462,29 @@ second_mate_state_bump() { # <id> <stall_nudges|done_bounces|review_reworks>
         .[$k] = ((.[$k] // 0) + 1)
         | (if $k == "stall_nudges" then .stall_log_bytes = $sz else . end)
         | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      rm -rf "$lock"
+      [[ "$(readlink "$lock" 2>/dev/null || true)" == "$me" ]] && rm -f "$lock" 2>/dev/null || true
       return 0
     fi
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
-    sleep 0.05
+    owner="$(readlink "$lock" 2>/dev/null || true)"
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
+      sleep 0.05
+      if [[ "$(readlink "$lock" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then
+        rm -f "$lock" 2>/dev/null || true
+        continue
+      fi
+    fi
+    sleep 0.02
   done
   return 1
 }
 
 second_mate_state_reset() { # <id> <stall_nudges|done_bounces|review_reworks>
-  local id="$1" key="$2" f lock i owner cur tmp
+  local id="$1" key="$2" f lock i owner me="${BASHPID:-$$}" cur tmp
   f="$(second_mate_state_file "$id")"
   [[ -s "$f" ]] || return 0
   lock="$(tdir "$id")/.sm-state.lock"
-  for i in $(seq 1 100); do
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "${BASHPID:-$$}" >"$lock/pid"
+  for i in $(seq 1 200); do
+    if ln -s "$me" "$lock" 2>/dev/null; then
       if [[ -s "$f" ]]; then
         cur="$(second_mate_state_get "$id")"
         tmp="$(mktemp "$f.tmp.XXXXXX")"
@@ -489,12 +493,18 @@ second_mate_state_reset() { # <id> <stall_nudges|done_bounces|review_reworks>
           | (if $k == "stall_nudges" then .stall_log_bytes = 0 else . end)
           | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
       fi
-      rm -rf "$lock"
+      [[ "$(readlink "$lock" 2>/dev/null || true)" == "$me" ]] && rm -f "$lock" 2>/dev/null || true
       return 0
     fi
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
-    sleep 0.05
+    owner="$(readlink "$lock" 2>/dev/null || true)"
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
+      sleep 0.05
+      if [[ "$(readlink "$lock" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then
+        rm -f "$lock" 2>/dev/null || true
+        continue
+      fi
+    fi
+    sleep 0.02
   done
   return 1
 }
@@ -912,7 +922,10 @@ second_mate_ensure_committed_entry() { # <task-id>
       return 0
     fi
     owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
+      sleep 0.05
+      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    fi
     sleep 0.05
   done
   return 1
@@ -1199,7 +1212,10 @@ second_mate_commit_offset() { # <task-id> <byte-offset>
       return 0
     fi
     owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
+      sleep 0.05
+      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    fi
     sleep 0.05
   done
   return 1
@@ -1308,7 +1324,10 @@ second_mate_audit_append() { # <json-object>
       return 0
     fi
     owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
+      sleep 0.05
+      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
+    fi
     sleep 0.05
   done
   printf '%s\n' "$1" >>"$f" || true
