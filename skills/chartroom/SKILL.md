@@ -515,16 +515,18 @@ others read between steps. `close` only marks it closed; its directory is never 
   [--note "..."]` (or an answer file) so the app's card closes; if that says it was already
   answered, the app's answer stands and has reached you as a `[commander ...]` wake. A worker's
   `decision` and an inbox question are cards already; nothing to post. When the commander answers
-  a worker's own ask in the app, chartroom steers the answer to that worker itself, and your wake
+  a worker's own ask in the app, chartroom steers the answer to that worker itself when the
+  task is still in flight, and your wake
   reads `Answered <task> directly from the app: the worker has it already (steered), so there is
   nothing to relay. ...`: note it, and don't steer it again. One that says a steer `is still being
   delivered` means: check the task's events for its `steered:` line before relaying. A wake with
-  neither (the worker could not take it then) is yours to relay with `steer`, as before. `chartroom ask withdraw
-  <q-id>` takes back a card you no longer need. When a steer settles a typed ask, withdraw that
-  card (`chartroom ask withdraw <q-id>`) so a later ask does not keep the old buttons. An open
-  typed card is also withdrawn when a newer ask, a steer, or accept or close lands. A `done`
-  is that newer ask when the card was already tied to an earlier one. A card still unlinked,
-  or posted after `done`, stays on the review row.
+  neither (the worker could not take it then) is yours to relay with `steer`, as before. An
+  answer on a task that is already finished is recorded and told to you; it does not steer
+  that worker or take the task out of review. `chartroom ask withdraw
+  <q-id>` takes back a card you no longer need. A typed card closes only when it is answered,
+  withdrawn by name (`chartroom ask withdraw <q-id>`), or its task is accepted or closed.
+  A steer, a comment, a nudge, or a progress event does not close it, and answering one
+  card does not cancel another. Do not withdraw a card because a steer landed.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

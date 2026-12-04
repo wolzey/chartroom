@@ -1110,3 +1110,23 @@ values_nowhere() { ! grep -rqE 'dev-secret-123|live-secret-456' "$1"; }
   until_true 'grep -qx CHARTROOM_NODE_CPU_BUDGET=70 "$DEV/node"'
   grep -qx CHARTROOM_NODE_MEM_BUDGET=65 "$DEV/node"
 }
+
+@test "pinned: a typed ask from the device reaches the desk with its event" {
+  export STUB_MODE=ask
+  pinned_setup
+  run cr dispatch "$ID"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  until_true 'ev_has " blocked: The lead is out."'
+  until_true 'cr ask list --all --json | jq -e --arg id "$ID" "[.[] | select(.task == \$id and .type == \"do\" and .questions[0].text == \"Plug the lead back in\")] | length == 1" >/dev/null'
+  card="$(cr ask list --all --json | jq -c --arg id "$ID" '[.[] | select(.task == $id and .type == "do")][0]')"
+  q="$(jq -r .id <<<"$card")"
+  forid="$(jq -r .for <<<"$card")"
+  [[ "$forid" == ev-"$ID"-* ]]
+  off="${forid##*-}"
+  line="$(tail -c +"$((off + 1))" "$CHARTROOM_HOME/tasks/$ID/events.log" | head -n 1)"
+  [[ "$line" == *"blocked: The lead is out." ]]
+  open="$(cr app snapshot --json | jq -c --arg id "$ID" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"blocked", type:"do", card:$q}')" ]
+}
