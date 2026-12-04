@@ -292,6 +292,10 @@ are stable from 0.1.0.
     `swift package-registry`, `npm run $(echo deploy)`, `git stash $(echo drop)`, `git branch $(echo -D) main`.
     `make -j deploy` now cards as `make deploy`: `-j` takes a value only when the next word is a literal number,
     as make does, so a substitution there (`make -j $(nproc)`) is read as a goal it may be, and cards.
+  - **A wrapper's name where a launcher fetches a package** (`npx time npm test`, `pnpm dlx env npm test`, `bunx nohup
+    ...`, `npm exec command ...`, `uvx time ...`) was stripped as the wrapper, and the line was allowed. Those launchers
+    fetch and run a package of that name, so it now cards as a package the policy does not list, and a grant no longer
+    covers a push it runs (`npx time git push origin <branch>` with the push grant).
   - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
   These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
   ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.

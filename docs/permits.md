@@ -319,7 +319,11 @@ All the rules live in one file. **First match wins:**
     that program's verdict: `npx git push origin main` and `pnpm exec git push` card as a push,
     `npx prettier --check .` and `pnpm exec jest` stay local. A program the policy does not list
     stays local, as through bare pnpm (`npx vite build`, `npx create-vite app`). One it lists
-    meets its own rules as if typed: `npx git branch -D main` and `npx tee ~/.zshrc` card.
+    meets its own rules as if typed: `npx git branch -D main` and `npx tee ~/.zshrc` card. Where a
+    launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`, `bun x`, `pnpm dlx`, `yarn dlx`),
+    a wrapper's name (`time`, `env`, `nohup`, `nice`, `command`, ...) is the package it fetches,
+    not the wrapper, and cards as a package the policy does not list: `npx time npm test`. The
+    words past it are still read as a command, so `npx time git push` is still a push.
   - **A Python or Ruby runner** does the same: `uv run`, `uvx`, `poetry run`, `pipenv run`,
     `pdm run`, `hatch run`, `rye run` and `bundle exec`. `uv run git push` and
     `bundle exec git push` card as a push; `uv run ruff check .` and `bundle exec rspec` stay
