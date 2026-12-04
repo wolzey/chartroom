@@ -2432,7 +2432,33 @@ def find_writes: "^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$";
 # sed editing in place: -i (in a cluster too), macOS's -I, and --in-place or any prefix getopt
 # takes for it (--in, --i).
 def sed_in_place: "^-[a-zA-Z0-9]*[iI]|^--i(n(-(p(l(a(c(e)?)?)?)?)?)?)?(=|$)";
-def seg_readonly:
+# The task this worker is on: the last name of its task directory. Empty when there is none.
+def own_task($R): ($R.task_dir // "") | sub("/+$"; "") | if . == "" then "" else (split("/") | last) end;
+# chartroom, after the same path and VAR=value shapes as any other head (bin/chartroom, a bare
+# name, CHARTROOM_HOME=… in front). event/status/… as before. ask only as
+# ask <this task> do|choose|approve|read|open "<text>" plus that form's own flags.
+# answer, withdraw, list, show, --inbox, --title, a file or JSON card, and any other task are not.
+def chartroom_readonly($task):
+  (.args[0] // "") as $a0
+  | if ($a0 | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")) then true
+    elif $a0 != "ask" or $task == "" or (.args[1] // "") != $task then false
+    elif ((.args[2] // "") | test("^(do|choose|approve|read|open)$") | not) then false
+    elif (.args | any(
+           . == "--inbox" or . == "--title" or . == "--context" or . == "--recommend" or . == "--project" or . == "--task"
+           or startswith("--inbox=") or startswith("--title=") or startswith("--context=")
+           or startswith("--recommend=") or startswith("--project=") or startswith("--task="))) then false
+    else reduce .args[3:][] as $w ({text: false, skip: false, ok: true};
+      if (.ok | not) then .
+      elif .skip then .skip = false
+      elif ($w | startswith("-")) then
+        if ($w | IN("--option", "--why", "--returns", "--attach")) then .skip = true
+        elif ($w | IN("--recommended", "--note")) then .
+        else .ok = false end
+      elif .text then .ok = false
+      else .text = true end) | .ok and .text and (.skip | not)
+    end;
+def seg_readonly: seg_readonly("");
+def seg_readonly($task):
   .head as $h | (ro_heads | index($h)) != null
   and (.head != "find" or (.args | any(test(find_writes)) | not))
   and (.head != "fd" or (.args | any(test("^-[A-Za-z0-9]*[xX]|^--exec")) | not))
@@ -2445,7 +2471,7 @@ def seg_readonly:
          # cluster or with its value glued on, -iX DELETE, -fquery=..., -XPUT: gh_api_write_word)
          or ($a0 == "api" and (.args | any(test(gh_api_write_word)) | not) and (gh_api_hidden | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
-  and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")))
+  and (.head != "chartroom" or chartroom_readonly($task))
   # (todo only lists: done, drop, keep and add tick, drop, keep or add the commander's asks)
   and (.head != "chartroom" or (.args[0] // "") != "todo" or (.args[1:] | all(IN("--json", "--all", "--color", "--no-color"))));
 
@@ -2896,7 +2922,7 @@ def bash_local_wr($R; $covered; $wr):
       # Any command (including reads) running when a candidate directory lies outside the work roots
       # is not local (a trailing `cd ..` with nothing after it stays allowed).
       elif ($cs | all(under_any($wr)) | not) then .ok = false
-      elif ($s | seg_readonly) then .
+      elif ($s | seg_readonly(own_task($R))) then .
       # A command that changes things, given a word the line cannot resolve ($X, $(...)): unknown.
       elif ($s.args | any(test("[$`]") and (test("[[:space:]]") | not))) then .ok = false
       # A script or binary inside the work roots (scripts/check.sh, ./gradlew, bin/tool): the
@@ -3164,7 +3190,7 @@ def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
         elif ($rest.verdict != "card" and ($q | bash_local($R))) then null
         elif ($R.cwd | under_any($wr) | not) then null
         elif ($q | bash_local_wr($R; $matched; $wr) | not) then null
-        elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly) or ($s.head | IN("", "export"))))
+        elif ($segs | all(. as $s | any($mt.cmd_words[]; . as $p | $s | ruling_seg_match($p)) or ($s | seg_readonly(own_task($R))) or ($s.head | IN("", "export"))))
              and ($matched | all(. as $s
                    | ($s.args | any(test("[$`]") and (test("[[:space:]]") | not)) | not)
                    and ($s | path_args | all(. as $pa | ($pa | test("[$`]") | not) and ($pa | resolve($R.cwd; $R.user_home) | under_any($wr + dev_roots))))))
@@ -3246,7 +3272,7 @@ def bash_tracked_writes($segs; $R):
                else ($cs[] | . as $c | $ra | resolve($c; $R.user_home)) end]
           else [] end)
       | .all_paths += ($seg_redirs + $seg_apaths + $seg_wpaths + $seg_epaths)
-      | .non_ro_paths += (if ($s | seg_readonly) or ($s.head | IN("", "export", "cd", "pushd", "popd")) then $seg_redirs else ($seg_redirs + $seg_apaths + $seg_wpaths) end)
+      | .non_ro_paths += (if ($s | seg_readonly(own_task($R))) or ($s.head | IN("", "export", "cd", "pushd", "popd")) then $seg_redirs else ($seg_redirs + $seg_apaths + $seg_wpaths) end)
       | (if ($s.head != "" and ($s.head | IN("cd", "pushd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
             and (($okc | not) or ($cs | length) == 0 or ($cs | all(under_any($wr)) | not))
          then .outside_exec = true else . end)

@@ -118,7 +118,11 @@ are stable from 0.1.0.
 - Typed asks. `chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"` posts a
   question card that says how it is answered (Done it / Couldn't do it, one button per option,
   Yes / No, Got it, or a text box). `choose` needs two options; `open` needs `--why`. A worker
-  posts only on its own task. Event flags ride in the same line as before: `decision --class`,
+  posts only on its own task. A worker runs that positional form on its own task with no
+  permission card, by the same install path as `chartroom event` (`bin/chartroom` or a bare
+  `chartroom`, with `CHARTROOM_HOME=` in front when the home is set). `ask answer`,
+  `ask withdraw`, `ask list`, `ask show`, `--inbox`, `--title`, a JSON or file card, and
+  another task's id still raise a card. Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
   marked guessed. A typed card records the event it belongs to when that ask is already open,
