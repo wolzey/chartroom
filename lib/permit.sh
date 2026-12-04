@@ -193,12 +193,18 @@ permit_query() { # <id> <event> <payload>
 # The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,
 # so a card's hold still ends inside the hook's own timeout of the wait + 60). Claude lets a call run
 # when its hook times out, so a line the policy is slow on must be cut off here. perl's alarm
-# (run_bounded) survives its exec into jq, so the alarm kills jq itself: 142 is a timeout.
+# survives its exec into jq, so the alarm kills jq itself: 142 is a timeout. A SIGALRM the hook's
+# parent ignored or blocked would pass through exec too, and jq would run to its end (CI's GNU
+# parallel pool did that), so perl sets it back to default and unblocks it first.
 permit_eval_secs() { # <var>
   cfg_set "$1" PERMIT_EVAL_SECS '' 20
   [[ "${!1}" =~ ^[1-9][0-9]?$ ]] && (( ${!1} <= 30 )) || printf -v "$1" '%s' 20
 }
-permit_decide() { local s; permit_eval_secs s; run_bounded "$s" jq -c -f "$CR_ROOT/lib/permit.jq" <<<"$1"; } # <query json> -> verdict json
+permit_decide() { # <query json> -> verdict json
+  local s; permit_eval_secs s
+  perl -e 'use POSIX (); $SIG{ALRM} = "DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM()));
+    alarm shift; exec @ARGV or exit 127' "$s" jq -c -f "$CR_ROOT/lib/permit.jq" <<<"$1"
+}
 
 # What a hook prints for its event: allow, deny <message>, or ask <reason> (PreToolUse only).
 permit_reply() { # <event> <allow|deny|ask> [message]
