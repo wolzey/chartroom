@@ -655,9 +655,11 @@ class Pusher:
     pushed (a home is read minutes apart when nobody looks, so the last read may be older than the
     answer). One pushed and then answered is withdrawn: a "close" push to the devices that got it
     (never to Apple's service, which revokes a subscription whose push shows nothing; the app
-    clears it there when it opens). An item whose route is fyi, below or fold is never pushed. A
-    missing route is still a desk item (a fleet sign-in has none). A daily FYI digest is not sent:
-    nothing routes to fyi yet."""
+    clears it there when it opens). An item routed to fyi or fold is not pushed. A card
+    still inside its hold is stamped below and is not pushed while that hold is running;
+    once the hold is over, a failed confirming read can still send it. A missing route is
+    still a desk item (a fleet sign-in has none). Landed ship work can route to FYI. A
+    daily FYI digest is not sent."""
 
     def __init__(self, hub, fleet, root, state_dir, mode, subject, hold=120):
         self.hub, self.fleet = hub, fleet
@@ -758,9 +760,9 @@ class Pusher:
         """The open items now; those not seen before, from a source read before, are new.
 
         Needs me items are listed when their route is the desk or absent: the push may send them.
-        A route of fyi, below or fold is not a desk item and is never pushed. Cards still inside
-        the hold live in `holding`. They are tracked so the clock runs, and not pushed until a
-        later read lists them. A key in both is the listed one.
+        A route of fyi or fold is not pushed. A card still inside its hold is stamped
+        below: it is tracked so the clock runs, and not pushed until a later read lists
+        it. A key in both is the listed one.
         """
         now, cur, read = iso(), {}, set()
         for name in list(self.hub.order):

@@ -19,8 +19,10 @@
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
 #                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
-#                a permission card the router has put on the desk. That card replaces a decision
-#                that is not breaking. A card still inside the hold is on no lane.
+#                a posted card, proposed initiative stories, and a permission card the router has
+#                put on the desk. That card replaces a decision that is not breaking; the decision
+#                stays on the card (its .decision). A card still inside the hold is on no lane.
+#                Live blocking permission cards lead the lane, nearest expiry first.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
 #                here.
@@ -79,6 +81,8 @@ now as $now
       title: ($t.title // $p.id), desc: ($p.desc // ""), project: ($t.project // null),
       kind: "permission", state: "permission", reason: "permission", lane: "needs_you",
       last_event: ($p.desc // ""), last_at: ($p.created // null),
+      expires_epoch: ($p.expires_epoch // null),
+      decision: ((($t.last_event // $t.last // "")) as $ev | if ($ev | startswith("decision: ")) then $ev[10:] else null end),
       blocking: ($p.blocking == true), missed: (($p.state // "open") != "open"),
       held: ($t.held // false), in_focus: ($t.in_focus != false), breaking: false,
       prs: [], files: [], reviews: [],
@@ -133,7 +137,36 @@ now as $now
        reason: (if .kind == "message" then "draft to send" else "runbook to run" end),
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}] as $desk_artifacts
+| [$inbox.cards[]?
+    | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > $now - 48 * 3600))
+    | select(({surface: "card"} | route).route == "desk")
+    | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
+       title, project: (.project // null),
+       text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),
+       questions: (.questions // []),
+       last_at: (.asked_at // null),
+       lane: "needs_you", state: "card",
+       reason: (if ((.questions // []) | length) > 1 then "round" else "posted card" end),
+       prs: [], files: [], artifacts: [],
+       breaking: false, in_focus: true, held: false}] as $desk_cards
+| [$inbox.initiatives[]?
+    | select((.progress.proposed // 0) > 0)
+    | select(({surface: "stories"} | route).route == "desk")
+    | {type: "initiative", id: ("stories-" + .id), short_id: ("stories-" + .id), initiative: .id,
+       title: ("Approve the stories of " + (.name // .id)),
+       text: ("The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them."),
+       project: null, last_at: (.created // null),
+       lane: "needs_you", state: "initiative", reason: "stories",
+       prs: [], files: [], artifacts: [],
+       breaking: false, in_focus: true, held: false}] as $desk_stories
 | def by_recent: sort_by(.last_at // "") | reverse;
+  def board_desk_order:
+    sort_by(
+      ((.type == "permit") and (.blocking == true) and ((.missed // false) | not)) as $clock
+      | [(if $clock then 0 else 1 end),
+         (if $clock then (.expires_epoch // 0) else 0 end),
+         (if (.breaking // false) then 0 else 1 end),
+         (.last_at // .date // "")]);
   def lane($l): $tasks | map(select(.lane == $l));
   {
     generated_at: ($now | todate),
@@ -142,7 +175,7 @@ now as $now
     version: $version,
     recent_hours: $hours,
     lanes: {
-      needs_you: ((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")])) + $waiting + $desk_artifacts + $desk_permits | sort_by(.breaking | not)),
+      needs_you: ((lane("needs_you") + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),
       ready: (lane("ready") | by_recent),

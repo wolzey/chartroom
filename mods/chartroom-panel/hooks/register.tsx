@@ -353,6 +353,7 @@ async function act($: EngineInterface, action: keyof typeof ACTIONS) {
   const card = await currentCard($)
   if (!card) return say($, 'nothing highlighted')
   const sid = cardKey(card)
+  if (card.type === 'permit') return say($, `a permission card is answered with chartroom permit answer ${card.id || sid} once|always|deny, not closed or accepted`)
   if (card.type === 'inbox') return say($, `${sid} is an inbox item, not a task: Enter brings it in to answer`)
   if (card.type === 'artifact') return say($, `${sid} is a draft, not a task: chartroom todo done ${sid} marks it done`)
   if (card.state === 'closed') return say($, `${sid} is already closed`)

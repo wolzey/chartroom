@@ -179,6 +179,25 @@ test('inbox items and held cards show as the board shows them', async ($, on) =>
   await ui.unmount()
 })
 
+test('a permission card is answered, not closed or accepted', async ($, on) => {
+  const world = XO_WORLD()
+  world.board = () => ({
+    exitCode: 0,
+    stdout: boardJson([
+      { id: 'p-a11a', short_id: 'p-a11a', type: 'permit', state: 'permission', title: 'Check the tree', reason: 'permission' },
+    ]),
+    stderr: '',
+  })
+  const w = install(on, world)
+  await startXo($)
+  await w.clock.settle()
+  const ui = await mountPane($, 90, { isFocused: true })
+  await ui.press({ key: 'act-close' })
+  expect(await ui.find({ type: 'Text', text: /chartroom permit answer p-a11a once\|always\|deny/ })).toBeDefined()
+  expect(w.runs.some(r => r[1] === 'close' || r[1] === 'accept')).toBe(false)
+  await ui.unmount()
+})
+
 test('a refresh failure keeps the last known tasks, shown STALE — never an empty fleet', async ($, on) => {
   const world = XO_WORLD()
   world.board = () => ({ exitCode: 0, stdout: boardJson([{ id: 'auth-108a', state: 'blocked', title: 'Auth' }]), stderr: '' })
