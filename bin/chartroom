@@ -1859,6 +1859,18 @@ wake() {
   fi
   printf '%s[%s] %s%s%s\n' "$off_pfx" "$1" "${p:+[$p] }" "$held" "$2"; WOKE=1; SCAN_WOKE=1
 }
+# Durable probe wake: when WATCH_ROLE=second-mate, log as `note: probe: <text>` and flag
+# LOOK_LOGGED=1 so watch_scan_lines emits it with an exact `[@off:<pos>]` offset, allowing
+# XO fallback rewind and second-mate crash-restart to replay it if the daemon dies before
+# handling it (Review-15 P2-1). Outside second-mate, emits directly via wake as before.
+watch_probe_wake() {
+  if [[ "${WATCH_ROLE:-}" == second-mate ]]; then
+    log_event "$1" note "probe: $2"
+    LOOK_LOGGED=1
+  else
+    wake "$1" "$2"
+  fi
+}
 
 # The XO's own context (the session that runs this watch: CLAUDE_CODE_SESSION_ID, its transcript under
 # ~/.claude/projects): once its last turn held more than CHARTROOM_XO_HANDOFF_TOKENS (200000), one wake
@@ -1907,6 +1919,8 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
       # In passive shadow mode or on second-mate fallback rewind, also surface probe-logged notes.
       note)
         if [[ "$line" == *" note: revive failed: "* ]]; then
+          wake "$id" "$line"
+        elif [[ "$line" == *" note: probe: "* ]] && [[ "$WATCH_ROLE" == second-mate || "${SM_FALLBACK_SCAN:-0}" -eq 1 ]]; then
           wake "$id" "$line"
         elif [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 || ( "$WATCH_ROLE" == second-mate && "${WATCH_PROBES:-1}" -eq 0 ) ]]; then
           case "$line" in
@@ -2299,6 +2313,7 @@ cmd_watch() {
           if [[ -n "$r" && -n "$(meta "$id" dispatched)" ]]; then
             if [[ "$r" == hc && $verify -eq 1 ]]; then hc_stream_check "$id"; fi
             HC_ASKED=""
+            LOOK_LOGGED=0
             "${r}_watch" "$id"; watch_overdue "$id"
             # A probe that pushes nothing keeps the fast cadence: an hc task the watch had to ask hc
             # about (one the stream does not carry, or the stream is down), a running herdr server,
@@ -2311,7 +2326,6 @@ cmd_watch() {
               *) covered=0 ;;
             esac
             # Its own cadence (lib/stuck.sh): a prompt nothing reports, a brief behind a dialog, a stall, a usage-limit stop.
-            LOOK_LOGGED=0
             watch_look "$id" "$r" || true
             if [[ "${LOOK_LOGGED:-0}" == 1 ]]; then
               if is_store_task "$id"; then store_render_events open; fi

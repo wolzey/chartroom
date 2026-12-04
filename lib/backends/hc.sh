@@ -438,15 +438,15 @@ hc_watch() { # <id>
           # hc carries agy's own words for it: the kind (permission, question) and the dialog's line.
           log_event "$id" agent "awaiting-input: hc: $(hc_agy_what "$id")"
         else log_event "$id" agent "awaiting-input: hc: agent is waiting on an approval or question prompt"; fi ;;
-      error) wake "$id" "hc: agent reported an error; read its screen (chartroom peek $id)" ;;
+      error) watch_probe_wake "$id" "hc: agent reported an error; read its screen (chartroom peek $id)" ;;
       # (Codex: its notify's `agent: turn-ended` wakes through the event stream instead.)
       idle|done)
         if [[ "$prev" == working || ( -n "$pturn" && "$HC_TURN" -gt "$pturn" ) ]] && [[ "$(backend_agent "$id")" != codex ]] && ! reported_since_dispatch "$id"; then
-          wake "$id" "hc: agent stopped its turn without reporting"
+          watch_probe_wake "$id" "hc: agent stopped its turn without reporting"
         fi ;;
       # An agent that exited on its own wrote `exited` (the launcher), which wakes by itself.
-      gone) [[ -n "$prev" && "$prev" != replaced ]] && ! exited_since_dispatch "$id" && wake "$id" "lost: hc terminal $(meta "$id" hc_terminal) is no longer running" ;;
-      replaced) [[ -n "$prev" && "$prev" != gone ]] && wake "$id" "lost: the agent in hc terminal $(meta "$id" hc_terminal) is gone (hc put a shell in its place); chartroom close $id ends it" ;;
+      gone) [[ -n "$prev" && "$prev" != replaced ]] && ! exited_since_dispatch "$id" && watch_probe_wake "$id" "lost: hc terminal $(meta "$id" hc_terminal) is no longer running" ;;
+      replaced) [[ -n "$prev" && "$prev" != gone ]] && watch_probe_wake "$id" "lost: the agent in hc terminal $(meta "$id" hc_terminal) is gone (hc put a shell in its place); chartroom close $id ends it" ;;
     esac
   fi
   HST[$id]="$W"; HC_TURNS[$id]="$HC_TURN"

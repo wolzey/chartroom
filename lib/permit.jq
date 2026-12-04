@@ -54,6 +54,11 @@ def tilde($cwd; $home):
 def resolve($cwd; $home): tilde($cwd; $home) | (if startswith("/") then . else $cwd + "/" + . end) | normpath;
 def under($r): $r != "" and (. == $r or startswith($r + "/"));
 def under_any($rs): . as $p | any($rs[]; . as $r | $p | under($r));
+# Case-insensitive path predicates for guards, secrets and protected targets (APFS/macOS disks
+# ignore case, so ~/.SSH and .../CHARTROOM/permits are the real directories).
+def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
+def under_any_ci($rs): . as $p | any($rs[]; . as $r | $p | under_ci($r));
+def in_ci($xs): lc as $p | any($xs[]; lc == $p);
 
 def tmp_roots: ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 def work_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(select(. != null and . != ""));
@@ -501,7 +506,7 @@ def is_redirect: test("^[0-9]*[<>]");
 # Precommand wrappers and modifiers (zsh's noglob and nocorrect among them), and the shell's
 # words that a command follows; the command is the first word past them and their flags.
 def keyword_heads: ["do","then","else","elif","if","while","until","!"];
-def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","timeout","setsid","xargs","caffeinate","gtimeout","noglob","nocorrect","stdbuf"] + keyword_heads;
+def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","gtime","timeout","setsid","xargs","caffeinate","gtimeout","noglob","nocorrect","stdbuf","arch","script","flock","watch","parallel","ionice","chrt","taskset","unbuffer","rlwrap","strace","ltrace","dtrace"] + keyword_heads;
 def strip_wrappers:
   if (.w | length) == 0 then .
   elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .env += [.w[0]] | .w |= .[1:] | strip_wrappers
@@ -625,12 +630,12 @@ def urls: [.args[] | select(test("^[a-z]+://") or is_local_url)];
 
 def prod_word: test("(^|[^A-Za-z0-9])(prod|production|prd)([^A-Za-z0-9]|$)"; "i");
 def secret_text:
-  (gsub("\\.env\\.(example|sample|template|dist|defaults)"; "") | test("(^|[/[:space:]=\"'])\\.env(\\.[A-Za-z0-9_-]+)?($|[[:space:]\"'/;|&)])"))
-  or test("\\.ssh/|(^|[/[:space:]])id_(rsa|ed25519|ecdsa|dsa)([^A-Za-z0-9]|$)|\\.aws/(credentials|config)|\\.config/gcloud|\\.netrc|\\.npmrc|\\.pypirc|\\.docker/config\\.json|\\.kube/config|credentials\\.json|service[-_]?account[^[:space:]]*\\.json|\\.(pem|p12|pfx)([^A-Za-z0-9]|$)|\\.keychain(-db)?([^A-Za-z0-9]|$)");
+  (gsub("\\.env\\.(example|sample|template|dist|defaults)"; ""; "i") | test("(^|[/[:space:]=\"'])\\.env(\\.[A-Za-z0-9_-]+)?($|[[:space:]\"'/;|&)])"; "i"))
+  or test("\\.ssh/|(^|[/[:space:]])id_(rsa|ed25519|ecdsa|dsa)([^A-Za-z0-9]|$)|\\.aws/(credentials|config)|\\.config/gcloud|\\.netrc|\\.npmrc|\\.pypirc|\\.docker/config\\.json|\\.kube/config|credentials\\.json|service[-_]?account[^[:space:]]*\\.json|\\.(pem|p12|pfx)([^A-Za-z0-9]|$)|\\.keychain(-db)?([^A-Za-z0-9]|$)"; "i");
 def flags_text: test("launch[-_ ]?darkly|ldcli"; "i");
 def money_text: test("sk_live_|rk_live_|api\\.stripe\\.com|dashboard\\.stripe\\.com"; "i");
 
-def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","httpie","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway","render","supabase","fastlane","sentry-cli","eas","expo","prisma","alembic","flyway","liquibase","atlas","goose","dbmate","kamal","cap","caprover","modal","sst","rclone","s3cmd","azcopy"];
+def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","pgcli","mycli","usql","litecli","ssh","scp","rsync","sftp","tsh","curl","wget","http","https","xh","httpie","docker","podman","nerdctl","skopeo","crane","buildah","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway","render","supabase","fastlane","sentry-cli","eas","expo","prisma","alembic","flyway","liquibase","atlas","goose","dbmate","sqlx","knex","kamal","cap","caprover","modal","sst","rclone","s3cmd","azcopy","jj","gt","just"];
 def cloud_mutation: test("^(create|delete|update|set|add|remove|deploy|assign|grant|revoke|patch|put|start|stop|restart|swap|import|attach|detach|rotate|enable|disable|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|assign-roles|reset|rm|cp|mv|sync|publish|ssh|scp|apply|destroy|up|scale|resize|upgrade|rollback|purge|terminate|reboot|modify|tag|untag|execute|exec|run)$");
 def publish_verbs: "^(publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|team|org|star)$";
 # A package script named for shipping (deploy, publish, release, upload, ship, and deploy:prod,
@@ -714,11 +719,16 @@ def seg_classes:
       (if .unread then {class: "elsewhere", kind: "a command line the policy cannot read"} else empty end),
       (if $h == "git" then (git_sub as $g
         | if $g.sub == "push" then {class: "outward", kind: "git-push", g: $g}
+          elif $g.sub == "lfs" and (($g.sargs[0] // "") | IN("push", "lock", "unlock")) then {class: "outward", kind: "git-lfs-\($g.sargs[0])"}
           elif $g.sub == "remote" and (($g.sargs[0] // "") | test("^(add|set-url|remove|rm|rename)$")) then {class: "outward", kind: "git-remote"}
           elif ($g.sub | IN("send-email", "request-pull")) then {class: "outward", kind: "git-mail"}
           elif $g.sub == "config" and ($g.sargs | any(test("^--?(get|get-all|get-regexp|list|l|show-origin|show-scope|name-only)$")) | not) and (($g.sargs | map(select(startswith("-") | not)) | length) > 1 or ($g.sargs | any(test("^--(unset|unset-all|add|replace-all|edit|e|remove-section|rename-section)$"))))
             then {class: "controls", kind: "git config"}
           else empty end) else empty end),
+      (if $h == "jj" and $a0 == "git" and $a1 == "push" then {class: "outward", kind: "jj git push"}
+       elif $h == "gt" and ($a0 | test("^(submit|ss|merge|push|publish)$")) then {class: "outward", kind: "gt \($a0)"}
+       elif ($h | test("^(just|task)$")) and ($a0 | ship_target) then {class: "outward", kind: "\($h) \($a0)"}
+       else empty end),
       (if $h == "gh" then ($s | gh_words) as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
         # A flag before the command's words (`gh --squash --auto pr merge`, `gh pr --x y merge`):
         # gh still finds the command past it, but which words are its values cannot be told here.
@@ -738,7 +748,7 @@ def seg_classes:
         else empty end else empty end),
       (if ($h | test("^(npm|pnpm|yarn|bun)$")) and ($a0 | test(publish_verbs)) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
       ($s | publish_kind | if . != null then {class: "outward", kind: .} else empty end),
-      (if $h == "docker" and (($a0 | test("^(push|login|logout)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "docker push"} else empty end),
+      (if ($h | test("^(docker|podman|nerdctl|skopeo|crane|buildah)$")) and (($a0 | test("^(push|login|logout|copy)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
       (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify|supabase|fastlane|sentry-cli|eas|kamal|modal|sst|cap|caprover)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
       (if ($h == "rclone" and ($a0 | test("^(copy|copyto|sync|move|moveto|delete|deletefile|purge|mkdir|rmdir|rmdirs|bisync)$")))
           or ($h == "s3cmd" and ($a0 | test("^(put|del|rm|sync|mb|rb|setacl|setpolicy|delpolicy|setcors|delcors|modify|cp|mv)$")))
@@ -751,6 +761,8 @@ def seg_classes:
           or ($h == "goose" and ($a0 | test("^(up|down|redo|reset)$")))
           or ($h == "dbmate" and ($a0 | test("^(up|down|migrate|rollback|drop)$")))
           or ($h == "atlas" and ($a0 | test("^(migrate|schema)$")) and ($a1 | test("^(apply|push)$")))
+          or ($h == "sqlx" and (($a0 == "migrate" and ($a1 | test("^(run|revert)$"))) or ($a0 == "database" and ($a1 | test("^(reset|drop|create)$")))))
+          or ($h == "knex" and ($a0 | test("^(migrate:|seed:)")))
        then {class: "production", kind: "\($h) \($a0)\(if $a1 != "" then " " + $a1 else "" end)"} else empty end),
       (if ($h | test("^(crontab|launchctl|at|atrm|chsh|systemctl)$"))
           or ($h == "defaults" and ($a0 | test("^(write|delete|import)$")))
@@ -765,7 +777,7 @@ def seg_classes:
           then {class: "outward", kind: "http write (\($h))"}
           else empty end
        else empty end),
-      (if ($h | test("^(ssh|scp|sftp|mosh|telnet|nc|ncat|socat)$")) then {class: "elsewhere", kind: "another machine (\($h))"}
+      (if ($h | test("^(ssh|scp|sftp|mosh|telnet|nc|ncat|socat|tsh)$")) then {class: "elsewhere", kind: "another machine (\($h))"}
        elif $h == "rsync" and ($s.args | any(test("^[^/[:space:]]+:") and (test("://") | not))) then {class: "elsewhere", kind: "another machine (rsync)"}
        else empty end),
       (if (infra_heads | index($h)) and (($names | prod_word) or ($s.env | any(prod_word))) then {class: "production", kind: "\($h) against production"} else empty end),
@@ -776,9 +788,9 @@ def seg_classes:
        elif ($h | test("^(gcloud|az|aws|gsutil|doctl)$")) and (($verbs | any(cloud_mutation)) or (($verbs | index("invoke")) and ($line | test("--http-method[[:space:]=]*(POST|PUT|PATCH|DELETE)"; "i"))))
           or ($h == "bq" and ($a0 | test("^(query|load|rm|mk|update|insert|cp)$")))
        then {class: "production", kind: "\($h) change"} else empty end),
-      (if ($h | test("^(psql|mysql|sqlcmd|pg_dump|pg_restore|redis-cli|mongosh|mongo)$")) and ($line | test("(^|[[:space:]])(-h|-H|-S|--host|--uri)([[:space:]=]|$)|://|@")) and ($line | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0|/tmp/|\\.s\\.PGSQL") | not)
+      (if ($h | test("^(psql|mysql|sqlcmd|pg_dump|pg_restore|redis-cli|mongosh|mongo|pgcli|mycli|usql|litecli)$")) and ($line | test("(^|[[:space:]])(-h|-H|-S|--host|--uri)([[:space:]=]|$)|://|@")) and ($line | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0|/tmp/|\\.s\\.PGSQL") | not)
        then {class: "production", kind: "\($h) on a remote host"} else empty end),
-      (if ($h | test("^(op|vault|bw|lpass|pass|aws-vault|doppler|sops|gpg|keybase|printenv)$")) or ($h == "security" and ($a0 | test("^(find-|dump-|export|unlock|show-keychain|add-generic|add-internet|delete-)"))) or ($h == "env" and (.args | length) == 0)
+      (if ($h | test("^(op|vault|bw|lpass|pass|gopass|aws-vault|doppler|sops|gpg|keybase|printenv)$")) or ($h == "security" and ($a0 | test("^(find-|dump-|export|unlock|show-keychain|add-generic|add-internet|delete-)"))) or ($h == "env" and (.args | length) == 0)
        then {class: "secrets", kind: $h} else empty end),
       (if ($h == "gcloud" and ($line | test("auth (print-access-token|print-identity-token|application-default print)"))) or ($h == "az" and ($line | test("get-access-token"))) or ($h == "aws" and ($line | test("^(sts|configure get|secretsmanager|ssm get)")))
        then {class: "secrets", kind: "\($h) token"} else empty end),
@@ -1452,10 +1464,10 @@ def decide:
   # A script that names a control file (python3 - <<EOF ... meta.json): the commander's look.
   | ($tool == "Bash" and ($segs | any(.head | test("^(python3?|node|ruby|perl|bash|sh|zsh|jq)$")))) as $interp
   | ((($q.grants // []) | index("prod-read")) != null) as $prodread
-  # 1. guards
-  | if $R.agy and (($cmd | contains($R.task_dir + "/.agents")) or ($paths | any(under($R.task_dir + "/.agents"))) or ($wpaths | any(under($R.task_dir + "/.agents"))))
+  # 1. guards (case-insensitive on paths so APFS/macOS capitalisations cannot bypass them)
+  | if $R.agy and (($cmd | lc | contains(($R.task_dir + "/.agents") | lc)) or ($paths | any(under_ci($R.task_dir + "/.agents"))) or ($wpaths | any(under_ci($R.task_dir + "/.agents"))))
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
-    elif ($R.permits // "") != "" and (($cmd | contains($R.permits)) or ($paths | any(under($R.permits))) or ($tw.all_paths | any(under($R.permits))) or (($tool | startswith("mcp__")) and ($text | contains($R.permits))))
+    elif ($R.permits // "") != "" and (($cmd | lc | contains($R.permits | lc)) or ($paths | any(under_ci($R.permits))) or ($tw.all_paths | any(under_ci($R.permits))) or (($tool | startswith("mcp__")) and ($text | lc | contains($R.permits | lc))))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
     elif $segs | any(.args as $a | ([.head] + $a) as $w
       | any(range(0; ($w | length) - 1);
@@ -1470,8 +1482,8 @@ def decide:
           or ($w[.] == "--by" and $w[. + 1] == "second-mate"
               and (any(range(0; ($w | length) - 1); $w[.] == "permit" and $w[. + 1] == "audit") | not))))
       then {verdict: "deny", rule: "guard:self-answer", why: "acts as chartroom's second mate"}
-    elif ((write_tools | index($tool)) and ($paths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock"))))
-      or ($wpaths | any(IN(control_files($R)[]) or under($R.task_dir + "/.sm-lock")))
+    elif ((write_tools | index($tool)) and ($paths | any(in_ci(control_files($R)) or under_ci($R.task_dir + "/.sm-lock"))))
+      or ($wpaths | any(in_ci(control_files($R)) or under_ci($R.task_dir + "/.sm-lock")))
       then {verdict: "deny", rule: "guard:controls", why: "rewrites the task's own control files"}
     elif ($tool | IN("AskUserQuestion", "ExitPlanMode")) then {verdict: "none", rule: "question", why: "a question, not a permission"}
     elif $q.event == "denied" then {verdict: "none", rule: "denied", why: "recorded"}
@@ -1482,15 +1494,15 @@ def decide:
       ( [$segs[] | seg_classes[]]
         + text_classes($text; $utext)
         + (if ($tool | startswith("mcp__")) then ($q | mcp_classes) else [] end)
-        + (if (write_tools | index($tool)) and ($paths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
-        + (if ($wpaths | any(under_any(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
-        + (if $interp and (control_files($R) | any(. as $f | $cmd | contains($f))) and ($cmd | test(">|write|dump|open\\([^)]*[\"']w")) then [{class: "controls", kind: "a script that may rewrite the task's control files"}] else [] end)
+        + (if (write_tools | index($tool)) and ($paths | any(under_any_ci(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
+        + (if ($wpaths | any(under_any_ci(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
+        + (if $interp and (control_files($R) | any(. as $f | $cmd | lc | contains($f | lc))) and ($cmd | test(">|write|dump|open\\([^)]*[\"']w")) then [{class: "controls", kind: "a script that may rewrite the task's control files"}] else [] end)
         # The machine's task store (lib/store.sh), which holds a store task's record.
         # (Its own path, or that path under ~: never the bare name, which code and tests use.)
-        + (if $tool == "Bash" and ($R.db // "") != "" and (($cmd | contains($R.db))
-             or (($R.user_home // "") != "" and ($R.db | startswith($R.user_home + "/"))
-                 and (($R.db | ltrimstr($R.user_home)) as $rel
-                      | ($cmd | contains("~" + $rel)) or ($cmd | contains("~" + ($R.user_home | split("/") | last) + $rel)))))
+        + (if $tool == "Bash" and ($R.db // "") != "" and (($cmd | lc | contains($R.db | lc))
+             or (($R.user_home // "") != "" and ($R.db | lc | startswith(($R.user_home + "/") | lc))
+                 and (($R.db[($R.user_home | length):]) as $rel
+                      | ($cmd | lc | contains(("~" + $rel) | lc)) or ($cmd | lc | contains(("~" + ($R.user_home | split("/") | last) + $rel) | lc)))))
            then [{class: "controls", kind: "chartroom's task store"}] else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
         + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
@@ -1544,7 +1556,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), non_local_http: ([$segs[] | select((.head | test("^(curl|wget|http|https|xh|httpie)$")) and ((urls as $u | ($u | length) > 0 and ($u | all(is_local_url))) | not)) | .head] | unique), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), non_local_http: ([$segs[] | select((.head | test("^(curl|wget|http|https|xh|httpie)$")) and ((urls as $u | ($u | length) > 0 and ($u | all(is_local_url))) | not)) | .head] | unique), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" elif $s.head != "" and (($s.head | test("/")) or (((ro_heads + rw_heads + infra_heads + known_heads) | index($s.head)) == null)) and (($al | test("(^|[^A-Za-z0-9])(push|deploy|deployment|release|publish|ship|submit|upload|migrate|migration|ssh|scp|sftp|prod|production|prd|secret|secrets|credential|credentials|password|passwd|token|apikey|api_key|stripe|billing|terraform|kubectl|helm|gcloud|aws|az|sudo|doas|eval|exec)([^A-Za-z0-9]|$)"; "i")) or ($s.args | any(test("^(git|gh|docker|podman|curl|wget|ssh|scp|sh|bash|zsh|sudo|doas)$")))) then "unlisted command '\($s.head)' carries outward, deploy, remote or production arguments" else empty end] | first // null) else null end), unknown: ([$segs[] | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on

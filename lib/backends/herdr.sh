@@ -197,8 +197,8 @@ herdr_watch() { # <id>
     if [[ "${HST[$id]:-}" == blocked && "$st" != gone ]]; then prompt_sync "$id" ""; fi
     case "$st" in
       blocked) log_event "$id" agent "awaiting-input: herdr: agent is waiting on an approval or question prompt" ;;
-      idle|done) [[ "${HST[$id]:-}" == working ]] && ! reported_since_dispatch "$id" && wake "$id" "herdr: agent stopped its turn without reporting" ;;
-      gone) [[ -n "${HST[$id]:-}" ]] && wake "$id" "lost: herdr agent is no longer running" ;;
+      idle|done) [[ "${HST[$id]:-}" == working ]] && ! reported_since_dispatch "$id" && watch_probe_wake "$id" "herdr: agent stopped its turn without reporting" ;;
+      gone) [[ -n "${HST[$id]:-}" ]] && watch_probe_wake "$id" "lost: herdr agent is no longer running" ;;
     esac
     HST[$id]="$st"
   fi

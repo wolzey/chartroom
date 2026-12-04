@@ -672,11 +672,24 @@ cmd_git() {
   git_readonly "$wt" "$@"
 }
 git_readonly_refuses() { # <args...>: why they are not read-only git, or nothing
-  local sub="${1:-}" a
+  local sub="${1:-}" a opt_name bad_opt
   [[ "$sub" =~ ^(log|diff|show|status|rev-parse|branch|rev-list|shortlog|ls-files|merge-base)$ ]] || { echo "git here runs only read-only commands (log diff show status rev-parse branch rev-list shortlog ls-files merge-base), not '$sub'"; return 0; }
   for a in "${@:2}"; do
     case "$a" in --output*|-o|--ext-diff|--exec*|-c|--no-index|--upload-pack*|--textconv|-D|-d|-m|-M|--delete|--move|--copy|-C|--set-upstream*|--unset-upstream|--edit-description|--force|-f) echo "git here refuses $a"; return 0 ;; esac
-    if [[ "$sub" == branch && "$a" != -* ]]; then echo "git branch here only lists (no names)"; return 0; fi
+    # Git accepts unambiguous prefixes of long options (e.g. --unset for --unset-upstream);
+    # reject any prefix of a mutating or external-exec long option (Review-15 P3-3).
+    if [[ "$a" == --?* ]]; then
+      opt_name="${a%%=*}"
+      for bad_opt in --output --ext-diff --exec --no-index --upload-pack --textconv --delete --move --copy --set-upstream-to --set-upstream --unset-upstream --edit-description --force --track --no-track --create-reflog; do
+        if [[ "$bad_opt" == "$opt_name"* ]]; then
+          echo "git here refuses $a"; return 0
+        fi
+      done
+    fi
+    if [[ "$sub" == branch ]]; then
+      if [[ "$a" =~ ^-[^-]*[dDmMcCfut] ]]; then echo "git here refuses $a"; return 0; fi
+      if [[ "$a" != -* ]]; then echo "git branch here only lists (no names)"; return 0; fi
+    fi
   done
 }
 git_readonly() { # <worktree> <args...>
