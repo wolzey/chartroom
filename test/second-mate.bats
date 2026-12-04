@@ -2789,3 +2789,140 @@ STUB
   [ "$got" -eq 120 ]
   [ "$bad" -eq 0 ]
 }
+
+@test "Review-14 P2-1 regression: first start seeds open tasks missing from XO cursors at byte 0 so unread wakes are never dropped" {
+  local id_a id_b wakes="$BATS_TEST_TMPDIR/r14-p21-wakes.log" stub="$BATS_TEST_TMPDIR/sm-r14-p21.sh"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+wtext="\$(jq -r '.wake_text // ""' "\$CHARTROOM_SECOND_MATE_CONTEXT_FILE")"
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\$wtext" >>"$wakes"
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "unseen-task wake: \$wtext" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # 1. Task A exists and XO catches up with second mate off (so .watch-cursor names A only).
+  id_a="$(make_dispatched_task)"
+  cr event "$id_a" decision "OLD-TASK-A-DECISION" >/dev/null
+  CHARTROOM_SECOND_MATE=off run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"OLD-TASK-A-DECISION"* ]]
+
+  # 2. Task B is created AFTER .watch-cursor was written and logs an unread decision before first start.
+  id_b="$(make_dispatched_task)"
+  cr event "$id_b" decision "UNSEEN-TASK-B-DB-CHOICE" >/dev/null
+  ! grep -q "^${id_b}"$'\t' "$CHARTROOM_HOME/.watch-cursor"
+
+  # 3. Second mate starts for the first time: must judge & escalate Task B's unread decision without replaying Task A.
+  : >"$wakes"
+  cr second-mate start >/dev/null
+  wait_audit '.task == "'"$id_b"'" and .wake_kind == "decision"' 15
+  grep -q "UNSEEN-TASK-B-DB-CHOICE" "$wakes"
+  ! grep -q "OLD-TASK-A-DECISION" "$wakes"
+
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"UNSEEN-TASK-B-DB-CHOICE"* ]]
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-14 P2-2 regression: plan-approval ask in a coalesced batch does not swallow other decision wakes" {
+  local id calls="$BATS_TEST_TMPDIR/r14-p22-calls.log" stub="$BATS_TEST_TMPDIR/sm-r14-p22.sh"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+wtext="\$(jq -r '.wake_text // ""' "\$CHARTROOM_SECOND_MATE_CONTEXT_FILE")"
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\$wtext" >>"$calls"
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason decision --summary "judged-decision: \$wtext" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_COALESCE=3
+
+  id="$(make_dispatched_task)"
+  : >"$calls"
+  cr second-mate start >/dev/null
+
+  # Post a regular decision and a plan-approval ask back-to-back into the same coalesce window.
+  cr event "$id" decision "Should I keep the old API for one release or remove it now?" >/dev/null
+  cr event "$id" decision "plan ready for approval: see plan.md" >/dev/null
+
+  # Both must surface: plan ask fast-escalated (without duplicate prefix) AND old-API question judged.
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .tier == "fast-escalate"' 15
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .tier == "judge"' 15
+
+  grep -q "keep the old API" "$calls"
+  ! grep -q "see plan.md" "$calls"
+
+  local escs
+  escs="$(cr second-mate escalations --json)"
+  jq -e --arg id "$id" 'any(.[]; .task == $id and .summary == "Plan ready for approval: see plan.md")' <<<"$escs"
+  jq -e --arg id "$id" 'any(.[]; .task == $id and (.summary | contains("keep the old API")))' <<<"$escs"
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-14 P2-3 regression: second_mate_escalate_batch preserves every non-permit wake's kind and text and picks reason by severity" {
+  local id stub="$BATS_TEST_TMPDIR/sm-r14-p23.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+  export CHARTROOM_SECOND_MATE_COALESCE=3
+
+  # Subagent (host-steered) task goes directly through second_mate_escalate_batch.
+  id="$(new_task --backend subagent)"
+  cr second-mate start >/dev/null
+
+  # Case 1: decision followed by done -> both kinds & texts preserved, reason=decision (higher severity than done).
+  cr event "$id" decision "Should I drop the users table to fix the migration?" >/dev/null
+  cr event "$id" done "finished the work" >/dev/null
+  wait_audit '.task == "'"$id"'" and .outcome == "host-backend"' 15
+
+  local esc1
+  esc1="$(cr second-mate escalations --json | jq -c --arg id "$id" '[.[] | select(.task == $id)] | last')"
+  [ "$(jq -r '.reason' <<<"$esc1")" = "decision" ]
+  [[ "$(jq -r '.summary' <<<"$esc1")" == *"decision, done"* ]]
+  [[ "$(jq -r '.summary' <<<"$esc1")" == *"drop the users table"* ]]
+  [[ "$(jq -r '.summary' <<<"$esc1")" == *"finished the work"* ]]
+
+  # Case 2: blocked followed by done -> reason=blocked (higher severity than done), both texts preserved.
+  local id2
+  id2="$(new_task --backend subagent)"
+  cr event "$id2" blocked "missing prod API key" >/dev/null
+  cr event "$id2" done "partial work done" >/dev/null
+  wait_audit '.task == "'"$id2"'" and .outcome == "host-backend"' 15
+
+  local esc2
+  esc2="$(cr second-mate escalations --json | jq -c --arg id "$id2" '[.[] | select(.task == $id)] | last')"
+  [ "$(jq -r '.reason' <<<"$esc2")" = "blocked" ]
+  [[ "$(jq -r '.summary' <<<"$esc2")" == *"blocked, done"* ]]
+  [[ "$(jq -r '.summary' <<<"$esc2")" == *"missing prod API key"* ]]
+  [[ "$(jq -r '.summary' <<<"$esc2")" == *"partial work done"* ]]
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-14 P3-1 regression: out-of-usage and awaiting-input wakes cannot be closed with a note alone" {
+  local id1 id2 stub="$BATS_TEST_TMPDIR/sm-r14-p31.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+"$CHARTROOM_BIN" second-mate note "$CHARTROOM_SECOND_MATE_TASK" "noted only without steering or escalating" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id1="$(make_dispatched_task)"
+  id2="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. out-of-usage with note-only judgment must fail-safe auto-escalate as stuck.
+  cr event "$id1" agent "out-of-usage: claude usage limit reached; available: codex" >/dev/null
+  wait_audit '.task == "'"$id1"'" and .wake_kind == "out-of-usage" and .action == "escalate" and .outcome == "noop-escalated"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id1" 'any(.[]; .task == $id and .reason == "stuck" and (.summary | contains("out-of-usage")))'
+
+  # 2. awaiting-input with note-only judgment must fail-safe auto-escalate as stuck.
+  cr event "$id2" agent "awaiting-input: interactive credential dialog" >/dev/null
+  wait_audit '.task == "'"$id2"'" and .wake_kind == "awaiting-input" and .action == "escalate" and .outcome == "noop-escalated"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id2" 'any(.[]; .task == $id and .reason == "stuck" and (.summary | contains("awaiting-input")))'
+  cr second-mate stop >/dev/null
+}

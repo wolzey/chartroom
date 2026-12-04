@@ -1000,8 +1000,11 @@ second_mate_reconcile_cursors() {
 #     CHARTROOM_SECOND_MATE_SEED_MAX_AGE (default 600s) and uses max across eligible cursors
 #     so a stale or lagging laptop cursor never drags a home back over already-handled history
 #     (Review-11 P2-2).
+#   - When at least one eligible XO cursor exists, any open task absent from every eligible XO
+#     cursor was never scanned by the XO yet and is seeded at its initial offset (0 or
+#     migrated_log_bytes), matching how the XO's own watch scans unseen tasks (Review-14 P2-1).
 second_mate_seed_from_xo_cursors() {
-  local cursor committed xc id a eof out="" max_age now_s mt
+  local cursor committed xc id a eof out="" max_age now_s mt eligible_xo=0
   cursor="$(second_mate_cursor_file)"
   committed="$(second_mate_committed_file)"
   max_age="$(cfg SECOND_MATE_SEED_MAX_AGE '' 600)"
@@ -1025,6 +1028,7 @@ second_mate_seed_from_xo_cursors() {
         continue
       fi
     fi
+    eligible_xo=1
     while IFS=$'\t' read -r id a _; do
       [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
       if [[ -z "${xo_max[$id]+x}" ]] || (( a > xo_max[$id] )); then
@@ -1043,6 +1047,14 @@ second_mate_seed_from_xo_cursors() {
       cur_off[$id]="$(( a < eof ? a : eof ))"
     fi
   done
+  if (( eligible_xo == 1 )); then
+    for id in "${!cur_off[@]}"; do
+      [[ -z "${xo_max[$id]+x}" ]] || continue
+      if task_exists "$id" && [[ -z "$(meta_file "$id" closed 2>/dev/null || true)" ]]; then
+        cur_off[$id]="$(second_mate_initial_offset "$id")"
+      fi
+    done
+  fi
   for id in "${!cur_off[@]}"; do
     out+="$id"$'\t'"${cur_off[$id]}"$'\n'
   done
@@ -1435,7 +1447,7 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
           head -c 12288 "$d/report.md"
           printf '\n'
         fi ;;
-      stalled|turn-ended|exited|awaiting-input|waiting-overdue|revive-failed|lost|blocked|failed)
+      stalled|turn-ended|exited|awaiting-input|out-of-usage|waiting-overdue|revive-failed|lost|blocked|failed)
         printf '\n## Worker peek (last 40 lines)\n\n'
         ( cmd_peek "$id" 40 2>/dev/null || echo "(peek unavailable)" ) | tail -n 80
         printf '\n' ;;
@@ -1722,7 +1734,8 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     fi
   fi
 
-  # For decision/blocked/failed/review wakes, a note alone never counts as handled.
+  # For decision/blocked/failed/review/out-of-usage/awaiting-input wakes, a note alone never counts
+  # as handled (must steer, stop, or escalate; Review-14 P3-1).
   # For done wakes, a note alone is accepted ONLY while a cold review is actually pending;
   # otherwise finished work MUST be steered or escalated so the XO always hears about it (Review-4 P2-1).
   local chosen="" cr_pending=0
@@ -1733,7 +1746,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     fi
   fi
   case "$kind" in
-    decision|blocked|failed|review) chosen="$primary_chosen" ;;
+    decision|blocked|failed|review|out-of-usage|awaiting-input) chosen="$primary_chosen" ;;
     done)
       if (( cr_pending == 1 )); then
         if [[ -n "$primary_chosen" && "$primary_chosen" != null ]]; then chosen="$primary_chosen"; else chosen="$any_chosen"; fi
@@ -1793,7 +1806,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input|out-of-usage) ereason="stuck" ;;
     esac
     if [[ -z "$esc_summary" ]]; then
-      esc_summary="Auto-escalated ($kind): $why_fail — ${wtext:0:200}"
+      esc_summary="Auto-escalated ($kind): $why_fail — ${wtext:0:400}"
       action="escalate"; note="Auto-escalated: $why_fail"
     fi
     ( second_mate_emit_escalation --task "$esc_target" --reason "$ereason" --summary "$esc_summary" ) >/dev/null 2>&1 || true
@@ -1812,8 +1825,21 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
   return 0
 }
 
+# Severity rank for choosing the escalation reason when escalating a mixed batch (Review-14 P2-3).
+second_mate_wake_severity() { # <wake-kind> -> prints 1..5
+  case "$1" in
+    blocked|failed) printf '5' ;;
+    decision) printf '4' ;;
+    review) printf '3' ;;
+    out-of-usage|awaiting-input|stalled|turn-ended|exited|lost|waiting-overdue|revive-failed) printf '2' ;;
+    *) printf '1' ;;
+  esac
+}
+
 # Escalate open permit cards and non-permit wakes in a coalesced wake file without running
-# the judgment model (used on task-lock timeout and graceful shutdown with pending batches).
+# the judgment model (used on host-backend, shutdown, mode-flip, and dead-handler paths).
+# Preserves EVERY non-permit wake's kind and text and chooses the escalation reason by severity
+# rather than arrival order (Review-14 P2-3).
 second_mate_escalate_batch() { # <task-id> <wfile> <outcome> <why>
   local id="$1" wfile="$2" outcome="$3" why="$4"
   local mode="$CR_SECOND_MATE"
@@ -1822,8 +1848,9 @@ second_mate_escalate_batch() { # <task-id> <wfile> <outcome> <why>
   [[ -z "$(meta_file "$id" closed 2>/dev/null || true)" ]] || return 0
 
   local line pid card card_state act
-  local -A seen_pid=()
-  local non_permit_kind="" non_permit_text=""
+  local -A seen_pid=() seen_np_kind=()
+  local -a np_kinds=() np_items=()
+  local primary_kind="" primary_sev=0 first_text="" sev
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     second_mate_parse_wake "$line" || continue
@@ -1845,14 +1872,23 @@ second_mate_escalate_batch() { # <task-id> <wfile> <outcome> <why>
         '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
           ref:$ref, duration_ms:0, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:$out, note:$note}')"
     else
-      non_permit_kind="$SM_WAKE_KIND"
-      non_permit_text="$SM_WAKE_TEXT"
+      if [[ -z "${seen_np_kind[$SM_WAKE_KIND]+x}" ]]; then
+        seen_np_kind[$SM_WAKE_KIND]=1
+        np_kinds+=("$SM_WAKE_KIND")
+      fi
+      [[ -n "$first_text" ]] || first_text="$SM_WAKE_TEXT"
+      np_items+=("[$SM_WAKE_KIND] ${SM_WAKE_TEXT:0:140}")
+      sev="$(second_mate_wake_severity "$SM_WAKE_KIND")"
+      if (( sev > primary_sev )); then
+        primary_sev=$sev
+        primary_kind="$SM_WAKE_KIND"
+      fi
     fi
   done <"$wfile"
 
-  if [[ -n "$non_permit_kind" ]]; then
+  if (( ${#np_items[@]} > 0 )); then
     local ereason="decision" esc_target="$id" parent=""
-    case "$non_permit_kind" in
+    case "$primary_kind" in
       review)
         parent="$(meta "$id" review_of 2>/dev/null || true)"
         [[ -n "$parent" ]] && esc_target="$parent"
@@ -1860,14 +1896,22 @@ second_mate_escalate_batch() { # <task-id> <wfile> <outcome> <why>
       blocked|failed) ereason="blocked" ;;
       stalled|turn-ended|exited|lost|waiting-overdue|revive-failed|awaiting-input|out-of-usage) ereason="stuck" ;;
     esac
-    local summary="Auto-escalated ($non_permit_kind): $why — ${non_permit_text:0:200}"
+    local summary kinds_csv="" joined_items="" item
+    if (( ${#np_items[@]} == 1 )); then
+      summary="Auto-escalated ($primary_kind): $why — ${first_text:0:200}"
+    else
+      local k
+      for k in "${np_kinds[@]}"; do kinds_csv+="${kinds_csv:+, }$k"; done
+      for item in "${np_items[@]}"; do joined_items+="${joined_items:+; }$item"; done
+      summary="Auto-escalated ($kinds_csv): $why — ${joined_items:0:600}"
+    fi
     act="escalate"
     if [[ "$mode" == on ]]; then
       ( second_mate_emit_escalation --task "$esc_target" --reason "$ereason" --summary "$summary" ) >/dev/null 2>&1 || true
     else
       act="would_escalate"
     fi
-    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$esc_target" --arg wk "$non_permit_kind" --arg mode "$mode" \
+    second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$esc_target" --arg wk "$primary_kind" --arg mode "$mode" \
       --arg act "$act" --arg out "$outcome" --arg note "$why" \
       '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
         ref:null, duration_ms:0, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:$out, note:$note}')"
@@ -1976,7 +2020,11 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
         group_order+=("$grp")
       fi
       grp_kind[$grp]="$SM_WAKE_KIND"
-      grp_text[$grp]="$SM_WAKE_TEXT"
+      if [[ -n "${grp_text[$grp]:-}" ]]; then
+        grp_text[$grp]+="; ${SM_WAKE_TEXT:0:120}"
+      else
+        grp_text[$grp]="$SM_WAKE_TEXT"
+      fi
     fi
   done <"$wfile"
 
@@ -2027,26 +2075,53 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
     gfile="$tmp/w-grp-${grp}.txt"
     gtext="${grp_text[$grp]}"
 
-    # 2a. Fast-escalate plan-gate decision (check every decision line in the sub-batch).
+    # 2a. Fast-escalate plan-gate decision lines, while preserving any remaining non-plan
+    #     decision lines in the same batch for normal judgment so they are never swallowed (Review-14 P2-2).
     if [[ "$gkind" == decision ]]; then
-      local plan_line="" dline
+      local -a plan_lines=() non_plan_lines=()
+      local dline
       while IFS= read -r dline; do
         [[ -n "$dline" ]] || continue
-        if second_mate_is_plan_ask "$id" "$dline"; then plan_line="$dline"; break; fi
-      done <"$gfile"
-      if [[ -n "$plan_line" ]]; then
-        local msg="Plan ready for approval: ${plan_line#* decision: }" act="escalate"
-        if [[ "$mode" == on ]]; then
-          ( second_mate_emit_escalation --task "$id" --reason decision --summary "$msg" ) >/dev/null 2>&1 || true
+        if second_mate_is_plan_ask "$id" "$dline"; then
+          plan_lines+=("$dline")
         else
-          act="would_escalate"
+          non_plan_lines+=("$dline")
         fi
-        t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
-        second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$gkind" --arg mode "$mode" \
-          --arg act "$act" --argjson dur "$dur" --arg note "$msg" \
-          '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
-            ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
-        continue
+      done <"$gfile"
+      if (( ${#plan_lines[@]} > 0 )); then
+        local pl raw_p msg act
+        for pl in "${plan_lines[@]}"; do
+          raw_p="${pl#* decision: }"
+          if [[ "${raw_p,,}" =~ ^plan\ ready\ for\ approval([:[:space:]].*)?$ ]]; then
+            msg="Plan ready for approval${raw_p:23}"
+          else
+            msg="Plan ready for approval: $raw_p"
+          fi
+          act="escalate"
+          if [[ "$mode" == on ]]; then
+            ( second_mate_emit_escalation --task "$id" --reason decision --summary "$msg" ) >/dev/null 2>&1 || true
+          else
+            act="would_escalate"
+          fi
+          t1="$(second_mate_now_ms)"; dur=$((t1 - t0))
+          second_mate_audit_append "$(jq -cn --arg ts "$(now)" --arg task "$id" --arg wk "$gkind" --arg mode "$mode" \
+            --arg act "$act" --argjson dur "$dur" --arg note "$msg" \
+            '{ts:$ts, task:$task, wake_kind:$wk, mode:$mode, tier:"fast-escalate", model:null, action:$act, ruling:null,
+              ref:null, duration_ms:$dur, input_tokens:0, cache_read_tokens:0, output_tokens:0, cost_usd:0, outcome:"ok", note:$note}')"
+        done
+        if (( ${#non_plan_lines[@]} == 0 )); then
+          continue
+        fi
+        local np_file="$tmp/w-grp-${grp}-nonplan.txt" np_joined=""
+        : >"$np_file"
+        for dline in "${non_plan_lines[@]}"; do
+          printf '%s\n' "$dline" >>"$np_file"
+          if second_mate_parse_wake "$dline"; then
+            np_joined+="${np_joined:+; }${SM_WAKE_TEXT:0:120}"
+          fi
+        done
+        gfile="$np_file"
+        [[ -n "$np_joined" ]] && gtext="$np_joined"
       fi
     fi
 
