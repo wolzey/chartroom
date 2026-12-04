@@ -810,9 +810,13 @@ class Pusher:
         A permission card uses the router's clock: created + hold, or at once when the snapshot
         would already list it (handed over, breaking, the card's own clock is inside the hold,
         or created_epoch is not a number, which the router fails open onto the desk). A decision
-        keeps first + hold.
+        keeps first + hold. A worker's typed card with no link yet waits 60 seconds.
         """
         now = time.time() if now is None else now
+        # A worker's typed card with no link yet waits for its event, or 60 seconds.
+        # Once the event links it, this item leaves the desk, so the push happens once.
+        if it.get("type") == "card" and it.get("asked_by") == "worker" and not it.get("for"):
+            return first + 60
         if not self.xo_first(it) or it.get("breaking") or self.handed_on(it):
             return first
         if it.get("kind") == "permission" and it.get("blocking") and not it.get("missed"):

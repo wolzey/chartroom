@@ -338,9 +338,10 @@ meta_set_json() { # <id> <key> <json value | "">
   else jq --arg k "$2" --argjson v "$3" '.[$k]=$v | .updated=(now|todate)' "$f" >"$f.tmp"; fi && mv "$f.tmp" "$f" && stamp_changed
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
-# After the line is kept, an ask, a done, an accept or a close updates typed cards
-# (lib/ask.sh). A steer, a dispatch, a nudge, a comment and a progress line do not. A failure
-# there is warned and the event stands: the hook never writes another event.
+# After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
+# (lib/ask.sh). A steer withdraws a worker's typed card it moves past. A dispatch, a nudge,
+# a comment and a progress line do not. A failure there is warned and the event stands:
+# the hook never writes another event.
 log_event() {
   local text="${3//$'\n'/ }"
   STORE_EVENT_KEPT=1
@@ -352,7 +353,7 @@ log_event() {
   # command or drop the line, and it never writes another event.
   if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
     case "$2" in
-      decision|blocked|failed|done|note)
+      decision|blocked|failed|done|note|steered)
         ( ask_on_event "$1" "$2" "$text" ) || warn "could not update typed asks on $1" ;;
     esac
   fi
@@ -383,7 +384,7 @@ log_event_line() { # <id> <line>
   # Remote pushes must return before the node can answer the review diff request.
   # The watch consumes this done event and creates the review outside the push handler.
   # A forwarded ask binds a typed card the same way a local one does. The hook writes no event.
-  if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done):\  ]]; then
+  if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done|steered):\  ]]; then
     rest="${2:21}"
     ( ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || warn "could not update typed asks on $1"
   fi

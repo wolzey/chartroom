@@ -108,7 +108,9 @@ are stable from 0.1.0.
   permission card, by the same install path as `chartroom event` (`bin/chartroom` or a bare
   `chartroom`, with `CHARTROOM_HOME=` in front when the home is set). `ask answer`,
   `ask withdraw`, `ask list`, `ask show`, `--inbox`, `--title`, a JSON or file card, and
-  another task's id still raise a card. Event flags ride in the same line as before: `decision --class`,
+  another task's id still raise a card. A worker session cannot answer a card (`ask answer`
+  or `steer --answers`). `ask withdraw` still works. `--attach` names an artifact that exists.
+  Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
   marked guessed. A typed card stays open until it is answered, withdrawn by name
@@ -118,8 +120,7 @@ are stable from 0.1.0.
   steers and records that card answered via the sender, and only that card. The app answer
   path uses it. A plain steer (a comment, a nudge, or a second-mate steer) never settles a
   card, and neither does a new dispatch. A card with no link stays open and can still bind.
-  A comment, a nudge, or a progress report leaves a card open, and answering one card does
-  not cancel another. A late answer on a posted card is delivered as a steer that starts
+  A progress report leaves a card open. Answering one card does not cancel another. A late answer on a posted card is delivered as a steer that starts
   "this may be late; the task has moved on" when that ask is no longer the open one; the worker can
   ignore it. An event card whose ask was replaced is still refused.
   A worker's card records the ask still open when it was posted, and a later progress or
@@ -128,23 +129,29 @@ are stable from 0.1.0.
   that ask is logged records the ask when it is logged, and not a later one. A card posted
   while an older ask is still open moves to the next ask, so that ask shows once.
   A progress report, a steer, or a new dispatch leaves it on the older ask. Once that card
-  sits on the ask logged after it, a later ask does not take it. Every open card is on the
-  desk once: folded onto its row's current ask, or as its own item with its controls. A
-  worker's typed card that a steer or a dispatch has moved past stays open on the task and
-  off the desk. A title-form or JSON card that names a task is its own item. A listed
-  permission card carries the cards linked to that ask. An inbox card is its own item even
-  when it names a task. A second-mate steer refuses `--answers`, so that steer cannot settle
-  a card.
-  A worker's card still unlinked when `done` is logged stays on the review row, and a
-  card posted after that `done` does too. Answering a card on a live task from the app
+  sits on the ask logged after it, a later ask does not take it. Every open, non-withdrawn
+  card is on the desk once. A row folds at most one card, the one linked to that row's
+  current ask. Any other open card on that task is its own item, and it keeps its own
+  returns and its option order. A card on a task in review is its own item, with its own
+  controls, and the review row stays for Accept. Accept still refuses while that card is
+  open. A steer that moves past a worker's typed card withdraws it. The record says
+  superseded by that steer, with when and which steer. The card leaves the desk and no
+  longer blocks Accept. A dispatch does not withdraw a card; that card stays open as its
+  own item. A plain steer never records an answer, and a second-mate steer refuses
+  `--answers`. A title-form or JSON card that names a task is its own item. A listed
+  permission card carries that one card. An inbox card is its own item even when it names
+  a task. A cold review's card stays off the desk when it is linked to that review's
+  current ask. A worker's typed card with no link yet waits 60 seconds before a push, or
+  until its event links it, and it is pushed once.
+  Answering a card on a live task from the app
   steers that worker and names the task. Answering a card on a finished task records the answer and
-  reports it; it does not steer the worker, take the task out of review, or take the
-  review row off the desk. An awaiting-input
+  reports it; it does not steer the worker or take the task out of review. The review row
+  stays until the task is accepted. An awaiting-input
   line after a blocked ask does not take the typed card off that row. A progress report or a
   waiting line does not either, while the task is still decision, blocked or failed: the row
-  keeps the question, the card and the answer. Two typed asks on that one event are one desk
-  item. Answering one of them leaves the other open on that same item. An answered typed card on a review row keeps Accept and does not offer the live
-  controls again. A blocked or failed line is a do even when it uses plan wording. Plan
+  keeps the question and the one folded card. Answering the last open card on a live row
+  marks that row sent. Answering one while another card on the same ask is still open leaves
+  the row on the card that is still open. A blocked or failed line is a do even when it uses plan wording. Plan
   wording is a guessed approve only on a decision. An explicit class of plan is an approve
   and not a guess. An explicit human needs flag is not a guess. On a store
   home, `waiting --on` leaves the flag token out of waiting_on, and accepting several finished
@@ -152,9 +159,8 @@ are stable from 0.1.0.
   A declared type beats plan-like wording. A typed ask from a worker on another machine
   reaches the desk with that worker's events. The desk row keeps its kind (decide,
   approve, blocked, review) and the type rides on the answer. A card on its own uses
-  decide or approve as its kind. Answering the last open card on a live row keeps that
-  row sent. Answering one while a sibling on the same ask is still open does not.
-  Answering one on a review row does not. A report that says Need: is a guessed do. A
+  decide or approve as its kind. Answering the card on a task in review records that card
+  and leaves the review row up. A report that says Need: is a guessed do. A
   decision that says Need:, and has no options, is not. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
   a JSON card is refused when any question has a type, and whenever it is an inbox card. The

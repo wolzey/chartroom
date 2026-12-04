@@ -249,16 +249,14 @@ def fold_questions:
 # and a breaking task stays even when its card is listed.
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
-# A typed card folds onto the ask it was posted for, including a finished task's review row
-# and including after it is answered. Every non-withdrawn card linked to that ask is one desk
-# item. Answering a live row marks it sent. Answering the card on a review row does not:
-# Accept stays until the task is accepted, and the answered card does not offer live controls.
-# The row keeps its kind. A card linked to that row's current ask is folded onto it and is
-# not also its own item. Every other open, non-withdrawn card is its own desk item, with
-# its controls. A worker's typed card whose link is an older ask stays open on the task and
-# off the desk. An inbox card is its own item even when it names a task. When a listed
-# permission card replaces that row, the same cards fold onto the permission card, and
-# answering them leaves the permission listed.
+# A typed card folds onto the ask it was posted for, except on a review row. A review row
+# never folds a card: until the review controls can show it, that card is its own desk item.
+# A row folds at most one card, the one linked to its current ask (the oldest still open,
+# or the last when every one is answered). Answering a live row marks it sent. Any other
+# open, non-withdrawn card on that task is its own item, so it keeps its own returns and
+# its option order. An inbox card is its own item even when it names a task. A card linked
+# to the current ask of a task whose row is not on the desk stays off with that row. When a
+# listed permission card replaces the task row, it carries that same one card.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
@@ -267,11 +265,13 @@ def fold_questions:
        elif $ask == null then ($t.last_event // "")
        else ($ask.line | askline) end) as $raw
     | (if $ask == null then null else $ask.id end) as $ask_id
-    | ([$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and $ask_id != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
-       | sort_by([.asked_at // "", .id // ""])) as $typed
-    | (if ($typed | length) > 0 then
-         ($typed | primary_card) as $card
-         | {decl: true, card: $card, cards: $typed, ty: ($card.questions[0].type // $card.type)}
+    | (if $t.status == "review" or $ask_id == null then []
+       else [$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
+         | sort_by([.asked_at // "", .id // ""])
+       end) as $linked
+    | (if ($linked | length) > 0 then
+         ($linked | primary_card) as $card
+         | {decl: true, card: $card, cards: [$card], ty: ($card.questions[0].type // $card.type)}
        else {decl: false, card: null, cards: [], ty: null} end) as $decl
     | (if $t.status == "review" then
          {kind: "review", group: "read",
@@ -314,15 +314,15 @@ def fold_questions:
            else [$in.cards[]?
              | select(.inbox != true and .task == $p.task and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
              | sort_by([.asked_at // "", .id // ""])
-           end) as $typed
-        | if ($typed | length) == 0 then {item: $p, fold: []}
+           end) as $linked
+        | if ($linked | length) == 0 then {item: $p, fold: []}
           else
-            ($typed | primary_card) as $card
+            ($linked | primary_card) as $card
             | {item: ($p
-                + {questions: ($typed | fold_questions),
+                + {questions: ([$card] | fold_questions),
                    answer: (declared_answer($card) | with_answered($card)),
                    card: $card.id}),
-               fold: ($typed | map(.id))}
+               fold: [$card.id]}
           end
       end] as $permit_built
 | [$permit_built[].item] as $permits
@@ -331,17 +331,15 @@ def fold_questions:
 | [$in.cards[]?
     | . as $c
     | (($by_id[$c.task // ""].ask.id) // null) as $ask_id
-    # Folded, or linked to a current ask whose row is off the desk: not its own item.
-    # A worker's typed card linked to an older ask stays off the desk. Both-null (no link
-    # and no current ask) is its own item. An inbox card, and a card with no task, always are.
+    # Folded cards are dropped below. A card linked to the current ask of a task whose
+    # row is not on the desk stays with that row. Any other open card is its own item.
+    # An inbox card, and a card with no task, always are.
     | select(
         ($c.inbox == true)
         or (($c.task // "") == "")
         or (
           (($c.answer.withdrawn // false) | not)
-          and ((($c.for != null) and ($c.for == $ask_id)) | not)
-          and ((($c.asked_by == "worker") and ($c.type != null)
-                and (($c.for // "") != "") and ($c.for != $ask_id)) | not)))
+          and (((($c.for // "") != "") and ($c.for == $ask_id) and (($on_desk | index($c.task)) == null)) | not)))
     | select(({surface: "card"} | route).route == "desk")
     | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
     | .id as $cid | select(($folded | index($cid)) | not)
@@ -351,7 +349,9 @@ def fold_questions:
        else "decide" end) as $k
     | {id, type: "card", kind: $k,
        group: (if $c.type == null or $k == "round" then "decide" else group_of($c.type) end),
-       ref: .id, card: .id, title, project, task, initiative, at: .asked_at, round, context, questions,
+       ref: .id, card: .id, title, project, task, initiative, at: .asked_at,
+       asked_by: (.asked_by // null), for: (.for // null),
+       round, context, questions,
        summary: (.context // (if (.questions | length) == 1 then .questions[0].context else null end)),
        breaking: false, held: false,
        answer: (if $c.type == null then null else (declared_answer($c) | with_answered($c)) end)}

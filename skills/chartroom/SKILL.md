@@ -524,12 +524,15 @@ others read between steps. `close` only marks it closed; its directory is never 
   settles only that card. A plain steer (a comment, a nudge, or a second-mate steer) never
   settles a card, and neither does a new dispatch or a progress line. A card with no link
   stays open and can still bind. Answering one card does not cancel another. A late answer
-  is delivered as a steer; the worker can ignore it. Every open card is on the desk once:
-  folded onto its row's current ask, or as its own item with its controls. A worker's typed
-  card that a steer or a dispatch has moved past stays open on the task page. A card you post
-  links to the task's current ask, and a later progress line leaves that link in place; with
-  no ask row, it is its own item. A title-form or JSON card that names a task is its own item.
-  An answer to an ask that was moved past starts `this may be late; the task has moved on`.
+  is delivered as a steer; the worker can ignore it. Every open, non-withdrawn card is on the
+  desk once. At most one card folds onto a row, the one linked to that row's current ask.
+  Any other open card on that task is its own item, with its own controls. A card on a task
+  in review is its own item. A steer withdraws a worker's typed card it moves past: the record
+  says superseded by that steer, with when and which steer, and the card leaves the desk. A
+  dispatch does not withdraw one. A card you post links to the task's current ask, and a later
+  progress line leaves that link in place; with no ask row, it is its own item. A title-form
+  or JSON card that names a task is its own item. An answer to an ask that was moved past
+  starts `this may be late; the task has moved on`.
   An open card keeps its task in review: accept refuses until that card is answered or
   withdrawn. `chartroom ask withdraw <q-id>` takes one back by name. Closing the task
   withdraws an open card still on it.
