@@ -18,17 +18,51 @@ setup() {
 }
 
 teardown() {
-  cr second-mate stop >/dev/null 2>&1 || true
-  # Reap any orphaned in-flight handler subshell left behind by kill -9 crash tests so it cannot
+  # If a crash test killed the daemon with kill -9, kill any orphaned in-flight handler subshells
+  # BEFORE `second-mate stop` kills their child pgids so they cannot wake up mid-teardown and
   # write into $BATS_TEST_TMPDIR during bats cleanup.
-  local lf lpid
+  local spid="" lf lpid i p
+  local -a lock_pids=()
+  spid="$(cat "$CHARTROOM_HOME/second-mate/service.pid" 2>/dev/null || true)"
   for lf in "$CHARTROOM_HOME"/tasks/*/.sm-lock; do
     [[ -L "$lf" ]] || continue
     lpid="$(readlink "$lf" 2>/dev/null || true)"
-    [[ "$lpid" =~ ^[0-9]+$ ]] && kill -KILL "$lpid" 2>/dev/null || true
+    [[ "$lpid" =~ ^[0-9]+$ ]] && lock_pids+=("$lpid")
   done
+  if [[ -n "$spid" && "$spid" =~ ^[0-9]+$ ]] && ! kill -0 "$spid" 2>/dev/null; then
+    for lpid in "${lock_pids[@]+"${lock_pids[@]}"}"; do
+      pkill -KILL -P "$lpid" 2>/dev/null || true
+      kill -KILL "$lpid" 2>/dev/null || true
+    done
+  fi
+  cr second-mate stop >/dev/null 2>&1 || true
+  for lf in "$CHARTROOM_HOME"/tasks/*/.sm-lock; do
+    [[ -L "$lf" ]] || continue
+    lpid="$(readlink "$lf" 2>/dev/null || true)"
+    [[ "$lpid" =~ ^[0-9]+$ ]] && lock_pids+=("$lpid")
+  done
+  for lpid in "${lock_pids[@]+"${lock_pids[@]}"}"; do
+    pkill -KILL -P "$lpid" 2>/dev/null || true
+    kill -KILL "$lpid" 2>/dev/null || true
+  done
+  for lpid in "${lock_pids[@]+"${lock_pids[@]}"}"; do
+    for i in $(seq 1 20); do kill -0 "$lpid" 2>/dev/null || break; sleep 0.05; done
+  done
+  # On Linux, also reap any orphaned subshell whose cwd is still inside $BATS_TEST_TMPDIR
+  # (e.g. a forked bash subshell whose argv does not contain $BATS_TEST_TMPDIR).
+  if [[ -d /proc ]]; then
+    local proc_d ppid cwd_p
+    for proc_d in /proc/[0-9]*; do
+      ppid="${proc_d#/proc/}"
+      [[ "$ppid" == "$$" || "$ppid" == "${BASHPID:-$$}" || "$ppid" == "$PPID" ]] && continue
+      cwd_p="$(readlink "$proc_d/cwd" 2>/dev/null || true)"
+      if [[ "$cwd_p" == "$BATS_TEST_TMPDIR" || "$cwd_p" == "$BATS_TEST_TMPDIR"/* ]]; then
+        kill -KILL "$ppid" 2>/dev/null || true
+      fi
+    done
+  fi
   # Verify no watcher or daemon pointing at this test's tmpdir survives teardown.
-  local i survivors=""
+  local survivors=""
   for i in $(seq 1 30); do
     survivors="$(ps -ww -eo pid=,args= | grep -F "$BATS_TEST_TMPDIR" | grep -E 'chartroom.*(watch|second-mate)' | grep -v grep || true)"
     [[ -z "$survivors" ]] && return 0
@@ -36,7 +70,6 @@ teardown() {
   done
   echo "LEAKED PROCESSES AFTER TEARDOWN:" >&2
   echo "$survivors" >&2
-  local p
   for p in $(awk '{print $1}' <<<"$survivors"); do kill -KILL "$p" 2>/dev/null || true; done
   return 1
 }
