@@ -95,12 +95,14 @@ board_json() { # [pr-states-file]
   local prs='{}'
   if [[ -n "$prs_file" && -s "$prs_file" ]]; then prs="$(jq -c 'if type == "object" then . else {} end' "$prs_file" 2>/dev/null || echo '{}')"; fi
   arts="$(artifacts_json --open)"
-  local _agents _usage _rows_json
+  local _agents _usage _rows_json _inbox _cards='[]'
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
+  if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json)"; fi
+  _inbox="$(jq -c --argjson cards "$_cards" '. + {cards: $cards}' <<<"$(inbox_with_relays)")"
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
-    --argjson inbox "$(inbox_with_relays)" --argjson prs "$prs" --argjson hours "$hours" \
+    --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
@@ -214,11 +216,12 @@ cmd_board() {
     def cut($n): if length > $n then .[0:$n - 1] + "…" else . end;
     def pad($n): . + (" " * ([$n - length, 0] | max));
     [["needs_you", "Needs you", "1;31"], ["in_progress", "In progress", "1;36"], ["on_hold", "On hold", "1;33"],
-     ["ready", "Ready for you", "1;32"], ["recent", "Recently finished", "1;90"]] as $lanes
+     ["ready", "Ready for you", "1;32"], ["shipped", "FYI · Shipped", "1;32"], ["recent", "Recently finished", "1;90"]] as $lanes
     | . as $b
     | ([$b.lanes[][] | (.short_id // "-") | length] | max // 4) as $w
     | $lanes[] as [$k, $name, $col]
     | ($b.lanes[$k] // []) as $items
+    | select($k != "shipped" or ($items | length) > 0)
     | ([$items[] | select(.held)] | length) as $held
     | ("\($name) (\($items | length)\(if $held > 0 then ", \($held) held" else "" end))" | c($col)),
       (if ($items | length) == 0 then "  none" | c("2")

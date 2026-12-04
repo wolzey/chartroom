@@ -416,11 +416,11 @@ branch_landed() { # <project> <branch> <sha> <base ref>
     git -C "$project" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then
     LANDED_WHY="merged into $base"; return 0
   fi
+  n="$(jq -r --arg s "$sha" 'first(.[] | select(.headRefOid == $s) | .number) // empty' <<<"${LANDED_PRS[$project]}" 2>/dev/null || true)"
+  if [[ "$n" =~ ^[0-9]+$ ]]; then LANDED_WHY="PR #$n merged"; return 0; fi
   if [[ "${LANDED_HEADS[$project]}" != "?" ]] && grep -qxF "$sha $branch" <<<"${LANDED_HEADS[$project]}"; then
     LANDED_WHY="on origin as $branch"; return 0
   fi
-  n="$(jq -r --arg s "$sha" 'first(.[] | select(.headRefOid == $s) | .number) // empty' <<<"${LANDED_PRS[$project]}" 2>/dev/null || true)"
-  if [[ "$n" =~ ^[0-9]+$ ]]; then LANDED_WHY="PR #$n merged"; return 0; fi
   LANDED_WHY="not in ${base:-its base}, not on origin"
   if [[ -z "$(gh_bin)" ]]; then LANDED_WHY+="; gh is not here to ask about a squash merge"; else LANDED_WHY+=", no merged PR at that commit"; fi
   return 1
@@ -438,7 +438,7 @@ branch_checked_out() { # <project> <branch>
 # the task's own one named here (sweep removes it first).
 task_branch_judge() { # <id> [its own worktree, clean, that may go first]
   local id="$1" own="${2:-}" project branch base base_sha kind sha ahead at
-  JUDGE=none JUDGE_LINE="" JUDGE_SHA="" JUDGE_BRANCH="" JUDGE_PROJECT=""
+  JUDGE=none JUDGE_LINE="" JUDGE_SHA="" JUDGE_BRANCH="" JUDGE_PROJECT="" LANDED_WHY=""
   project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base="$(meta "$id" base)"
   base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"
   [[ -n "$branch" && -n "$project" && -d "$project" && "$kind" == ship && "$(meta "$id" joined)" != 1 ]] || return 0
@@ -452,6 +452,134 @@ task_branch_judge() { # <id> [its own worktree, clean, that may go first]
   at="$(branch_checked_out "$project" "$branch")"
   if [[ -n "$at" && ( -z "$own" || "$(phys_dir "$at")" != "$(phys_dir "$own")" ) ]]; then JUDGE=kept JUDGE_LINE="branch $branch kept (landed: $LANDED_WHY; but it is checked out at $at)"; return 0; fi
   JUDGE=landed JUDGE_LINE="branch $branch: landed ($LANDED_WHY)"
+}
+
+# Cached landed check for a ship task in review, computed with task_branch_judge (no new git
+# logic). Sets TASK_LANDED=true|false without a subshell so landed_facts' per-project cache stays
+# warm across all tasks in a status_rows run. Only a real merge into base ("merged into ...") or a
+# merged PR ("PR #... merged") counts as landed on main; "no commits of its own" and "on origin as
+# <branch>" (an unmerged open PR) do not. Cache lives at <task-dir>/.landed.json keyed by
+# (sha, base, base_sha, base_ref_sha) with TTL CHARTROOM_LANDED_CACHE_TTL (default 120s).
+TASK_LANDED=false
+task_landed_cached() { # <id>
+  local id="$1" project branch base base_sha kind wt sha base_ref_sha cache ttl now_s
+  local c_sha="" c_base="" c_bsha="" c_bref="" c_at="" c_landed=""
+  TASK_LANDED=false
+  project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base="$(meta "$id" base)"
+  base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"
+  [[ -n "$branch" && -n "$project" && -d "$project" && "$kind" == ship && "$(meta "$id" joined)" != 1 ]] || return 0
+  sha="$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)"
+  [[ -n "$sha" && "$sha" != "$base_sha" ]] || return 0
+  base_ref_sha=""
+  [[ -n "$base" ]] && base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+  ttl="$(cfg LANDED_CACHE_TTL '' 120)"
+  [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=120
+  printf -v now_s '%(%s)T' -1
+  cache="$(tdir "$id")/.landed.json"
+  if (( ttl > 0 )) && [[ -s "$cache" ]]; then
+    IFS=$'\t' read -r c_sha c_base c_bsha c_bref c_at c_landed < <(
+      jq -r '[(.sha // ""), (.base // ""), (.base_sha // ""), (.base_ref_sha // ""), ((.checked_at // 0) | tostring), ((.landed // false) | tostring)] | @tsv' "$cache" 2>/dev/null || true)
+    if [[ "$c_sha" == "$sha" && "$c_base" == "$base" && "$c_bsha" == "$base_sha" && "$c_bref" == "$base_ref_sha" && "$c_at" =~ ^[0-9]+$ && $(( now_s - c_at )) -lt ttl ]]; then
+      [[ "$c_landed" == true ]] && TASK_LANDED=true
+      return 0
+    fi
+  fi
+  wt="$(meta "$id" worktree)"
+  task_branch_judge "$id" "$wt"
+  if [[ ( "$JUDGE" == landed || "$JUDGE_LINE" == *"(landed: "* ) && ( "$LANDED_WHY" == "merged into "* || "$LANDED_WHY" == "PR #"* ) ]]; then
+    TASK_LANDED=true
+  fi
+  [[ -n "$base" ]] && base_ref_sha="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+  if [[ -d "$(tdir "$id")" ]]; then
+    jq -cn --arg sha "$sha" --arg base "$base" --arg bsha "$base_sha" --arg bref "$base_ref_sha" \
+      --argjson at "$now_s" --argjson landed "$TASK_LANDED" --arg why "${LANDED_WHY:-}" \
+      '{sha: $sha, base: $base, base_sha: $bsha, base_ref_sha: $bref, checked_at: $at, landed: $landed, why: $why}' \
+      >"$cache.tmp.$$" 2>/dev/null && mv "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# Non-closed cold-review tasks whose meta.review_of names <parent>, one id per line.
+review_children_of() { # <parent>
+  local parent="$1"
+  task_meta_files
+  local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}")
+  [[ ${#metas[@]} -gt 0 ]] || return 0
+  jq -r --arg p "$parent" 'select((.review_of // "") == $p and (.closed // "") == "") | .id' "${metas[@]}" 2>/dev/null || true
+}
+
+# Guard helper: whether task <id> currently has an open ask on it (sets TASK_OPEN_ASK and returns
+# 0 when an ask is open, 1 when none). Checks:
+#   - the task's own decision/blocked/failed state (or --breaking while open)
+#   - open typed asks in <task-dir>/asks.json when present (forward-compatible with typed asks)
+#   - open posted cards (asks_json, .answer == null, .task matching <id> or its short id)
+#   - unanswered inbox waiting lines (inbox_items_json, matching lib/route.jq's inbox_about_task)
+# Mode "desk_only" treats non-breaking decision/blocked/failed on a cold review (review_of set) as
+# below deck rather than an open commander ask.
+TASK_OPEN_ASK=""
+task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: full|desk_only]
+  local id="$1" inbox="${2:-}" cards="${3:-}" shorts="${4:-}" mode="${5:-full}"
+  local st rev_of sid d qid iid
+  TASK_OPEN_ASK=""
+  st="$(state_of "$id")"
+  rev_of="$(meta "$id" review_of)"
+  if [[ "$st" == decision || "$st" == blocked || "$st" == failed ]]; then
+    if [[ "$mode" != desk_only || -z "$rev_of" ]]; then
+      TASK_OPEN_ASK="$id has an open $st"
+      return 0
+    fi
+  fi
+  if [[ "$st" != "done" && "$st" != "closed" ]] && breaking_of "$id" "$st"; then
+    TASK_OPEN_ASK="$id has an open breaking alert"
+    return 0
+  fi
+  d="$(tdir "$id")"
+  if [[ -s "$d/asks.json" ]] && jq -e -L "$CR_ROOT/lib" 'include "route"; {asks: (if type == "array" then . else (.asks // []) end)} | task_has_typed_asks' "$d/asks.json" >/dev/null 2>&1; then
+    TASK_OPEN_ASK="$id has an open typed ask"
+    return 0
+  fi
+  [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
+  sid="$(jq -r --arg id "$id" '.[$id] // $id' <<<"$shorts")"
+  if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
+  if [[ -n "$cards" && "$cards" != "[]" ]]; then
+    qid="$(jq -r --arg id "$id" --arg sid "$sid" \
+      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid))) | .id) // empty' \
+      <<<"$cards" 2>/dev/null || true)"
+    if [[ -n "$qid" ]]; then
+      TASK_OPEN_ASK="$id has an open question card ($qid)"
+      return 0
+    fi
+  fi
+  if [[ -z "$inbox" ]] && declare -F inbox_items_json >/dev/null 2>&1; then inbox="$(inbox_items_json)"; fi
+  if [[ -n "$inbox" ]]; then
+    iid="$(jq -r -L "$CR_ROOT/lib" --arg id "$id" --arg sid "$sid" '
+      include "route";
+      first((.waiting // [])[] | select((route_inbox).route == "desk" and inbox_about_task({id: $id, short_id: $sid}))
+            | (.short_id // "untagged")) // empty' <<<"$inbox" 2>/dev/null || true)"
+    if [[ -n "$iid" ]]; then
+      TASK_OPEN_ASK="$id has an open inbox ask ($iid)"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Guard helper for a parent task: open ask on <parent> itself, or a desk ask on any of its open
+# cold reviews (breaking alert, open typed ask, open question card, or unanswered inbox line).
+parent_open_ask_reason() { # <parent> [inbox_json] [cards_json] [shorts_json]
+  local parent="$1" inbox="${2:-}" cards="${3:-}" shorts="${4:-}" rid
+  [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
+  if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
+  if [[ -z "$inbox" ]] && declare -F inbox_items_json >/dev/null 2>&1; then inbox="$(inbox_items_json)"; fi
+  if task_open_ask_reason "$parent" "$inbox" "$cards" "$shorts" full; then return 0; fi
+  while IFS= read -r rid; do
+    [[ -n "$rid" ]] || continue
+    if task_open_ask_reason "$rid" "$inbox" "$cards" "$shorts" desk_only; then
+      TASK_OPEN_ASK="cold review $TASK_OPEN_ASK"
+      return 0
+    fi
+  done < <(review_children_of "$parent")
+  return 1
 }
 
 # A task's branch, deleted if its work has landed, else kept. Prints one line saying which and

@@ -393,3 +393,67 @@ closed_record() { # <id> [extra-json]
   # pid 301 (orphaned watch) MUST be flagged action=apply
   [ "$(jq -r '[.items[] | select(.pids | index(301))][0].action' <<<"$out")" = "apply" ]
 }
+
+@test "sweep migration closes orphan cold reviews whose parent is closed, lists them, and skips any with an open ask" {
+  local parent r_done r_ask r_dec wt_done wt_ask wt_dec r_ask_sid iid
+  parent="$(TITLE="Closed parent" new_task --backend command --command true)"
+  set_meta "$parent" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$parent" done "shipped" >/dev/null
+  cr close "$parent" >/dev/null
+
+  # Create orphan reviews pointing at the already-closed parent (historical leftover state)
+  r_done="$(TITLE="Orphan review done" new_task --kind scout --backend command --command true)"
+  wt_done="$(cr worktree "$r_done" 2>/dev/null)"
+  set_meta "$r_done" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$parent\""
+  cr event "$r_done" done "Verdict: Rework" >/dev/null
+
+  r_ask="$(TITLE="Orphan review with inbox ask" new_task --kind scout --backend command --command true)"
+  wt_ask="$(cr worktree "$r_ask" 2>/dev/null)"
+  set_meta "$r_ask" ".dispatched = \"2026-01-01T00:02:00Z\" | .review_of = \"$parent\""
+  cr event "$r_ask" done "Verdict: Rework" >/dev/null
+  r_ask_sid="$(cr status --json | jq -r --arg id "$r_ask" '.[] | select(.id == $id) | .short_id')"
+  iid="$(cr inbox add --project proj "Fix forward or accept findings from $r_ask_sid?")"
+
+  r_dec="$(TITLE="Orphan review with decision" new_task --kind scout --backend command --command true)"
+  wt_dec="$(cr worktree "$r_dec" 2>/dev/null)"
+  set_meta "$r_dec" ".dispatched = \"2026-01-01T00:03:00Z\" | .review_of = \"$parent\""
+  cr event "$r_dec" decision "Need your call on remaining findings" >/dev/null
+
+  # Dry run: lists what would close and what is skipped, changes nothing
+  run cr sweep
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 orphan review(s) to close"* ]]
+  [[ "$output" == *"Orphan cold reviews (parent already closed):"* ]]
+  [[ "$output" == *"close  $r_done"* ]]
+  [[ "$output" == *"skipped  $r_ask"*"open inbox ask ($iid)"* ]]
+  [[ "$output" == *"skipped  $r_dec"*"open decision"* ]]
+  [ -z "$(meta_of "$r_done" closed)" ]
+  [ -d "$wt_done" ]
+
+  run cr sweep --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r --arg id "$r_done" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "apply" ]
+  [ "$(jq -r --arg id "$r_ask" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "skip" ]
+  [ "$(jq -r --arg id "$r_dec" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "skip" ]
+
+  # Apply: closes r_done (with its worktree), skips r_ask and r_dec, prints what it did
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 orphan review(s) closed"* ]]
+  [[ "$output" == *"closed  $r_done"* ]]
+  [[ "$output" == *"skipped  $r_ask"* ]]
+  [[ "$output" == *"skipped  $r_dec"* ]]
+  [ -n "$(meta_of "$r_done" closed)" ]
+  [ ! -d "$wt_done" ]
+  [ -z "$(meta_of "$r_ask" closed)" ]
+  [ -d "$wt_ask" ]
+  [ -z "$(meta_of "$r_dec" closed)" ]
+  [ -d "$wt_dec" ]
+  events "$r_done" | grep -q "sweep: parent $parent is already closed"
+
+  # Second run is idempotent: r_done is gone; only the guarded reviews remain skipped
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$r_done"* ]]
+  [[ "$output" == *"skipped  $r_ask"* ]]
+}

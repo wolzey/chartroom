@@ -234,7 +234,7 @@ export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDeta
     // a round is never answered in the side panel: one line, and it opens in the main area
     body = html`
       <div class="a-detail-actions"><button class="btn primary" onClick=${() => onDetails(it)}>Open grilling · ${qs.length} questions <kbd>↵</kbd></button>${snoozeBtn}</div>`;
-  } else if (it.kind === "review") {
+  } else if (it.kind === "review" || it.kind === "shipped") {
     body = html`
       ${it.view ? html`<${ViewBody} v=${it.view} lead=${true} />` : html`<p class="a-detail-sum qv-ask"><${Linked} text=${it.summary || "The worker reported done."} /></p>`}
       ${it.view && it.view.asks ? html`<p class="qv-asks">The report still asks you something: read it before you accept.</p>` : null}

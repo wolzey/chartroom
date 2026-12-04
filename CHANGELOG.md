@@ -7,6 +7,27 @@ are stable from 0.1.0.
 ## [Unreleased]
 
 ### Added
+- Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
+  with their parent:
+  - `status_rows` carries a cached `landed` flag (per-task `.landed.json`, TTL
+    `CHARTROOM_LANDED_CACHE_TTL`, default 120 s) for ship tasks in `review`, computed with the
+    existing `task_branch_judge` (merged into base or merged PR; unmerged branches on origin and
+    empty branches stay unlanded).
+  - Row A13 routes a landed ship task in `review` with no open ask to **FYI · Shipped** across all
+    three surfaces: `snapshot.fyi` and the app's **FYI · Shipped** group (excluded from Needs me
+    counts and push notifications), the board's `shipped` lane, and `chartroom todo`'s `fyi`
+    section.
+  - `chartroom accept <parent>` and `chartroom close <parent>` cascade to close the parent's open
+    cold-review tasks (`review_of` = parent) with their worktrees, stopping any running review
+    first.
+  - Open-ask guard (`task_asks` in `lib/route.jq`, `task_open_ask_reason` / `parent_open_ask_reason`
+    in `lib/core.sh`): blocks A13 routing, refuses `accept`, and skips review cascade while an ask
+    is open on the parent (its own `decision`/`blocked`/`failed`, `--breaking`, an open posted
+    card, an unanswered inbox line about it, or open typed asks when present).
+  - `chartroom sweep` (`--apply` and dry run) includes an orphan cold-review pass that closes open
+    review tasks whose parent is already closed, lists them, and skips any review with an open ask.
+  - The XO skill (`skills/chartroom/SKILL.md`, Report and land) accepts verified work that landed
+    under a live ruling (with no open ask) and reports it once as Shipped.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus

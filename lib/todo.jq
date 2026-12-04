@@ -43,12 +43,15 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 . as $b
 | ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
+| [$b.lanes.needs_you[] | select(.type == "task")] as $desk_tasks
+| [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
+| task_asks($desk_tasks; $desk_inboxes; []) as $task_asks
 | def card_of($a):
     first($cards[] | select(.type == $a.owner_type
       and (if .type == "task" then .id else .short_id end) == $a.owner))
     // (if $a.owner_type == "task" then first($cards[] | .reviews[]? | select(.id == $a.owner)) else null end)
     // null;
-  ([$b.lanes.needs_you[] | select(.type == "task" and (route_task).route == "desk")
+  ([$b.lanes.needs_you[] | select(.type == "task" and (route_task({task_asks: $task_asks})).route == "desk")
      | .state as $s
      | if $s == "review" then
          {ref: .short_id, type, kind: "ready", owner: .short_id, project, title, text: .title, why: .reason,
@@ -63,7 +66,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end)}]) as $asks
-| open_asks([$b.lanes.needs_you[] | select(.type == "task")]; [$b.lanes.needs_you[] | select(.type == "inbox")]) as $open_asks
+| open_asks($desk_tasks; $desk_inboxes) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
    | group_by(.into) | map({key: .[0].into, value: map(.art)}) | from_entries) as $folded
@@ -87,5 +90,9 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
        since: (.since // null), due, breaking, held, tickable, path: (.path // null), artifacts: (.artifacts // [])})
 | sort_by([(if .breaking then 0 else 1 end), (if .due then 0 else 1 end), (.due // ""), (.since // "~")])
 | . as $items
+| [($b.lanes.shipped // [])[]
+   | {ref: .short_id, type: "task", kind: "shipped", group: "shipped", rule: "A13",
+      owner: .short_id, project: (.project // null), title: (.title // .id),
+      label: ("shipped: " + (.title // .id)), since: (.last_at // null)}] as $fyi
 | $b + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
-               held: ([$items[] | select(.held)] | length), items: $items}}
+               held: ([$items[] | select(.held)] | length), items: $items, fyi: $fyi}}

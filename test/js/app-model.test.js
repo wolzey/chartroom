@@ -56,7 +56,9 @@ test("visible: a group tab and the home and project filters narrow it", () => {
   // a finished task waiting to be accepted is not something to read: its own group
   assert.deepStrictEqual([c.all, c.decide, c.unblock, c.read, c.finished, c.sent, c.snoozed], [4, 2, 1, 0, 1, 1, 1]);
   assert.strictEqual(all.find((x) => x.id === "fix-b").group, "finished");
-  assert.strictEqual(M.GROUPS[M.GROUPS.length - 1].heading, "Finished, waiting for your nod");
+  assert.strictEqual(M.GROUPS.find((g) => g.id === "finished").heading, "Finished, waiting for your nod");
+  assert.strictEqual(M.GROUPS[M.GROUPS.length - 1].id, "shipped");
+  assert.strictEqual(M.GROUPS[M.GROUPS.length - 1].heading, "FYI · Shipped");
 });
 
 test("plain words: chartroom's ids and paths out, the title never repeated, several questions as a list", () => {
@@ -595,6 +597,58 @@ test("board: finished non-breaking cold reviews stay off the Review column, whil
   assert.deepStrictEqual(cols.working, ["r-work"]);
   assert.deepStrictEqual(cols.waiting, ["r-wait"]);
   assert.deepStrictEqual(cols.needs, ["r-brk"]);
+});
+
+test("shipped group: FYI Shipped items sit in their own group, stay out of Needs me counts and notifications", () => {
+  const st = { homes: [{ name: "acme", snapshot: {
+    tasks: [
+      { id: "t-ask", short_id: "11aa", title: "Pick cache", status: "needs", project: "shop" },
+      { id: "t-ship", short_id: "22bb", title: "Cart badge landed", status: "review", landed: true, project: "shop" },
+    ],
+    needs: [
+      { id: "ev-a-1", card: "ev-a-1", ref: "ev-a-1", type: "task", kind: "decide", group: "decide", task: "t-ask", short_id: "11aa",
+        title: "Pick cache", text: "LRU or Redis?", at: ago(600), project: "shop" },
+    ],
+    fyi: [
+      { id: "t-ship", ref: "t-ship", type: "task", kind: "shipped", group: "shipped", route: "fyi", rule: "A13",
+        sub: "Shipped", task: "t-ship", short_id: "22bb", title: "Cart badge landed", project: "shop",
+        summary: "done: merged to main, all tests green", at: ago(120), landed: true },
+    ],
+  } }] };
+  const all = M.items(st);
+  assert.strictEqual(all.length, 2);
+  const ship = all.find((x) => x.id === "t-ship");
+  assert.strictEqual(ship.group, "shipped");
+  assert.strictEqual(ship.fyi, true);
+  assert.strictEqual(ship.view.asks, false);
+  assert.strictEqual(M.kind("shipped").label, "Shipped");
+  assert.strictEqual(M.primary(ship, EF).type, "accept");
+  assert.strictEqual(M.bulkPlan([ship], "accept").run.length, 1);
+
+  // Desk count (`c.all`) counts only real desk items; `c.shipped` counts FYI Shipped
+  const c = M.counts(all, {});
+  assert.strictEqual(c.all, 1);
+  assert.strictEqual(c.decide, 1);
+  assert.strictEqual(c.shipped, 1);
+
+  // Visible in All (ordered after desk groups) and in the Shipped tab
+  const ord = M.ordered(M.visible(all, { tab: "all" }));
+  assert.deepStrictEqual(ord.map((x) => x.id), ["ev-a-1", "t-ship"]);
+  assert.deepStrictEqual(M.visible(all, { tab: "shipped" }).map((x) => x.id), ["t-ship"]);
+
+  // Local notifications never fire for FYI Shipped items
+  const f1 = M.freshItems(null, all, ["acme"]);
+  const st2 = { homes: [{ name: "acme", snapshot: {
+    tasks: st.homes[0].snapshot.tasks,
+    needs: st.homes[0].snapshot.needs,
+    fyi: st.homes[0].snapshot.fyi.concat([
+      { id: "t-ship-2", ref: "t-ship-2", type: "task", kind: "shipped", group: "shipped", route: "fyi", rule: "A13",
+        sub: "Shipped", task: "t-ship-2", short_id: "33cc", title: "Second landed fix", project: "shop",
+        summary: "done: merged to main", at: ago(10), landed: true },
+    ]),
+  } }] };
+  const f2 = M.freshItems(f1.next, M.items(st2), ["acme"]);
+  assert.deepStrictEqual(f2.fresh, []);
 });
 
 run();

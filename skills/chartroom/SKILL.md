@@ -69,9 +69,11 @@ Run this once at the start of every session, before taking new work:
    - `review`: the worker reported `done` and the work waits on the commander's look. Read
      `report.md` and check the evidence (see Verify). Queue the outcome. It stays in `review`
      (on the board, in the app's Needs me and on the panel) until the commander's word: never accept or
-     close it on your own. (Cold review tasks with `review_of` set are the exception: they stay off
-     Needs me, the board's lanes and the panel, and appear under **Reviews** on their parent task's
-     ticket and `.reviews` in `board --json`.)
+     close it on your own. Exceptions: cold review tasks with `review_of` set stay off Needs me,
+     the board's lanes and the panel (appearing under **Reviews** on their parent task's ticket
+     and `.reviews` in `board --json`); and a ship task whose branch has already landed on main
+     under a live ruling (verified, with no open ask on it) routes to **FYI · Shipped**, which
+     you accept yourself and report once as Shipped (see Report and land).
    - `done`: the commander accepted it (`chartroom accept`) but it is not closed yet: close it
      once it has landed.
    - `failed`, `stopped-silent`, `waiting-overdue`, `awaiting-input`, `lost`: run
@@ -191,11 +193,19 @@ the worker to produce it. Don't escalate that to the commander.
 evidence, then ask for the next decision: "merge locally / open a PR / leave it". On their word,
 steer the *worker* to do it (push, then a PR through the project's forge tooling, e.g. `gh` for
 GitHub or `az repos` for Azure DevOps, or whatever `projects.md` names), or fast-forward-merge
-locally only if they said local. Once it has landed or the commander says to drop it, run
-`chartroom close <id>`: it removes the worktree, and deletes the branch only once its work has
-landed (merged, on origin at that commit, or a merged PR at it); an unlanded branch is kept. A worker's `done` only puts the task in `review`;
-only the commander marks it done. When they accept it without closing yet (they want the
-worktree kept, say), run `chartroom accept <id>`, which also parks its worker.
+locally only if they said local. When a live ruling covered the landing and you have verified
+the landed work (with no open ask on the task), accept the landed task yourself with
+`chartroom accept <id>` and tell the commander once, as **Shipped** — do not ask whether to
+accept or land it. While an ask is still open on the task (its own `decision`/`blocked`/`failed`
+question, an open question card, or an unanswered inbox line about it), leave it in `review`
+and do not accept or cascade-close its reviews until the commander answers. Once it has landed
+or the commander says to drop it, run `chartroom close <id>`: it removes the worktree, deletes
+the branch only once its work has landed (merged, on origin at that commit, or a merged PR at
+it; an unlanded branch is kept), and closes the task's cold-review tasks (`review_of` = `<id>`,
+stopping any still running first, unless an ask is open). Otherwise, a worker's `done` only puts
+the task in `review` and only the commander marks it done; when they accept it without closing
+yet (they want the worktree kept, say), run `chartroom accept <id>`, which also parks its worker
+and closes its cold-review tasks.
 
 ## Context handoff
 

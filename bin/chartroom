@@ -1112,12 +1112,14 @@ status_file_rows() {
     ment=""
     [[ "$st" != closed && -n "$open_ids" ]] &&
       ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"
+    TASK_LANDED=false
+    [[ "$st" == review ]] && task_landed_cached "$id"
     jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
-      --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" \
+      --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" --argjson landed "$TASK_LANDED" \
       'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
        | . + focus_task_marks($focus)' "$m"
@@ -1152,15 +1154,20 @@ status_store_rows() {
       | select($want[.id])' <<<"$raw")"
     [[ -n "$raw" ]] || return 0
   fi
-  local closed=()
-  while IFS=$'\t' read -r id st; do
+  local closed=() landed_lines="" kind
+  while IFS=$'\t' read -r id st kind; do
     [[ "$st" == closed ]] && { closed+=("$id"); continue; }
     lives+="$id"$'\t'"$(live_of "$id")"$'\n'
-  done < <(jq -r '[.id, ._cr.state] | @tsv' <<<"$raw")
+    if [[ "$st" == review && "$kind" == ship ]]; then
+      task_landed_cached "$id"
+      [[ "$TASK_LANDED" == true ]] && landed_lines+="$id"$'\n'
+    fi
+  done < <(jq -r '[.id, ._cr.state, (.kind // "")] | @tsv' <<<"$raw")
   # The closed ones listed (--all: the board's recent lane) are read next for their extras
   # (task_extra_json): their events rendered now, at once, instead of one read each.
   (( ${#closed[@]} == 0 )) || store_render "${closed[@]}"
   jq -c -L "$CR_ROOT/lib" --argjson lives "$(jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: .[1]}) | from_entries' <<<"$lives")" \
+    --argjson landed_map "$(jq -R -s -c 'split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries' <<<"$landed_lines")" \
     --argjson shorts "$shorts" --argjson focus "$focus" '
     include "route";
     ._cr as $c | ($lives[.id] // "-") as $live | $c.wait as $wait
@@ -1171,7 +1178,7 @@ status_store_rows() {
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),mentions:$c.mentions,has_report:$c.has_report,
+        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_task_marks($focus)
@@ -1560,6 +1567,41 @@ cmd_attach() {
   "$(backend_runner "$id")_attach" "$id"
 }
 
+# Stop a cold-review task if still running, then close it (with its worktree).
+stop_and_close_review() { # <review-id> <why>
+  local rid="$1" why="$2" live rc=0
+  live="$(live_of "$rid")"
+  if [[ "$live" =~ ^(working|running|blocked|in-session)$ ]]; then
+    cmd_stop "$rid" >/dev/null 2>&1 || true
+  fi
+  ( CR_IN_CASCADE=1 CR_CLOSE_WHY="$why" cmd_close "$rid" ) || rc=$?
+  return "$rc"
+}
+
+# Close a parent task's open cold-review tasks (`review_of` = parent), stopping any that are
+# still running first and skipping any review that itself has an open ask.
+cascade_close_reviews() { # <parent> <why> [inbox_json] [cards_json] [shorts_json]
+  local parent="$1" why="$2" inbox="${3:-}" cards="${4:-}" shorts="${5:-}" rid rids=() rc
+  [[ -z "${CR_IN_CASCADE:-}" && -z "$(meta "$parent" review_of)" ]] || return 0
+  while IFS= read -r rid; do [[ -n "$rid" ]] && rids+=("$rid"); done < <(review_children_of "$parent")
+  (( ${#rids[@]} > 0 )) || return 0
+  [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
+  if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
+  if [[ -z "$inbox" ]] && declare -F inbox_items_json >/dev/null 2>&1; then inbox="$(inbox_items_json)"; fi
+  for rid in "${rids[@]}"; do
+    if task_open_ask_reason "$rid" "$inbox" "$cards" "$shorts" full; then
+      echo "kept cold review $rid open ($TASK_OPEN_ASK)"
+      continue
+    fi
+    rc=0; stop_and_close_review "$rid" "$why" || rc=$?
+    if (( rc == 0 )); then
+      echo "closed cold review $rid ($why)"
+    else
+      echo "chartroom: cold review $rid: not closed (above)" >&2
+    fi
+  done
+}
+
 cmd_close() {
   # Several ids: each closed on its own (its worktree's own checks), the failures said by id.
   if [[ $# -gt 1 && "${2:-}" != --discard ]]; then
@@ -1575,6 +1617,14 @@ cmd_close() {
   [[ "${2:-}" == --discard ]] && discard=1
   if [[ $discard -eq 0 && "$(state_of "$id")" == review ]]; then
     review_ready "$id" || die "cold review for $id has not finished; cannot close it yet"
+  fi
+  # Check parent open asks before closing (closing changes state_of to closed).
+  local reviews="" parent_ask=""
+  if [[ -z "${CR_IN_CASCADE:-}" && -z "$(meta "$id" review_of)" ]]; then
+    reviews="$(review_children_of "$id")"
+    if [[ -n "$reviews" ]] && task_open_ask_reason "$id"; then
+      parent_ask="$TASK_OPEN_ASK"
+    fi
   fi
   local wt project branch base_sha r
   wt="$(meta "$id" worktree)"; project="$(meta "$id" project)"; branch="$(meta "$id" branch)"; base_sha="$(meta "$id" base_sha)"
@@ -1606,8 +1656,16 @@ cmd_close() {
   permit_archive "$id"
   second_mate_auto_ack_task "$id" || true
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
+  elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
   else log_event "$id" note "closed"; fi
   echo "closed $id"
+  if [[ -n "$reviews" ]]; then
+    if [[ -n "$parent_ask" ]]; then
+      echo "kept cold reviews of $id open ($parent_ask)"
+    else
+      cascade_close_reviews "$id" "parent $id closed"
+    fi
+  fi
 }
 
 # The commander's word that finished work is done, without closing it: the worktree, branch
@@ -1622,6 +1680,9 @@ cmd_accept() {
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
+  if parent_open_ask_reason "$id"; then
+    die "cannot accept $id: $TASK_OPEN_ASK"
+  fi
   if [[ $skip -eq 1 ]]; then
     meta_set "$id" review_skipped 1
     log_event "$id" note "cold review skipped by explicit accept --skip-review"
@@ -1635,17 +1696,22 @@ cmd_accept() {
     if park_task "$id" now; then echo "parked its worker (session $(meta_file "$id" session_id)): steer or attach resumes it"
     else echo "its worker stays live: $PARK_WHY"; fi
   fi
+  cascade_close_reviews "$id" "parent $id accepted"
   return 0
 }
 
 # Several ids: each checked (in review), then every store task's "accepted" in one transaction
 # and each file task's appended; the failures said by id (exit 1 when any failed).
 accept_many() {
-  local a id st accepted=() lines="" rc=0
+  local a id st accepted=() lines="" rc=0 inbox cards shorts
+  inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
+    if parent_open_ask_reason "$id" "$inbox" "$cards" "$shorts"; then
+      echo "chartroom: $a: cannot accept $id: $TASK_OPEN_ASK" >&2; rc=1; continue
+    fi
     if ! review_ready "$id"; then echo "chartroom: $(review_wait_reason "$id")" >&2; rc=1; continue; fi
     accepted+=("$id")
     if is_store_task "$id"; then lines+="$id"$'\t'note$'\t'accepted$'\n'; else log_event "$id" note "accepted"; fi
@@ -1658,6 +1724,7 @@ accept_many() {
     second_mate_auto_ack_task "$id" || true
     echo "accepted $id: done (chartroom close $id removes its worktree)"
     if park_supported "$id" && ! is_parked "$id"; then park_task "$id" now >/dev/null 2>&1 || true; fi
+    cascade_close_reviews "$id" "parent $id accepted" "$inbox" "$cards" "$shorts"
   done
   return "$rc"
 }

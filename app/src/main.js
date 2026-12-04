@@ -399,7 +399,7 @@ function App() {
       else if (e.key === "Enter") { if (s.cur) doPrimaryRef.current(s.cur); }
       else if (e.key === "a") {
         const it = s.cur;
-        if (it && !it.sent && ["approve", "review", "artifact"].includes(it.kind)) performRef.current(it, { type: it.kind === "approve" ? "approve" : it.kind === "review" ? "accept" : "done" });
+        if (it && !it.sent && ["approve", "review", "shipped", "artifact"].includes(it.kind)) performRef.current(it, { type: it.kind === "approve" ? "approve" : (it.kind === "review" || it.kind === "shipped") ? "accept" : "done" });
       }
       else if (e.key === "s") { if (s.cur && s.cur.ref && !s.cur.sent) { if (!wide()) setQvOpen(true); setTimeout(() => setSnoozeOpen(true), 0); } }
       else if (/^[1-9]$/.test(e.key) && s.cur && !s.cur.sent) {

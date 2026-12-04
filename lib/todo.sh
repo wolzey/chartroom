@@ -92,7 +92,17 @@ todo_print() { # <todo json> <all 0|1> <color 0|1>
             + (if .since then "  " + (.since | ago | c("2")) else "" end)),
            ((.artifacts // [])[]
             | "  " + ("↳" | c("2")) + " " + (.ref | c("1")) + "  "
-              + (if .kind == "message" then "send: " elif .kind == "runbook" then "run: " else "" end) + .title) end)' <<<"$1"
+              + (if .kind == "message" then "send: " elif .kind == "runbook" then "run: " else "" end) + .title) end),
+      (($t.fyi // []) as $fyi
+       | if ($fyi | length) == 0 then empty
+         else
+           "",
+           ("FYI · Shipped (\($fyi | length))" | c("1;32")),
+           ($fyi[]
+            | ("✓ " + ((.ref // "-") | pad($w) | c("1")) + "  "
+               + (if .project then ("[" + .project + "]" | c("1")) + " " else "" end) + .title
+               + (if .since then "  " + (.since | ago | c("2")) else "" end)))
+         end)' <<<"$1"
 }
 
 cmd_todo() {

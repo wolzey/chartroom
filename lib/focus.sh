@@ -121,12 +121,15 @@ focus_held_count() {
       (( ${#id_args[@]} == 0 )) || extra_rows="$(status_rows --all --since "$since" "${id_args[@]}" 2>/dev/null | jq -s -c '.')"
     fi
   fi
+  local cards='[]'
+  if declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
   jq -n -L "$CR_ROOT/lib" --argjson rows "$rows" --argjson extra "$extra_rows" \
-    --argjson inbox "$(inbox_items_json)" --argjson artifacts "$arts" --argjson focus "$focus" '
+    --argjson inbox "$(inbox_items_json)" --argjson cards "$cards" --argjson artifacts "$arts" --argjson focus "$focus" '
     include "route";
-    open_asks($rows; ($inbox.waiting // [])) as $open
+    task_asks($rows; ($inbox.waiting // []); $cards) as $task_asks
+    | open_asks($rows; ($inbox.waiting // []); $cards) as $open
     | ([($rows + $extra)[] | {key: .id, value: .}] | from_entries) as $by_id
-    | ([$rows[] | select(.held)] | length)
+    | ([$rows[] | select((.in_focus == false) and ((route_task({task_asks: $task_asks})).route == "desk"))] | length)
       + ([$inbox.waiting[] | select(.held)] | length)
       + ([$artifacts[] | select((route_artifact($open)).route == "desk")
           | (if .owner_type == "task" then ($by_id[.owner] // null) else null end) as $oc
