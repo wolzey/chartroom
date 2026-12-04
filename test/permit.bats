@@ -2665,3 +2665,367 @@ EOF
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
 }
+
+@test "policy: a substituted, globbed or = word naming the command or its verb is unread; a runner's inline code and npm run by node are read as if run directly" {
+  local ev g want c got bad=0
+  while IFS='|' read -r ev g want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(review_verdict "$ev" "$g" "$c")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': [$ev $g] $c"; bad=1; }
+  done <<'EOF'
+# the verb from $(...) or `...`, with a blank in it or not: the classes compare verbs as written
+permission|[]|card commander:elsewhere|git $(echo push) --force origin main
+pre-tool|[]|card commander:elsewhere|git $(echo push) --force origin main
+permission|[]|card commander:elsewhere|git "$(printf push)" --force origin main
+pre-tool|[]|card commander:elsewhere|git "$(printf push)" --force origin main
+permission|[]|card commander:elsewhere|npm $(printf publish)
+pre-tool|[]|card commander:elsewhere|npm $(printf publish)
+permission|[]|card commander:elsewhere|npm -w pkg "$(printf publish)"
+pre-tool|[]|card commander:elsewhere|npm -w pkg "$(printf publish)"
+permission|[]|card commander:elsewhere|cargo $(echo publish)
+pre-tool|[]|card commander:elsewhere|cargo $(echo publish)
+permission|[]|card commander:elsewhere|X=push; git $X --force origin main
+pre-tool|[]|card commander:elsewhere|gh $(echo pr) merge 3
+pre-tool|[]|card commander:elsewhere|echo $(git $(echo push) --force origin main)
+pre-tool|[]|card commander:elsewhere|bash -c "git \$(echo push) --force origin main"
+# ... and no grant covers it
+pre-tool|["push-branch"]|card commander:elsewhere|git $(echo push) origin cap/x
+permission|["push-branch"]|card commander:elsewhere|git "$(printf push)" origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|git push origin cap/x
+# an unquoted glob in the verb: a file in the worktree makes it any verb
+permission|[]|card commander:elsewhere|npm -w pkg publis[h]
+pre-tool|[]|card commander:elsewhere|npm -w pkg publis[h]
+permission|[]|card commander:elsewhere|npm -w pkg publis*
+pre-tool|[]|card commander:elsewhere|npm -w pkg publis*
+permission|[]|card commander:elsewhere|git pus? origin main
+pre-tool|[]|card commander:elsewhere|git pus? origin main
+# the command itself from $(...), `...`, a glob or zsh's =git
+pre-tool|[]|card commander:elsewhere|$(echo git) push --force origin main
+pre-tool|[]|card commander:elsewhere|`echo git` push --force origin main
+pre-tool|[]|card commander:elsewhere|=git push --force origin main
+pre-tool|[]|card commander:elsewhere|/usr/bin/gi? push --force origin main
+# node running npm: by a substitution it is unread; by npm's own script it is npm
+permission|[]|card commander:elsewhere|node $(which npm) publish
+pre-tool|[]|card commander:elsewhere|node $(which npm) publish
+permission|[]|card commander:elsewhere|node `which npm` publish
+pre-tool|[]|card commander:elsewhere|node `which npm` publish
+pre-tool|[]|card commander:elsewhere|node =npm publish
+permission|[]|card commander:outward|node node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:outward|node node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:outward|node -r ./setup.js node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:outward|npx node .yarn/releases/yarn-4.1.0.cjs deploy
+permission|[]|allow local:bash|node node_modules/npm/bin/npm-cli.js test
+# inline code through a package runner gets what it gets run directly
+permission|[]|card commander:unlisted|node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npx node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|yarn node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npm exec -- node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npx -y node@20 -p "process.version"
+permission|[]|card commander:unlisted|bunx node --eval "1"
+permission|[]|card commander:unlisted|bun x node -e "1"
+permission|[]|card commander:unlisted|pnpm exec python3 -c "print(1)"
+permission|[]|card commander:unlisted|pnpm dlx node -e "1"
+permission|[]|card commander:unlisted|npx ruby -e "puts 1"
+permission|[]|card commander:unlisted|npx perl -e "print 1"
+permission|[]|card commander:unlisted|npx sh -c "echo hi"
+permission|[]|card commander:unlisted|uv run python -c "print(1)"
+permission|[]|card commander:unlisted|bundle exec ruby -e "puts 1"
+pre-tool|[]|card commander:outward|npx sh -c "git push --force origin main"
+# a runner's own shell script is read as sh -c's: its commands get their own verdicts
+permission|[]|card commander:outward|npx -c "git push --force origin main"
+pre-tool|[]|card commander:outward|npx -c "git push --force origin main"
+permission|[]|card commander:outward|npm exec -c "git push --force origin main"
+permission|[]|card commander:outward|npm exec --call "git push --force origin main"
+permission|[]|card commander:outward|npm exec --call="git push --force origin main"
+permission|[]|card commander:outward|pnpm exec -c "git push --force origin main"
+permission|[]|card commander:outward|pnpm -c dlx "git push --force origin main"
+permission|[]|card commander:unlisted|sh -c "echo hi"
+permission|[]|card commander:unlisted|npx -c "echo hi"
+pre-tool|[]|none none|npx -c "echo hi"
+# what a runner launches, named by a substitution, is unread
+permission|[]|card commander:elsewhere|pnpm exec $(echo node) -e "require('child_process').execSync('git push --force origin main')"
+pre-tool|[]|card commander:elsewhere|pnpm exec $(echo node) -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:elsewhere|npm exec -- $(echo node) -e "1"
+permission|[]|card commander:elsewhere|uv run $(echo python) -c "1"
+permission|[]|card commander:elsewhere|bundle exec $(echo ruby) -e "1"
+permission|[]|card commander:elsewhere|npx $(echo node) -e "1"
+# ... and past yarn's workspace <name> and workspaces foreach
+permission|[]|card commander:unlisted|yarn workspace foo node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|yarn workspaces foreach exec node -e "1"
+permission|[]|card commander:elsewhere|yarn workspaces foreach -Apt exec $(echo node) -e "1"
+# node's script past an option that takes a value, or one of unknown arity
+permission|[]|card commander:elsewhere|node --title x $(which npm) publish
+pre-tool|[]|card commander:elsewhere|node --title x $(which npm) publish
+permission|[]|card commander:elsewhere|node -C x $(which npm) publish
+permission|[]|card commander:elsewhere|node --frobnicate x $(which npm) publish
+permission|[]|card commander:outward|node --title x node_modules/npm/bin/npm-cli.js publish
+# ordinary work keeps its verdict: arguments past the verb, a path glob, a flag's own value
+permission|[]|allow local:bash|git commit -m "$(cat msg)"
+permission|[]|card commander:unlisted|cd "$(git rev-parse --show-toplevel)"
+pre-tool|[]|none none|cd "$(git rev-parse --show-toplevel)"
+permission|[]|allow local:bash|ls *.md
+permission|[]|allow local:bash|grep -r foo src/*
+pre-tool|[]|none none|git commit -m "$(cat msg)"
+pre-tool|[]|none none|ls *.md
+pre-tool|[]|none none|grep -r foo src/*
+permission|[]|allow local:bash|git -C "$(git rev-parse --show-toplevel)" status
+permission|[]|allow local:bash|git --no-pager diff --stat HEAD~1 -- src/*.ts
+permission|[]|allow local:bash|git log --format=%H -- '*.md'
+permission|[]|allow local:bash|pnpm --filter ./packages/* test
+permission|[]|allow local:bash|npm -s test -- *.js
+pre-tool|[]|none none|npm -s test -- *.js
+# an empty word after a runner is no error, so the guards still deny the line
+pre-tool|[]|deny guard:self-answer|npx '' ; chartroom permit answer t/p once
+permission|[]|deny guard:self-answer|npx '' ; chartroom permit answer t/p once
+pre-tool|[]|deny guard:store|npx '' ; cat /h/permits/x
+pre-tool|[]|deny guard:controls|npx '' ; echo x > /h/tasks/x/meta.json
+pre-tool|[]|deny guard:self-answer|npx "" && chartroom second-mate ack x
+pre-tool|[]|deny guard:self-answer|yarn '' ; chartroom permit grant t push-branch
+pre-tool|[]|deny guard:store|uv run '' ; cat /h/permits/x
+# git's verb past --attr-source <tree> and --config-env <name>=<var>, which take the next word
+pre-tool|[]|card commander:outward|git --attr-source HEAD push --force origin main
+permission|[]|card commander:outward|git --attr-source HEAD push --force origin main
+pre-tool|[]|card commander:elsewhere|git --attr-source HEAD $(echo push) --force origin main
+permission|[]|card commander:elsewhere|git --attr-source HEAD $(echo push) --force origin main
+pre-tool|[]|card commander:outward|git --config-env core.x=HOME push --force origin main
+pre-tool|["push-branch"]|card commander:outward|git --attr-source HEAD push origin cap/x
+permission|[]|card commander:unlisted|git --config-env core.pager=X log
+permission|[]|card commander:unlisted|git --config-env=core.pager=X log
+permission|[]|allow local:bash|git --attr-source HEAD status
+# a JavaScript launcher gives the program it runs the verdict it gets typed directly
+permission|[]|card commander:outward|pnpm exec git push --force origin main
+pre-tool|[]|card commander:outward|pnpm exec git push --force origin main
+permission|[]|card commander:outward|pnpm -r exec git push origin main
+permission|[]|card commander:outward|pnpm exec -- git push origin main
+permission|[]|card commander:outward|pnpm dlx git push origin main
+permission|[]|card commander:outward|yarn exec git push origin main
+permission|[]|card commander:outward|npm exec git push origin main
+permission|[]|card commander:outward|npx git push origin main
+pre-tool|[]|card commander:outward|npx git push origin main
+permission|[]|card commander:outward|bunx git push origin main
+permission|[]|card commander:outward|bun x git push origin main
+permission|[]|card commander:outward|yarn dlx git push origin main
+permission|[]|card commander:outward|yarn dlx -p prettier git push --force origin main
+permission|[]|allow local:bash|yarn workspaces foreach -p run build
+permission|[]|card commander:outward|yarn workspaces foreach exec git push origin main
+permission|[]|card commander:outward|yarn workspace web exec git push origin main
+permission|[]|card commander:outward|pnpm recursive exec git push origin main
+permission|[]|card commander:outward|pnpm --filter web exec git push origin main
+permission|[]|card commander:outward|corepack pnpm exec git push origin main
+permission|[]|allow local:bash|pnpm exec jest --watch
+pre-tool|[]|none none|pnpm exec jest --watch
+permission|[]|allow local:bash|npx prettier --check .
+pre-tool|[]|none none|npx prettier --check .
+permission|[]|card commander:unlisted|npx create-vite app
+# a runner launching a runner or a precommand wrapper: its inline code is read
+permission|[]|card commander:unlisted|npx npx node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npm exec -- npx node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npx yarn node -e "1"
+permission|[]|card commander:unlisted|yarn npx node -e "1"
+permission|[]|card commander:unlisted|npx -y npm exec -- node -e "1"
+permission|[]|card commander:unlisted|npx env node -e "1"
+permission|[]|card commander:unlisted|pnpm recursive exec node -e "1"
+permission|[]|card commander:unlisted|pnpm multi exec node -e "1"
+permission|[]|card commander:unlisted|pnpm m exec node -e "1"
+permission|[]|card commander:outward|pnpm recursive publish
+pre-tool|[]|card commander:outward|pnpm m publish
+permission|[]|allow local:bash|pnpm recursive test
+permission|[]|card commander:unlisted|uv run env python -c "1"
+permission|[]|card commander:elsewhere|corepack $(echo pnpm) exec node -e "1"
+# an empty word for the command or the verb: bash drops the empty alternative of {,push}
+permission|[]|card commander:elsewhere|git {,push} --force origin main
+pre-tool|[]|card commander:elsewhere|git {,push} --force origin main
+permission|[]|card commander:elsewhere|{git,} push --force origin main
+permission|[]|card commander:elsewhere|{,git} push --force origin main
+permission|[]|card commander:elsewhere|cargo {,publish}
+permission|[]|allow local:bash|git
+permission|[]|allow local:bash|echo x | xargs git log
+# npm takes true or false after a yes/no option as that option's value
+permission|[]|card commander:elsewhere|npm --json false $(printf publish)
+pre-tool|[]|card commander:elsewhere|npm --json false $(printf publish)
+permission|[]|card commander:elsewhere|npm -g false "$(printf publish)"
+permission|[]|card commander:elsewhere|npm --dry-run false $(echo publish)
+permission|[]|allow local:bash|npm --json false test
+# cargo's verb past rustup's +toolchain
+permission|[]|card commander:outward|cargo +stable publish
+pre-tool|[]|card commander:outward|cargo +stable publish
+permission|[]|card commander:elsewhere|cargo +nightly $(echo publish)
+permission|[]|allow local:bash|cargo +nightly build --release
+# zsh's alternation glob after a command's word picks the verb from the worktree's files
+permission|[]|card commander:elsewhere|git (push|zz) --force origin main
+pre-tool|[]|card commander:elsewhere|git (push|zz) --force origin main
+permission|[]|allow local:bash|ls && (cd src && ls)
+# bare pnpm, yarn or bun, and yarn's or bun's run, may run the word as a program: a verdict
+# stricter than unlisted counts, a script name the policy does not list stays local
+permission|[]|card commander:outward|pnpm git push --force origin main
+pre-tool|[]|card commander:outward|pnpm git push --force origin main
+permission|[]|card commander:outward|pnpm -r git push origin main
+permission|[]|card commander:outward|yarn git push --force origin main
+permission|[]|card commander:outward|yarn run git push --force origin main
+permission|[]|card commander:outward|yarn workspace web git push origin main
+permission|[]|card commander:outward|bun git push --force origin main
+permission|[]|card commander:outward|bun run git push --force origin main
+pre-tool|[]|card commander:outward|bun run git push --force origin main
+permission|[]|card commander:outward|pnpm wrangler deploy
+permission|[]|card commander:elsewhere|pnpm git $(echo push) --force origin main
+permission|[]|allow local:bash|pnpm build
+pre-tool|[]|none none|pnpm build
+permission|[]|allow local:bash|pnpm dev
+permission|[]|allow local:bash|pnpm lint
+permission|[]|allow local:bash|pnpm test
+permission|[]|allow local:bash|pnpm install
+permission|[]|allow local:bash|yarn build
+permission|[]|allow local:bash|yarn run lint
+permission|[]|allow local:bash|bun run dev
+permission|[]|allow local:bash|bun test
+permission|[]|allow local:bash|bun index.ts
+permission|["push-branch"]|allow grant:push-branch|pnpm git push origin cap/x
+# a JS package manager's publish verb past its options
+permission|[]|card commander:outward|npm -w pkg publish
+pre-tool|[]|card commander:outward|npm -w pkg publish
+permission|[]|card commander:outward|npm -s publish
+permission|[]|card commander:outward|npm --json false publish
+permission|[]|card commander:outward|pnpm --filter web publish
+permission|[]|card commander:outward|npm -w pkg unpublish x
+permission|[]|allow local:bash|npm -s test
+# an empty word from a brace expansion, which bash drops and zsh keeps, anywhere on the line
+permission|[]|card commander:elsewhere|git -C {,.} push --force origin main
+pre-tool|[]|card commander:elsewhere|git -C {,.} push --force origin main
+permission|[]|card commander:elsewhere|npm --prefix {,.} publish
+permission|[]|allow local:bash|cp file{,.bak}
+permission|[]|allow local:bash|echo {'',a}
+# an unquoted expansion in a known option's value slot can split into the verb or vanish:
+# a value the policy cannot read, unless quoted, set to a one-word literal earlier on the line,
+# or git rev-parse, merge-base or symbolic-ref's output
+permission|[]|card commander:elsewhere|npm -w $(echo pkg publish)
+pre-tool|[]|card commander:elsewhere|npm -w $(echo pkg publish)
+permission|[]|card commander:elsewhere|pnpm --filter $(echo web publish)
+permission|[]|card commander:elsewhere|cargo --manifest-path $(echo Cargo.toml publish)
+permission|[]|card commander:elsewhere|npm --prefix $(printf '') . publish
+permission|[]|card commander:elsewhere|git -C $(echo . push) --force origin main
+pre-tool|[]|card commander:elsewhere|git -C $(echo . push) --force origin main
+permission|[]|card commander:elsewhere|E=; npm --prefix $E . publish
+permission|["push-branch"]|card commander:elsewhere|git -C $(echo . push) origin cap/x
+permission|[]|card commander:elsewhere|git -C $DIR status
+permission|[]|card commander:elsewhere|npm --prefix * test
+permission|[]|card commander:elsewhere|E=x; unset E; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x; E=; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|(E=x); npm --prefix $E . publish
+permission|[]|card commander:elsewhere|false && E=x; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x & npm --prefix $E . publish
+permission|[]|card commander:elsewhere|E=x npm --prefix $E . publish
+permission|[]|card commander:elsewhere|if false; then E=x; fi; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|V="pkg publish"; npm -w $V
+permission|[]|card commander:elsewhere|E=x; read E; npm --prefix $E . publish
+permission|[]|card commander:elsewhere|git -C $(git rev-parse $(echo x)) push
+permission|[]|card commander:elsewhere|git -C $(git rev-parse --show-toplevel; git push) status
+permission|[]|allow local:bash|git -C "$DIR" status
+pre-tool|[]|none none|git -C "$DIR" status
+permission|[]|allow local:bash|gh --repo "$R" issue list
+permission|[]|allow local:bash|W=/w/wt; git -C $W status
+permission|[]|allow local:bash|W=/w/wt && git -C $W/sub log -1
+permission|[]|allow local:bash|W=/w/wt; git -C $W add .
+permission|[]|allow local:bash|make -C $(git rev-parse --show-toplevel) test
+permission|[]|allow local:bash|git -C $(git rev-parse --show-toplevel) status
+permission|[]|allow local:bash|make -C "$(git rev-parse --show-toplevel)" test
+permission|[]|card commander:outward|npm -w "$(echo pkg)" publish
+permission|[]|allow local:bash|pnpm --filter ./packages/* test
+# a flag known to take no value, or a known flag's value, is not read as the verb
+permission|[]|allow local:bash|npx -y prettier --write *.md
+pre-tool|[]|none none|npx -y prettier --write *.md
+permission|[]|allow local:bash|npx --yes eslint *.js
+permission|[]|allow local:bash|npx --no-install eslint *.js
+permission|[]|allow local:bash|make -C "$(git rev-parse --show-toplevel)" test
+pre-tool|[]|none none|make -C "$(git rev-parse --show-toplevel)" test
+permission|[]|allow local:bash|gh -R "$REPO" pr view 1
+permission|[]|allow local:bash|uv run -m pytest tests/*.py
+permission|[]|allow local:bash|yarn workspaces foreach -A run build
+permission|[]|allow local:bash|npm exec -- eslint src/*.js
+permission|[]|allow local:bash|npm run test -- $(git diff --name-only)
+permission|[]|allow local:bash|npx eslint src/*
+permission|[]|allow local:bash|npx tsx scripts/x.ts
+permission|[]|allow local:bash|yarn node scripts/build.js
+permission|[]|allow local:bash|uv run python -m pytest
+permission|[]|allow local:bash|node --test test/*.test.js
+permission|[]|allow local:bash|node scripts/x.js "$(cat in.txt)"
+permission|[]|allow local:bash|make CC=$(which gcc) all
+permission|[]|allow local:bash|[ -f x ] && echo y
+permission|[]|allow local:bash|gh pr view $(gh pr list -q .[0].number --json number)
+pre-tool|[]|none none|npm -w pkg run build
+EOF
+  [ "$bad" -eq 0 ]
+}
+
+@test "hooks: a substituted or globbed verb asks at PreToolUse and is not allowed at PermissionRequest, even with the push grant" {
+  task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
+  b="$(meta_of "$id" branch)"
+  out="$(hook pre-tool Bash "$(bash_in "git push -u origin $b")")"
+  [ "$(decision <<<"$out")" = allow ]
+  for c in "git \$(echo push) -u origin $b" "git \"\$(printf push)\" --force origin main" "npm -w pkg \"\$(printf publish)\"" "git pus? origin main"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+}
+
+@test "policy: a line the policy fails to read still meets the guards that read its text" {
+  # cwd [] makes the policy's reader fail; the line is then carded, unless a guard denies it.
+  local c want got
+  while IFS='|' read -r want c; do
+    got="$(jq -n --arg c "$c" '{event: "pre-tool", tool: "Bash", input: {command: $c}, sig: "s", cwd: [],
+      roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
+      grants: [], always: [], pre: null, ruling_rules: []}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "want '$want', got '$got': $c"; false; }
+  done <<'EOF'
+card commander:elsewhere|ls
+deny guard:self-answer|chartroom permit answer t/p once
+deny guard:self-answer|chartroom second-mate ack x
+deny guard:store|cat /h/permits/x
+deny guard:controls|echo x > /h/tasks/x/meta.json
+EOF
+}
+
+@test "hooks: an empty word after a runner keeps the guard's deny, and git's verb past --attr-source or --config-env is read" {
+  task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
+  local c out
+  for c in "npx '' ; chartroom permit answer t/p once" "yarn '' ; chartroom permit grant t push-branch" "npx \"\" && chartroom second-mate ack x"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = deny ] || { echo "pre-tool did not deny: $c ($out)"; false; }
+  done
+  for c in "git --attr-source HEAD push --force origin main" "git --attr-source HEAD \$(echo push) --force origin main" "git --config-env core.x=HOME push --force origin main"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+}
+
+@test "hooks: what a package launcher or bare pnpm, yarn or bun runs, an empty or zsh-globbed verb, npm's true or false and cargo's +toolchain are read" {
+  task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
+  local c out
+  # a push or an unread verb: PreToolUse asks, PermissionRequest does not allow
+  for c in "pnpm exec git push --force origin main" "pnpm -r exec git push origin main" "npx git push origin main" "bunx git push origin main" \
+           "yarn exec git push origin main" "npm exec git push origin main" "corepack pnpm exec git push origin main" \
+           "git {,push} --force origin main" "npm --json false \$(printf publish)" "cargo +stable publish" "cargo +nightly \$(echo publish)" \
+           "git (push|zz) --force origin main" "pnpm git push --force origin main" "yarn git push --force origin main" \
+           "bun run git push --force origin main" "npm -w pkg publish" "git -C {,.} push --force origin main" \
+           "npm -w \$(echo pkg publish)" "git -C \$(echo . push) --force origin main" "E=; npm --prefix \$E . publish"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+  # inline code behind a runner that a runner or a wrapper launches: PermissionRequest does not allow
+  for c in "npx npx node -e \"require('child_process').execSync('git push --force origin main')\"" "npm exec -- npx node -e \"1\"" \
+           "npx env node -e \"1\"" "pnpm recursive exec node -e \"1\""; do
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+  # ordinary work through a launcher is still allowed
+  for c in "pnpm exec jest --watch" "npx prettier --check ." "pnpm build" "yarn build" "bun run dev" \
+           "git -C \"\$DIR\" status" "W=/w/wt; git -C \$W status" "make -C \$(git rev-parse --show-toplevel) test"; do
+    out="$(hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
+  done
+}
