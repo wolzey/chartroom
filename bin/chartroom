@@ -1027,21 +1027,37 @@ state_of() { # derived from the last wake-worthy event; a restart re-derives the
 # --since <epoch seconds> (with --all) leaves out a task closed before then, or whose close time
 # cannot be read: the board's recent lane drops those (lib/lanes.jq), so its cost
 # follows the open work and the recent window, not the home's history.
-status_rows() { # [--all] [--id ID] [--since EPOCH]
+status_rows() { # [--all] [--id ID]... [--since EPOCH]
   local all=0 only="" since="" id st d dirs live lastline wait shorts focus brk open_ids ment k a b
+  local only_list=()
+  local -A only_set=()
   while [[ $# -gt 0 ]]; do
-    case "$1" in --all) all=1; shift ;; --id) only="$2"; all=1; shift 2 ;; --since) since="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in
+      --all) all=1; shift ;;
+      --id) only="$2"; only_list+=("$2"); only_set[$2]=1; all=1; shift 2 ;;
+      --since) since="$2"; shift 2 ;;
+      *) shift ;;
+    esac
   done
   [[ -z "$since" || "$since" =~ ^-?[0-9]+$ ]] || die "status_rows --since takes epoch seconds (got $since)"
   shorts="$(short_ids_json)"; focus="$(focus_json)"
   shopt -s nullglob
-  if [[ -n "$only" ]]; then meta_path "$only"; TASK_METAS=(${META_PATH:+"$META_PATH"}); else task_meta_files; fi
+  if (( ${#only_list[@]} > 0 )); then
+    TASK_METAS=()
+    local _oid
+    for _oid in "${only_list[@]}"; do
+      meta_path "$_oid"
+      [[ -n "$META_PATH" ]] && TASK_METAS+=("$META_PATH")
+    done
+  else
+    task_meta_files
+  fi
   local metas=("${TASK_METAS[@]+"${TASK_METAS[@]}"}") m
   # Open store tasks' events, rendered at once for what their liveness reads (lib/store.sh).
-  if [[ -z "$only" ]]; then store_render_events open; fi
-  # Removed tasks (lib/marks.sh) are left out, but for sweep (CR_STATUS_REMOVED=1) and one asked by id.
+  if (( ${#only_list[@]} == 0 )); then store_render_events open; fi
+  # Removed tasks (lib/marks.sh) are left out, but for sweep (CR_STATUS_REMOVED=1) and ones asked by id.
   local -A removed=()
-  if [[ -z "$only" && "${CR_STATUS_REMOVED:-}" != 1 && -n "$STORE_D" && -s "$STORE_D/.marks.json" ]]; then
+  if (( ${#only_list[@]} == 0 )) && [[ "${CR_STATUS_REMOVED:-}" != 1 && -n "$STORE_D" && -s "$STORE_D/.marks.json" ]]; then
     while IFS= read -r k; do [[ -n "$k" ]] && removed[$k]=1; done < <(jq -r '.task | to_entries[] | select(.value.removed != null) | .key' "$STORE_D/.marks.json")
   fi
   # One jq over every meta.json: the open tasks' ids (the pool `mentions` looks for), and each
@@ -1076,7 +1092,7 @@ status_file_rows() {
   for m in "${metas[@]+"${metas[@]}"}"; do
     [[ -z "$STORE_D" || "$m" != "$STORE_D"/* ]] || continue
     id="${m%/meta.json}"; id="${id##*/}"; d="$CR_HOME/tasks/$id"
-    [[ -z "$only" || "$id" == "$only" ]] || continue
+    (( ${#only_list[@]} == 0 )) || [[ -n "${only_set[$id]+x}" ]] || continue
     [[ -z "${removed[$id]+x}" ]] || continue
     [[ -z "${skip[$id]+x}" ]] || continue
     st="$(state_of "$id")"
@@ -1112,16 +1128,30 @@ status_file_rows() {
 # store (lib/store.py rows: state_of, waiting_info, breaking_of, the last line and the mentions, by
 # the same rules), then each open one's liveness, and one jq for the rows, as above.
 status_store_rows() {
-  [[ -z "$only" || "$META_PATH" == "$STORE_D"/* ]] || return 0
-  local raw lives='' a=() r
+  local raw lives='' a=() r has_store=0
+  if (( ${#only_list[@]} == 1 )); then
+    [[ "$META_PATH" == "$STORE_D"/* ]] || return 0
+    a+=(--id "${only_list[0]}")
+  elif (( ${#only_list[@]} > 1 )); then
+    local _m
+    for _m in "${metas[@]+"${metas[@]}"}"; do
+      [[ -n "$STORE_D" && "$_m" == "$STORE_D"/* ]] && { has_store=1; break; }
+    done
+    (( has_store )) || return 0
+  fi
   [[ $all -eq 1 ]] && a+=(--all)
-  [[ -n "$only" ]] && a+=(--id "$only")
   [[ -n "$since" ]] && a+=(--since "$since")
-  [[ -n "$only" || "${CR_STATUS_REMOVED:-}" == 1 ]] && a+=(--with-removed)
+  [[ ${#only_list[@]} -gt 0 || "${CR_STATUS_REMOVED:-}" == 1 ]] && a+=(--with-removed)
   [[ "${CR_ROWS_EXTRA:-}" == 1 ]] && a+=(--extras) # (the board's: task_extra_json's facts too)
   raw="$(printf '%s\n' "$open_ids" | store_py rows "${STORE_HOME_ARGS[@]}" --pool-stdin --grace "$CR_WAITING_GRACE" --max "$CR_WAITING_MAX" "${a[@]+"${a[@]}"}")" ||
     die "could not read the store (${STORE_DB:-$CR_DB})"
   [[ -n "$raw" ]] || return 0
+  if (( ${#only_list[@]} > 1 )); then
+    raw="$(jq -c --arg ids "$(printf '%s\n' "${only_list[@]}")" '
+      ($ids | split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries) as $want
+      | select($want[.id])' <<<"$raw")"
+    [[ -n "$raw" ]] || return 0
+  fi
   local closed=()
   while IFS=$'\t' read -r id st; do
     [[ "$st" == closed ]] && { closed+=("$id"); continue; }

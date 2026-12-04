@@ -279,17 +279,16 @@ cmd_set() {
 # Cold review tasks whose meta.review_of names <id>, oldest first:
 # [{id, short_id, title, state, live, last, last_at, created, closed, has_report}].
 task_reviews_json() { # <id>
-  local id="$1" rids=() rid
+  local id="$1" id_args=() rid
   task_meta_files
   if (( ${#TASK_METAS[@]} > 0 )); then
     while IFS= read -r rid; do
-      [[ -n "$rid" ]] && rids+=("$rid")
+      [[ -n "$rid" ]] && id_args+=(--id "$rid")
     done < <(jq -r --arg p "$id" 'select((.review_of // "") == $p) | .id' "${TASK_METAS[@]}" 2>/dev/null || true)
   fi
-  (( ${#rids[@]} > 0 )) || { echo '[]'; return 0; }
-  for rid in "${rids[@]}"; do
-    status_rows --id "$rid" 2>/dev/null || true
-  done | jq -s -c 'map({id, short_id, title, state, live, last: (.last // null), last_at: (.last_at // null), created, closed, has_report}) | sort_by(.created // "")'
+  (( ${#id_args[@]} > 0 )) || { echo '[]'; return 0; }
+  status_rows "${id_args[@]}" 2>/dev/null |
+    jq -s -c 'map({id, short_id, title, state, live, last: (.last // null), last_at: (.last_at // null), created, closed, has_report}) | sort_by(.created // "")'
 }
 
 # The ticket as the app shows it: the status row (with the app's status), the description, the

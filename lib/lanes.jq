@@ -48,6 +48,7 @@ now as $now
 | ([$raw_rows[] | select((.review_of // "") != "" and .state != "closed")
     | {parent: .review_of,
        item: {id, short_id: (.short_id // .id), title, state,
+              in_focus: (.in_focus != false), breaking: (.breaking // false),
               last_event: (.last_event // .last),
               last_at: (.last_event_at // .last_at // .dispatched // .created),
               has_report}}]
@@ -83,7 +84,7 @@ now as $now
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
-    | (first($tasks[] | select(.id == $a.owner and $a.owner_type == "task")) // null) as $oc
+    | (first($raw_rows[] | select(.id == $a.owner and $a.owner_type == "task")) // null) as $oc
     | (artifact_breaking or ($oc.breaking // false)) as $brk
     | artifact_held($focus; $oc) as $held
     | {type: "artifact", id: .ref, short_id: .ref, kind: .kind,

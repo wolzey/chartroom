@@ -43,8 +43,11 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 . as $b
 | ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
-| def card_of($a): first($cards[] | select(.type == $a.owner_type
-    and (if .type == "task" then .id else .short_id end) == $a.owner)) // null;
+| def card_of($a):
+    first($cards[] | select(.type == $a.owner_type
+      and (if .type == "task" then .id else .short_id end) == $a.owner))
+    // (if $a.owner_type == "task" then first($cards[] | .reviews[]? | select(.id == $a.owner)) else null end)
+    // null;
   ([$b.lanes.needs_you[] | select(.type == "task" and (route_task).route == "desk")
      | .state as $s
      | if $s == "review" then
@@ -65,11 +68,15 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
    | group_by(.into) | map({key: .[0].into, value: map(.art)}) | from_entries) as $folded
 | ([$asks[] | . + {artifacts: (if ._ask_key != null then ($folded[._ask_key] // []) else [] end)} | del(._ask_key)]
-   + [$artifacts[] | select((route_artifact($open_asks)).route == "desk") | card_of(.) as $c
-     | {ref, type: "artifact", kind, owner: (.ref | split("/") | .[0]), project: (.project // $c.project),
+   + [$artifacts[] | select((route_artifact($open_asks)).route == "desk")
+     | . as $a
+     | (first($b.lanes.needs_you[] | select(.type == "artifact" and .id == $a.ref)) // null) as $ac
+     | (if $ac == null then card_of($a) else null end) as $c
+     | {ref, type: "artifact", kind, owner: (.ref | split("/") | .[0]),
+        project: (if $ac != null then $ac.project else (.project // $c.project) end),
         title, text: .title, since: .created, path, artifacts: [],
-        card_breaking: (($c.breaking // false) or artifact_breaking),
-        held: artifact_held($f; $c)}])
+        card_breaking: (if $ac != null then ($ac.breaking // false) else (($c.breaking // false) or artifact_breaking) end),
+        held: (if $ac != null then ($ac.held // false) else artifact_held($f; $c) end)}])
 | map(.title = (.title // .ref // .owner // "") | .text = (if (.text // "") == "" then .title else .text end)
     | .breaking = (.card_breaking or (.text | urgent)) | del(.card_breaking)
     | .text |= unmark

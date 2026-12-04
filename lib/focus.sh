@@ -4,10 +4,11 @@
 # `chartroom focus <project>` writes focus.json in the home (the format other tools read):
 #   {"schema": 1, "projects": ["shop"], "scope": ["IR-006"], "since": "<UTC>", "until": "<UTC>"|null}
 # No file, or an until in the past, means focus is off. While it is on, every item out of focus
-# that would ask something of the commander is held: a task in decision, blocked, failed,
-# awaiting-input or review, and an inbox "Waiting" item. Held items stay on the board and still
-# wake the XO (marked [held]); status, board, the app and the crew views count them, so a
-# focus is never left on by accident.
+# that would ask something of the commander is held: a non-review task in decision, blocked, failed
+# or review, an inbox "Waiting" item, and an unowned message or runbook draft (cold reviews and
+# awaiting-input tasks stay off the desk and are never held). Held items stay on the board and
+# still wake the XO (marked [held]); status, board, todo, the app and the crew views count them,
+# so a focus is never left on by accident.
 #
 # An item is in focus when its project equals a focus name or starts with "<name>-"
 # (case-insensitive), so "shop" covers shop-api too; and, with a scope (`--scope IR-006`, for one
@@ -105,7 +106,7 @@ focus_line() { # <focus json> <held count>
 # How many items the focus holds: the held task rows on stdin (status_rows), the held inbox items,
 # and any held unowned drafts (F2 via lib/route.jq), so status, board, todo and the app agree.
 focus_held_count() {
-  local focus rows arts hours since missing oid extra_rows='[]'
+  local focus rows arts hours since missing oid id_args=() extra_rows='[]'
   focus="$(focus_json)"
   if [[ "$focus" == null ]]; then cat >/dev/null; echo 0; return 0; fi
   rows="$(jq -s -c .)"
@@ -119,12 +120,10 @@ focus_held_count() {
       | [$arts[] | select(.owner_type == "task" and (.kind == "message" or .kind == "runbook") and ($seen[.owner] | not)) | .owner]
       | unique[]')"
     if [[ -n "$missing" ]]; then
-      extra_rows="$({
-        while IFS= read -r oid; do
-          [[ -n "$oid" ]] || continue
-          status_rows --all --since "$since" --id "$oid" 2>/dev/null || true
-        done <<<"$missing"
-      } | jq -s -c '.')"
+      while IFS= read -r oid; do
+        [[ -n "$oid" ]] && id_args+=(--id "$oid")
+      done <<<"$missing"
+      (( ${#id_args[@]} == 0 )) || extra_rows="$(status_rows --all --since "$since" "${id_args[@]}" 2>/dev/null | jq -s -c '.')"
     fi
   fi
   jq -n -L "$CR_ROOT/lib" --argjson rows "$rows" --argjson extra "$extra_rows" \

@@ -272,6 +272,37 @@ setup() {
   [ "$(jq '[.needs[] | select(.task == "t-prompt")] | length' <<<"$snap")" -eq 0 ]
 }
 
+@test "focus parity: a draft owned by a finished cold review has the same held state in app, board and todo" {
+  local focus rows inbox artifacts snap_in snap board todo
+  focus='{"projects":["shop"],"scope":["IR-6"],"since":"2026-01-01T00:00:00Z","until":null}'
+  rows='[
+    {"id":"r-in","short_id":"r-in","title":"Cold review: Fix IR-6 outage","project":"shop","kind":"scout","backend":"headless","state":"review","live":"done","review_of":"t-parent-gone","created":"2026-01-01T00:00:00Z","last":"done: Ship","last_at":"2026-01-02T00:00:00Z","prs":[],"files":[],"has_report":true,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-out","short_id":"r-out","title":"Cold review: Other work","project":"shop","kind":"scout","backend":"headless","state":"review","live":"done","review_of":"t-parent-gone","created":"2026-01-01T00:00:00Z","last":"done: Ship","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":true,"breaking":false,"in_focus":false,"held":false}
+  ]'
+  inbox='{"waiting":[],"approvals":[],"relays":[]}'
+  artifacts='[
+    {"ref":"r-in/follow-up","owner_type":"task","owner":"r-in","slug":"follow-up","title":"Follow-up message","kind":"message","project":"shop","created":"2026-01-02T02:00:00Z","updated":"2026-01-02T02:00:00Z","path":"/x/follow-up.md"},
+    {"ref":"r-out/other-note","owner_type":"task","owner":"r-out","slug":"other-note","title":"Other message","kind":"message","project":"shop","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/other-note.md"}
+  ]'
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson focus "$focus" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[],permits:[]}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":2,"message":2,"runbook":0,"note":0,"page":0}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+
+  local want='[["r-in/follow-up",false],["r-out/other-note",true]]'
+  [ "$(jq -c '[.needs[] | [.id, .held]] | sort' <<<"$snap")" = "$want" ]
+  [ "$(jq -c '[.lanes.needs_you[] | [.id, .held]] | sort' <<<"$board")" = "$want" ]
+  [ "$(jq -c '[.todo.items[] | [.ref, .held]] | sort' <<<"$todo")" = "$want" ]
+  [ "$(jq -r '.counts.held' <<<"$snap")" -eq 1 ]
+  [ "$(jq -r '.focus.held' <<<"$board")" -eq 1 ]
+  [ "$(jq -r '.todo.held' <<<"$todo")" -eq 1 ]
+}
+
 @test "focus --scope held count agrees across status, board, todo and app for a draft on a recently closed in-scope task" {
   local closed_t
   closed_t="$(TITLE="Fix IR-006 outage" new_task --backend command --command true)"
