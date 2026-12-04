@@ -171,7 +171,7 @@ class Home:
     def stamp(self):
         """What changes when a record does: the home's change stamp and the files the app writes."""
         out = []
-        for rel in (".changed", "relays/inbox.ndjson", "snoozes.ndjson", "questions", "inbox.md", "focus.json"):
+        for rel in (".changed", "relays/inbox.ndjson", "snoozes.ndjson", "keeps.ndjson", "questions", "inbox.md", "focus.json"):
             try:
                 st = os.stat(os.path.join(self.path, rel))
                 out.append((rel, st.st_mtime_ns, st.st_size))
@@ -1087,6 +1087,11 @@ def verb_for(action, body):
         return argv, None
     if action == "snooze":
         ref = need("ref", REF, "an item's id")
+        if "keep" in body:
+            # Keep, on an item gone cold: its age starts again (lib/snooze.sh, snooze keep)
+            if body["keep"] is not True or body.get("for") or body.get("until"):
+                raise ValueError("keep: true, and no time with it")
+            return ["snooze", "keep", ref], None
         if body.get("for"):
             return ["snooze", ref, "--for", need("for", DURATION, "30m, 4h or 2d")], None
         return ["snooze", ref, "--until", need("until", UTC, "a UTC time")], None
@@ -1094,6 +1099,15 @@ def verb_for(action, body):
         return ["snooze", "off", need("ref", REF, "an item's id")], None
     if action == "done":
         ref = body.get("ref")
+        if "drop" in body:
+            # Drop, on an item gone cold: the XO told the commander dropped it (lib/todo.sh, todo
+            # drop). An inbox item or an artifact is ticked off as done first; a task, a task's ask
+            # (ev-) or a card (q-) is only told about, and the XO withdraws or closes it.
+            if body["drop"] is not True:
+                raise ValueError("drop: true")
+            if isinstance(ref, str) and (INBOX_ID.match(ref) or ARTIFACT_REF.match(ref) or CARD.match(ref) or TASK_ID.match(ref)):
+                return ["todo", "drop", ref, "--via", "app"], None
+            raise ValueError("ref: an inbox item (i-xxxx), an artifact (<id>/<slug>), a task, its ask (ev-) or a card (q-)")
         if isinstance(ref, str) and INBOX_ID.match(ref):
             return ["todo", "done", ref], None
         if isinstance(ref, str) and ARTIFACT_REF.match(ref):

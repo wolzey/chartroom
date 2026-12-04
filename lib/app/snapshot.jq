@@ -2,7 +2,9 @@
 # design), and Needs me, built from the records alone. Input (lib/app.sh, app_snapshot_json):
 #   {home, home_name, machine, version, rows: [status rows + extras], inbox: {waiting, approvals},
 #    artifacts: [open artifacts], cards: [open posted cards], answers: {id: answer}, tells: [told
-#    messages, newest last], snoozes: {ref: until}, focus: {projects, since, until} | null,
+#    messages, newest last], snoozes: {ref: until}, kept: {ref: kept_at} (lib/snooze.sh, keeps_json),
+#    drops: {ref: {at, via, told, words}} (lib/todo.sh, drops_json),
+#    focus: {projects, since, until} | null,
 #    requests, initiatives, permits: [permission cards, lib/permit.sh's rows],
 #    now: epoch seconds, hold: seconds (CHARTROOM_APP_PUSH_HOLD, default 120)}
 # The server only caches and serves this; what an item means is decided here.
@@ -25,7 +27,9 @@
 # with lanes.jq and todo.jq): cold reviews (B1), recorded chat approvals (E3), awaiting-input (A5)
 # and drafts owned by an open ask (F1, kept on the ask's .artifacts) stay off the desk. An item
 # answered from the app (or the terminal) leaves the list for "sent" until the XO acts on it; a
-# snoozed item leaves it until its time; an item focus mode holds is counted, not listed.
+# snoozed item leaves it until its time; an item focus mode holds is counted, not listed. Every item
+# that can go cold carries cold_at (lib/route.jq: 14 days from when it was asked, or from when the
+# commander last kept it, kept_at); the app folds it under "Gone cold" once that time has passed.
 
 include "route" {search: ".."};
 
@@ -43,6 +47,8 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 . as $in
 | ($in.answers // {}) as $answers
 | ($in.snoozes // {}) as $snoozes
+| ($in.kept // {}) as $kept
+| ($in.drops // {}) as $drops
 | ([$in.tells[]? | {key: .id, value: .}] | from_entries) as $tells
 | ([$in.artifacts[]? | {ref, owner_type, owner, slug, title, kind, project: (.project // null), updated}]) as $arts
 | def arts_of($type; $id): [$arts[] | select(.owner_type == $type and .owner == $id)];
@@ -50,9 +56,23 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | if $a == null then null
       else {at: $a.at, via: $a.via, withdrawn: ($a.withdrawn // false), told: $a.told,
             read_by_xo: (if $a.told then ($tells[$a.told].acked // false) else null end), words: ($a.words | cut(600))} end;
+  # A task's or a card's drop (lib/todo.sh todo drop): the XO is told and nothing is closed, so the
+  # item shows as sent, its words the drop's, until the XO withdraws or closes it (lib/route.jq drop_of).
+  def dropped:
+    if (.type == "task" or .type == "card") and .ref then
+      drop_of($drops; [.ref]; (if .type == "task" then .task else null end); .at) as $d
+      | if $d == null then null
+        else {at: $d.at, via: $d.via, withdrawn: false, told: $d.told, dropped: true,
+              read_by_xo: (if $d.told then ($tells[$d.told].acked // false) else null end), words: ($d.words | cut(600))} end
+    else null end;
+  # each Needs me (and holding) item's own records: its answer (or its drop), its snooze, its keep,
+  # and when it goes cold (lib/route.jq cold_at: 14 days from the later of asked and kept; null if
+  # it never does)
   def marked:
-    . + {sent: (if .card then sent(.card) else null end),
-         snoozed_until: (if .ref and $snoozes[.ref] then $snoozes[.ref] else null end)};
+    . + {sent: ((if .card then sent(.card) else null end) // dropped),
+         snoozed_until: (if .ref and $snoozes[.ref] then $snoozes[.ref] else null end),
+         kept_at: kept_at_of($kept; [.ref]; (if .type == "task" then .task else null end))}
+    | .cold_at = (if cold_eligible then cold_at(.at; .kept_at) else null end);
 
 [$in.rows[]? | . as $t
   | {id, short_id: (.short_id // .id), title, project, kind, backend, state, live,
@@ -180,7 +200,9 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
             held: ([$all[] | select(.held and .sent == null)] | length),
             snoozed: ([$all[] | select(.snoozed_until != null and .sent == null)] | length),
             sent: ([$all[] | select(.sent != null)] | length),
-            fyi: ([$fyi[] | select(.snoozed_until == null)] | length)},
+            fyi: ([$fyi[] | select(.snoozed_until == null)] | length),
+            cold: ([$all[] | select(.sent == null and .snoozed_until == null and (.held | not) and gone_cold($now))] | length)},
+   cold_days: cold_days,
    # a live blocking permission card first, nearest expiry first: the only items with a clock.
    # `holding` is the same shape, off the desk: open cards still inside the hold. The push tracks
    # them and sends one only once it is listed in needs. Not counted in counts.needs.
