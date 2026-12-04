@@ -128,6 +128,41 @@ export function todoBandLines(list: TodoList, width: number, max = 3): TodoLine[
  * (`☐ [project] owner label due age`, the selected one marked `▸`), and the held ones under
  * HELD when `withHeld`.
  */
+/** Turns a folded draft attached to an ask into a selectable, tickable todo item for /todo panes. */
+export function foldedItem(parent: TodoItem, a: TodoArtifact): TodoItem {
+  const verb = a.kind === 'message' ? 'send: ' : a.kind === 'runbook' ? 'run: ' : ''
+  return {
+    ref: a.ref,
+    type: 'artifact',
+    kind: a.kind,
+    owner: a.ref.split('/')[0] || parent.owner,
+    project: parent.project,
+    title: a.title,
+    text: a.title,
+    label: `${verb}${a.title}`,
+    why: null,
+    since: parent.since,
+    due: null,
+    breaking: false,
+    held: parent.held,
+    tickable: true,
+    path: a.path,
+    artifacts: [],
+  }
+}
+
+/** The /todo pane's selectable rows in drawn order: each ask followed by its folded drafts. */
+export function selectableTodoRows(list: TodoList, withHeld: boolean): { key: string; item: TodoItem }[] {
+  const expand = (entries: { key: string; item: TodoItem }[]) =>
+    entries.flatMap(({ key, item }) => [
+      { key, item },
+      ...(item.artifacts ?? []).map(a => ({ key: `${key}-art-${a.ref}`, item: foldedItem(item, a) })),
+    ])
+  const keyed = list.items.map((item, i) => ({ key: todoKey(item, i), item }))
+  const next = keyed.filter(r => !r.item.held)
+  return expand(withHeld ? [...next, ...keyed.filter(r => r.item.held)] : next)
+}
+
 export function todoPaneLines(list: TodoList, width: number, nowMs: number, opts: { selected?: string | null; withHeld?: boolean } = {}): TodoLine[] {
   const all = shownItems(list, opts.withHeld)
   const proj = (i: TodoItem) => (i.project ? `[${i.project}]` : '')
@@ -148,8 +183,10 @@ export function todoPaneLines(list: TodoList, width: number, nowMs: number, opts
   }
   const sublines = (item: TodoItem, key: string): TodoLine[] =>
     (item.artifacts ?? []).map(a => {
+      const subKey = `${key}-art-${a.ref}`
+      const mark = subKey === opts.selected ? '▸' : ' '
       const verb = a.kind === 'message' ? 'send: ' : a.kind === 'runbook' ? 'run: ' : ''
-      return { key: `${key}-art-${a.ref}`, text: fit(`    ↳ ${a.ref}  ${verb}${a.title}`, width).trimEnd(), tone: 'dim' }
+      return { key: subKey, text: fit(`${mark}   ↳ ${a.ref}  ${verb}${a.title}`, width).trimEnd(), tone: 'dim', item: foldedItem(item, a) }
     })
   const shown = list.items.map((item, i) => ({ item, i })).filter(x => !x.item.held)
   lines.push({ key: 'todo-h-next', text: `NEXT STEPS (${shown.length})`, tone: 'plain', bold: true })

@@ -39,15 +39,16 @@ def ts: if . == null or . == "" then null else (try fromdateiso8601 catch null) 
 def waits_on_person:
   (. // "") | test("waiting (on|for)|awaiting (review|approval|response|reply|feedback|merge|sign-?off)|pending (review|approval)|on hold|blocked on (a |the )?(review|approval|person|human)"; "i");
 def priority: {"decision": 0, "blocked": 1, "failed": 2, "review": 3}[.] // 4;
-def attached($type; $owner): [$artifacts[] | select(.owner_type == $type and .owner == $owner)
-  | {ref, owner_type, owner, slug, title, kind, updated}];
-def attached_desk($type; $owner): [$artifacts[]
-  | select(.owner_type == $type and .owner == $owner and (artifact_breaking | not))
+# Attach only artifacts that do NOT promote to their own Needs you card (F1 folded drafts, F3
+# pages, F4 notes); desk-routed F2 / A20 drafts appear once as their own Needs you card.
+def attached($type; $owner; $open): [$artifacts[]
+  | select(.owner_type == $type and .owner == $owner and (route_artifact($open)).route != "desk")
   | {ref, owner_type, owner, slug, title, kind, updated}];
 
 now as $now
 | ($now - ($hours * 3600)) as $since
 | . as $raw_rows
+| open_asks($raw_rows; ($inbox.waiting // [])) as $open_asks
 | ([$raw_rows[] | select((.review_of // "") != "" and .state != "closed")
     | {parent: .review_of,
        item: {id, short_id: (.short_id // .id), title, state,
@@ -71,7 +72,7 @@ now as $now
        reviews: ($reviews_by_parent[$t.id] // []),
        last_event: $ev, last_at: ($t.last_event_at // $t.last_at // $t.dispatched // $t.created),
        prs: $pr, files, has_report, waiting_on: ($t.waiting_on // null), waiting_until: ($t.waiting_until // null),
-       artifacts: (if $lane == "needs_you" then attached_desk("task"; $t.id) else attached("task"; $t.id) end),
+       artifacts: attached("task"; $t.id; $open_asks),
        breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: ($t.held // false),
        lane: $lane,
        reason: ($t | board_task_reason($rt; $lane; ($pr | length); $merged; $in_review))}
@@ -81,9 +82,8 @@ now as $now
     | {type: "inbox", id: ("inbox-" + (.key | tostring)), short_id: (.value.short_id // null), project: (.value.project // null), title: .value.text,
        date: .value.date, last_at: (if .value.date then .value.date + "T00:00:00Z" else null end),
        lane: "needs_you", state: "inbox", reason: "waiting on you (inbox)", prs: [], files: [],
-       artifacts: (if .value.short_id then attached_desk("inbox"; .value.short_id) else [] end),
+       artifacts: (if .value.short_id then attached("inbox"; .value.short_id; $open_asks) else [] end),
        breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)})) as $waiting
-| open_asks($raw_rows; ($inbox.waiting // [])) as $open_asks
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a

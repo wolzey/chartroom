@@ -30,7 +30,7 @@ import type { Component, TUI } from '@earendil-works/pi-tui'
 import type { CrewBoard, CrewDetail, CrewItem, TodoItem, TodoList } from '../crew-view/types'
 import { STAMP_FILE, artifactDetail, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from '../crew-view/hooks/crew'
 import type { ActionId, PaneLine, Tone } from '../crew-view/hooks/crew'
-import { doneRefusal, parseTodo, todoActions, todoBandLines, todoKey, todoPaneLines } from '../crew-view/hooks/todo'
+import { doneRefusal, parseTodo, selectableTodoRows, todoActions, todoBandLines, todoPaneLines } from '../crew-view/hooks/todo'
 import type { TodoActionId } from '../crew-view/hooks/todo'
 
 const POLL_MS = 15_000
@@ -72,11 +72,9 @@ function detectXo(ctx: ExtensionContext): string | null {
 
 const TONE: Record<Tone, 'text' | 'dim' | 'warning' | 'error'> = { plain: 'text', dim: 'dim', warn: 'warning', error: 'error' }
 
-/** The todo browser's rows that hold an item, in the order drawn. */
+/** The todo browser's rows that hold an item (including folded drafts), in the order drawn. */
 function todoRows(list: TodoList, withHeld: boolean): { key: string; item: TodoItem }[] {
-  const keyed = list.items.map((item, i) => ({ key: todoKey(item, i), item }))
-  const next = keyed.filter(r => !r.item.held)
-  return withHeld ? [...next, ...keyed.filter(r => r.item.held)] : next
+  return selectableTodoRows(list, withHeld)
 }
 
 /** Finds a board card by ref or short_id across all five lanes. */
@@ -433,7 +431,14 @@ export default function crewView(pi: ExtensionAPI) {
         const rows = this.rows()
         const at = rows.findIndex(r => r.key === row.key)
         this.selected = (rows[at + 1] ?? rows[at - 1])?.key ?? null
-        if (todo) todo = { ...todo, items: todo.items.filter(i => i.ref !== item.ref) }
+        if (todo) {
+          todo = {
+            ...todo,
+            items: todo.items
+              .filter(i => i.ref !== item.ref)
+              .map(i => (i.artifacts.length ? { ...i, artifacts: i.artifacts.filter(a => a.ref !== item.ref) } : i)),
+          }
+        }
         this.say(ran.stdout.trim().split('\n')[0] || `done ${item.ref}`)
         return poll()
       }

@@ -177,32 +177,40 @@ fake_clip() { # <name>: a clipboard tool that keeps its input in $CLIP and logs 
   [ "$status" -ne 0 ]; [[ "$output" == *usage* ]]
 }
 
-@test "status and board count open artifacts; the lanes JSON attaches them to task and inbox cards" {
-  local id sid tag a b c board
+@test "status and board count open artifacts; desk drafts appear once in needs_you and notes/folded drafts stay on their card" {
+  local id sid tag other a b c n board
   id="$(new_task)"; sid="${id: -4}"
   tag="$(cr inbox add --project webapp "send the release note?")"
   other="$(cr inbox add "no draft here")"
   [ -z "$(cr status | grep '^artifacts:' || true)" ]
   a="$(cr artifact add "$id" --kind message --title "Reply" "$MSG")"
   b="$(cr artifact add "$id" --kind runbook --title "Deploy" - <<<"make deploy")"
+  n="$(cr artifact add "$id" --kind note --title "Scratch" - <<<"scratch")"
   c="$(cr artifact add "$tag" --kind message --title "Release note" "$MSG")"
-  [ "$(cr status | tail -1)" = "artifacts: 3 open (2 messages, 1 runbook): chartroom artifact list" ]
+  [ "$(cr status | tail -1)" = "artifacts: 4 open (2 messages, 1 runbook, 1 note): chartroom artifact list" ]
   board="$(cr dashboard --json)"
-  [ "$(jq -c .artifacts <<<"$board")" = '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' ]
-  [ "$(jq -c --arg id "$id" '.lanes[][] | select(.id == $id) | .artifacts | map([.ref, .kind, .title, .owner_type, .owner, .slug]) | sort' <<<"$board")" = \
+  [ "$(jq -c .artifacts <<<"$board")" = '{"open":4,"message":2,"runbook":1,"note":1,"page":0}' ]
+  # Unowned drafts ($a, $b) promote to their own needs_you cards and are NOT duplicated on $id;
+  # $id keeps its note ($n), and open inbox ask $tag folds its message ($c)
+  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | [.id, .kind, .title, .owner_type, .owner, .slug]] | sort' <<<"$board")" = \
     "$(jq -nc --arg id "$id" --arg a "$a" --arg b "$b" '[[$b, "runbook", "Deploy", "task", $id, "deploy"], [$a, "message", "Reply", "task", $id, "reply"]]')" ]
+  [ "$(jq -c --arg id "$id" '.lanes[][] | select(.id == $id) | .artifacts | map([.ref, .kind, .title])' <<<"$board")" = \
+    "$(jq -nc --arg n "$n" '[[$n, "note", "Scratch"]]')" ]
   [ "$(jq -c --arg t "$tag" '.lanes.needs_you[] | select(.short_id == $t) | .artifacts | map([.ref, .owner_type, .owner])' <<<"$board")" = "[[\"$c\",\"inbox\",\"$tag\"]]" ]
   [ "$(jq -c --arg t "$other" '.lanes.needs_you[] | select(.short_id == $t) | .artifacts' <<<"$board")" = '[]' ]
-  # board: the refs on the card's line, and the count at the end
+  # board: desk drafts appear once in Needs you, notes stay on their card, folded drafts stay on their ask
   run cr board --no-color
-  grep -qE "^  $sid +\[proj\] stub task  \[drafting the brief\]  \[artifacts ($a, $b|$b, $a)\]" <<<"$output"
+  grep -qE "^  $a +\[proj\] Reply  \[draft to send\]" <<<"$output"
+  grep -qE "^  $b +\[proj\] Deploy  \[runbook to run\]" <<<"$output"
+  grep -qE "^  $sid +\[proj\] stub task  \[drafting the brief\]  \[artifact $n\]" <<<"$output"
   grep -qE "^  $tag +\[webapp\] send the release note\?  \[waiting on you \(inbox\)\]  \[artifact $c\]  since " <<<"$output"
-  [ "${lines[${#lines[@]}-1]}" = "artifacts: 3 open (2 messages, 1 runbook): chartroom artifact list" ]
+  [ "${lines[${#lines[@]}-1]}" = "artifacts: 4 open (2 messages, 1 runbook, 1 note): chartroom artifact list" ]
   # done ones leave the cards and the count
-  cr artifact done "$a" >/dev/null; cr artifact done "$c" >/dev/null
+  cr artifact done "$a" >/dev/null; cr artifact done "$c" >/dev/null; cr artifact done "$n" >/dev/null
   board="$(cr dashboard --json)"
   [ "$(jq -c .artifacts <<<"$board")" = '{"open":1,"message":0,"runbook":1,"note":0,"page":0}' ]
-  [ "$(jq -c --arg id "$id" '.lanes[][] | select(.id == $id) | .artifacts | map(.ref)' <<<"$board")" = "[\"$b\"]" ]
+  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | .id]' <<<"$board")" = "[\"$b\"]" ]
+  [ "$(jq -c --arg id "$id" '.lanes[][] | select(.id == $id) | .artifacts' <<<"$board")" = '[]' ]
   [ "$(cr status | tail -1)" = "artifacts: 1 open (1 runbook): chartroom artifact list" ]
   cr artifact done "$b" >/dev/null
   [ -z "$(cr board --no-color | grep '^artifacts:' || true)" ]

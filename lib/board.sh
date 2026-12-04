@@ -228,6 +228,8 @@ cmd_board() {
            + "  " + ("[" + (.reason // .state // "") + (if .held then " · held" else "" end) + "]" | c("2"))
            + ((.artifacts // []) | if length == 0 then ""
               else "  " + ("[artifact" + (if length > 1 then "s " else " " end) + (map(.ref) | join(", ")) + "]" | c("1;35")) end)
+           + ((.reviews // []) | if length == 0 then ""
+              else "  " + ("[review" + (if length > 1 then "s: " else ": " end) + (map("\(.short_id) \(.state)") | join(", ")) + "]" | c("2")) end)
            + (if .type == "inbox" then (if .date then "  since " + .date else "" end)
               elif .waiting_on then "  waiting on: " + (.waiting_on | cut(60))
               elif .last_event then "  " + (.last_event | gsub("\n"; " ") | cut(70)) else "" end)

@@ -208,10 +208,11 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
     banner = html`<div class="q-line q-working big"><span class="pulse"></span><span class="grow"><${Linked} text=${M.headline((o.last_event || "").replace(/^[a-z-]+: /, "")) || "Working"} /></span>
       <span class="faint">${machine || ""}${o.dispatched ? " · " + M.ago(o.dispatched) : ""}</span></div>`;
   } else {
+    const coldRev = !!(o.review_of && !o.breaking);
     const line = { drafting: "Being briefed", queued: "Waiting for a slot", waiting: o.waiting_on ? "Waiting on " + o.waiting_on + (o.waiting_until ? " until " + o.waiting_until : "") : "Waiting",
-      needs: "Waiting on you", review: "The worker reported done. Accept it, or close it", done: "Accepted", closed: "Closed" }[o.status] || o.status;
+      needs: "Waiting on you", review: coldRev ? "Cold review finished; see its parent task" : "The worker reported done. Accept it, or close it", done: "Accepted", closed: "Closed" }[o.status] || o.status;
     banner = html`<div class=${"q-line q-" + o.status + " big"}><${Status} status=${o.status} only=${true} /><span class="grow">${line}</span>
-      ${o.status === "review" ? html`<button class="btn primary sm" onClick=${() => onAct("accept", { task: id }, "Accepted " + o.short_id)}>Accept</button>` : null}</div>`;
+      ${o.status === "review" && !coldRev ? html`<button class="btn primary sm" onClick=${() => onAct("accept", { task: id }, "Accepted " + o.short_id)}>Accept</button>` : null}</div>`;
   }
 
   const main = html`<main class="a-main">
@@ -320,9 +321,10 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
     ["Branch", html`<span class="faint">${o.branch || "—"}</span>`],
     ["Created", html`<span class="faint">${M.agoText(o.created)}</span>`],
   ];
+  const canAccept = o.status === "review" && !(o.review_of && !o.breaking);
   const statusItems = ["drafting", "queued", "working", "waiting", "needs", "review", "done", "closed"].map((s) => ({
-    id: s, label: M.STATUS[s] + (s === "done" && o.status === "review" ? " (accept)" : s === "closed" && o.status !== "closed" ? " (close)" : s === o.status ? "" : ""),
-    sub: (s === "done" && o.status === "review") || (s === "closed" && o.status !== "closed") ? "" : s === o.status ? "now" : "set by the work"
+    id: s, label: M.STATUS[s] + (s === "done" && canAccept ? " (accept)" : s === "closed" && o.status !== "closed" ? " (close)" : s === o.status ? "" : ""),
+    sub: (s === "done" && canAccept) || (s === "closed" && o.status !== "closed") ? "" : s === o.status ? "now" : "set by the work"
   }));
   const aside = html`<aside class="a-detail slim task-props" aria-label="Properties">
     <dl class="sp">${props.map(([k, v]) => html`<${React.Fragment} key=${k}><dt>${k}</dt><dd>${v}</dd></${React.Fragment}>`)}</dl>
@@ -343,7 +345,7 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
         onPick=${(x) => setProp({ priority: x.id }, "Priority set", { priority: x.id === "none" ? null : x.id })} onClose=${() => setMenu(null)} />` : null}
     ${menu && menu.what === "status" ? html`<${Menu} anchor=${menu.anchor} title="Status" picked=${o.status} items=${statusItems}
         onPick=${(x) => {
-          if (x.id === "done" && o.status === "review") onAct("accept", { task: id }, "Accepted " + o.short_id);
+          if (x.id === "done" && canAccept) onAct("accept", { task: id }, "Accepted " + o.short_id);
           else if (x.id === "closed" && o.status !== "closed") setConfirmClose(true);
           else if (x.id !== o.status) toast(M.STATUS[x.id] + " is set by the work itself, not by hand");
         }} onClose=${() => setMenu(null)} />` : null}

@@ -99,9 +99,10 @@ setup() {
   # E3: approvals stay off the desk while remaining in board.inbox.approvals
   [ "$(jq -r '.inbox.approvals | length' <<<"$board")" -eq 1 ]
   [ "$(jq '[.needs[] | select(.type == "approval")] | length' <<<"$snap")" -eq 0 ]
-  # F1: drafts owned by open asks fold inside those asks on every surface
+  # F1/F2: drafts owned by open asks fold inside those asks; unowned F2 drafts appear once on the board (not duplicated on their owner card)
   [ "$(jq -c '.needs[] | select(.id == "i-10a1") | .artifacts | map(.ref)' <<<"$snap")" = '["i-10a1/launch-note"]' ]
   [ "$(jq -c '.lanes.needs_you[] | select(.short_id == "i-10a1") | .artifacts | map(.ref)' <<<"$board")" = '["i-10a1/launch-note"]' ]
+  [ "$(jq -c '.lanes.in_progress[] | select(.id == "t-working") | .artifacts' <<<"$board")" = '[]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "i-10a1") | .artifacts | map(.ref)' <<<"$todo")" = '["i-10a1/launch-note"]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "t-review") | .artifacts | map(.ref)' <<<"$todo")" = '["t-review/deploy-steps"]' ]
 }
@@ -227,6 +228,11 @@ setup() {
   [ "$(jq --arg id "$rev_done" '[.lanes[][] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
   [ "$(jq -c --arg id "$parent" '.lanes.needs_you[] | select(.id == $id) | [.reviews[].id] | sort' <<<"$board")" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
   [ "$(jq -r --arg id "$rev_fail" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review (failed)" ]
+  # Terminal board text shows cold reviews under their parent card and shows unowned F2 drafts only once
+  local btxt
+  btxt="$(cr board --no-color)"
+  grep -qE "^  $psid .*\[reviews: .*(review|failed)" <<<"$btxt"
+  [ "$(grep -c "$wsid/cleanup-steps" <<<"$btxt")" -eq 1 ]
 
   # Focus mode does not hold non-breaking cold reviews, and status/board/todo/app agree on held count
   cr focus other >/dev/null

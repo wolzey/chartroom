@@ -580,4 +580,21 @@ test("folded drafts: a draft owned by an open ask stays on its card (not a secon
   assert.strictEqual(M.artifactOf(sentSt, "acme", "inbox", "i-4a1b", "note-to-team").title, "Note to the team");
 });
 
+test("board: finished non-breaking cold reviews stay off the Review column, while active, stalled and breaking ones stay visible", () => {
+  const st = { homes: [{ name: "acme", snapshot: { machine: "desk", tasks: [
+    { id: "t-parent", title: "Real review", status: "review", project: "shop", last_at: "2026-01-03T00:00:00Z" },
+    { id: "r-rev", title: "Cold review finished", status: "review", review_of: "t-parent", breaking: false, project: "shop", last_at: "2026-01-03T01:00:00Z" },
+    { id: "r-done", title: "Cold review done", status: "done", review_of: "t-parent", breaking: false, project: "shop", last_at: "2026-01-03T02:00:00Z" },
+    { id: "r-work", title: "Cold review working", status: "working", review_of: "t-parent", breaking: false, project: "shop", last_at: "2026-01-03T03:00:00Z" },
+    { id: "r-wait", title: "Cold review failed", status: "waiting", review_of: "t-parent", breaking: false, project: "shop", last_at: "2026-01-03T04:00:00Z" },
+    { id: "r-brk", title: "Cold review breaking", status: "needs", review_of: "t-parent", breaking: true, project: "shop", last_at: "2026-01-03T05:00:00Z" },
+  ] } }] };
+  const cols = Object.fromEntries(M.boardColumns(M.boardItems(st)).map((c) => [c.status, c.cards.map((x) => x.id)]));
+  assert.deepStrictEqual(cols.review, ["t-parent"]);
+  assert.deepStrictEqual(cols.done, []);
+  assert.deepStrictEqual(cols.working, ["r-work"]);
+  assert.deepStrictEqual(cols.waiting, ["r-wait"]);
+  assert.deepStrictEqual(cols.needs, ["r-brk"]);
+});
+
 run();
