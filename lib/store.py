@@ -528,6 +528,9 @@ def first_word(text):
 
 PERMIT_RETRY = re.compile(r" asks p-[0-9a-f]+: allow a retry of ")
 PERMIT_ANSWERED = re.compile(r" by (commander|app|xo|second-mate) | \(expired\)")
+# The same leading flag token waiting_info strips in lib/core.sh. The sentence after it is what
+# status and the board say the wait is on.
+FLAG_TOKEN = re.compile(r"^\[(?:class|needs|on|phase):[a-z0-9-]+\] ")
 
 
 def state_of(lines):
@@ -587,7 +590,7 @@ def waiting_info(lines, grace, wmax, now_s):
     else:
         since = iso_epoch(w["ts"])
         deadline = (since if since is not None else now_s) + wmax * 60
-    return {"on": w["text"], "since": w["ts"], "until": todate(until) if until is not None else None,
+    return {"on": FLAG_TOKEN.sub("", w["text"], count=1), "since": w["ts"], "until": todate(until) if until is not None else None,
             "deadline": todate(deadline), "overdue": now_s > deadline,
             "announced": any(e["kind"] == "note" and e["text"].startswith("waiting overdue") for e in ev[i + 1:])}
 

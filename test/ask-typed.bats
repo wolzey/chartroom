@@ -155,7 +155,11 @@ JSON
 @test "snapshot: a folded row keeps its kind and takes its controls from the type" {
   id="$(TITLE="Plug the lead" new_task --backend command --command true)"
   dispatch_mark "$id"
+  # The worker's own card links when the blocked ask is logged. A later card from outside
+  # the worker stamps onto that ask, which is already open.
+  export CHARTROOM_TASK="$id"
   doq="$(cr ask "$id" do "Plug the lead back in" --returns output)"
+  unset CHARTROOM_TASK
   cr event "$id" blocked --needs human "The lead is out."
   s="$(cr app snapshot --json)"
   items="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
@@ -229,7 +233,9 @@ JSON
 @test "answering a folded typed card keeps that row sent" {
   id="$(TITLE="Plug the lead" new_task --backend command --command true)"
   dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
   q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
   cr event "$id" blocked --needs human "The lead is out."
   run cr ask answer "$q" --note "Done it"
   [ "$status" -eq 0 ]
@@ -252,7 +258,9 @@ JSON
   id="$(TITLE="Spare bin" new_task --backend command --command true)"
   [ ! -e "$CHARTROOM_HOME/tasks/$id/meta.json" ]
   dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
   q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
   cr event "$id" blocked --needs human "The lead is out."
   card="$(cr ask show "$q" --json)"
   [[ "$(jq -r .for <<<"$card")" == ev-"$id"-* ]]
@@ -342,7 +350,9 @@ JSON
 @test "a finished task keeps its review row" {
   id="$(TITLE="Read the note" new_task --backend command --command true)"
   dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
   q="$(cr ask "$id" read "Read the note")"
+  unset CHARTROOM_TASK
   cr event "$id" done "The note is written. Need: read it"
   printf '# Report\n\nThe note.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
   s="$(cr app snapshot --json)"
@@ -427,7 +437,9 @@ JSON
   dispatch_mark "$id"
   cr event "$id" blocked --needs human "The lead is out."
   printf '%s note: dispatched via command\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$CHARTROOM_HOME/tasks/$id/events.log"
+  export CHARTROOM_TASK="$id"
   q="$(cr ask "$id" do "Turn the flag on in the console")"
+  unset CHARTROOM_TASK
   [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
   cr event "$id" decision "Which region? Options: (1) RECOMMENDED: east (2) west"
   [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
@@ -439,7 +451,9 @@ JSON
 @test "a folded typed decision keeps kind decide" {
   id="$(TITLE="Which region" new_task --backend command --command true)"
   dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
   q="$(cr ask "$id" choose "Which region?" --option east --option west --recommended)"
+  unset CHARTROOM_TASK
   cr event "$id" decision "Which region?"
   open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
   [ "$(jq 'length' <<<"$open")" -eq 1 ]
@@ -576,6 +590,126 @@ JSON
   run cr event "$id" progress --phase building --phase ci "no"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--phase given twice"* ]]
+}
+
+@test "a typed card posted while a task is working does not bind to the next ask" {
+  id="$(TITLE="Ship the flag" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" read "The deploy window moved to Thursday")"
+  [ "$(cr ask show "$q" --json | jq -r '.asked_by')" = xo ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  cr event "$id" done "Shipped the flag. Need: turn the flag on in the console"
+  printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card: (.card // "none")}]' <<<"$open")" = '[{"kind":"review","type":"do","guessed":true,"card":"none"}]' ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"read", card:$q}]')" ]
+}
+
+@test "an approve card posted while a task is working does not replace the next choose" {
+  id="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q="$(cr ask "$id" approve "May the worker push to the shared staging branch?")"
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  cr event "$id" decision "Which region holds the spare? Options: (1) RECOMMENDED: east (2) west"
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls}]' <<<"$open")" = '[{"kind":"decide","type":"choose","guessed":true,"controls":["east","west"]}]' ]
+  [[ "$(jq -r '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" == ev-* ]]
+  [ "$(jq -r --arg q "$q" '[.[] | select(.type == "task") | .card] | .[0]' <<<"$open")" != "$q" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card") | {kind, card, controls: .answer.controls}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"approve", card:$q, controls:["Yes","No"]}]')" ]
+}
+
+@test "a declared ask is not withdrawn because an older ask was never steered" {
+  id="$(TITLE="Which region" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" blocked "CI is red on an unrelated flake."
+  cr event "$id" progress "Reran it myself; green now."
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" choose "Which region holds the spare?" --option east --recommended --option west)"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q" --json | jq -r '.asked_by')" = worker ]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  cr event "$id" decision --class product "Which region holds the spare?"
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, controls: .answer.controls, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"decide", type:"choose", guessed:false, controls:["east","west"], card:$q}')" ]
+  [ "$(jq -r '.[0].id' <<<"$open")" = "$forid" ]
+
+  # Declared while an older blocked ask is still unsteered: it belongs to the next blocked, not the old one.
+  id2="$(TITLE="Spare lead" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  cr event "$id2" blocked "The lead is out."
+  export CHARTROOM_TASK="$id2"
+  q2="$(cr ask "$id2" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q2" --json | jq -r '.for // "none"')" = none ]
+  cr event "$id2" blocked --needs human "The spare lead is out."
+  [ "$(cr ask show "$q2" --json | jq -r '.answer')" = null ]
+  [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
+  one="$(cr app snapshot --json | jq -c --arg id "$id2" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$one")" -eq 1 ]
+  [ "$(jq -c --arg q "$q2" '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, card}' <<<"$one")" = "$(jq -nc --arg q "$q2" '{kind:"blocked", type:"do", guessed:false, card:$q}')" ]
+}
+
+@test "answering a folded typed card from the app steers the worker" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  cr event "$id" blocked --needs human "The lead is out."
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  run cr ask answer "$q" --via app --note "Done it"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"(steered to the worker)"* ]]
+  grep -F -q "steered: The commander answered your ask from the app." <<<"$(events "$id")"
+  [[ "$(cr tell list --json | jq -r '.[-1].text')" == *"$id"* ]]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.steered')" = true ]
+
+  inbox="$(cr ask --inbox approve "Ship the draft?")"
+  run cr ask answer "$inbox" --via app - <<<'{"action":"approve"}'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"steered"* ]]
+}
+
+@test "waiting --on keeps the human sentence on a store home" {
+  command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null || skip "no python3 with sqlite3"
+  export CHARTROOM_DB="$BATS_TEST_TMPDIR/state/chartroom/chartroom.db"
+  cr init >/dev/null
+  printf 'CHARTROOM_STORE=sqlite\n' >>"$CHARTROOM_HOME/config"
+  id="$(TITLE="Wait on CI" new_task --backend command --command true)"
+  [ ! -e "$CHARTROOM_HOME/tasks/$id/meta.json" ]
+  dispatch_mark "$id"
+  cr event "$id" waiting --on ci "CI on PR 12 until 2099-01-01T10:30:00Z"
+  run cr status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r --arg id "$id" '.[] | select(.id == $id) | .waiting_on' <<<"$output")" = "CI on PR 12 until 2099-01-01T10:30:00Z" ]
+  [ "$(jq -r --arg id "$id" '.[] | select(.id == $id) | .waiting_until' <<<"$output")" = "2099-01-01T10:30:00Z" ]
+  [ "$(cr app snapshot --json | jq -r --arg id "$id" '.tasks[] | select(.id == $id) | .waiting_on')" = "CI on PR 12 until 2099-01-01T10:30:00Z" ]
+}
+
+@test "an awaiting-input line after a blocked ask keeps the typed card on that row" {
+  id="$(TITLE="The lead is out" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr event "$id" blocked --needs human "The lead is out."
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  printf '%s agent: awaiting-input: hc: agent is waiting on an approval or question prompt\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$CHARTROOM_HOME/tasks/$id/events.log"
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"blocked", type:"do", card:$q}')" ]
 }
 
 @test "the brief teaches the typed ask and still shows the Options form" {

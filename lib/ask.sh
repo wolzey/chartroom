@@ -88,8 +88,8 @@ ask_event_at() { # <task> <offset>
 # A question's type (do|choose|approve|read|open), when set, is how that question is answered.
 # Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
-# asked_by is ignored. for is stamped at post time when an ask is already open, and otherwise
-# when that ask is logged. Never from input.
+# asked_by is ignored. An outside card is stamped onto the ask that is already open. A worker's
+# card is linked when that ask is logged. Never from input.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -501,17 +501,28 @@ ask_answer() {
   # XO to relay it, as before: the answer stands either way.
   local steered=false
   if [[ "$via" == app ]]; then
-    local re project
-    re="$(jq -r 'if .kind == "event" then .task else .id end' <<<"$card")"
+    local re project linked steer_kind=""
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
+      re="$(jq -r .task <<<"$card")"
+      steer_kind="$(jq -r .event_kind <<<"$card")"
+    elif [[ "$linked" == ev-* && -n "$(jq -r '.task // empty' <<<"$card")" ]]; then
+      # A folded typed card is the q- id. It belongs to the ask in .for, so the answer
+      # reaches that worker and the tell names the task, the same as answering the ev- id.
+      re="$(jq -r .task <<<"$card")"
+      steer_kind="ask"
+    else
+      re="$(jq -r .id <<<"$card")"
+    fi
     project="$(jq -r '.project // empty' <<<"$card")"
     [[ -n "$project" ]] || { [[ "$re" == "$id" ]] || project="$(project_label "$re" 2>/dev/null || true)"; }
     local say="$words"
-    if [[ "$(jq -r .kind <<<"$card")" == event ]]; then
+    if [[ -n "$steer_kind" ]]; then
       # (bounded: the app runs this verb under a time limit, and a steer can wait on a park or a
       # resume. One still going after CR_ASK_STEER_WAIT seconds carries on by itself; the XO is
       # told it is under way, so the XO is told in any case.)
       local sp i rc=0 wait_s="${CR_ASK_STEER_WAIT:-40}"
-      "$CR_BIN" steer "$re" "The commander answered your $(jq -r .event_kind <<<"$card") from the app. $words" </dev/null >/dev/null 2>&1 &
+      "$CR_BIN" steer "$re" "The commander answered your $steer_kind from the app. $words" </dev/null >/dev/null 2>&1 &
       sp=$!
       for ((i = 0; i < wait_s * 4; i++)); do kill -0 "$sp" 2>/dev/null || break; sleep 0.25; done
       if kill -0 "$sp" 2>/dev/null; then
@@ -654,20 +665,22 @@ ask_card_write() { # <id> <json>
 }
 
 # The newest decision, blocked, failed or done that is still open: after the last steer and the
-# last "note: dispatched ...". Prints "<offset>\t<line>", or nothing when the task has moved on.
+# last "note: dispatched ...", and with no progress or waiting reported after it. Prints
+# "<offset>\t<line>", or nothing when the task has moved on.
 ask_open_ask() { # <task>
   local f
   events_path "$1" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
   LC_ALL=C awk '
-    BEGIN { boundary = -1; aoff = -1 }
+    BEGIN { boundary = -1; aoff = -1; moved = 0 }
     {
-      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
-      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) { boundary = pos; moved = 0 }
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0; moved = 0 }
+      if (aoff > boundary && ($2 == "progress:" || $2 == "waiting:")) moved = 1
       pos += length($0) + 1
     }
-    END { if (aoff > boundary) print aoff "\t" aline }
+    END { if (aoff > boundary && moved == 0) print aoff "\t" aline }
   ' "$f"
 }
 
@@ -686,12 +699,14 @@ ask_prev_ask_time() { # <task> <ev-id>
   ' "$f"
 }
 
-# A typed card posted while an ask is already open belongs to that ask. An untyped card, and a
-# card posted with no ask open yet, stays unlinked until the ask is logged.
+# An outside typed card posted while an ask is already open belongs to that ask. A worker's
+# card stays unlinked until the ask it declares is logged: stamping it onto an older ask that
+# was never steered would withdraw it when that ask lands. An untyped card stays unlinked.
 ask_stamp_for() { # <json>
-  local card="$1" task off
+  local card="$1" task off by
   task="$(jq -r '.task // empty' <<<"$card")"
-  if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
+  by="$(jq -r '.asked_by // empty' <<<"$card")"
+  if [[ -z "$task" || "$by" != xo ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
     printf '%s\n' "$card"
     return 0
   fi
@@ -703,18 +718,21 @@ ask_stamp_for() { # <json>
   fi
 }
 
-# The ask was just logged. A card posted since the previous ask has no link yet: it belongs to
-# this event. One already linked to an older event is withdrawn, so it cannot answer the new ask.
-# A card older than the previous ask stays unlinked: it must not take the new ask's buttons.
+# The ask was just logged. A worker's card posted since the previous ask has no link yet: it
+# belongs to this event. A card posted from outside the worker stays unlinked, so it cannot take
+# the buttons of an ask it was not posted for. One already linked to an older event is withdrawn.
+# A card older than the previous ask stays unlinked.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev
+  local task="$1" evid="$2" cards card id linked asked prev by
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
     linked="$(jq -r '.for // empty' <<<"$card")"
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
     if [[ -z "$linked" ]]; then
+      [[ "$by" == worker ]] || continue
       asked="$(jq -r '.asked_at // empty' <<<"$card")"
       if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
         card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"

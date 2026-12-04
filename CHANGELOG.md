@@ -125,13 +125,19 @@ are stable from 0.1.0.
   another task's id still raise a card. Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
-  marked guessed. A typed card records the event it belongs to when that ask is already open,
-  and when the ask is logged otherwise. A card still unlinked when `done` is logged, or posted
-  after it, stays on the review row. A card already tied to an earlier ask is withdrawn when
-  `done` lands, because that `done` is a newer ask. The desk row keeps its kind (decide,
+  marked guessed. A card posted from outside the worker records only the ask already open, and
+  only when the worker has not reported past it. A worker's card records the ask when that ask
+  is logged. A card posted from outside the worker while the task is still working stays its
+  own card. A worker's card still unlinked when `done` is logged stays on the review row, and
+  a card posted after that `done` does too. A card already tied to an earlier ask is withdrawn
+  when `done` lands, because that `done` is a newer ask. A declaration is not withdrawn
+  because an older ask was never steered. Answering a folded typed card from the app steers
+  the worker and names the task. An awaiting-input line after a blocked ask does not take the
+  typed card off that row. On a store home, `waiting --on` leaves the flag token out of
+  waiting_on. The desk row keeps its kind (decide,
   approve, blocked, review) and the type rides on the answer. Answering the card keeps that
-  row sent. A newer ask, a steer, or accept or close withdraws an open typed card, so it
-  cannot replace a later ask. Approving a typed approve card records the
+  row sent. A newer ask withdraws a typed card already tied to an earlier ask. A steer, or
+  accept or close, withdraws every open typed card, so it cannot replace a later ask. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
   a JSON card is refused when any question has a type, and whenever it is an inbox card. The
   card's own `asked_by` is ignored. Option markers accept `(1, recommended)` and a trailing
