@@ -1646,6 +1646,10 @@ cmd_steer() {
   local msg="$*"
   need_task "$id"
   # A bad card dies here, before anything is sent. The record is written only after the steer lands.
+  # A worker session can post a card. It cannot settle one, including with --answers.
+  if [[ -n "$answers" ]] && ask_from_worker; then
+    die "steer: a worker may not answer a card"
+  fi
   [[ -z "$answers" ]] || ask_steer_answer_ready "$id" "$answers"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
   local r; r="$(backend_runner "$id")"
@@ -1685,6 +1689,9 @@ cmd_steer() {
   fi
   STEER_LOG_PREFIX=""
   [[ "$by" == second-mate ]] && STEER_LOG_PREFIX="[second-mate] "
+  # The steer hook withdraws a worker card this steer moves past. The card --answers
+  # names stays open so the answer below can record it. The delivery subshell inherits this.
+  if [[ -n "$answers" ]]; then export ASK_STEER_KEEP="$answers"; else unset ASK_STEER_KEEP; fi
   local rc=0
   # Strip CHARTROOM_SECOND_MATE_* in a subshell during delivery so workers spawned/resumed by a
   # second-mate steer never inherit the authority fence.
@@ -1699,6 +1706,7 @@ cmd_steer() {
     fi
   ) || rc=$?
   STEER_LOG_PREFIX=""
+  unset ASK_STEER_KEEP
   task_unlock "$id"; trap - EXIT
   if [[ $rc -eq 0 && -n "$answers" ]]; then
     ask_record_steer_answer "$answers" "$by" "$msg"

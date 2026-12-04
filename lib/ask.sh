@@ -257,6 +257,7 @@ ask_typed() {
         why="$2"; shift 2 ;;
       --attach)
         [[ $# -ge 2 && "$2" =~ ^[^[:space:]/]+/[^[:space:]/]+$ ]] || die "ask: --attach takes an artifact ref (owner/slug)"
+        artifact_resolve "$2" >/dev/null
         attach+=("$2"); shift 2 ;;
       -*) die "ask: unknown flag $1"$'\n'"$(ask_usage)" ;;
       *) die "ask: unexpected argument $1"$'\n'"$(ask_usage)" ;;
@@ -439,6 +440,8 @@ ask_words() { # <card-json> <answer-json>
 }
 
 ask_answer() {
+  # A worker session can post a card. It cannot settle one. Withdraw is separate.
+  ask_from_worker && die "ask: a worker may not answer a card"
   local id="" via=terminal pick="" note="" src="" a
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -885,10 +888,43 @@ ask_record_steer_answer() { # <q-id> <via> <words>
   stamp_changed
 }
 
+# A steer moves past a worker's typed card linked to an earlier ask. Withdraw that card.
+# The record names this steer and when. It is not an answer. ASK_STEER_KEEP names the card
+# `steer --answers` will record after this, so that card stays open for the real answer.
+# A card with no link, and a card posted from outside the worker, stay open. A dispatch
+# does not come through here.
+ask_supersede_on_steer() { # <task>
+  local task="$1" cards card id by linked foroff soff f evid
+  events_path "$task" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  soff="$(awk '
+    { if ($2 == "steered:") at = pos; pos += length($0) + 1 }
+    END { if (at != "") print at }
+  ' "$f")"
+  [[ "$soff" =~ ^[0-9]+$ ]] || return 0
+  evid="ev-${task}-${soff}"
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    [[ -n "${ASK_STEER_KEEP:-}" && "$id" == "$ASK_STEER_KEEP" ]] && continue
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ ]] || continue
+    (( foroff < soff )) || continue
+    ask_withdraw "$id" "superseded by the steer $evid" >/dev/null || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds an open card that was posted for it. Accept and close
-# withdraw every open typed card. A steer, a dispatch, a nudge, a comment and a progress
-# line do not settle one. The hook writes no event.
+# withdraw every open typed card. A steer withdraws a worker's typed card it moves past,
+# and that withdraw is not an answer. A dispatch, a nudge, a comment and a progress line
+# do not settle one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -901,6 +937,7 @@ ask_on_event() { # <task> <kind> <text>
       case "$text" in
         accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
       esac ;;
+    steered) ask_supersede_on_steer "$id" ;;
   esac
 }
 
