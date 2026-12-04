@@ -259,6 +259,52 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
+  on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
+  - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare
+    `$NAME` or exactly `${NAME}`. So `W=x; git -C ${W#x} . push --force origin main`, `${W%x}`, `${W:+}`,
+    `${W/x/. push}`, zsh's `$W:s/x//` and `${W::=}`, `$_`, `$BASH_REMATCH`, and a variable set by `printf -v` or
+    split by `IFS` card as a value the policy cannot read. `$(git rev-parse ...)` no longer reads as one word: its
+    options can make it print any word (`git -C $(git rev-parse --show-toplevel --no-revs push)`). Quote it.
+  - **An expansion glued into an option word** (`npm --workspace=$(echo pkg publish)`,
+    `git -$(echo -no-pager push)`, `git --attr-source=$(...)`, `env -$(echo i git push ...)`, `nice -n$(...)`,
+    `stdbuf -o$(...)`, `timeout -s$(...)`), or before the program a runner runs (`npm exec --$(echo yes git push)`,
+    `uv run -$(echo q git push)`, allowed on main), cards unless quoted.
+  - **npm's abbreviations.** npm takes a command by any prefix that names only it, and by camelCase: `npm exe git
+    push`, `npm own add`, `npm explo`, `npm distTag` now read as `exec`, `owner`, `explore` and `dist-tag`, the way
+    npm 11 does.
+  - **xargs supplying the verb or the command** (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`) is
+    unread, as is the path find's `-execdir` or fd's `-x` puts in a command's `{}`. A grant never covers a command
+    xargs, find or fd feeds (`echo main | xargs git push origin` with the push grant).
+  - **A precommand wrapper's option value** was read as the command: `nice -n 5 git push`, `timeout -s KILL 5 git
+    push` and `xargs -n 1 git push` ran with no card at `PreToolUse`. The command past the value is read now, and the
+    value is still read as a command too, so `nice -n 5 true` keeps its card. `env -S '...'` is unread.
+  - **A Python or Ruby runner's program**: `uv run`, `uvx`, `poetry run`, `pipenv run`, `pdm run`, `hatch run`,
+    `rye run` and `bundle exec` give it its direct verdict (`uv run git push` is a push, `uv run -m twine upload` an
+    upload).
+  - **Other launchers**: `mise exec|x`, `asdf`, `rbenv` and the other version managers' `exec`, `rustup run`,
+    `nix run`, `nix shell -c`, `nix-shell --run`, `direnv exec`, `dotenv`, `dotenvx run`, `npm explore`, `yarn exec`,
+    `bun exec`, `deno run npm:<package>`, find's `-exec` and fd's `-x`.
+  - **git's own carriers**, read as `sh -c`: `git submodule foreach`, `git rebase -x|--exec` (also `-ix` and
+    `--exe=`), `git bisect run`, `git grep -O<pager>`, `git difftool -x`, and `--upload-pack` or `--exec`.
+  - **A substituted or globbed later word**: a build tool's goals (`make build $(echo deploy)`, `mvn clean
+    $(echo deploy)`, `make build deplo?`), the word after `dotnet nuget`, `pod trunk`, `dart pub` and
+    `swift package-registry`, `npm run $(echo deploy)`, `git stash $(echo drop)`, `git branch $(echo -D) main`.
+    `make -j deploy` now cards as `make deploy`: `-j` takes a value only when the next word is a literal number,
+    as make does, so a substitution there (`make -j $(nproc)`) is read as a goal it may be, and cards.
+  - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
+  These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
+  ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.
+- Everyday commands no longer card:
+  - A program a JavaScript launcher runs that the policy does not list stays local, as through bare pnpm:
+    `npx vite build`, `npx next build`, `npx create-vite app`. An interpreter, shell, runner or wrapper it runs is
+    still read strictly (`npx node -e` cards), and a program the policy lists meets its own rules as if typed:
+    `npx git branch -D main` and `pnpm git branch -D main` card (the second was allowed on main).
+  - An uppercase variable the line neither sets nor names bare reads as one word from the environment, in a value
+    the reader skips: `git -C $DIR status`, `git -C $PWD log -1` (on a line with no `cd`), `npm --prefix $PWD test`,
+    `gh -R $REPO pr view 1`. `kubectl -n $NS get pods` and `pnpm -F $PKG test` card as `unlisted`, as they do
+    without the variable. `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character. Such a
+    variable may be empty, so the command is also read without it: `git -C $DIR . push` cards as a push.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
