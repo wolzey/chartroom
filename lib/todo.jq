@@ -17,6 +17,8 @@
 #   ready                       finished work in review: a PR or a report to read, until they accept or close it
 #   message, runbook            an open draft whose owner has no open ask (F2); one owned by an open ask
 #                               folds inside that ask's .artifacts (F1)
+#   permission                  a permission card the router has put on the desk. Not ticked from
+#                               the list: it clears when it is answered (Allow once, Always, or Deny)
 # Each is {ref, type, kind, owner, project, title, text, label, why, since, due, breaking, held,
 # tickable, path, artifacts, kept_at, cold_at, cold}: ref is what `todo done` takes (null on an
 # untagged inbox line), owner what `show` and /continue take, label the one line the views print,
@@ -48,7 +50,7 @@ def due($since):
    | select((.at | try fromdateiso8601 catch null) != null)
    | select($since == null or (if .timed then .at >= $since else .at[0:10] > $since[0:10] end))
    | .at] | min;
-def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", message: "send: ", runbook: "run: "}[.] // "";
+def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", message: "send: ", runbook: "run: ", permission: "allow: "}[.] // "";
 
 . as $b
 | ($ARGS.named.kept // {}) as $kept # (optional: a caller that keeps nothing passes none)
@@ -81,13 +83,21 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end),
-        _kept: kept_at_of($kept; [.short_id]; null)}]) as $asks
+        _kept: kept_at_of($kept; [.short_id]; null)}]
+   + [$b.lanes.needs_you[] | select(.type == "permit")
+     | {ref: (.short_id // .id), type: "permit", kind: "permission", owner: (.task_short // null),
+        project, title, text: (.desc // .title // ""),
+        since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
+        artifacts: [.artifacts[]? | {ref, kind, title, path: (.path // null)}],
+        _ask_key: null}]) as $asks
 | open_asks($desk_tasks; $desk_inboxes) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
    | group_by(.into) | map({key: .[0].into, value: map(.art)}) | from_entries) as $folded
-| ([$asks[] | . + {artifacts: (if ._ask_key != null then ($folded[._ask_key] // []) else [] end)} | del(._ask_key)]
+| ([$asks[] | select(.type == "permit") | .artifacts[]?.ref]) as $on_card
+| ([$asks[] | . + {artifacts: (if ._ask_key != null then ($folded[._ask_key] // []) else (.artifacts // []) end)} | del(._ask_key)]
    + [$artifacts[] | select((route_artifact($open_asks)).route == "desk")
+     | select(.ref as $r | ($on_card | index($r)) == null)
      | . as $a
      | (first($b.lanes.needs_you[] | select(.type == "artifact" and .id == $a.ref)) // null) as $ac
      | (if $ac == null then card_of($a) else null end) as $c

@@ -95,16 +95,31 @@ board_json() { # [pr-states-file]
   local prs='{}'
   if [[ -n "$prs_file" && -s "$prs_file" ]]; then prs="$(jq -c 'if type == "object" then . else {} end' "$prs_file" 2>/dev/null || echo '{}')"; fi
   arts="$(artifacts_json --open)"
-  local _agents _usage _rows_json _inbox _cards='[]'
+  local _agents _usage _rows_json _inbox _cards='[]' permits permit_at permit_hold
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
   if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json)"; fi
   _inbox="$(jq -c --argjson cards "$_cards" '. + {cards: $cards}' <<<"$(inbox_with_relays)")"
+  # The same cards and the same hold as Needs me. lanes.jq requires the three arguments.
+  permits='[]'
+  if declare -F app_permits_json >/dev/null; then
+    permits="$(app_permits_json)"
+  fi
+  permits="$(jq -c 'if type == "array" then . else [] end' <<<"$permits" 2>/dev/null || echo '[]')"
+  permit_at="$(date +%s)"
+  [[ "$permit_at" =~ ^[0-9]+$ ]] || permit_at=0
+  if declare -F app_push_hold >/dev/null; then
+    permit_hold="$(app_push_hold)"
+  else
+    permit_hold=120
+  fi
+  [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
+    --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
     todo_attach "$arts" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }

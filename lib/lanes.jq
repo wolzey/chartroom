@@ -10,11 +10,17 @@
 #   $home, $version
 #   $home_name  the home's name in the list of homes (lib/homes.sh), "" when it has none
 #   $focus    focus mode's {projects, since, until}, or null (lib/focus.sh)
+#   $permits      permission cards (lib/permit.sh's rows). null counts as none.
+#   $permit_at    epoch seconds for that hold. Not a number: jq's now.
+#   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
+#                 jq requires the three arguments on every call.
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
-#                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2).
+#                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
+#                a permission card the router has put on the desk. That card replaces a decision
+#                that is not breaking. A card still inside the hold is on no lane.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
 #                here.
@@ -58,6 +64,30 @@ now as $now
               last_at: (.last_event_at // .last_at // .dispatched // .created),
               has_report}}]
    | group_by(.parent) | map({key: .[0].parent, value: map(.item)}) | from_entries) as $reviews_by_parent
+| (if ((try $permits catch null) | type) == "array" then $permits else [] end) as $pin
+| (if ((try $permit_at catch null) | type) == "number" then $permit_at else $now end) as $pc
+| (if ((try $permit_hold catch null) | type) == "number" then $permit_hold else 120 end) as $ph
+| ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
+| [$pin[] | . as $p
+   | ($by_id[$p.task] // null) as $t
+   | select($t != null and (($t.state // "") | IN("done", "closed") | not))
+   | ({surface: "permit", state: ($p.state // "open"), escalated: $p.escalated,
+       created_epoch: $p.created_epoch, expires_epoch: $p.expires_epoch,
+       blocking: ($p.blocking == true)} | route({now: $pc, hold: $ph})) as $rt
+   | select($rt.route == "desk")
+   | {type: "permit", id: $p.id, short_id: $p.id, task: $t.id, task_short: ($t.short_id // $t.id),
+      title: ($t.title // $p.id), desc: ($p.desc // ""), project: ($t.project // null),
+      kind: "permission", state: "permission", reason: "permission", lane: "needs_you",
+      last_event: ($p.desc // ""), last_at: ($p.created // null),
+      blocking: ($p.blocking == true), missed: (($p.state // "open") != "open"),
+      held: ($t.held // false), in_focus: ($t.in_focus != false), breaking: false,
+      prs: [], files: [], reviews: [],
+      artifacts: [$artifacts[]
+        | select(.owner_type == "task" and .owner == $t.id and (route_artifact($open_asks)).route == "fold")
+        | {ref, owner_type, owner, slug, title, kind, updated, path: (.path // null)}],
+      escalated: (if ($p | permit_xo_handover) then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
+      route: "desk"}] as $desk_permits
+| ([$desk_permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $replace
 | map(
     . as $t
     | ($t | route_task({task_asks: $task_asks})) as $rt
@@ -80,6 +110,7 @@ now as $now
        breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: $held,
        lane: $lane,
        reason: ($t | board_task_reason($rt; $lane; ($pr | length); $merged; $in_review))}
+    | if ((.breaking // false) | not) and .state == "decision" and .lane == "needs_you" and (.id | IN($replace[])) then .lane = null else . end
     | select(.lane != null))
 | . as $tasks
 | ($inbox.waiting | to_entries | map(select((.value | route_inbox).route == "desk")
@@ -111,7 +142,7 @@ now as $now
     version: $version,
     recent_hours: $hours,
     lanes: {
-      needs_you: ((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")])) + $waiting + $desk_artifacts | sort_by(.breaking | not)),
+      needs_you: ((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")])) + $waiting + $desk_artifacts + $desk_permits | sort_by(.breaking | not)),
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),
       ready: (lane("ready") | by_recent),

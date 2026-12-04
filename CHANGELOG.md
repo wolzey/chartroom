@@ -75,8 +75,8 @@ are stable from 0.1.0.
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
   helper (app-only surfaces like posted cards and proposed stories keep their existing desk
-  routing; permission cards follow the hold, below; the board and todo never listed permission
-  cards; untagged inbox lines stay on the board and todo until tagged). First rules:
+  routing; permission cards follow the hold, below, and the board and todo list one once the
+  router puts it on the desk; untagged inbox lines stay on the board and todo until tagged). First rules:
   `--breaking` tasks and `[breaking]` drafts always reach the desk first (even from a cold review
   or an owned draft); non-breaking cold review tasks (`review_of` set, carried by `status_rows`)
   stay off the desk in every state, finished ones (`review`/`done`) stay out of the board's lanes
@@ -100,7 +100,11 @@ are stable from 0.1.0.
   hold it started with into each snapshot, and the push sends a card when Needs me lists it. A
   snapshot read that fails after the hold still sends the card. A card with no created time is
   listed and pushed at once. Expired and lapsed cards stay on the desk for the same hour as before.
-  The board and `chartroom todo` still do not list permission cards.
+  The board and `chartroom todo` list that same card, and drop a decision that is not breaking
+  while the card is listed. `chartroom todo done` does not answer a card.
+- The phone push sends a Needs me item only when its route is the desk. An item routed below,
+  folded into an ask, or marked FYI is not pushed. An item with no route is still a desk item
+  (a fleet sign-in has none). Nothing routes to FYI yet, so there is no daily FYI digest.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown
