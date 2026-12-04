@@ -89,9 +89,9 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   chartroom's policy allows it as local work (`local:*`) or under the cited ruling's own structured
   permit rule (`chartroom rule permit`), **or** when the call falls in `commander:unlisted` or
   `commander:elsewhere` with no forbidden class anywhere on the line **and** every program in the
-  Bash command is on the explicit known-safe allowlist (read-only tools, test runners, linters,
-  local builds, and plain shell utilities; or a safe file tool outside protected targets) so a live
-  standing ruling can cover it by judgment. **Unknown means forbidden**: any program not on the
+  Bash command is on the explicit known-safe allowlist (read-only tools, plain shell/local file
+  utilities, direct test runners, linters, formatters, and type checkers; or a safe file tool
+  outside protected targets) so a live standing ruling can cover it by judgment. **Unknown means forbidden**: any program not on the
   allowlist (including cloud/cluster/infra CLIs such as `aws`, `gcloud`, `az`, `kubectl`, `helm`,
   `terraform`, `pulumi`, `flyctl`, `vercel`, and unknown tools), any network client (`curl`, `wget`,
   `http`, `xh`, `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`, `WebFetch`, ...), any `mcp__*` or

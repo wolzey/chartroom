@@ -3171,3 +3171,124 @@ STUB
   [[ "$output" == *"herdr: agent stopped its turn without reporting"* ]]
   cr second-mate stop >/dev/null 2>&1 || true
 }
+
+@test "Review-19 P2-1 regression: single daemon per home — SIGSTOP stale daemon refuses start/run, reports running-heartbeat-stale, and exits if heartbeat names another pid" {
+  export CHARTROOM_SECOND_MATE_HEARTBEAT=1
+  export CHARTROOM_SECOND_MATE_STALE_SECONDS=3
+  local stub="$BATS_TEST_TMPDIR/sm-r19-p21.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  cr second-mate start >/dev/null
+  local pid1 i
+  pid1="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
+  [ "$(cat "$CHARTROOM_HOME/second-mate/run.lock/pid")" = "$pid1" ]
+
+  # SIGSTOP daemon 1 past STALE_SECONDS (exact Cold Review 19 repro).
+  kill -STOP "$pid1"
+  sleep 4
+
+  # status and doctor must report "running, heartbeat stale" and NOT recommend `second-mate start`.
+  run cr second-mate status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"running, heartbeat stale"* ]]
+  run cr second-mate status --json
+  [ "$status" -eq 0 ]
+  jq -e --argjson p "$pid1" '.alive == false and .running_stale == true and .pid == $p' <<<"$output"
+
+  run cr doctor
+  [[ "$output" == *"running, heartbeat stale"* ]]
+  [[ "$output" != *"not running (chartroom second-mate start"* ]]
+
+  # Both `start` and `run` must refuse to launch a duplicate while pid1 is alive.
+  run cr second-mate start
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"running, heartbeat stale"* ]]
+  run cr second-mate run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already running"* ]]
+  [ "$(cat "$CHARTROOM_HOME/second-mate/run.lock/pid")" = "$pid1" ]
+
+  # Resume daemon 1 and verify one blocked event yields exactly 1 audit row and 1 escalation (no duplicate).
+  kill -CONT "$pid1"
+  local id; id="$(make_dispatched_task)"
+  cr event "$id" blocked "needs decision" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "blocked"' 15
+  sleep 2
+  [ "$(jq -s --arg id "$id" '[.[] | select(.task == $id and .wake_kind == "blocked")] | length' "$CHARTROOM_HOME/second-mate/audit.ndjson")" -eq 1 ]
+  [ "$(cr second-mate escalations --json | jq --arg id "$id" '[.[] | select(.task == $id)] | length')" -eq 1 ]
+
+  # If heartbeat.json names another PID, daemon 1 must exit cleanly on its own.
+  jq '.pid = 999999' "$CHARTROOM_HOME/second-mate/heartbeat.json" >"$CHARTROOM_HOME/second-mate/heartbeat.json.tmp"
+  mv "$CHARTROOM_HOME/second-mate/heartbeat.json.tmp" "$CHARTROOM_HOME/second-mate/heartbeat.json"
+  for i in $(seq 1 40); do kill -0 "$pid1" 2>/dev/null || break; sleep 0.25; done
+  ! kill -0 "$pid1" 2>/dev/null
+  [ ! -d "$CHARTROOM_HOME/second-mate/run.lock" ]
+}
+
+@test "Review-19 P3-1, P3-2 and P3-4 regressions: concurrent state bumps lose no updates, failed escalation leaves watermark uncommitted, and heartbeat >= stale is refused" {
+  # P3-4: CHARTROOM_SECOND_MATE_HEARTBEAT >= CHARTROOM_SECOND_MATE_STALE_SECONDS is refused.
+  run env CHARTROOM_SECOND_MATE_HEARTBEAT=5 CHARTROOM_SECOND_MATE_STALE_SECONDS=5 "$CHARTROOM" second-mate status
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be less than CHARTROOM_SECOND_MATE_STALE_SECONDS"* ]]
+  run env CHARTROOM_SECOND_MATE_HEARTBEAT=10 CHARTROOM_SECOND_MATE_STALE_SECONDS=5 "$CHARTROOM" second-mate status
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be less than CHARTROOM_SECOND_MATE_STALE_SECONDS"* ]]
+
+  # P3-1: Concurrent subshells sharing $$ updating per-task state lose 0 updates and produce 0 mv errors.
+  local id; id="$(make_dispatched_task)"
+  local errlog="$BATS_TEST_TMPDIR/p31-err.log"
+  run bash -c '
+    set -euo pipefail
+    CR_LIB="'"$REPO_ROOT"'/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/second-mate.sh"
+    pids=()
+    for _ in 1 2 3 4 5 6; do
+      ( second_mate_state_bump "'"$id"'" review_reworks ) 2>>"'"$errlog"'" &
+      pids+=($!)
+    done
+    for p in "${pids[@]}"; do wait "$p"; done
+    second_mate_state_get "'"$id"'" | jq -r .review_reworks
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "6" ]
+  [ ! -s "$errlog" ]
+
+  # P3-2: A failed escalation inside second_mate_handle_task is NOT swallowed and leaves .committed untouched.
+  cr event "$id" blocked "needs attention" >/dev/null
+  local log_sz wf="$BATS_TEST_TMPDIR/p32-wake.txt" stub="$BATS_TEST_TMPDIR/sm-r19-p32.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"
+  chmod +x "$stub"
+  log_sz=$(($(wc -c <"$(log_of "$id")")))
+  printf '[%s] [proj] %s blocked: needs attention\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$wf"
+  printf '%s\t0\n' "$id" >"$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+
+  run env CHARTROOM_SECOND_MATE_CMD="$stub" bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    # Simulate mailbox/store failure on escalation delivery.
+    mailbox_put() { return 1; }
+    second_mate_handle_task "'"$id"'" "'"$log_sz"'" "'"$wf"'" "" "'"$log_sz"'"
+  '
+  [ "$status" -ne 0 ]
+  # Watermark MUST stay at 0 (never advance to $log_sz past the failed escalation).
+  [ "$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' "$CHARTROOM_HOME/.watch-cursor.second-mate.committed")" = "0" ]
+  jq -e --arg id "$id" 'any(.[]; .task == $id and .outcome == "escalation-failed")' <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
+}
