@@ -431,8 +431,13 @@ asks_json() { # [--all]
   shopt -s nullglob
   local files=("$d"/q-*.json)
   shopt -u nullglob
+  store_uid_of
+  # No card files and this home is not in the store: the jq below would only print [].
+  if [[ ${#files[@]} -eq 0 && -z "$STORE_UID" ]]; then echo '[]'; return 0; fi
   local st
-  st="$({ store_doc_list card; store_doc_list answer; } | jq -s -c .)" || exit 1
+  if [[ -z "$STORE_UID" ]]; then st='[]'
+  else st="$({ store_doc_list card; store_doc_list answer; } | jq -s -c .)" || exit 1
+  fi
   { [[ ${#files[@]} -eq 0 ]] || cat "${files[@]}"; } | jq -s -c --argjson all "$all" --argjson st "$st" '
     (. + $st) as $docs
     | ($docs | map(select(.answers != null or .withdrawn == true)) | map({key: .id, value: .}) | from_entries) as $ans

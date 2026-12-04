@@ -496,41 +496,22 @@ permit_refuse_worker() { # <what> <task id or ""> -> dies
 }
 
 # Names of card files to read, in PERMIT_FILES. An .answer.json sibling is an answered, expired
-# or lapsed card: `open` skips it before any jq. `all` keeps every card. `desk` also keeps a
-# sibling touched in the last hour, so a lapsed or expired card can still be listed for that hour.
-permit_collect() { # <task id or empty> <open|all|desk>
-  local only="$1" mode="$2" root f ans ng=0 cutoff now af
+# or lapsed card: `open` skips it before any jq. `all` keeps every card. The desk list is
+# permit_desk_json, which keeps the last hour without this walk.
+permit_collect() { # <task id or empty> <open|all>
+  local only="$1" mode="$2" root f ans ng=0
   PERMIT_FILES=()
   root="$(permit_root)"
   [[ -d "$root" ]] || return 0
   shopt -q nullglob && ng=1
   shopt -s nullglob
-  local -A recent=()
-  if [[ "$mode" == desk ]]; then
-    now="$(date +%s)"
-    cutoff="$(mktemp)"
-    if [[ -n "${CR_PY+x}" && ${#CR_PY[@]} -gt 0 ]]; then
-      "${CR_PY[@]}" -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$cutoff" "$((now - 3600))"
-    else
-      python3 -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$cutoff" "$((now - 3600))"
-    fi
-    while IFS= read -r -d '' af; do
-      [[ -n "$af" ]] || continue
-      recent["${af%.answer.json}.json"]=1
-    done < <(find "$root" -name 'p-*.answer.json' -newer "$cutoff" -print0 2>/dev/null)
-    rm -f "$cutoff"
-  fi
   for f in "$root"/${only:-*}/p-*.json; do
     case "$f" in
       *.answer.json|*.late.json|*.escalated.json) continue ;;
     esac
     [[ -f "$f" ]] || continue
     ans="${f%.json}.answer.json"
-    if [[ -f "$ans" ]]; then
-      if [[ "$mode" == all ]]; then PERMIT_FILES+=("$f")
-      elif [[ "$mode" == desk && -n "${recent[$f]:-}" ]]; then PERMIT_FILES+=("$f"); fi
-      continue
-    fi
+    if [[ -f "$ans" && "$mode" != all ]]; then continue; fi
     PERMIT_FILES+=("$f")
   done
   (( ng )) || shopt -u nullglob
@@ -578,19 +559,80 @@ permit_rows() { # [<task id>] [--all] -> one JSON object per card
   else permit_rows_read "$now" open "${PERMIT_FILES[@]}"; fi
 }
 
-# What the desk lists: open cards, plus expired or lapsed ones from the last hour. Answered
-# cards (an .answer.json sibling older than that hour) are skipped before any jq. One jq reads
-# whatever remains. The same shape permit_rows --all used to feed the desk filter.
+# An .answer.json sibling older than an hour is skipped before it is parsed. Perl walks
+# the tree once (one stat per card, no per-file process). One jq then applies the same
+# state rule as permit_rows_read: open while now is before expires_epoch, otherwise
+# lapsed; an answer of expired or lapsed keeps that word; anything else is answered.
+# Open cards stay, and a lapsed or expired card with no late answer stays for an hour.
+DESK_WALK_PL='
+use strict;
+use warnings;
+use JSON::PP;
+my $now = 0 + shift;
+my $root = shift;
+my $cut = $now - 3600;
+my $J = JSON::PP->new->utf8;
+sub load {
+  my ($p) = @_;
+  open my $fh, "<:raw", $p or return undef;
+  local $/;
+  my $t = <$fh>;
+  close $fh;
+  return undef if !defined $t;
+  return JSON::PP->new->utf8->decode($t);
+}
+opendir my $td, $root or exit 0;
+my @tasks = sort grep { $_ ne "." && $_ ne ".." && -d "$root/$_" } readdir $td;
+closedir $td;
+for my $task (@tasks) {
+  my $d = "$root/$task";
+  opendir my $dh, $d or next;
+  my @names = sort readdir $dh;
+  closedir $dh;
+  for my $name (@names) {
+    next unless $name =~ /^p-.*\.json$/;
+    next if $name =~ /\.(?:answer|late|escalated)\.json$/;
+    my $path = "$d/$name";
+    next unless -f $path;
+    my $base = substr($path, 0, -5);
+    my $ans = $base . ".answer.json";
+    if (-e $ans) {
+      my @s = stat($ans);
+      next unless @s && $s[9] > $cut;
+    }
+    my $card = load($path);
+    next unless ref($card) eq "HASH";
+    my $answer = (-e $ans) ? load($ans) : undef;
+    my $late = load($base . ".late.json");
+    my $esc = load($base . ".escalated.json");
+    print $J->encode({ card => $card, answer => $answer, late => $late, escalated => $esc }), "\n";
+  }
+}
+'
+
+# What the desk lists: open cards, plus expired or lapsed ones from the last hour.
 permit_desk_json() {
-  local now
-  now="$(date +%s)"
-  permit_collect "" desk
-  if (( ${#PERMIT_FILES[@]} == 0 )); then echo '[]'; return 0; fi
-  permit_rows_read "$now" all "${PERMIT_FILES[@]}" | jq -s -c --argjson now "$now" '
-    map(select(.state == "open"
-      or ((.state == "expired" or .state == "lapsed") and .late == null
-          and ($now - ((.answer.at // null | if . then fromdateiso8601 else null end) // .expires_epoch)) < 3600)))' \
-    2>/dev/null || echo '[]'
+  local now root desk
+  printf -v now '%(%s)T' -1
+  root="$(permit_root)"
+  [[ -d "$root" ]] || { echo '[]'; return 0; }
+  # A failed walk or a card that does not parse yields no rows, same as an empty home.
+  desk="$(perl -e "$DESK_WALK_PL" "$now" "$root" | jq -c -s --argjson now "$now" '
+    map(
+      .card + {answer, late, escalated}
+      | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
+                  elif .answer.answer == "expired" then "expired"
+                  elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
+      | (.answer.at // null) as $at
+      | (if ($at | type) == "string" and ($at | length) >= 19 then
+           try ($at[0:19] + "Z" | fromdateiso8601) catch null
+         else null end) as $at_epoch
+      | (if (.expires_epoch | type) == "number" then .expires_epoch else null end) as $exp
+      | (if $at_epoch != null then $at_epoch elif $exp != null then $exp else null end) as $base
+      | select(.state == "open"
+          or ((.state == "expired" or .state == "lapsed") and .late == null and $base != null and ($now - $base) < 3600))
+    )')" || desk='[]'
+  printf '%s\n' "$desk"
 }
 # A card of the task answered in the last <seconds> (by anyone: the commander, the app, chartroom's expiry).
 permit_answered_within() { # <task id> <seconds>

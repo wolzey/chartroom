@@ -293,7 +293,8 @@ cmd_todo() {
       *) die "todo: unknown arg $a (usage: chartroom todo [--all] [--json] | done <ref> | add [--project P] <text>)" ;;
     esac
   done
+  # --json pretty-prints in that same jq. A second jq over the compact form only repeats it.
+  if [[ $json -eq 1 ]]; then board_json | jq '.todo'; return; fi
   todo="$(board_json | jq -c '.todo')"
-  if [[ $json -eq 1 ]]; then jq . <<<"$todo"; return; fi
   todo_print "$todo" "$all" "$color"
 }

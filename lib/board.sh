@@ -99,19 +99,25 @@ board_json() { # [pr-states-file]
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
-  if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json --all)"; fi
-  if declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
+  # No posted cards and this home is not in the store: asks_json would only print [].
+  if [[ ! -d "$CR_HOME/questions" && ! -f "$CR_HOME/.home-id" ]]; then
+    _cards='[]'
+  elif declare -F asks_json >/dev/null 2>&1; then
+    _cards="$(asks_json --all)"
+  fi
+  if [[ -d "$CR_HOME/initiatives" ]] && declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
   _inbox="$(jq -c --argjson cards "$_cards" --argjson initiatives "$_inits" '. + {cards: $cards, initiatives: $initiatives}' <<<"$(inbox_with_relays)")"
   # The same cards and the same hold as Needs me. lanes.jq requires the three arguments.
   permits='[]'
   if declare -F app_permits_json >/dev/null; then
     permits="$(app_permits_json)"
   fi
-  permits="$(jq -c 'if type == "array" then . else [] end' <<<"$permits" 2>/dev/null || echo '[]')"
-  permit_at="$(date +%s)"
+  [[ "$permits" == '['* ]] || permits='[]'
+  printf -v permit_at '%(%s)T' -1
   [[ "$permit_at" =~ ^[0-9]+$ ]] || permit_at=0
-  if declare -F app_push_hold >/dev/null; then
-    permit_hold="$(app_push_hold)"
+  # cfg_set writes the variable here. app_push_hold prints it, which would be another fork.
+  if declare -F cfg_set >/dev/null; then
+    cfg_set permit_hold APP_PUSH_HOLD '' 120
   else
     permit_hold=120
   fi
