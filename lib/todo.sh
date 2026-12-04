@@ -64,6 +64,15 @@ todo_done() { # <ref>
   if [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]]; then
     die "a permission card clears when it is answered with chartroom permit answer $1 once|always|deny, not from the list"
   fi
+  if [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]]; then
+    ask_posted_card "$1" >/dev/null 2>&1 || die "unknown id '$1' (not a task or an open inbox item)"
+    die "a posted card is answered with chartroom ask show $1 and chartroom ask answer $1, not ticked from the list"
+  fi
+  if [[ "$1" =~ ^stories-in-[0-9a-f]{4,}$ ]]; then
+    local init="${1#stories-}"
+    [[ -f "$(init_file "$init")" ]] || die "unknown id '$1' (not a task or an open inbox item)"
+    die "proposed stories are approved with chartroom initiative show $init, not ticked from the list"
+  fi
   local item type id text st sid
   item="$(cmd_resolve "$1" --json)" || exit 1
   IFS=$'\t' read -r type id st sid < <(jq -r '[.type, .id, (.state // ""), (.short_id // .id)] | @tsv' <<<"$item")

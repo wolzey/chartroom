@@ -74,8 +74,9 @@ are stable from 0.1.0.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
-  helper. Posted cards and proposed stories are on the desk in Needs me, the board and
-  `chartroom todo`. Permission cards follow the hold, and the board and todo list one once the
+  helper. Open posted cards and proposed stories are on the desk in Needs me, the board and
+  `chartroom todo`. An answered or withdrawn posted card stays on Needs me as sent for 48 hours
+  and is not on the board or `chartroom todo`. Permission cards follow the hold, and the board and todo list one once the
   router puts it on the desk. Untagged inbox lines stay on the board and todo until tagged. First rules:
   `--breaking` tasks and `[breaking]` drafts always reach the desk first (even from a cold review
   or an owned draft); non-breaking cold review tasks (`review_of` set, carried by `status_rows`)
@@ -101,8 +102,10 @@ are stable from 0.1.0.
   snapshot read that fails after the hold still sends the card. A card with no created time is
   listed and pushed at once. Expired and lapsed cards stay on the desk for the same hour as before.
   The board and `chartroom todo` list that same card, and drop a decision that is not breaking
-  while the card is listed. Opening the card shows the decision it replaced. `chartroom todo done`
-  does not answer a card; `chartroom permit answer <p-id> once|always|deny` does. Reading the
+  while the card is listed. Opening the card shows the decision only when it is still the task's
+  last event. `chartroom todo done`
+  does not answer a card; `chartroom permit answer <p-id> once|always|deny` does. One unreadable
+  permission answer skips that card, and an empty answer is no answer. Reading the
   board skips answered cards and reads the open ones in one pass.
 - The phone push sends a Needs me item only when its route is the desk. An item routed to fyi
   or fold is not pushed. A card still inside its hold is stamped below and is not pushed while

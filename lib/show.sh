@@ -65,24 +65,20 @@ show_permit_json() { # <p-id>
   card="$(CR_BOARD_ID="$task" board_json | jq -c --arg id "$pid" \
     '[.lanes[][] | select(.type == "permit" and .short_id == $id)] | first // empty')"
   if [[ -z "$card" ]]; then
-    card="$(permit_rows "$task" 1 | jq -c --arg id "$pid" '
+    decision="$(permit_open_decision "$task")"
+    card="$(permit_rows "$task" 1 | jq -c --arg id "$pid" --arg decision "$decision" '
       select(.id == $id)
       | {type: "permit", id, short_id: .id, task, title: (.desc // .id), desc, text: (.desc // ""),
-         state: "permission", lane: null, reason: "permission", decision: null,
+         state: "permission", lane: null, reason: "permission",
+         decision: (if $decision == "" then null else $decision end),
          blocking: (.blocking == true), missed: (.state != "open"),
          events: [], intent: null, artifacts: [], prs: []}')"
     [[ -n "$card" ]] || die "no such permission card: $pid"
   fi
-  events_path "$task"
-  if [[ -f "$EVENTS_PATH" ]]; then
-    decision="$(grep -E '^[^ ]+ decision: ' "$EVENTS_PATH" 2>/dev/null | tail -n 1 || true)"
-    decision="${decision#* decision: }"
-  fi
-  jq -c --arg decision "$decision" --arg pid "$pid" --arg task "$task" '
-    def str: if . == "" then null else . end;
-    ($decision | str) as $d
-    | .decision = (.decision // $d)
-    | .text = (.decision // .text // .desc // .title)
+  # The board card already carries .decision, and only when that decision is the task's last
+  # event. An earlier decision is not filled back in.
+  jq -c --arg pid "$pid" --arg task "$task" '
+    .text = (.decision // .text // .desc // .title)
     | .intent = (.intent // .decision)
     | .events = (if ((.events // []) | length) > 0 then .events
                  elif .decision != null then [{at: "", kind: "decision", text: .decision}]
@@ -91,12 +87,47 @@ show_permit_json() { # <p-id>
     | .task = (.task // $task)' <<<"$card"
 }
 
+# A posted card, opened as itself. The answer commands are what clear it.
+show_card_json() { # <q-id>
+  local id="$1" card ans
+  card="$(ask_posted_card "$id")" || die "unknown id '$id' (not a task or an open inbox item)"
+  [[ -n "$card" ]] || die "unknown id '$id' (not a task or an open inbox item)"
+  ans="$(ask_answer_get "$id" 2>/dev/null || true)"
+  [[ -n "$ans" ]] || ans=null
+  jq -c --argjson ans "$ans" --arg id "$id" '
+    {type: "card", id: $id, short_id: $id, title, project: (.project // null), task: (.task // null),
+     state: "card", lane: null,
+     reason: (if ($ans != null and ($ans.withdrawn == true)) then "withdrawn"
+               elif $ans != null then "answered" else "posted card" end),
+     text: (.context // (if ((.questions // []) | length) == 1 then .questions[0].text else .title end) // .title),
+     decision: null, questions: (.questions // []), answer: $ans,
+     answer_cmd: ("chartroom ask answer " + $id),
+     show_cmd: ("chartroom ask show " + $id),
+     intent: null, events: [], artifacts: [], prs: []}' <<<"$card"
+}
+
+# Proposed stories, opened as the initiative page that approves them.
+show_initiative_json() { # <stories-in-id>
+  local sid="$1" init="${1#stories-}"
+  [[ -f "$(init_file "$init")" ]] || die "unknown id '$sid' (not a task or an open inbox item)"
+  initiative_json "$init" | jq -c --arg sid "$sid" --arg init "$init" '
+    {type: "initiative", id: $sid, short_id: $sid, initiative: $init,
+     title: ("Approve the stories of " + (.name // $init)),
+     state: "initiative", lane: null, reason: "stories",
+     text: ((.progress.proposed // 0) | tostring) + " proposed",
+     decision: null,
+     page_cmd: ("chartroom initiative show " + $init),
+     intent: null, events: [], artifacts: [], prs: []}'
+}
+
 # The item's detail JSON: its board card, plus intent, events, outcome, report, brief,
 # worktree, branch and attach for a task (null or empty for an inbox item), plus artifacts
 # (the card's, [] where the board has none).
 show_json() { # <task|inbox|permit> <id>
   local type="$1" id="$2" card arts
   if [[ "$type" == permit ]]; then show_permit_json "$id"; return; fi
+  if [[ "$type" == card ]]; then show_card_json "$id"; return; fi
+  if [[ "$type" == initiative ]]; then show_initiative_json "$id"; return; fi
   card="$(CR_BOARD_ID="$id" board_json | jq -c --arg t "$type" --arg id "$id" \
     '[.lanes[][] | select(.type == $t and (if $t == "task" then .id else .short_id end) == $id)] | first // empty')"
   arts="$(artifacts_json --open --owner "$type" "$id" | jq -c 'map({ref, owner_type, owner, slug, title, kind, updated})')"
@@ -155,6 +186,8 @@ cmd_show() {
     "state: \(.state)\(if .reason and .reason != .state then " (\(.reason))" else "" end) · lane: \(.lane // "none")\(if .type == "task" then " · live: \(.live) · \(.backend)" else "" end)",
     (if .decision then "decision: \(.decision)" else empty end),
     (if .answer_cmd then "answer: \(.answer_cmd)" else empty end),
+    (if .show_cmd then "show: \(.show_cmd)" else empty end),
+    (if .page_cmd then "page: \(.page_cmd)" else empty end),
     (if .date then "since: \(.date)" else empty end),
     (if .waiting_on then "waiting on: \(.waiting_on)\(if .waiting_until then " until \(.waiting_until)" else "" end)" else empty end),
     (if .intent then "intent:", (.intent | indent) else empty end),

@@ -79,6 +79,14 @@ describe('todoBandLines', () => {
       ref: 'p-a11a', type: 'permit', kind: 'permission', owner: 't-push', project: 'shop',
       text: 'Bash', label: 'allow: Bash', due: null, since: null, breaking: false, held: false, tickable: false,
     })).toBe('a permission card clears when it is answered with chartroom permit answer p-a11a once|always|deny, not from the list')
+    expect(doneRefusal({
+      ref: 'q-1111', type: 'card', kind: 'decide', owner: 'q-1111', project: 'shop',
+      text: 'Ship now?', label: 'decide: Ship now?', due: null, since: null, breaking: false, held: false, tickable: false,
+    })).toBe('a posted card is answered with chartroom ask show q-1111 and chartroom ask answer q-1111, not ticked from the list')
+    expect(doneRefusal({
+      ref: 'stories-in-1111', type: 'initiative', kind: 'stories', owner: 'stories-in-1111', project: null,
+      text: '2 proposed', label: 'approve: 2 proposed', due: null, since: null, breaking: false, held: false, tickable: false,
+    })).toBe('proposed stories are approved with chartroom initiative show in-1111, not ticked from the list')
     // removeTodoRef handles items without an `artifacts` field (parsed from `artifacts: []`) without throwing
     expect(parsed.items[1]!.artifacts).toBeUndefined()
     const afterSub = removeTodoRef(parsed, 'i-7f3a/cover-note')

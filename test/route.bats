@@ -260,13 +260,18 @@ setup() {
     {id:"p-work",task:"t-work",created:"2026-01-02T00:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"},
     {id:"p-dec",task:"t-dec",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"}
   ]')"
-  cards='[{"id":"q-1111","title":"Scope check","project":"shop","asked_at":"2026-01-02T04:00:00Z","questions":[{"id":1,"text":"Ship now?"}],"answer":null}]'
+  cards="$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '[
+    {id:"q-1111",title:"Scope check",project:"shop",asked_at:"2026-01-02T04:00:00Z",questions:[{id:1,text:"Ship now?"}],answer:null},
+    {id:"q-2222",title:"Refund window",project:"shop",asked_at:$at,questions:[{id:1,text:"How long?"}],answer:{at:$at,via:"terminal",withdrawn:false,words:"30 days"}},
+    {id:"q-3333",title:"Old copy",project:"shop",asked_at:$at,questions:[{id:1,text:"Keep it?"}],answer:{at:$at,via:"terminal",withdrawn:true,words:"withdrawn"}}
+  ]')"
+  answers="$(jq -c '[.[] | select(.answer != null) | {key: .id, value: .answer}] | from_entries' <<<"$cards")"
   initiatives='[{"id":"in-1111","name":"Checkout","created":"2026-01-02T05:00:00Z","progress":{"proposed":2}}]'
 
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
-    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson initiatives "$initiatives" '
+    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:$cards,answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
+     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$(jq -c --argjson cards "$cards" --argjson initiatives "$initiatives" '. + {cards: $cards, initiatives: $initiatives}' <<<"$inbox")" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' \
@@ -305,9 +310,16 @@ setup() {
   # The three desks list the same ids. An untagged inbox line stays on the board and todo
   # (snapshot needs a tag) and is the one id dropped from the comparison.
   local desk_ids='["i-20b1","q-1111","stories-in-1111","t-dec","t-old/api-draft","t-work/note"]'
-  [ "$(jq -c '[.needs[].id] | sort' <<<"$snap")" = "$desk_ids" ]
+  # Needs me keeps an answered card for 48 hours and marks it sent. The board and todo list
+  # only the open card, so the desk set is Needs me with sent left out.
+  [ "$(jq -c '[.needs[] | select(.sent == null) | .id] | sort' <<<"$snap")" = "$desk_ids" ]
+  [ "$(jq -c '[.needs[] | select(.id == "q-2222" or .id == "q-3333") | select(.sent != null) | .id] | sort' <<<"$snap")" = '["q-2222","q-3333"]' ]
+  [ "$(jq -r '.needs[] | select(.id == "q-2222") | .sent.withdrawn' <<<"$snap")" = false ]
+  [ "$(jq -r '.needs[] | select(.id == "q-3333") | .sent.withdrawn' <<<"$snap")" = true ]
   [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end | select(. != null)] | sort' <<<"$board")" = "$desk_ids" ]
+  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "card") | .id]' <<<"$board")" = '["q-1111"]' ]
   [ "$(jq -c '[.todo.items[].ref | select(. != null)] | sort' <<<"$todo")" = "$desk_ids" ]
+  [ "$(jq -c '[.todo.items[] | select(.type == "card") | .ref]' <<<"$todo")" = '["q-1111"]' ]
   [ "$(jq '[.needs[] | select(.type == "inbox")] | length' <<<"$snap")" -eq 1 ]
   [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox")] | length' <<<"$board")" -eq 2 ]
   [ "$(jq '[.todo.items[] | select(.type == "inbox")] | length' <<<"$todo")" -eq 2 ]
@@ -1217,4 +1229,127 @@ setup() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
   [ -z "$(meta_of "$past" closed)" ]
+
+  # A later progress event means the decision is no longer the task's last event.
+  cr event "$past" progress "going with the first file" >/dev/null
+  todo="$(cr todo --json)"
+  [[ "$(jq -r '.items[] | select(.ref == "p-a11a") | .label' <<<"$todo")" != *"which file?"* ]]
+  run cr show p-a11a
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"which file?"* ]]
+  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
+  run cr resolve p-a11a --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .decision <<<"$output")" = null ]
+}
+
+# One card file the desk can list. An empty answer file is written by the caller when wanted.
+write_open_permit() { # <task> <p-id> <epoch-now>
+  local task="$1" pid="$2" now="$3" created=$((now - 200))
+  mkdir -p "$CHARTROOM_HOME/permits/$task"
+  jq -n --arg id "$pid" --arg task "$task" --argjson created "$created" --argjson now "$now" --arg cmd "git status" \
+    --arg desc 'Bash "git status"' --arg why "see the tree" --arg pattern "git status:*" \
+    '{id: $id, task: $task, created: ($created | todate), created_epoch: $created, expires_epoch: ($now + 900),
+      event: "PreToolUse", blocking: true, tool: "Bash", input: {command: $cmd},
+      sig: ("sig-" + $id), desc: $desc, cwd: "/work/shop", why: $why,
+      rule: "commander:elsewhere", reason: "outside", pattern: $pattern,
+      reason_denied: null, session_id: null, transcript: null, transcript_off: 0}' \
+    >"$CHARTROOM_HOME/permits/$task/$pid.json"
+}
+
+@test "one empty or unreadable permission answer does not hide the other card" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  export CHARTROOM_APP_PUSH_HOLD=120
+  local a b now listed
+  a="$(TITLE="Read the tree" new_task --backend command --command true)"
+  b="$(TITLE="Read the log" new_task --backend command --command true)"
+  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
+  set_meta "$b" '.dispatched = "2026-01-02T10:00:00Z"'
+  cr event "$a" decision "which tree?" >/dev/null
+  cr event "$b" decision "which log?" >/dev/null
+  now="$(date +%s)"
+  write_open_permit "$a" p-c33c "$now"
+  write_open_permit "$b" p-d44d "$now"
+  : >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+
+  run cr permit ls --all --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-d44d"]' ]
+  [ "$(jq -r '.[] | select(.id == "p-c33c") | .state' <<<"$output")" = open ]
+  run cr show p-d44d
+  [ "$status" -eq 0 ]
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
+
+  printf '{' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+  run cr permit ls --all --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[].id]' <<<"$output")" = '["p-d44d"]' ]
+  run cr show p-d44d
+  [ "$status" -eq 0 ]
+  run cr permit escalate p-d44d
+  [ "$status" -eq 0 ]
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
+}
+
+@test "a posted card and proposed stories resolve to the command that opens them" {
+  local q init sid
+  q="$(cr ask --title "Ship the note?" --option Yes --option No)"
+  [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]
+  run cr resolve "$q"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$q" ]
+  run cr resolve "$q" --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .type <<<"$output")" = card ]
+  [ "$(jq -r .show_cmd <<<"$output")" = "chartroom ask show $q" ]
+  [ "$(jq -r .answer_cmd <<<"$output")" = "chartroom ask answer $q" ]
+  run cr show "$q"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"show: chartroom ask show $q"* ]]
+  [[ "$output" == *"answer: chartroom ask answer $q"* ]]
+  run cr todo done "$q"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chartroom ask show $q and chartroom ask answer $q"* ]]
+  [[ "$output" != *"unknown id"* ]]
+
+  cr ask answer "$q" --pick 1 >/dev/null
+  [ "$(jq --arg id "$q" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 0 ]
+  [ "$(jq --arg id "$q" '[.items[] | select(.ref == $id)] | length' <<<"$(cr todo --json)")" -eq 0 ]
+  run cr resolve "$q" --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .type <<<"$output")" = card ]
+  run cr todo done "$q"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chartroom ask answer $q"* ]]
+  [[ "$output" != *"unknown id"* ]]
+
+  run cr todo done q-0000dead
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id"* ]]
+
+  init="$(cr initiative new --name Checkout)"
+  [[ "$init" =~ ^in-[0-9a-f]{4,}$ ]]
+  cr initiative story add "$init" --title "Pay" >/dev/null
+  sid="stories-$init"
+  [ "$(jq --arg id "$sid" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  run cr resolve "$sid"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$sid" ]
+  run cr resolve "$sid" --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .type <<<"$output")" = initiative ]
+  [ "$(jq -r .page_cmd <<<"$output")" = "chartroom initiative show $init" ]
+  [ "$(jq -r .initiative <<<"$output")" = "$init" ]
+  run cr show "$sid"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"page: chartroom initiative show $init"* ]]
+  run cr todo done "$sid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chartroom initiative show $init"* ]]
+  [[ "$output" != *"unknown id"* ]]
+  run cr resolve stories-in-0000
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id"* ]]
 }

@@ -1429,18 +1429,45 @@ cmd_resolve() {
       local short title decision
       short="$(jq -r --arg id "$PR_TASK" '.[$id] // $id' <<<"$(short_ids_json)")"
       title="$(meta "$PR_TASK" title 2>/dev/null || true)"
-      events_path "$PR_TASK"
-      decision=""
-      if [[ -f "$EVENTS_PATH" ]]; then
-        decision="$(grep -E '^[^ ]+ decision: ' "$EVENTS_PATH" 2>/dev/null | tail -n 1 || true)"
-        decision="${decision#* decision: }"
-      fi
+      decision="$(permit_open_decision "$PR_TASK")"
       jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" --arg decision "$decision" \
         '{type:"permit", id:$id, short_id:$id, task:$task, task_short:$short,
           title:(if $title == "" then null else $title end), state:"permission",
           decision:(if $decision == "" then null else $decision end)}'
     else
       printf '%s\n' "$PR_ID"
+    fi
+    return 0
+  fi
+  # A posted card. Plain output is the card id. The commands that open it are on --json.
+  if [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]; then
+    local card
+    card="$(ask_posted_card "$q" 2>/dev/null || true)"
+    [[ -n "$card" ]] || die "unknown id '$q' (not a task or an open inbox item)"
+    if [[ $json -eq 1 ]]; then
+      jq -nc --arg id "$q" --argjson card "$card" \
+        '{type:"card", id:$id, short_id:$id, title:($card.title // null),
+          task:($card.task // null), state:"card",
+          text:($card.context // (if (($card.questions // []) | length) == 1 then $card.questions[0].text else $card.title end) // null),
+          show_cmd:("chartroom ask show " + $id),
+          answer_cmd:("chartroom ask answer " + $id)}'
+    else
+      printf '%s\n' "$q"
+    fi
+    return 0
+  fi
+  # Proposed stories. Plain output is the stories id. --json names the initiative page.
+  if [[ "$q" =~ ^stories-in-[0-9a-f]{4,}$ ]]; then
+    local init="${q#stories-}" name
+    [[ -f "$(init_file "$init")" ]] || die "unknown id '$q' (not a task or an open inbox item)"
+    if [[ $json -eq 1 ]]; then
+      name="$(jq -r '.name // empty' "$(init_file "$init")")"
+      jq -nc --arg id "$q" --arg init "$init" --arg name "$name" \
+        '{type:"initiative", id:$id, short_id:$id, initiative:$init,
+          title:(if $name == "" then $init else $name end), state:"initiative",
+          page_cmd:("chartroom initiative show " + $init)}'
+    else
+      printf '%s\n' "$q"
     fi
     return 0
   fi

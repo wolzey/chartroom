@@ -135,6 +135,16 @@ permit_ref() { # <p-id | task/p-id>
   PR_TASK="${open[0]}"
 }
 
+# The decision a permission card stands in for: the task's last event, and only when that
+# event is a decision. An earlier decision the task has moved on from is not one.
+# `permit:` lines are already left out of that event (status_rows).
+permit_open_decision() { # <task id>
+  local last
+  last="$(status_rows --id "$1" | jq -r 'select(type == "object") | .last_event // .last // empty')" || true
+  [[ "$last" == "decision: "* ]] || return 0
+  printf '%s\n' "${last#decision: }"
+}
+
 # The call as one short phrase for events and cards: Bash "<command>", Edit <path>, or the tool.
 permit_desc() { # <tool> <input json>
   jq -r --arg t "$1" '
@@ -273,8 +283,16 @@ permit_tool_use_id() { # <card file>
     | select(.name == $c[0].tool and .input == $c[0].input) | .id' 2>/dev/null | tail -n 1
 }
 
-# Write an answer once: 0 written, 1 there already.
-permit_write_once() { ( set -o noclobber; printf '%s\n' "$2" >"$1" ) 2>/dev/null; } # <file> <json>
+# Write an answer once: 0 written, 1 there already. The bytes land in a temp file and move
+# into place, so a reader never sees an empty answer. mv -n keeps the first answer.
+permit_write_once() { # <file> <json>
+  local tmp
+  tmp="$(mktemp "${1}.XXXXXX")" || return 1
+  if ! printf '%s\n' "$2" >"$tmp"; then rm -f "$tmp"; return 1; fi
+  mv -n "$tmp" "$1" 2>/dev/null || true
+  if [[ -e "$tmp" ]]; then rm -f "$tmp"; return 1; fi
+  return 0
+}
 
 # Wait for a card's answer, up to its expiry, into PERMIT_ANSWER (in this shell, not a subshell, so
 # a signal is handled within a second). An expired card is answered "expired" by chartroom itself,
@@ -499,8 +517,9 @@ permit_refuse_worker() { # <what> <task id or ""> -> dies
   die "a worker may not $1: only the commander answers permission cards (through the XO or the app)"
 }
 
-# Names of card files to read, in PERMIT_FILES. An .answer.json sibling is an answered, expired
-# or lapsed card: `open` skips it before any jq. `all` keeps every card. The desk list is
+# Names of card files to read, in PERMIT_FILES. A non-empty .answer.json sibling is an
+# answered, expired or lapsed card: `open` skips it before any parse. An empty answer is no
+# answer, so that card is still read. `all` keeps every card. The desk list is
 # permit_desk_json, which keeps the last hour without this walk.
 permit_collect() { # <task id or empty> <open|all>
   local only="$1" mode="$2" root f ans ng=0
@@ -515,7 +534,7 @@ permit_collect() { # <task id or empty> <open|all>
     esac
     [[ -f "$f" ]] || continue
     ans="${f%.json}.answer.json"
-    if [[ -f "$ans" && "$mode" != all ]]; then continue; fi
+    if [[ -f "$ans" && -s "$ans" && "$mode" != all ]]; then continue; fi
     PERMIT_FILES+=("$f")
   done
   (( ng )) || shopt -u nullglob
@@ -535,13 +554,38 @@ import json, sys
 def load(p):
     try:
         with open(p) as f:
-            return json.load(f)
+            raw = f.read()
     except FileNotFoundError:
-        return None
+        return None, "missing"
+    except OSError:
+        return None, "bad"
+    if raw.strip() == "":
+        return None, "empty"
+    try:
+        return json.loads(raw), "ok"
+    except ValueError:
+        return None, "bad"
 for path in sys.argv[1:]:
     base = path[:-5] if path.endswith(".json") else path
-    obj = {"card": load(path), "answer": load(base + ".answer.json"),
-           "late": load(base + ".late.json"), "escalated": load(base + ".escalated.json")}
+    card, cst = load(path)
+    if cst != "ok" or not isinstance(card, dict):
+        continue
+    answer, ast = load(base + ".answer.json")
+    if ast == "bad" or (ast == "ok" and not isinstance(answer, dict)):
+        continue
+    if ast != "ok":
+        answer = None
+    late, lst = load(base + ".late.json")
+    if lst == "bad" or (lst == "ok" and not isinstance(late, dict)):
+        continue
+    if lst != "ok":
+        late = None
+    esc, est = load(base + ".escalated.json")
+    if est == "bad" or (est == "ok" and not isinstance(esc, dict)):
+        continue
+    if est != "ok":
+        esc = None
+    obj = {"card": card, "answer": answer, "late": late, "escalated": esc}
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
 ' "$@" | jq -c --argjson now "$now" --arg keep "$keep" '
       .card + {answer, late, escalated}
@@ -563,7 +607,8 @@ permit_rows() { # [<task id>] [--all] -> one JSON object per card
   else permit_rows_read "$now" open "${PERMIT_FILES[@]}"; fi
 }
 
-# An .answer.json sibling older than an hour is skipped before it is parsed. Perl walks
+# A non-empty .answer.json sibling older than an hour is skipped before it is parsed.
+# An empty answer is no answer. A file that does not parse skips that card only. Perl walks
 # the tree once (one stat per card, no per-file process). One jq then applies the same
 # state rule as permit_rows_read: open while now is before expires_epoch, otherwise
 # lapsed; an answer of expired or lapsed keeps that word; anything else is answered.
@@ -578,12 +623,15 @@ my $cut = $now - 3600;
 my $J = JSON::PP->new->utf8;
 sub load {
   my ($p) = @_;
-  open my $fh, "<:raw", $p or return undef;
+  open my $fh, "<:raw", $p or return (undef, "missing");
   local $/;
   my $t = <$fh>;
   close $fh;
-  return undef if !defined $t;
-  return JSON::PP->new->utf8->decode($t);
+  return (undef, "empty") if !defined $t || $t !~ /\S/;
+  my $v;
+  my $ok = eval { $v = JSON::PP->new->utf8->decode($t); 1 };
+  return (undef, "bad") if !$ok;
+  return ($v, "ok");
 }
 opendir my $td, $root or exit 0;
 my @tasks = sort grep { $_ ne "." && $_ ne ".." && -d "$root/$_" } readdir $td;
@@ -602,13 +650,19 @@ for my $task (@tasks) {
     my $ans = $base . ".answer.json";
     if (-e $ans) {
       my @s = stat($ans);
-      next unless @s && $s[9] > $cut;
+      next if @s && $s[7] > 0 && $s[9] <= $cut;
     }
-    my $card = load($path);
-    next unless ref($card) eq "HASH";
-    my $answer = (-e $ans) ? load($ans) : undef;
-    my $late = load($base . ".late.json");
-    my $esc = load($base . ".escalated.json");
+    my ($card, $cst) = load($path);
+    next unless $cst eq "ok" && ref($card) eq "HASH";
+    my ($answer, $ast) = (-e $ans) ? load($ans) : (undef, "missing");
+    next if $ast eq "bad" || ($ast eq "ok" && ref($answer) ne "HASH");
+    $answer = undef if $ast ne "ok";
+    my ($late, $lst) = load($base . ".late.json");
+    next if $lst eq "bad" || ($lst eq "ok" && ref($late) ne "HASH");
+    $late = undef if $lst ne "ok";
+    my ($esc, $est) = load($base . ".escalated.json");
+    next if $est eq "bad" || ($est eq "ok" && ref($esc) ne "HASH");
+    $esc = undef if $est ne "ok";
     print $J->encode({ card => $card, answer => $answer, late => $late, escalated => $esc }), "\n";
   }
 }
@@ -620,7 +674,8 @@ permit_desk_json() {
   printf -v now '%(%s)T' -1
   root="$(permit_root)"
   [[ -d "$root" ]] || { echo '[]'; return 0; }
-  # A failed walk or a card that does not parse yields no rows, same as an empty home.
+  # A failed walk yields no rows. One card that does not parse is skipped; the others stay.
+  # An empty answer is no answer.
   desk="$(perl -e "$DESK_WALK_PL" "$now" "$root" | jq -c -s --argjson now "$now" '
     map(
       .card + {answer, late, escalated}
