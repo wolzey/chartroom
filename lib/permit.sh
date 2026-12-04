@@ -68,10 +68,14 @@ permit_ruling_rules_json() {
   if [[ "$fp1" == "$fp2" ]]; then
     mkdir -p "$(permit_root)"
     payload="$(jq -cn --arg fp "$fp1" --argjson rules "$out" '{fp: $fp, rules: $rules}')"
-    if printf '%s\n' "$payload" >"$cache.tmp.$$" 2>/dev/null; then
-      mv "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null
-    else
-      rm -f "$cache.tmp.$$" 2>/dev/null
+    local ctmp
+    ctmp="$(mktemp "$cache.tmp.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$ctmp" ]]; then
+      if printf '%s\n' "$payload" >"$ctmp" 2>/dev/null; then
+        mv "$ctmp" "$cache" 2>/dev/null || rm -f "$ctmp" 2>/dev/null
+      else
+        rm -f "$ctmp" 2>/dev/null
+      fi
     fi
   fi
   printf '%s' "$out"
@@ -587,11 +591,12 @@ permit_cmd_escalate() {
   d="$(permit_tdir "$id")"
   desc="$(jq -r '.desc // .tool // ""' "$d/$pid.json" 2>/dev/null || true)"
   if [[ "$by" == second-mate ]]; then
-    permit_log "$id" "handed $pid to the XO (by second-mate)${note:+: \"$note\"}"
     if declare -F second_mate_emit_escalation >/dev/null 2>&1; then
       second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
-        --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null || true
+        --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null ||
+        die "permit escalate: failed to deliver escalation for $pid to the XO"
     fi
+    permit_log "$id" "handed $pid to the XO (by second-mate)${note:+: \"$note\"}"
   else
     rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
     printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
@@ -767,8 +772,9 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   #      structured permit rule; OR
   #   2. the call is commander:unlisted or commander:elsewhere with no forbidden class anywhere on
   #      the line AND every program in the Bash command is on the explicit known-safe allowlist
-  #      (read-only tools, test runners, linters, local builds, plain shell utilities — unknown =
-  #      forbidden), or the tool is a safe file tool (outside protected targets).
+  #      (read-only tools, plain shell/local file utilities, direct test runners, linters,
+  #      formatters, and type checkers — unknown = forbidden), or the tool is a safe file tool
+  #      (outside protected targets).
   local tproj="${project%/}" rr qa va vrule vverdict non_eligible dis
   tproj="${tproj##*/}"
   # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)

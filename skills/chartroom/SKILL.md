@@ -270,8 +270,9 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
 routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
 and answers `commander:unlisted` / `commander:elsewhere` permission cards whose programs are all on
-the explicit known-safe allowlist (read-only tools, test runners, linters, local builds, plain shell
-utilities, or safe outside-worktree file tools) when clearly covered by a live standing ruling
+the explicit known-safe allowlist (read-only tools, plain shell/local file utilities, direct test
+runners, linters, formatters, and type checkers; or safe outside-worktree file tools) when clearly
+covered by a live standing ruling
 (`--by second-mate --ruling <r-id>`), while escalating unknown programs, cloud/cluster/infra CLIs,
 network clients, forbidden classes (`outward`, `production` including production reads, `flags`,
 `secrets`, `money`, `controls`, pushes/merges/deploys/migrations, protected/shell/git/PATH write
