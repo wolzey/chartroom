@@ -66,9 +66,11 @@ now as $now
               last_at: (.last_event_at // .last_at // .dispatched // .created),
               has_report}}]
    | group_by(.parent) | map({key: .[0].parent, value: map(.item)}) | from_entries) as $reviews_by_parent
-| (if ((try $permits catch null) | type) == "array" then $permits else [] end) as $pin
-| (if ((try $permit_at catch null) | type) == "number" then $permit_at else $now end) as $pc
-| (if ((try $permit_hold catch null) | type) == "number" then $permit_hold else 120 end) as $ph
+# Callers that predate the desk cards pass no permit arguments. $permits is a compile
+# error when it was never set; $ARGS.named is null for a missing name.
+| (if (($ARGS.named.permits // null) | type) == "array" then $ARGS.named.permits else [] end) as $pin
+| (if (($ARGS.named.permit_at // null) | type) == "number" then $ARGS.named.permit_at else $now end) as $pc
+| (if (($ARGS.named.permit_hold // null) | type) == "number" then $ARGS.named.permit_hold else 120 end) as $ph
 | ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
 | [$pin[] | . as $p
    | ($by_id[$p.task] // null) as $t
@@ -160,13 +162,19 @@ now as $now
        prs: [], files: [], artifacts: [],
        breaking: false, in_focus: true, held: false}] as $desk_stories
 | def by_recent: sort_by(.last_at // "") | reverse;
+  # Live blocking cards first (nearest expiry), then breaking. Everything else keeps
+  # the order it was built in: decision, blocked, failed, review, then inbox.
+  # The index is the tie break: jq's sort is not stable.
   def board_desk_order:
-    sort_by(
-      ((.type == "permit") and (.blocking == true) and ((.missed // false) | not)) as $clock
-      | [(if $clock then 0 else 1 end),
-         (if $clock then (.expires_epoch // 0) else 0 end),
-         (if (.breaking // false) then 0 else 1 end),
-         (.last_at // .date // "")]);
+    to_entries
+    | sort_by(
+        .value as $v
+        | (($v.type == "permit") and ($v.blocking == true) and (($v.missed // false) | not)) as $clock
+        | [(if $clock then 0 else 1 end),
+           (if $clock then ($v.expires_epoch // 0) else 0 end),
+           (if ($v.breaking // false) then 0 else 1 end),
+           .key])
+    | map(.value);
   def lane($l): $tasks | map(select(.lane == $l));
   {
     generated_at: ($now | todate),
@@ -175,7 +183,8 @@ now as $now
     version: $version,
     recent_hours: $hours,
     lanes: {
-      needs_you: ((lane("needs_you") + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
+      needs_you: (((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")]))
+                   + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),
       ready: (lane("ready") | by_recent),
