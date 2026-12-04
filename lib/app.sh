@@ -29,11 +29,12 @@ app_logfile() { printf '%s/app.log' "$(app_state_dir)"; }
 app_port() { cfg APP_PORT '' "$CR_APP_PORT_DEFAULT"; }
 
 # A worker's latest ask in a task's events.log: "<byte offset>\t<line>" for the newest decision,
-# blocked, failed or agent awaiting-input line; nothing when there is none.
+# blocked, failed, done or agent awaiting-input line; nothing when there is none. A done line is
+# the open ask while the task is in review, so a typed card can fold onto that row.
 app_last_ask() { # <task>
   local f; events_path "$1"; f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  LC_ALL=C awk '{ if ($2 ~ /^(decision|blocked|failed):$/ || ($2 == "agent:" && $3 ~ /^awaiting-input/)) { off = pos; line = $0 }
+  LC_ALL=C awk '{ if ($2 ~ /^(decision|blocked|failed|done):$/ || ($2 == "agent:" && $3 ~ /^awaiting-input/)) { off = pos; line = $0 }
                   pos += length($0) + 1 }
                 END { if (line != "") print off "\t" line }' "$f"
 }

@@ -121,7 +121,19 @@ are stable from 0.1.0.
   posts only on its own task. Event flags ride in the same line as before: `decision --class`,
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
-  marked guessed.
+  marked guessed. A typed card records the event it belongs to when that ask is already open,
+  and when the ask is logged otherwise. A card still unlinked when `done` is logged, or posted
+  after it, stays on the review row. A card already tied to an earlier ask is withdrawn when
+  `done` lands, because that `done` is a newer ask. The desk row keeps its kind (decide,
+  approve, blocked, review) and the type rides on the answer. Answering the card keeps that
+  row sent. A newer ask, a steer, or accept or close withdraws an open typed card, so it
+  cannot replace a later ask. Approving a typed approve card records the
+  approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
+  a JSON card is refused when any question has a type, and whenever it is an inbox card. The
+  card's own `asked_by` is ignored. Option markers accept `(1, recommended)` and a trailing
+  RECOMMENDED, and a word in parentheses inside an option stays in that option. An explicit
+  decision class other than plan is not read as a plan approval. Flag tokens stay in the event
+  line and are left off status, the board and the desk text.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown

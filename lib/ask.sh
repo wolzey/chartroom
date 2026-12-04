@@ -88,7 +88,8 @@ ask_event_at() { # <task> <offset>
 # A question's type (do|choose|approve|read|open), when set, is how that question is answered.
 # Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
-# asked_by is ignored. for is stamped later, when the ask event is logged, never from input.
+# asked_by is ignored. for is stamped at post time when an ask is already open, and otherwise
+# when that ask is logged. Never from input.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -153,12 +154,14 @@ ask_commit() { # <json>
   while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
   ask_from_worker && by=worker
   card="$(ask_normalize "$id" "$(now)" "$by" <<<"$json")"
-  # The positional form already fences. The JSON form reaches here with a type and no fence,
-  # so a typed card is refused for a worker on another task or the inbox. An untyped card is not.
-  if ask_from_worker && jq -e '.type != null' >/dev/null <<<"$card"; then
+  # The positional form already fences. The JSON form reaches here with no fence of its own.
+  # A card is typed when it has a type, any question has a type, or it is an inbox card.
+  # An untyped card with no question types is not.
+  if ask_from_worker && jq -e '.type != null or .inbox == true or any(.questions[]?; .type != null)' >/dev/null <<<"$card"; then
     ask_worker_fence "$(jq -r '.task // empty' <<<"$card")" "$(jq -r 'if .inbox == true then 1 else 0 end' <<<"$card")"
   fi
   if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
+  card="$(ask_stamp_for "$card")"
   if store_on; then
     store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
   else
@@ -650,25 +653,81 @@ ask_card_write() { # <id> <json>
   stamp_changed
 }
 
+# The newest decision, blocked, failed or done that is still open: after the last steer and the
+# last "note: dispatched ...". Prints "<offset>\t<line>", or nothing when the task has moved on.
+ask_open_ask() { # <task>
+  local f
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) boundary = pos
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0 }
+      pos += length($0) + 1
+    }
+    END { if (aoff > boundary) print aoff "\t" aline }
+  ' "$f"
+}
+
+# Timestamp of the ask line before this event, or empty when this is the first.
+ask_prev_ask_time() { # <task> <ev-id>
+  local f off="${2##*-}"
+  events_path "$1" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" && "$off" =~ ^[0-9]+$ ]] || return 0
+  LC_ALL=C awk -v target="$off" '
+    {
+      if ($2 ~ /^(decision|blocked|failed|done):$/ && pos + 0 < target + 0) ts = substr($0, 1, 20)
+      pos += length($0) + 1
+    }
+    END { if (ts != "") print ts }
+  ' "$f"
+}
+
+# A typed card posted while an ask is already open belongs to that ask. An untyped card, and a
+# card posted with no ask open yet, stays unlinked until the ask is logged.
+ask_stamp_for() { # <json>
+  local card="$1" task off
+  task="$(jq -r '.task // empty' <<<"$card")"
+  if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
+    printf '%s\n' "$card"
+    return 0
+  fi
+  events_path_fresh "$task" || { printf '%s\n' "$card"; return 0; }
+  if IFS=$'\t' read -r off _ < <(ask_open_ask "$task") && [[ -n "$off" ]]; then
+    jq -c --arg f "ev-${task}-${off}" '. + {for: $f}' <<<"$card"
+  else
+    printf '%s\n' "$card"
+  fi
+}
+
 # The ask was just logged. A card posted since the previous ask has no link yet: it belongs to
 # this event. One already linked to an older event is withdrawn, so it cannot answer the new ask.
+# A card older than the previous ask stays unlinked: it must not take the new ask's buttons.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked
+  local task="$1" evid="$2" cards card id linked asked prev
+  prev="$(ask_prev_ask_time "$task" "$evid" || true)"
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
     linked="$(jq -r '.for // empty' <<<"$card")"
     if [[ -z "$linked" ]]; then
-      card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"
-      ask_card_write "$id" "$card" || return 1
+      asked="$(jq -r '.asked_at // empty' <<<"$card")"
+      if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
+        card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"
+        ask_card_write "$id" "$card" || return 1
+      fi
     elif [[ "$linked" != "$evid" ]]; then
       ask_withdraw "$id" "a newer ask replaced it" >/dev/null || return 1
     fi
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# Steer, done, accept and close settle every open typed card on the task.
+# A steer, accept and close settle every open typed card on the task. done does not: it is an ask,
+# and the card stays on the review row.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -678,17 +737,18 @@ ask_release_open() { # <task> <reason>
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
-# Called from log_event after the line is kept. Only an ask, a steer, done, or the notes that
-# accept or close a task. Other notes (a trust dialog, a closed review) are left alone.
+# Called from log_event after the line is kept. An ask (including done) binds open typed cards.
+# A steer, or the notes that accept or close a task, withdraws them. Other notes (a trust dialog,
+# a closed review, a re-dispatch) are left alone.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
-    decision|blocked|failed)
+    decision|blocked|failed|done)
       events_path_fresh "$id" || return 0
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
       ask_bind_open "$id" "ev-${id}-${off}" ;;
-    steered|done)
+    steered)
       ask_release_open "$id" "settled" ;;
     note)
       case "$text" in
