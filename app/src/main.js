@@ -119,6 +119,7 @@ function App() {
   const [qvOpen, setQvOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [focusQ, setFocusQ] = useState(0);
+  const [coldOpen, setColdOpen] = useState(false); // Gone cold starts folded
   const [picked, setPicked] = useState(() => new Set());
   const anchor = useRef(null);
   const [theme, setTheme] = useState(document.documentElement.getAttribute("data-theme") || "light");
@@ -181,14 +182,24 @@ function App() {
     const l = {};
     for (const e of outbox) {
       const st = OB.standing(outbox, e.key);
-      if (e.key && (st === "pending" || st === "done")) l[e.key] = e.action === "snooze" ? "snoozed" : e.action === "unsnooze" ? undefined : "sent";
+      if (e.key && (st === "pending" || st === "done")) l[e.key] = M.localStanding(e);
     }
     for (const k of Object.keys(l)) if (!l[k]) delete l[k];
     return l;
   }, [outbox]);
-  const obState = useMemo(() => { const m = {}; for (const e of outbox) if (e.key) m[e.key] = OB.standing(outbox, e.key); return m; }, [outbox]);
+  const obState = useMemo(() => { const m = {}; for (const e of outbox) if (e.key) m[e.key] = M.rowState(OB.standing(outbox, e.key), e); return m; }, [outbox]);
   const opts = { filters, tab, local };
-  const list = useMemo(() => M.ordered(M.visible(all, opts)), [all, filters, tab, local]);
+  const shown = useMemo(() => M.ordered(M.visible(all, opts)), [all, filters, tab, local]);
+  // What has gone cold (lib/route.jq, cold_at) folds at the bottom. Folded, its rows leave the list,
+  // so j/k, select-all and the bulk actions never reach a row nobody sees. Sent and Snoozed never fold.
+  const folded = useMemo(() => M.fold(shown, { local, tab }), [shown, tab, local]);
+  const list = useMemo(() => (coldOpen ? folded.fresh.concat(folded.cold) : folded.fresh), [folded, coldOpen]);
+  // A jump to an item (search, a notification) opens the fold first when the item sits in it, or the
+  // cursor would find no such row and land on the first one. (M.jump decides it in the All tab.)
+  const jumpTo = (key) => { const j = M.jump(all, key, { filters, local }); setTab(j.tab); if (j.open) setColdOpen(true); setSelKey(key); };
+  const jumpRef = useRef(jumpTo); jumpRef.current = jumpTo; // (the palette's entries are memoized)
+  // ... and whatever else names a folded row as the selection opens the fold too
+  useEffect(() => { if (!coldOpen && selKey != null && folded.cold.some((x) => x.key === selKey)) setColdOpen(true); }, [selKey]);
   const sending = useRef(false);
   // The pump: sends what is due, one at a time, oldest first; a refusal fails it, silence retries it.
   useEffect(() => {
@@ -244,6 +255,15 @@ function App() {
     else if (what.type === "accept" || what.type === "close") { action = what.type; body = { task: it.task }; msg = (what.type === "accept" ? "Accepted " : "Closed ") + (it.short_id || it.task); }
     else if (what.type === "done") { action = "done"; body = { ref: it.ref }; msg = "Marked done"; }
     else if (what.type === "snooze") { action = "snooze"; body = Object.assign({ ref: it.ref }, what.body); msg = "Snoozed for " + what.label.toLowerCase(); }
+    else if (what.type === "keep" || what.type === "drop") {
+      // an item gone cold: Keep starts its age again; Drop tells the XO (and ticks off an inbox item or a draft)
+      const c = M.coldAction(it, what.type);
+      if (!c) return;
+      action = c.action; body = c.body;
+      msg = what.type === "keep" ? "Kept: it is back on your desk, and its age starts again"
+        : M.dropTellsOnly(it) ? "Dropped; the " + it.home + " XO is told to withdraw or close it"
+        : "Dropped; the " + it.home + " XO is told you no longer want it";
+    }
     else if (what.type === "permit") {
       // a permission card: the broker answers the worker's waiting call (or steers a retry)
       action = "permit"; body = { id: it.permit, task: it.task, answer: what.answer, note: n.trim() || undefined };
@@ -311,6 +331,8 @@ function App() {
   };
   // Enter, or a row's quick button: a decide row answers with the recommendation.
   const quick = (it) => {
+    // an item gone cold asks one thing first: still want it? Enter keeps it
+    if (!it.sent && M.coldRow(it, folded)) return perform(it, { type: "keep" });
     const p = M.primary(it, EF);
     if (p.type === "answer" && !it.sent) {
       enqueue(it, "answer", { card: it.card, answers: [{ q: 1, choice: p.choice, note: ((notes[it.key] || {})[1] || "").trim() || null }] }, "Answer “" + p.choice + "”");
@@ -469,7 +491,7 @@ function App() {
     const t = M.noticeTarget(all, route.select, data);
     history.replaceState(null, "", t.hash);
     setRoute(parseRoute());
-    if (t.select) { setTab("all"); setSelKey(t.select); if (!wide()) setQvOpen(true); }
+    if (t.select) { jumpTo(t.select); if (!wide()) setQvOpen(true); }
     if (t.gone) toast("That item is no longer open; it was answered or closed" + (t.hash !== "#/" ? ". Here is its task" : ""));
   }, [route.select, allRead]);
   // notifications of items answered since (by the XO, or here): closed once every home is read
@@ -504,7 +526,7 @@ function App() {
     for (const h of homes) e.push({ id: "h-" + h.name, group: "Homes", label: "Only " + h.name, sub: h.counts ? h.counts.needs + " open" : "", run: () => { setFilters({ home: h.name }); go("#/"); } });
     for (const it of all) {
       if (M.standing(it) !== "open") continue;
-      e.push({ id: "i-" + it.key, group: "Needs me", label: it.title, sub: it.home + (it.short_id ? " · " + it.short_id : ""), run: () => { setTab("all"); go("#/"); setSelKey(it.key); if (!wide()) setQvOpen(true); } });
+      e.push({ id: "i-" + it.key, group: "Needs me", label: it.title, sub: it.home + (it.short_id ? " · " + it.short_id : ""), run: () => { go("#/"); jumpRef.current(it.key); if (!wide()) setQvOpen(true); } });
     }
     // every task on the board, by title or short id: straight to its ticket
     for (const t of boardAll) {
@@ -577,7 +599,7 @@ function App() {
   if (!data && !loadErr) main = html`<main class="a-main"><div class="a-head"><div class="a-head-l"><h1>Needs me</h1></div></div><div class="notice"><span>Reading every home…</span></div></main>`;
   else if (route.name === "round") {
     const it = roundItem;
-    main = html`<${RoundPage} it=${it && !it.sent && local[it.key] ? Object.assign({}, it, { sent: { at: new Date(it.at).toISOString(), via: "app", pending: obState[it.key] === "pending" } }) : it} picks=${(it && picks[it.key]) || {}} notes=${(it && notes[it.key]) || {}} busy=${false}
+    main = html`<${RoundPage} it=${it && !it.sent && local[it.key] && local[it.key] !== "kept" ? Object.assign({}, it, { sent: { at: new Date(it.at).toISOString(), via: "app", pending: obState[it.key] === "pending" } }) : it} picks=${(it && picks[it.key]) || {}} notes=${(it && notes[it.key]) || {}} busy=${false}
       setPick=${(q, l) => pick(it.key, q, l)} setNote=${(q, t) => note(it.key, q, t)} focus=${focusQ} setFocus=${setFocusQ}
       onSubmit=${submitRound} onBack=${() => go("#/")} owner=${ownerOf(it)} />`;
   } else if (route.name === "board") {
@@ -634,13 +656,15 @@ function App() {
     main = html`<${TicketPage} home=${route.home} hue=${hueOf(route.home)} id=${route.id} version=${data && data.version} prs=${(data && data.prs) || {}} cardHref=${cardHref}
       item=${it} machine=${h && h.snapshot ? h.snapshot.machine : null} onAct=${ticketAct} onBack=${() => go("#/")} toast=${toast}
       askProps=${{ picks: raw && picks[raw.key], setPick: (q, l) => raw && pick(raw.key, q, l), note: raw && (notes[raw.key] || {})[1],
-        setNote: (t) => raw && note(raw.key, 1, t), busy: false, onAct: perform, onDetails: openDetails, prs: (data && data.prs) || {}, undelivered, toast, onDoneArtifact: doneArtifact }} />`;
+        setNote: (t) => raw && note(raw.key, 1, t), busy: false, onAct: perform, onDetails: openDetails, prs: (data && data.prs) || {}, undelivered, toast, onDoneArtifact: doneArtifact,
+        cold: !!raw && M.cold(raw, { local }) }} />`;
   } else {
     main = html`<${NeedsList} all=${all} list=${list} tab=${tab} setTab=${setTab} filters=${filters} setFilters=${setFilters} homes=${homes}
       counts=${counts} sel=${sel} setSel=${setSel} ob=${obState} onQuick=${quick} notices=${notices}
-      picked=${picked} onPick=${onPick} onPickAll=${onPickAll} prs=${(data && data.prs) || {}} onAcceptAll=${acceptAll} />`;
-    const shown = cur && !cur.sent && local[cur.key] === "sent" ? Object.assign({}, cur, { sent: { at: new Date().toISOString(), via: "app", pending: obState[cur.key] === "pending" } }) : cur;
-    aside = html`<${QuickView} it=${shown} open=${qvOpen} onClose=${() => setQvOpen(false)} undelivered=${undelivered}
+      picked=${picked} onPick=${onPick} onPickAll=${onPickAll} prs=${(data && data.prs) || {}} onAcceptAll=${acceptAll}
+      cold=${folded.cold} coldOpen=${coldOpen} setColdOpen=${setColdOpen} />`;
+    const shownCur = cur && !cur.sent && local[cur.key] === "sent" ? Object.assign({}, cur, { sent: { at: new Date().toISOString(), via: "app", pending: obState[cur.key] === "pending" } }) : cur;
+    aside = html`<${QuickView} it=${shownCur} open=${qvOpen} onClose=${() => setQvOpen(false)} undelivered=${undelivered} cold=${M.coldRow(cur, folded)}
       picks=${cur && picks[cur.key]} setPick=${(q, l) => pick(cur.key, q, l)}
       note=${cur && (notes[cur.key] || {})[1]} setNote=${(t) => note(cur.key, 1, t)} busy=${false}
       onAct=${perform} onDetails=${openDetails} snoozeAnchorRef=${snoozeAnchor} snoozeOpen=${snoozeOpen} setSnoozeOpen=${setSnoozeOpen} prs=${(data && data.prs) || {}} toast=${toast} onDoneArtifact=${doneArtifact} />`;

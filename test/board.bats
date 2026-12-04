@@ -277,7 +277,8 @@ EOF2
   got="$(grep -E '^  [^ ]' <<<"$output" | grep -v '^  none$' | awk '{print $1}' | tr '\n' ' ')"
   [ "$got" = "$want" ]
   grep -qE '^  21ba +\[todo-cli\] Task fix-login-21ba  \[decision\]  decision: pick A or B \(recommend A\)$' <<<"$output"
-  grep -qE '^  i-7f3a +merge the parser PR\?  \[waiting on you \(inbox\)\]  since 2026-01-02$' <<<"$output"
+  # (asked in January, so it has gone cold: the board marks it, as todo and the app fold it)
+  grep -qE '^  i-7f3a +merge the parser PR\?  \[waiting on you \(inbox\) · gone cold\]  since 2026-01-02$' <<<"$output"
   grep -qE '^  - +which region for staging\?' <<<"$output"   # an untagged inbox line has no id yet
   # color on request
   [[ "$(cr board --color)" == *$'\e[1;31mNeeds you'* ]]
@@ -314,7 +315,7 @@ EOF2
   run cr board --no-color
   grep -qE '^  21ba +\[todo-cli\] Task fix-login-21ba  \[decision\]' <<<"$output"
   grep -qE '^  9c1d +\[billing-api\] Task api-9c1d  \[blocked\]  blocked: need staging credentials$' <<<"$output"
-  grep -qE '^  i-7f3a +\[webapp\] merge the parser PR\?  \[waiting on you \(inbox\)\]  since 2026-01-02$' <<<"$output"
+  grep -qE '^  i-7f3a +\[webapp\] merge the parser PR\?  \[waiting on you \(inbox\) · gone cold\]  since 2026-01-02$' <<<"$output"
   grep -qE '^  i-1b2c +which region for staging\?  \[waiting on you' <<<"$output"   # no label, no brackets
   grep -qE '^  - +\[multi\] untagged and undated' <<<"$output"
 }

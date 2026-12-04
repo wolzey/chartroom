@@ -1,22 +1,32 @@
 # todo.jq - the commander's next steps, from the board. Input: the board (lanes.jq's output);
-# output: the board plus .todo. Argument:
+# output: the board plus .todo. Arguments:
 #   $artifacts  the open artifacts (artifacts_json --open), every one, on a card or not
+#   $kept       {ref: kept_at}: when the commander last kept an item gone cold (lib/snooze.sh);
+#               optional, none kept without it
+#   $drops      {ref: drop}: what the commander dropped and the XO was told of (lib/todo.sh,
+#               drops_json); optional. A dropped item is left out (lib/route.jq drop_of), as the
+#               app's Needs me shows it sent, until the XO acts; .todo.dropped lists them
+#   $asked      {task id: when its open ask was written} (lib/todo.sh, todo_asked_json, from
+#               app_last_ask, as the app's snapshot dates a task's ask); optional. A task waiting
+#               on a decision, a blocker or a failure counts from its ask, not from its last event
 # Routing is shared with lanes.jq and lib/app/snapshot.jq through lib/route.jq.
 #
-# .todo = {focus, count, held, items}. An item is one thing the commander owes:
+# .todo = {focus, count, held, cold, dropped, items}. An item is one thing the commander owes:
 #   inbox                       an open "Waiting on the commander" item: a question, or their own (`todo add`)
 #   decision, blocked, failed   a task waiting on their word
 #   ready                       finished work in review: a PR or a report to read, until they accept or close it
 #   message, runbook            an open draft whose owner has no open ask (F2); one owned by an open ask
 #                               folds inside that ask's .artifacts (F1)
 # Each is {ref, type, kind, owner, project, title, text, label, why, since, due, breaking, held,
-# tickable, path, artifacts}: ref is what `todo done` takes (null on an untagged inbox line), owner
-# what `show` and /continue take, label the one line the views print, path an artifact's text, and
-# artifacts the folded message/runbook drafts attached to the ask.
+# tickable, path, artifacts, kept_at, cold_at, cold}: ref is what `todo done` takes (null on an
+# untagged inbox line), owner what `show` and /continue take, label the one line the views print,
+# path an artifact's text, artifacts the folded message/runbook drafts attached to the ask, and
+# cold whether it has gone cold (lib/route.jq cold_at, the rule the app's Needs me folds by: 14
+# days from when it was asked, or from kept_at).
 #
-# Order: breaking first (a "[breaking] " or "[urgent] " mark, the card's breaking, or the word
-# urgent or asap), then by the earliest date in the text still ahead of the item (2026-10-22,
-# 2026-10-19 06:00Z; a date alone is its midnight UTC), then oldest first.
+# Order: what has gone cold last; before it, breaking first (a "[breaking] " or "[urgent] " mark,
+# the card's breaking, or the word urgent or asap), then by the earliest date in the text still
+# ahead of the item (2026-10-22, 2026-10-19 06:00Z; a date alone is its midnight UTC), then oldest.
 #
 # Focus mode (lib/focus.sh) decides what is held; this only reads it: each card's held, in_focus
 # and breaking, and the board's .focus. An artifact is held when its owner's card is out of focus;
@@ -41,6 +51,9 @@ def due($since):
 def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", message: "send: ", runbook: "run: "}[.] // "";
 
 . as $b
+| ($ARGS.named.kept // {}) as $kept # (optional: a caller that keeps nothing passes none)
+| ($ARGS.named.drops // {}) as $drops
+| ($ARGS.named.asked // {}) as $asked
 | ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
 | [$b.lanes.needs_you[] | select(.type == "task")] as $desk_tasks
@@ -55,17 +68,20 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | .state as $s
      | if $s == "review" then
          {ref: .short_id, type, kind: "ready", owner: .short_id, project, title, text: .title, why: .reason,
-          since: .last_at, held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id)}
+          _task: .id, since: .last_at, held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id),
+          _kept: kept_at_of($kept; [.id, .short_id]; .id)}
        else
-         {ref: .short_id, type, kind: $s, owner: .short_id, project, title,
+         {ref: .short_id, type, kind: $s, owner: .short_id, project, title, _task: .id,
           text: ((.last_event // "") | if startswith($s + ": ") then .[($s | length) + 2:] else "" end),
-          since: .last_at, held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id)}
+          since: ($asked[.id] // .last_at), held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id),
+          _kept: kept_at_of($kept; [.id, .short_id]; .id)}
          | if .text == "" then .text = .title else . end
        end]
    + [$b.lanes.needs_you[] | select(.type == "inbox" and (route_inbox).route == "desk")
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
-        _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end)}]) as $asks
+        _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end),
+        _kept: kept_at_of($kept; [.short_id]; null)}]) as $asks
 | open_asks($desk_tasks; $desk_inboxes) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
@@ -78,21 +94,33 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | {ref, type: "artifact", kind, owner: (.ref | split("/") | .[0]),
         project: (if $ac != null then $ac.project else (.project // $c.project) end),
         title, text: .title, since: .created, path, artifacts: [],
+        _cold_from: (.updated // .created), _kept: kept_at_of($kept; [.ref]; null),
         card_breaking: (if $ac != null then ($ac.breaking // false) else (($c.breaking // false) or artifact_breaking) end),
         held: (if $ac != null then ($ac.held // false) else artifact_held($f; $c) end)}])
 | map(.title = (.title // .ref // .owner // "") | .text = (if (.text // "") == "" then .title else .text end)
+    # (what may go cold is what the app folds: its breaking is the card's, never a word of urgency)
+    | ._cold_ok = ({ref, kind, breaking: .card_breaking} | cold_eligible)
     | .breaking = (.card_breaking or (.text | urgent)) | del(.card_breaking)
     | .text |= unmark
     | .due = (.since as $s | .text | due($s))
     | .label = (if .kind == "ready" then "\(.why // "ready"): \(.text)" else (.kind | verb) + .text end)
     | .tickable = ((.type == "inbox" and .ref != null) or .type == "artifact")
+    # (an artifact counts from its last edit, as the app's Needs me shows it)
+    | .kept_at = (._kept // null)
+    | .cold_at = (if ._cold_ok then cold_at(._cold_from // .since; .kept_at) else null end)
+    | .cold = gone_cold(now)
+    | ._dropped = (if ._task then drop_of($drops; [._task]; ._task; .since) else null end)
     | {ref, type, kind, owner, project: (.project // null), title, text, label, why: (.why // null),
-       since: (.since // null), due, breaking, held, tickable, path: (.path // null), artifacts: (.artifacts // [])})
-| sort_by([(if .breaking then 0 else 1 end), (if .due then 0 else 1 end), (.due // ""), (.since // "~")])
+       since: (.since // null), due, breaking, held, tickable, path: (.path // null), artifacts: (.artifacts // []),
+       kept_at, cold_at, cold, _dropped})
+| [.[] | select(._dropped != null) | {ref, at: ._dropped.at, told: ._dropped.told}] as $dropped
+| map(select(._dropped == null) | del(._dropped))
+| sort_by([(if .cold then 1 else 0 end), (if .breaking then 0 else 1 end), (if .due then 0 else 1 end), (.due // ""), (.since // "~")])
 | . as $items
 | [($b.lanes.shipped // [])[]
    | {ref: .short_id, type: "task", kind: "shipped", group: "shipped", rule: "A13",
       owner: .short_id, project: (.project // null), title: (.title // .id),
       label: ("shipped: " + (.title // .id)), since: (.last_at // null)}] as $fyi
 | $b + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
-               held: ([$items[] | select(.held)] | length), items: $items, fyi: $fyi}}
+               held: ([$items[] | select(.held)] | length),
+               cold: ([$items[] | select(.cold and (.held | not))] | length), dropped: $dropped, items: $items, fyi: $fyi}}

@@ -315,3 +315,44 @@ def open_asks($tasks; $inboxes; $cards):
      | map(select(.key != null)) | from_entries);
 
 def open_asks($tasks; $inboxes): open_asks($tasks; $inboxes; []);
+
+# Gone cold (the commander's ruling): an ask 14 days old or more folds under
+# "Gone cold" on the desk, with Keep (`chartroom todo keep`: its age starts again) and Drop
+# (`chartroom todo drop`: ticked off, and the XO is told). The rule lives here alone: snapshot.jq
+# stamps each desk item's cold_at with it and todo.jq each of its items', and the app only
+# compares cold_at with its clock. Age counts from when the item was asked ($at) or from when the
+# commander last kept it ($kept_at), whichever is later; null when neither is a time.
+def cold_days: 14;
+def cold_at($at; $kept_at):
+  ([$at, $kept_at] | map(select(type == "string") | try fromdateiso8601 catch null | select(. != null)) | max) as $from
+  | if $from == null then null else $from + cold_days * 86400 | todate end;
+# Whether an item (with its cold_at) has gone cold at $now (epoch seconds).
+def gone_cold($now): (.cold_at // null) != null and ((.cold_at | try fromdateiso8601 catch null) // infinite) <= $now;
+# What can go cold: an item the commander answers in their own time. Never a permission card (it
+# has its own clock), one with no ref (nothing to keep), nor a breaking one (A20 keeps it first).
+# Nor an initiative's story approval: nothing records when its stories were proposed (its time is
+# the initiative's), so a new proposal on an initiative two weeks old would arrive folded, and
+# that approval is what lets the initiative's work start.
+def cold_eligible: (.ref // null) != null and .kind != "permission" and .kind != "stories" and ((.breaking // false) | not);
+# An item's records in $m ({ref: record}): its own refs, and for a task also the task itself and any
+# of its asks (ev-<task>-<offset>, the offset digits only, so a task whose id extends this one is not
+# matched). $task is null for anything but a task's own item.
+def records_of($m; $refs; $task):
+  [$refs[] | select(type == "string") | $m[.] // empty]
+  + (if ($task // null) == null then []
+     else ("ev-" + $task + "-") as $ask
+     | [$m | to_entries[]
+        | select(.key == $task or ((.key | startswith($ask)) and (.key[($ask | length):] | test("^[0-9]+$"))))
+        | .value] end);
+# When the commander last kept an item, from $kept ({ref: kept_at}): the newest, or null.
+def kept_at_of($kept; $refs; $task):
+  records_of($kept; $refs; $task) | map(select(type == "string")) | max;
+# The commander's drop of a task, a task's ask or a card (lib/todo.sh todo drop: the XO is told, and
+# nothing is ticked or closed), from $drops ({ref: {at, via, told, words}}): the newest one no older
+# than the item itself ($at, when it was asked), or null. A newer ask of the same task is not dropped.
+def drop_of($drops; $refs; $task; $at):
+  ($at | if type == "string" then (try fromdateiso8601 catch null) else null end) as $t
+  | records_of($drops; $refs; $task)
+  | map(select(type == "object" and (.at | type) == "string")
+        | select($t == null or ((.at | try fromdateiso8601 catch null) // -1) >= $t))
+  | max_by(.at);

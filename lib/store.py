@@ -27,7 +27,8 @@ Tables (PRAGMA user_version 2; each version is a forward-only migration in MIGRA
   docs    (3) the app's records born in the store, each the JSON doc its file would hold, under
           its own id: (kind, id) -> doc. kind snooze (one per ref, the newest wins), card (an
           ask the XO posted), answer (one per card: the first insert wins, a second is refused),
-          sent (a relay this home sent: the copy relays/outbox.ndjson would hold)
+          sent (a relay this home sent: the copy relays/outbox.ndjson would hold), keep (one per
+          ref: when the commander last kept an item gone cold, lib/snooze.sh)
   mail    (3) the home's mailbox while its switch is on: relays from other homes, the
           commander's words (tell) and acks, each the record relays/inbox.ndjson would hold, in
           seq order, append-only (an ack is its own row). Rendered as that file's text, so the
@@ -134,7 +135,7 @@ CREATE TABLE compat (min_reader INTEGER NOT NULL);
 INSERT INTO compat (min_reader) VALUES (2);
 """,
 }
-DOC_KINDS = ("snooze", "card", "answer", "sent")
+DOC_KINDS = ("snooze", "card", "answer", "sent", "keep", "drop")
 DOC_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")

@@ -149,6 +149,57 @@ state() { # waits for both homes' first snapshot
   [ "$(post /api/v1/homes/acme/close '{"task":"--discard"}' -H 'X-Chartroom-App: 1')" = 400 ]
 }
 
+@test "writes: Keep and Drop on an item gone cold go through snooze and done; Drop tells the XO, and on a task only tells it" {
+  # an inbox item asked 20 days ago, with its draft, and one asked 21 days ago (invented)
+  local d20 d21
+  d20="$(jq -rn 'now - 20 * 86400 | todate | .[0:10]')"; d21="$(jq -rn 'now - 21 * 86400 | todate | .[0:10]')"
+  perl -0pi -e "s/(## Waiting on the commander\n)/\$1- [i-0d20] $d20 — [shop] Renew the shop's domain before it lapses\n- [i-0d21] $d21 — [shop] Pick a photo for the about page\n/" "$CHARTROOM_HOME/inbox.md"
+  cr artifact add i-0d20 --kind message --title "Note to the registrar" - <<<"please renew" >/dev/null
+  start --no-auth
+  state
+  [ "$(jq -c '[.homes[] | select(.name == "acme") | .snapshot.needs[] | select(.ref == "i-0d20" or .ref == "i-0d21")
+       | [.ref, (.cold_at <= (now | todate))]] | sort' "$BATS_TEST_TMPDIR/app-state")" = '[["i-0d20",true],["i-0d21",true]]' ]
+  [ "$(jq -r '.homes[] | select(.name == "acme") | .snapshot.counts.cold' "$BATS_TEST_TMPDIR/app-state")" = 2 ]
+
+  # Keep: snooze's keep; its age starts again, so it is no longer cold
+  [ "$(act acme snooze '{"ref":"i-0d21","keep":true}' a-test-cold1)" = 202 ]
+  [ "$(outcome a-test-cold1)" = "done	" ]
+  [ "$(cr app snapshot --json | jq -c '.needs[] | select(.ref == "i-0d21") | [(.kept_at != null), (.cold_at > (now | todate)), .snoozed_until]')" = '[true,true,null]' ]
+  # Drop: done's drop; the item and its draft are ticked off, and the XO is told it was dropped
+  [ "$(act acme "done" '{"item":"i-0d20","drop":true}' a-test-cold2)" = 202 ]
+  [ "$(outcome a-test-cold2)" = "done	" ]
+  run grep -q 'i-0d20' "$CHARTROOM_HOME/inbox.md"
+  [ "$status" -ne 0 ]
+  [ "$(cr artifact list --json | jq -r 'any(.[]; .owner == "i-0d20")')" = false ]
+  [ "$(cr tell list --json | jq -c '[.[] | select(.re == "i-0d20") | [.via, (.text | startswith("The commander dropped inbox item i-0d20 from the desk"))]]')" = '[["app",true]]' ]
+  [ "$(cr app snapshot --json | jq -r '[.needs[] | select(.ref == "i-0d20")] | length')" = 0 ]
+
+  # Drop on a task (finished work to review): the XO is told to close or park it, nothing is closed,
+  # and the snapshot shows it sent until the XO acts
+  local task ref
+  task="$(jq -r '[.homes[] | select(.name == "acme") | .snapshot.needs[] | select(.kind == "review") | .task] | first' "$BATS_TEST_TMPDIR/app-state")"
+  ref="$(jq -r --arg t "$task" '[.homes[] | select(.name == "acme") | .snapshot.needs[] | select(.task == $t) | .ref] | first' "$BATS_TEST_TMPDIR/app-state")"
+  [ "$(act acme "done" "{\"item\":\"$ref\",\"drop\":true}" a-test-cold3)" = 202 ]
+  [ "$(outcome a-test-cold3)" = "done	" ]
+  [ "$(cr status --json | jq -r --arg t "$task" '.[] | select(.id == $t) | .state')" = review ]
+  [ "$(cr tell list --json | jq -c --arg t "$task" '[.[] | select(.re == $t) | [.via, (.text | startswith("The commander dropped task "))]]')" = '[["app",true]]' ]
+  [ "$(cr app snapshot --json | jq -c --arg r "$ref" '.needs[] | select(.ref == $r) | [.sent.dropped, .sent.via]')" = '[true,"app"]' ]
+  # a second Drop (a stale page) is refused by the verb: nobody more is told
+  [ "$(act acme "done" "{\"item\":\"$ref\",\"drop\":true}" a-test-cold4)" = 202 ]
+  [[ "$(outcome a-test-cold4)" == "failed	"*"dropped already"* ]]
+
+  # what they cannot take is refused before any verb runs
+  [ "$(act acme snooze '{"ref":"i-0d21","keep":"yes"}')" = 400 ]
+  [ "$(act acme snooze '{"ref":"i-0d21","keep":true,"for":"1h"}')" = 400 ]
+  [ "$(act acme "done" '{"ref":"i-0d21","drop":false}')" = 400 ]
+  [ "$(act acme "done" '{"item":"not a ref","drop":true}')" = 400 ]
+  # Drop's ref comes as "item": a server older than Drop reads only "ref", so it answers this 400
+  # (the page shows the error) and never ticks the item off as a plain done
+  [ "$(act acme "done" '{"item":"i-0d21"}')" = 400 ]
+  grep -q 'i-0d21' "$CHARTROOM_HOME/inbox.md"
+  [ "$(cr tell list --json | jq -r '[.[] | select(.text | startswith("The commander dropped"))] | length')" = 2 ]
+}
+
 @test "files: the app's own files and a task's records; nothing outside them" {
   start --no-auth
   state

@@ -132,6 +132,106 @@ setup() {
   [ "$(jq -c '.todo.items[] | select(.ref == "t-review") | .artifacts | map(.ref)' <<<"$todo")" = '["t-review/deploy-steps"]' ]
 }
 
+@test "gone cold: the rule in route.jq (13 days stays, 14 folds, a keep starts the age again), the same in snapshot and todo" {
+  out="$(jq -nc -L "$REPO_ROOT/lib" '
+    include "route";
+    ("2026-03-01T00:00:00Z" | fromdateiso8601) as $now
+    | def ago($d): $now - $d * 86400 | todate;
+    [cold_days,
+     ({cold_at: cold_at(ago(13); null)} | gone_cold($now)),
+     ({cold_at: cold_at(ago(14); null)} | gone_cold($now)),
+     # asked 20 days ago, kept today: back for 14 days, cold again on the 14th
+     ({cold_at: cold_at(ago(20); ago(0))} | gone_cold($now), gone_cold($now + 13 * 86400), gone_cold($now + 14 * 86400)),
+     # a keep older than the ask (a task asked again since) counts from the ask
+     cold_at(ago(1); ago(30)) == cold_at(ago(1); null),
+     cold_at(null; null), ({cold_at: null} | gone_cold($now)),
+     ({ref: "i-1", kind: "inbox"} | cold_eligible), ({ref: "i-1", kind: "inbox", breaking: true} | cold_eligible),
+     ({ref: null, kind: "approval"} | cold_eligible), ({ref: "p-1", kind: "permission"} | cold_eligible),
+     kept_at_of({"t-1": ago(5), "ev-t-1-40": ago(3), "ev-t-10-9": ago(1)}; ["ev-t-1-90"]; "t-1") == ago(3)]')"
+  [ "$out" = '[14,false,true,false,false,true,true,null,false,true,false,false,false,true]' ]
+
+  # One desk, through the app's snapshot and chartroom todo: the same items have gone cold.
+  local rows inbox artifacts kept snap board todo
+  rows="$(jq -nc '(now | floor) as $n | def ago($d): $n - $d * 86400 | todate; [
+    {id:"t-old",short_id:"t-old",title:"Old review",project:"shop",kind:"ship",backend:"subagent",state:"review",live:"done",created:ago(40),last:"done: report ready",last_at:ago(30),prs:[],files:["report.md"],has_report:true,breaking:false,in_focus:true,held:false},
+    {id:"t-new",short_id:"t-new",title:"New decision",project:"shop",kind:"ship",backend:"subagent",state:"decision",live:"working",created:ago(2),last:"decision: A or B?",last_at:ago(1),prs:[],files:[],has_report:false,breaking:false,in_focus:true,held:false},
+    {id:"t-kept",short_id:"t-kept",title:"Kept review",project:"shop",kind:"ship",backend:"subagent",state:"review",live:"done",created:ago(40),last:"done: report ready",last_at:ago(20),prs:[],files:["report.md"],has_report:true,breaking:false,in_focus:true,held:false}]')"
+  inbox="$(jq -nc '(now | floor) as $n | def day($d): $n - $d * 86400 | todate | .[0:10]; {
+    waiting: [{short_id:"i-0013",date:day(13),project:"shop",text:"Thirteen days old",in_focus:true,held:false},
+              {short_id:"i-0015",date:day(15),project:"shop",text:"Fifteen days old",in_focus:true,held:false},
+              {short_id:"i-0b0b",date:day(30),project:"shop",text:"[breaking] Old but breaking",in_focus:true,held:false}],
+    approvals: [], relays: []}')"
+  artifacts="$(jq -nc '(now | floor) as $n | def ago($d): $n - $d * 86400 | todate; [
+    {ref:"t-gone/old-runbook",owner_type:"task",owner:"t-gone",slug:"old-runbook",title:"Old steps",kind:"runbook",project:"shop",created:ago(30),updated:ago(30),path:"/x/old-runbook.md"}]')"
+  kept="$(jq -nc '{"t-kept": (now | todate)}')"
+  snap="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson kept "$kept" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,artifacts:$artifacts,
+     cards:[],answers:{},tells:[],snoozes:{},kept:$kept,focus:null,requests:[],initiatives:[],permits:[]}' |
+    jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":1,"runbook":1}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" --argjson kept "$kept" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+  local want='["i-0015","t-gone/old-runbook","t-old"]'
+  [ "$(jq -c '[.needs[] | select(.cold_at != null and (.cold_at | fromdateiso8601) <= now) | if .type == "task" then .task else .id end] | sort' <<<"$snap")" = "$want" ]
+  [ "$(jq -c '[.todo.items[] | select(.cold) | .ref] | sort' <<<"$todo")" = "$want" ]
+  [ "$(jq -r '.counts.cold' <<<"$snap")" = 3 ]
+  [ "$(jq -r '.todo.cold' <<<"$todo")" = 3 ]
+  # what was kept counts from its keep; a breaking item never folds
+  [ "$(jq -r '.needs[] | select(.task == "t-kept") | .kept_at != null and .cold_at > (now | todate)' <<<"$snap")" = true ]
+  [ "$(jq -r '.needs[] | select(.id == "i-0b0b") | .cold_at' <<<"$snap")" = null ]
+  [ "$(jq -r '.todo.items[] | select(.ref == "i-0b0b") | .cold_at' <<<"$todo")" = null ]
+  # todo lists what has gone cold last
+  [ "$(jq -c '[.todo.items[] | .cold]' <<<"$todo")" = '[false,false,false,false,true,true,true]' ]
+}
+
+@test "gone cold: never a story approval (an initiative 20 days old, a story proposed now); a task's keep reaches only its own asks" {
+  local snap ago20 ago1
+  ago20="$(jq -rn 'now - 20 * 86400 | todate')"; ago1="$(jq -rn 'now - 86400 | todate')"
+  # the initiative is 20 days old, its story was proposed now; a card about task t-fix was asked 20
+  # days ago, and t-fix itself was kept a day ago
+  snap="$(jq -nc --arg a20 "$ago20" --arg a1 "$ago1" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:[],inbox:{waiting:[],approvals:[],relays:[]},
+     artifacts:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],permits:[],
+     initiatives:[{id:"in-0c01",name:"Faster search",created:$a20,progress:{proposed:1}}],
+     cards:[{id:"q-0c01",title:"Which index?",project:"shop",task:"t-fix",asked_at:$a20,questions:[{id:1,text:"One index or two?"}],answer:null}],
+     kept:{"t-fix":$a1}}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -c '.needs[] | select(.kind == "stories") | [.ref, .cold_at]' <<<"$snap")" = '["stories-in-0c01",null]' ]
+  # the card is not the task: the task's keep is not the card's, so the card has gone cold
+  [ "$(jq -c '.needs[] | select(.ref == "q-0c01") | [.kept_at, (.cold_at <= (now | todate))]' <<<"$snap")" = '[null,true]' ]
+  [ "$(jq -r '.counts.cold' <<<"$snap")" = 1 ]
+  # a task's own asks are ev-<task>-<offset>: a task whose id extends this one is someone else
+  [ "$(jq -nc -L "$REPO_ROOT/lib" 'include "route";
+    [kept_at_of({"ev-fix-2-120": "2026-03-01T00:00:00Z"}; ["ev-fix-77"]; "fix"),
+     kept_at_of({"ev-fix-120": "2026-03-01T00:00:00Z"}; ["ev-fix-77"]; "fix"),
+     kept_at_of({"fix-2": "2026-03-01T00:00:00Z"}; ["ev-fix-77"]; "fix")]')" = '[null,"2026-03-01T00:00:00Z",null]' ]
+  # a drop (todo drop on a task, its ask or a card) holds for the item it was made on: a task's own
+  # asks find it as a keep is found, a newer ask does not, and a card is only its own
+  [ "$(jq -nc -L "$REPO_ROOT/lib" 'include "route";
+    {"fix": {at: "2026-03-02T00:00:00Z", told: "cm-0d01"}} as $d
+    | [drop_of($d; ["ev-fix-77"]; "fix"; "2026-03-01T00:00:00Z").told,
+       drop_of($d; ["ev-fix-90"]; "fix"; "2026-03-03T00:00:00Z"),
+       drop_of($d; ["ev-fix-2-90"]; "fix-2"; "2026-03-01T00:00:00Z"),
+       drop_of($d; ["q-0c01"]; null; "2026-03-01T00:00:00Z")]')" = '["cm-0d01",null,null,null]' ]
+}
+
+@test "gone cold: an item still in the push's hold carries kept_at and cold_at as Needs me's do (a card never goes cold)" {
+  local now snap
+  now="$(date +%s)"
+  snap="$(jq -nc --argjson now "$now" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",now:$now,hold:120,
+     inbox:{waiting:[],approvals:[],relays:[]},artifacts:[],cards:[],answers:{},tells:[],snoozes:{},
+     kept:{},focus:null,requests:[],initiatives:[],
+     rows:[{id:"t-work",short_id:"t-work",title:"Work",project:"shop",state:"working",live:"working",prs:[]}],
+     permits:[{id:"p-0c01",task:"t-work",created:"2026-01-01T00:00:00Z",created_epoch:$now,
+               expires_epoch:($now + 900),blocking:true,tool:"Bash",input:{command:"git status"},
+               desc:"Bash",cwd:"/w",why:"look",rule:"commander:elsewhere",reason:"outside",
+               pattern:"git status:*",state:"open",escalated:null}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -c '[.holding[] | [.id, has("kept_at"), has("cold_at"), .kept_at, .cold_at]]' <<<"$snap")" = '[["p-0c01",true,true,null,null]]' ]
+  [ "$(jq -c '[.counts.cold, .cold_days, (.needs | map(select(.kind == "permission")) | length)]' <<<"$snap")" = '[0,14,0]' ]
+}
+
 @test "parity: permission cards, posted cards, stories, untagged inbox and focus mode" {
   local now rows inbox artifacts focus permits cards initiatives snap_in snap board todo
   now="$(date +%s)"

@@ -36,6 +36,41 @@ are stable from 0.1.0.
   - The XO skill (`skills/chartroom/SKILL.md`, Report and land) accepts verified work that landed
     under a live ruling (when the report asks nothing and no ask is open) and reports it once as
     Shipped, and notes including task short ids in task-related inbox lines.
+- **Gone cold** on the app's Needs me (the commander's ruling): an ask left open
+  14 days or more folds under a collapsed **Gone cold** section at the bottom, with its count (the
+  header adds "· N gone cold") and an amber age. Its card asks "Still want it?":
+  - **Keep** (`Enter` on its row; `chartroom todo keep <ref>` or `snooze keep <ref>`) starts its
+    age again, back on the desk for another 14 days. It is its own record (`keeps.ndjson`, or a
+    store doc of kind `keep`), so a later snooze never undoes it.
+  - **Drop** (`chartroom todo drop <ref>`) tells the XO, as the commander's words, that it was
+    dropped.
+    - An inbox question is ticked off first, as `todo done` does, with the message and runbook
+      drafts folded inside it, or a draft on its own (its tell carries its project). What `tell`
+      would refuse (the ref, words that read like a secret, which then leave the item's text out)
+      is settled before anything is ticked; if writing the tell still fails, the drop says so and
+      how to tell the XO.
+    - A task, its question (`ev-<task>-<n>`, its open one only) or a card the XO posted (`q-`) is
+      only told about: nothing is closed or withdrawn. The XO withdraws the card, or closes or parks
+      the task, and asks before it discards work that has not landed. The drop is recorded after the
+      tell (`drops.ndjson`, or a store doc of kind `drop`), so the app shows the item as sent and
+      `chartroom todo` lists it under a `dropped` line until the XO acts, and it is never dropped
+      twice. A newer question from the same task is open again.
+  - The server's existing endpoints carry both: `snooze` with `"keep": true`, `done` with
+    `"drop": true`.
+  - The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`, `gone_cold`): age counts from
+    the later of when an item was asked and when it was last kept. The snapshot stamps each
+    item's `kept_at` and `cold_at` (and `counts.cold`), cards still in the push's hold
+    (`holding`) included, the app only compares `cold_at` with its
+    clock, and `chartroom todo` lists the same items last, under a "gone cold" line. A permission
+    card, an initiative's story approval (nothing records when its stories were proposed) and
+    anything `--breaking` never fold. A kept item sorts by the age its row shows, from its keep.
+    A jump to a folded item, from search (⌘K) or a notification, opens the section first.
+    `chartroom todo` dates a task's question from its own line, as the app does, so a later
+    progress line does not make the two disagree. `chartroom board` marks gone-cold items in Needs
+    you. `todo keep` (and `snooze keep`) refuses a ref that names no item, and takes an id typed in
+    upper case. Drop sends its ref as `item`, so a server older than it refuses (400) rather than
+    ticking an item off with nobody told. After updating, restart the app server
+    (`chartroom app stop && chartroom app serve --daemon`).
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
@@ -228,6 +263,47 @@ are stable from 0.1.0.
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
   now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
   in the task's events, a `commander:unjudged` card held at `PreToolUse`, and a deny at `PermissionRequest`.
+- A verb the policy could not read ran as local work. `git $(echo push) --force origin main`,
+  `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
+  allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now the
+  command and the first word a tool is told (its verb) are unread when they hold a `$(...)`, backtick, `$X`, zsh
+  `=word` or unquoted glob, or are empty: a `commander:elsewhere` card on both hooks, with or without grants. A
+  brace expansion with an empty alternative makes the whole line unread (`git {,push}`, `git -C {,.} push`), since
+  bash drops the empty word and zsh keeps it. So is zsh's alternation glob after a command's
+  word (`git (push|zz)`). A later word is still compared as written (`npm run $(echo deploy)`). Arguments past the
+  verb keep their verdicts (`git commit -m "$(cat msg)"`, `ls *.md`, `npx -y prettier --write *.md`): the reader skips
+  the value of an option it knows takes one (`make -C "$(...)" test`, `git --attr-source HEAD`), npm's `true` or
+  `false` after a yes/no option, pnpm's `recursive` and cargo's `+toolchain`, and checks both of the next two words only
+  after an option it does not know. So `cargo +nightly publish`, `pnpm recursive publish` and `pnpm m publish`,
+  allowed before, card as a publish. So do `npm -w pkg publish`, `npm -s publish`, `npm --json false publish`
+  and `pnpm --filter web publish`: npm's publish verbs were read only as its first word. The value the reader skips
+  must be one word: an unquoted expansion or a glob with no `/` there could split into the verb or vanish
+  (`npm -w $(echo pkg publish)`, `E=; npm --prefix $E . publish`, `git -C $(echo . push) --force origin main`, all
+  allowed before). Such a value now cards `commander:elsewhere` ("a value the policy cannot read"). A quoted value,
+  a variable the line set to a one-word literal before it (`W=/w/wt; git -C $W status`) and
+  `$(git rev-parse|merge-base|symbolic-ref ...)` still read as one word. An unquoted `kubectl -n $NS` or
+  `git -C $DIR` now cards; quote the value. `yarn dlx -p <pkg>` takes the package: `-p` is no longer read as
+  yarn's no-value `--parallel`, so `yarn dlx -p prettier git push` cards as a push.
+- A package-manager launcher ran any program as local work: `npx git push origin main`, `pnpm exec git push --force
+  origin main`, `pnpm -r exec ...`, `pnpm dlx ...`, `yarn exec ...`, `npm exec ...` and `bunx ...` were allowed. Now
+  what npx, bunx, pnpx, an npm, pnpm, yarn or bun exec, x or dlx, or corepack's package manager runs gets the
+  verdict it gets when typed directly. A push cards as a push, `pnpm exec jest` and `npx prettier --check .` stay
+  local, and a program the policy does not list cards as `unlisted` (`npx create-vite app`).
+  Any runner's interpreter, shell, runner or precommand wrapper is read the same way, so these get the verdict of
+  the inline code: `npx node -e`, `yarn workspace <name> node -e`, `uv run python -c`, `bundle exec ruby -e`,
+  `npx npx node -e`, `npx env node -e`. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`,
+  `pnpm exec -c`) gets the verdict of `sh -c` with that script. The program a runner launches is unread when it is
+  substituted (`pnpm exec $(echo node) -e ...`). Other programs a Python or Ruby runner launches (`uv run git ...`)
+  are not read yet. Bare pnpm, yarn or bun, and yarn's or bun's `run`, may run a word as a program when no
+  package script has that name (pnpm 12 ran `pnpm echo`, bun ran `bun run echo`), so `pnpm git push --force
+  origin main` was allowed. That word is now read as if typed directly, and only a verdict stricter than unlisted
+  counts: pushes, publishes, deploys and unread words card, and `pnpm build`, `yarn lint` and `bun run dev` stay
+  local. A program the policy does not list is taken for a script and not looked at. `node $(which npm) publish` cards, including past an option such as `--title x`, and
+  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
+- git's verb is read past `--attr-source <tree>` and `--config-env <name>=<var>`, which take the next word, so
+  `git --attr-source HEAD push --force origin main` cards as a push (it was allowed), and `git --config-env ... log` is
+  no longer read-only. A Bash line the policy fails to read still meets the guards that read its text, so an error in
+  the reader cannot turn a guard's deny into a card.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.

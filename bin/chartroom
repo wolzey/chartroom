@@ -20,6 +20,7 @@
 #                           (and the commander's words from the app, `tell`: lib/tell.sh)
 #   questions/              the XO's question cards and every card's answer (lib/ask.sh)
 #   snoozes.ndjson          items of Needs me the commander snoozed (lib/snooze.sh)
+#   keeps.ndjson            items gone cold the commander kept: their age starts again (lib/snooze.sh)
 #   tasks/<id>/attachments/, attachments.ndjson, links.ndjson   a task as a ticket (lib/ticket.sh)
 #
 # Usage: chartroom <command> [args]   (chartroom help for the list)
@@ -2674,7 +2675,9 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           withdraw <q-id>, ask list [--all] [--json], ask show
   chartroom snooze <ref> --for 30m|4h|2d | --until <UTC>
                                           keep an item out of Needs me until then (snooze off
-                                          <ref>; snooze list [--json])
+                                          <ref>; snooze list [--json]). snooze keep <ref>: an
+                                          item gone cold (asked 14+ days ago) starts its age
+                                          again, back on the desk for another 14 days
   chartroom app serve [--port N] [--daemon] [--no-auth] | open | stop | status | doctor
                                           the chartroom app: every home on this machine (the
                                           brain) in one PWA, on 127.0.0.1:CHARTROOM_APP_PORT
@@ -2720,13 +2723,21 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom todo [--all] [--json]         the commander's next steps: open inbox items, open
                                           artifacts to send or run, tasks waiting on their word
                                           (decision, blocked, ready); breaking first, then by
-                                          the dates in the text, then oldest. While focus mode
+                                          the dates in the text, then oldest; what was asked 14+
+                                          days ago last, under "gone cold". While focus mode
                                           is on, only what it does not hold (--all: those too)
   chartroom todo done <ref>               tick one off: removes the inbox line (i-xxxx) or marks
                                           the artifact (<id>/<slug>) done; a task clears when
                                           the XO relays the answer
   chartroom todo add [--project P] <text> the commander's own item, kept as an inbox item;
                                           prints its id
+  chartroom todo keep <ref>               an item gone cold (asked 14+ days ago): still wanted,
+                                          so its age starts again (snooze keep <ref>)
+  chartroom todo drop <ref>               an item no longer wanted: the XO is told the commander
+                                          dropped it. An inbox item (with its drafts) or an
+                                          artifact is ticked off first, as todo done does; a task,
+                                          its ask (ev-) or a card (q-) is only told about, and the
+                                          XO withdraws or closes it
   chartroom rule add --topic T [--supersedes r-x|-] [--src S] [--force] <text>
                                           record a lasting commander ruling in rulings.log
                                           (append-only); the newest ruling in a topic wins and
