@@ -259,6 +259,7 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
   now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
