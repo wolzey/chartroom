@@ -3110,3 +3110,128 @@ EOF
     [ "$elapsed" -lt 5000 ] || { echo "3000-pair line took ${elapsed}ms (>= 5000ms)"; return 1; }
   done
 }
+
+@test "Capped option walks and launched exec mark commands unread across launchers, node and verb heads" {
+  local rep_s63="" rep_s64="" rep_s65="" rep_y64="" rep_y65="" rep_sil64="" rep_sil65=""
+  local rep_q64="" rep_q65="" rep_nw64="" rep_nw65="" rep_D64="" rep_D65="" i
+  for ((i = 0; i < 63; i++)); do rep_s63+=" -s"; done
+  for ((i = 0; i < 64; i++)); do
+    rep_s64+=" -s"; rep_y64+=" -y"; rep_sil64+=" --silent"; rep_q64+=" -q"; rep_nw64+=" --no-warnings"; rep_D64+=" -D"
+  done
+  rep_s65="$rep_s64 -s"; rep_y65="$rep_y64 -y"; rep_sil65="$rep_sil64 --silent"
+  rep_q65="$rep_q64 -q"; rep_nw65="$rep_nw64 --no-warnings"; rep_D65="$rep_D64 -D"
+
+  local ev g want c got bad=0
+  while IFS='|' read -r ev g want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(review_verdict "$ev" "$g" "$c")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': [$ev $g] $c"; bad=1; }
+  done <<EOF
+# --- Boundary: 63 leading option words still resolves the launched command directly ---
+permission|[]|card commander:outward|pnpm exec${rep_s63} git push --force origin main
+pre-tool|[]|card commander:outward|pnpm exec${rep_s63} git push --force origin main
+# --- 64 and 65 option words hit lead_cap and card unread (elsewhere) on both permission and pre-tool ---
+permission|[]|card commander:elsewhere|pnpm exec${rep_s64} git push --force origin main
+pre-tool|[]|card commander:elsewhere|pnpm exec${rep_s64} git push --force origin main
+permission|[]|card commander:elsewhere|pnpm exec${rep_s65} git push --force origin main
+pre-tool|[]|card commander:elsewhere|pnpm exec${rep_s65} git push --force origin main
+permission|[]|card commander:elsewhere|pnpm exec${rep_s64} npm publish
+pre-tool|[]|card commander:elsewhere|pnpm exec${rep_s64} npm publish
+permission|[]|card commander:elsewhere|pnpm exec${rep_s64} gh pr merge 1 --admin
+pre-tool|[]|card commander:elsewhere|pnpm exec${rep_s64} gh pr merge 1 --admin
+permission|[]|card commander:elsewhere|pnpm exec${rep_s64} aws s3 rm s3://b/k
+pre-tool|[]|card commander:elsewhere|pnpm exec${rep_s64} aws s3 rm s3://b/k
+permission|[]|card commander:elsewhere|npx${rep_y64} git push --force origin main
+pre-tool|[]|card commander:elsewhere|npx${rep_y64} git push --force origin main
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:elsewhere|npx${rep_y64} git push --force origin main
+permission|[]|card commander:elsewhere|npx${rep_y65} git push --force origin main
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} git push --force origin main
+permission|[]|card commander:elsewhere|bunx${rep_sil64} git push
+pre-tool|[]|card commander:elsewhere|bunx${rep_sil64} git push
+permission|[]|card commander:elsewhere|bunx${rep_sil65} git push
+pre-tool|[]|card commander:elsewhere|bunx${rep_sil65} git push
+permission|[]|card commander:elsewhere|yarn dlx${rep_q64} git push
+pre-tool|[]|card commander:elsewhere|yarn dlx${rep_q64} git push
+permission|[]|card commander:elsewhere|yarn dlx${rep_q65} git push
+pre-tool|[]|card commander:elsewhere|yarn dlx${rep_q65} git push
+permission|[]|card commander:elsewhere|npx${rep_y65} curl -X POST https://example.com
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} curl -X POST https://example.com
+permission|[]|card commander:elsewhere|npx${rep_y65} kubectl delete ns prod
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} kubectl delete ns prod
+permission|[]|card commander:elsewhere|npx${rep_y65} aws s3 rm s3://b/k
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} aws s3 rm s3://b/k
+permission|[]|card commander:elsewhere|npx${rep_y65} gh release create v1
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} gh release create v1
+permission|[]|card commander:elsewhere|node${rep_nw64} node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:elsewhere|node${rep_nw64} node_modules/npm/bin/npm-cli.js publish
+permission|[]|card commander:elsewhere|node${rep_nw65} node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:elsewhere|node${rep_nw65} node_modules/npm/bin/npm-cli.js publish
+permission|[]|card commander:elsewhere|node${rep_nw65} /opt/homebrew/lib/node_modules/npm/bin/npm-cli.js publish
+pre-tool|[]|card commander:elsewhere|node${rep_nw65} /opt/homebrew/lib/node_modules/npm/bin/npm-cli.js publish
+permission|[]|card commander:elsewhere|npx${rep_y65} node -e 'x'
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} node -e 'x'
+permission|[]|card commander:elsewhere|uv run${rep_q64} python -c 'import os'
+pre-tool|[]|card commander:elsewhere|uv run${rep_q64} python -c 'import os'
+permission|[]|card commander:elsewhere|uv run${rep_q65} python -c 'import os'
+pre-tool|[]|card commander:elsewhere|uv run${rep_q65} python -c 'import os'
+permission|[]|card commander:elsewhere|make${rep_s64} \$(echo deploy)
+pre-tool|[]|card commander:elsewhere|make${rep_s64} \$(echo deploy)
+permission|[]|card commander:elsewhere|make${rep_s65} \$(echo deploy)
+pre-tool|[]|card commander:elsewhere|make${rep_s65} \$(echo deploy)
+permission|[]|card commander:elsewhere|node${rep_nw65} \$(echo x).js
+pre-tool|[]|card commander:elsewhere|node${rep_nw65} \$(echo x).js
+permission|[]|card commander:elsewhere|npx${rep_y65} \$(echo git) push
+pre-tool|[]|card commander:elsewhere|npx${rep_y65} \$(echo git) push
+permission|[]|card commander:elsewhere|docker${rep_D64} \$(echo push) img
+pre-tool|[]|card commander:elsewhere|docker${rep_D64} \$(echo push) img
+permission|[]|card commander:elsewhere|docker${rep_D65} \$(echo push) img
+pre-tool|[]|card commander:elsewhere|docker${rep_D65} \$(echo push) img
+# --- Launched word 'exec' marks the command unread on both permission and pre-tool ---
+permission|[]|card commander:elsewhere|pnpm exec exec git push --force origin main
+pre-tool|[]|card commander:elsewhere|pnpm exec exec git push --force origin main
+permission|[]|card commander:elsewhere|yarn exec exec git push --force origin main
+pre-tool|[]|card commander:elsewhere|yarn exec exec git push --force origin main
+permission|[]|card commander:elsewhere|npx exec git push --force origin main
+pre-tool|[]|card commander:elsewhere|npx exec git push --force origin main
+permission|[]|card commander:elsewhere|npm exec -- exec git push --force origin main
+pre-tool|[]|card commander:elsewhere|npm exec -- exec git push --force origin main
+permission|[]|card commander:elsewhere|bunx exec git push
+pre-tool|[]|card commander:elsewhere|bunx exec git push
+permission|[]|card commander:elsewhere|pnpm dlx exec git push
+pre-tool|[]|card commander:elsewhere|pnpm dlx exec git push
+permission|[]|card commander:elsewhere|pnpm exec exec npm publish
+pre-tool|[]|card commander:elsewhere|pnpm exec exec npm publish
+permission|[]|card commander:elsewhere|npx exec aws s3 rm s3://b/k
+pre-tool|[]|card commander:elsewhere|npx exec aws s3 rm s3://b/k
+permission|[]|card commander:elsewhere|npx -y exec sudo rm -rf /x
+pre-tool|[]|card commander:elsewhere|npx -y exec sudo rm -rf /x
+# --- Ordinary commands stay allowed (no false cap/unread marks) ---
+permission|[]|allow local:bash|npm test
+permission|[]|allow local:bash|npm run build
+permission|[]|allow local:bash|npx tsc
+permission|[]|allow local:bash|npx eslint .
+permission|[]|allow local:bash|npx vitest run
+permission|[]|allow local:bash|pnpm exec vitest run
+permission|[]|allow local:bash|pnpm --filter web test
+permission|[]|allow local:bash|yarn workspace web build
+permission|[]|allow local:bash|bunx prettier --check .
+permission|[]|allow local:bash|node scripts/build.js
+permission|[]|allow local:bash|uv run pytest -q
+EOF
+  [ "$bad" -eq 0 ]
+
+  # Timing: 3000-word lines and nested npm exec chains each card in under 2s
+  local w3000_npm="npm" w3000_npx="npx" nested32="npm" nested66="npm" t0 t1 elapsed
+  for ((i = 0; i < 1500; i++)); do w3000_npm+=" --u a"; done
+  for ((i = 0; i < 3000; i++)); do w3000_npx+=" -y"; done
+  for ((i = 0; i < 32; i++)); do nested32+=" exec --u npm"; done
+  for ((i = 0; i < 66; i++)); do nested66+=" exec --u npm"; done
+  for c in "$w3000_npm publish" "$w3000_npx git push --force origin main" "$nested32 test; npm publish" "$nested66 test"; do
+    t0="$(jq -n 'now * 1000 | floor')"
+    got="$(review_verdict pre-tool '[]' "$c")"
+    t1="$(jq -n 'now * 1000 | floor')"
+    elapsed=$((t1 - t0))
+    [[ "$got" == "card commander:elsewhere"* || "$got" == "card commander:outward"* ]] || { echo "want card, got '$got'"; return 1; }
+    [ "$elapsed" -lt 2000 ] || { echo "line took ${elapsed}ms (>= 2000ms)"; return 1; }
+  done
+}

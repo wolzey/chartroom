@@ -612,6 +612,9 @@ def verb_opts($h):
 # Also from <o>: w, words that act as options there (pnpm recursive); plus, a leading +word is one
 # (cargo +nightly); tf, a true or false after a no-value option is its value (npm --json false).
 def lead_cap: 64;
+# How deep the reader follows nested commands or launchers. Past it, and wherever the reader
+# could not be sure of the line, it adds an unread mark: the commander's look (seg_classes).
+def sh_cap: 8;
 def opt_walk_st($o; $from):
   . as $a | ($a | length) as $n
   | {i: $from, at: [], vals: [], stop: false, pf: false, sk: false, dd: false, bt: false, cap: false}
@@ -697,28 +700,34 @@ def launch_word:
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
-  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: []}
+  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false}
     else verb_opts($h) as $o | ($h | IN(js_launchers[])) as $all
-      | {i: 1, chk: [], at: [], soft: [], done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), ck: ($h == "corepack")}
+      | {i: 1, chk: [], at: [], soft: [], cap: false, steps: 0, done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), ck: ($h == "corepack")}
       | until(.done;
-          (if .on then $o | del(.w) else $o end) as $oo
-          | .i as $from | ([$w | opt_walk($oo; $from)[] | .i]) as $ws
-          | ([$ws[] | select($w[.] | launch_word)] | first) as $li
-          | if ($ws | length) == 0 then .done = true
-            elif .on and $all then .at += $ws | .done = true
-            elif $li != null then .at += [$li] | .chk += (if .on or .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
-            elif .on then .chk += $ws | .done = true
-            elif .sr then .soft += $ws | .done = true
-            else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
-              | $w[$d] as $x
-              | .chk += (if .ck then [$ws[] | select(. <= $d)] else [] end)
-              | if ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) then .i = $d + 1 | .on = true
-                elif $x == "run" then .i = $d + 1 | .ck = false | .sr = ($h | IN("yarn", "bun"))
-                elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
-                elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
-                elif ($h | IN("pnpm", "yarn", "bun")) then .soft += [$ws[] | select($w[.] | IN(pm_builtins($h)[]) | not)] | .done = true
-                else .done = true end end)
-      | {at, chk, soft} end;
+          if .steps >= sh_cap then .cap = true | .done = true
+          else
+            .steps += 1
+            | (if .on then $o | del(.w) else $o end) as $oo
+            | .i as $from | ($w | opt_walk_st($oo; $from)) as $st
+            | ([$st.at[] | .i]) as $ws
+            | ([$ws[] | select($w[.] | launch_word)] | first) as $li
+            | if $st.cap then .cap = true | .done = true
+              elif ($ws | length) == 0 then .done = true
+              elif .on and $all then .at += $ws | .done = true
+              elif $li != null then .at += [$li] | .chk += (if .on or .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
+              elif .on then .chk += $ws | .done = true
+              elif .sr then .soft += $ws | .done = true
+              else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
+                | $w[$d] as $x
+                | .chk += (if .ck then [$ws[] | select(. <= $d)] else [] end)
+                | if ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) then .i = $d + 1 | .on = true
+                  elif $x == "run" then .i = $d + 1 | .ck = false | .sr = ($h | IN("yarn", "bun"))
+                  elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
+                  elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
+                  elif ($h | IN("pnpm", "yarn", "bun")) then .soft += [$ws[] | select($w[.] | IN(pm_builtins($h)[]) | not)] | .done = true
+                  else .done = true end end
+          end)
+      | {at, chk, soft, cap} end;
 # A runner's own shell script, which it hands a shell (npx -c '...', npm exec -c|--call '...', pnpm
 # exec|dlx -c ..., pnpx -c ...), from [command] + args: {at: its index, eq: it is the value of
 # --call=, rest: the words after it join it (pnpm's shell mode)}; or none. npm reads its options
@@ -768,9 +777,6 @@ def pm_script:
 # The words that may be the script node (or bun) runs, past its options as opt_walk reads them
 # (the code or module of -e, -p, -r, --import is never one); their indexes in args.
 def script_at: .head as $h | [.args | opt_walk(verb_opts($h); 0)[] | .i];
-# How deep the reader follows nested commands or launchers. Past it, and wherever the reader
-# could not be sure of the line, it adds an unread mark: the commander's look (seg_classes).
-def sh_cap: 8;
 # A command (seg_cmd), unread when a word that names what runs cannot be resolved (unres_word:
 # the command, its verb, the program a runner launches, node's script); then what a runner
 # launches (launched), a runner's own shell script as sh -c (runner_sh), and the package
@@ -779,9 +785,12 @@ def sh_cap: 8;
 def seg_launch($raw; $d):
   if $d > sh_cap then . + {unread: true}
   else
-  ([.path] + .args) as $w
+  ([.path] + .args) as $w | .head as $h
   | ($w | launched) as $l
   | (if (($raw | length) > 0 and ($raw[0] | unres_word(true)))
+        or $l.cap
+        or (($h | IN(verb_heads[], "node", "nodejs")) and $h != "git" and (.args | opt_walk_st(verb_opts($h); 0) | .cap))
+        or any(($l.at[], $l.soft[]); $w[.] == "exec")
         or any(verb_at[] | $raw[. + 1] | select(. != null); unres_word(test("/") | not))
         or any($l.chk[] | $raw[.] | select(. != null); unres_word(test("/") | not))
         or ((.head | IN("node", "nodejs")) and any(script_at[] | $raw[. + 1] | select(. != null); unres_word(false)))
@@ -790,8 +799,8 @@ def seg_launch($raw; $d):
        | if ($vx | length) > 0 then . + {valx: $vx} else . end),
     (. as $cur
      | ([((($l.at[] | [., false]), ($l.soft[] | [., true])) as [$j, $soft]
-         | (if $w[$j] == "exec" then {w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []}
-            else ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) end) as $sw
+         | select($w[$j] != "exec")
+         | ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
          | select(($sw.w | length) > 0)
          | {sw: $sw, soft: $soft})] | unique_by([.sw.w, .soft])[])
      | .sw as $sw | .soft as $soft
