@@ -58,12 +58,13 @@ show_where() { # <id>
 # worktree, branch and attach for a task (null or empty for an inbox item), plus artifacts
 # (the card's, [] where the board has none).
 show_json() { # <task|inbox> <id>
-  local type="$1" id="$2" card
+  local type="$1" id="$2" card arts
   card="$(CR_BOARD_ID="$id" board_json | jq -c --arg t "$type" --arg id "$id" \
     '[.lanes[][] | select(.type == $t and (if $t == "task" then .id else .short_id end) == $id)] | first // empty')"
+  arts="$(artifacts_json --open --owner "$type" "$id" | jq -c 'map({ref, owner_type, owner, slug, title, kind, updated})')"
   if [[ "$type" == inbox ]]; then
     [[ -n "$card" ]] || die "inbox item $id is not on the board"
-    jq -c '. + {text: .title, artifacts: (.artifacts // []), intent: null, events: [], outcome: null,
+    jq -c --argjson arts "$arts" '. + {text: .title, artifacts: $arts, intent: null, events: [], outcome: null,
       report: null, brief: null, worktree: null, branch: null, attach: null}' <<<"$card"
     return
   fi
@@ -79,14 +80,14 @@ show_json() { # <task|inbox> <id>
   events_path "$id"
   events="$(grep -E '^[^ ]+ (progress|waiting|decision|blocked|done|failed|steered): ' "$EVENTS_PATH" 2>/dev/null || true)"
   outcome="$(grep -E '^[^ ]+ (done|failed): ' <<<"$events" | tail -n 1 || true)"
-  jq -c --arg intent "$(show_intent "$d/brief.md")" --arg events "$(tail -n "$SHOW_EVENTS" <<<"$events")" \
+  jq -c --argjson arts "$arts" --arg intent "$(show_intent "$d/brief.md")" --arg events "$(tail -n "$SHOW_EVENTS" <<<"$events")" \
     --arg outcome "$outcome" --arg report "$report" --arg summary "$summary" \
     --arg brief "$([[ -f "$d/brief.md" ]] && printf '%s' "$d/brief.md")" \
     --arg worktree "$(meta "$id" worktree)" --arg branch "$(meta "$id" branch)" \
     --arg where "${where%$'\t'*}" --argjson attachable "${where##*$'\t'}" '
     def ev: {at: .[0:20], kind: (.[21:] | split(":")[0]), text: (.[21:] | sub("^[^:]*: "; ""))};
     def str: if . == "" then null else . end;
-    . + {artifacts: (.artifacts // []),
+    . + {artifacts: $arts,
       intent: ($intent | str),
       events: ($events | split("\n") | map(select(length > 0) | ev)),
       outcome: (if $outcome == "" then null else ($outcome | ev) end),

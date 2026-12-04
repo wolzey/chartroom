@@ -30,7 +30,7 @@ import type { Component, TUI } from '@earendil-works/pi-tui'
 import type { CrewBoard, CrewDetail, CrewItem, TodoItem, TodoList } from '../crew-view/types'
 import { STAMP_FILE, artifactDetail, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from '../crew-view/hooks/crew'
 import type { ActionId, PaneLine, Tone } from '../crew-view/hooks/crew'
-import { doneRefusal, parseTodo, selectableTodoRows, todoActions, todoBandLines, todoPaneLines } from '../crew-view/hooks/todo'
+import { doneRefusal, parseTodo, removeTodoRef, selectableTodoRows, todoActions, todoBandLines, todoPaneLines } from '../crew-view/hooks/todo'
 import type { TodoActionId } from '../crew-view/hooks/todo'
 
 const POLL_MS = 15_000
@@ -431,14 +431,7 @@ export default function crewView(pi: ExtensionAPI) {
         const rows = this.rows()
         const at = rows.findIndex(r => r.key === row.key)
         this.selected = (rows[at + 1] ?? rows[at - 1])?.key ?? null
-        if (todo) {
-          todo = {
-            ...todo,
-            items: todo.items
-              .filter(i => i.ref !== item.ref)
-              .map(i => (i.artifacts.length ? { ...i, artifacts: i.artifacts.filter(a => a.ref !== item.ref) } : i)),
-          }
-        }
+        if (todo) todo = removeTodoRef(todo, item.ref)
         this.say(ran.stdout.trim().split('\n')[0] || `done ${item.ref}`)
         return poll()
       }

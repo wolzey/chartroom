@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { doneRefusal, parseTodo, selectableTodoRows, todoBandLines, todoPaneLines, todoText } from '../hooks/todo'
+import { doneRefusal, parseTodo, removeTodoRef, selectableTodoRows, todoBandLines, todoPaneLines, todoText } from '../hooks/todo'
 import { BAND_PROPS, HOME, PANE_PROPS, XO_WORLD, boardJson, focusedTodoJson, install, startXo, todoJson } from './world'
 import type { World } from './world'
 
@@ -75,6 +75,14 @@ describe('todoBandLines', () => {
     expect([cover?.item?.type, cover?.item?.ref, cover?.item?.tickable, doneRefusal(cover!.item!)]).toEqual(['artifact', 'i-7f3a/cover-note', true, null])
     expect(selectableTodoRows(parsed, false).map(r => r.item.ref)).toEqual(['i-7f3a', 'i-7f3a/cover-note', 'i-7f3a/steps', '4c2d'])
     expect(doneRefusal(parsed.items[1]!)).toBe('4c2d failed and waits on you: it clears when the XO relays your answer (o: /continue 4c2d)')
+    // removeTodoRef handles items without an `artifacts` field (parsed from `artifacts: []`) without throwing
+    expect(parsed.items[1]!.artifacts).toBeUndefined()
+    const afterSub = removeTodoRef(parsed, 'i-7f3a/cover-note')
+    expect(afterSub.items[0]!.artifacts?.map(a => a.ref)).toEqual(['i-7f3a/steps'])
+    const afterLastSub = removeTodoRef(afterSub, 'i-7f3a/steps')
+    expect(afterLastSub.items[0]!.artifacts).toBeUndefined()
+    const afterTop = removeTodoRef(afterLastSub, 'i-7f3a')
+    expect(afterTop.items.map(i => i.ref)).toEqual(['4c2d'])
   })
 })
 

@@ -53,6 +53,12 @@ dispatched_task() {
   [[ "$output" == *$'intent:\n  Please do the thing.'* ]]
   [[ "$output" == *"done: PR ready"* ]]
   [[ "$output" == *"worker: herdr tab w1:t2 (chartroom attach $id)"* ]]
+  # a working (non-desk) task still lists its own open drafts in `show`, even though board deduplicates F2 drafts onto needs_you
+  local work wshort
+  work="$(TITLE="Working task" new_task --backend command --command true)"
+  wshort="$(cr resolve "$work" --json | jq -r .short_id)"
+  printf 'Draft status.\n' | cr artifact add "$work" --kind message --title "Status note" - >/dev/null
+  [ "$(cr show "$wshort" --json | jq -c '[.artifacts[] | [.ref, .title, .kind]]')" = "[[\"$wshort/status-note\",\"Status note\",\"message\"]]" ]
 }
 
 @test "show: an inbox item by its tag; a task off the board; unknown ids fail" {

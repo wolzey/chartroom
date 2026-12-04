@@ -31,7 +31,7 @@ setup() {
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["B1","below",null],["C4","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["C4","desk",null],["C4","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -336,7 +336,7 @@ setup() {
   [ "$a_held" = "0" ]
 }
 
-@test "parity: a cold review's un-escalated permission card stays off the desk, while an XO-escalated one reaches Needs me" {
+@test "parity: permission cards keep existing desk routing (including cold reviews), while cold review tasks stay off the desk" {
   local now rows inbox permits snap_in snap board todo
   now="$(date +%s)"
   rows='[
@@ -348,7 +348,6 @@ setup() {
   inbox='{"waiting":[],"approvals":[],"relays":[]}'
   permits="$(jq -nc --argjson now "$now" '[
     {id:"p-rev",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
-    {id:"p-sm",task:"r-perm",created:"2026-01-02T01:06:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git diff"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git diff:*",state:"open",escalated:{at:"2026-01-02T01:07:00Z",by:"second-mate",note:"to xo"}},
     {id:"p-esc",task:"r-esc",created:"2026-01-02T01:35:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git push:*",state:"open",escalated:{at:"2026-01-02T01:36:00Z",by:"xo",note:"needs your call"}},
     {id:"p-brk",task:"r-brk-perm",created:"2026-01-02T02:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"}
   ]')"
@@ -362,11 +361,10 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts '[]' -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # Un-escalated (p-rev) and second-mate-escalated (p-sm) cards on a cold review stay off all three
-  # surfaces; an XO-escalated card (p-esc) reaches Needs me (app-only permit surface) while board
-  # and todo keep the review task off their desk
+  # Every open permission card keeps its existing Needs me routing (story 4 handles card hold);
+  # non-breaking cold review tasks themselves stay off Needs me, board needs_you and todo
   [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["t-parent"]' ]
-  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-brk","p-esc"]' ]
+  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-brk","p-esc","p-rev"]' ]
   [ "$(jq -r '.needs[] | select(.id == "p-esc") | .escalated.by' <<<"$snap")" = "xo" ]
   [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = '["r-brk-perm","t-parent"]' ]
   [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = '["r-brk-perm","t-parent"]' ]

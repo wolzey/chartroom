@@ -10,8 +10,9 @@ are stable from 0.1.0.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
-  helper (app-only surfaces like posted cards, permission cards and proposed stories route through
-  the same table; untagged inbox lines stay on the board and todo until tagged). First rules:
+  helper (app-only surfaces like posted cards, proposed stories and permission cards keep their
+  existing desk routing — card hold belongs to a later story, and the board and todo never listed
+  permission cards; untagged inbox lines stay on the board and todo until tagged). First rules:
   `--breaking` tasks and `[breaking]` drafts always reach the desk first (even from a cold review
   or an owned draft); non-breaking cold review tasks (`review_of` set, carried by `status_rows`)
   stay off the desk in every state, finished ones (`review`/`done`) stay out of the board's lanes

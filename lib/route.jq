@@ -55,11 +55,12 @@ def route($ctx):
   | if .breaking == true then
       # A20: anything --breaking reaches the desk first (matches prototype/route.js).
       _routed("A20"; "desk"; "you"; null)
-    elif .surface == "permit" and .escalated == true then
-      # C4: a permission card the XO handed over reaches the desk even when its task is a cold review.
+    elif .surface == "permit" then
+      # Hold filtering (C0/C4/C5) is story 4; every open/recent permission card stays on the desk
+      # today (preserving the fail-open push backstop), even when its task is a cold review.
       _routed("C4"; "desk"; "you"; null)
     elif .surface == "review" or ((.review_of // "") != "") then
-      # B1: a cold review task (and its un-escalated permission cards), in any state, stays off the desk.
+      # B1: a cold review task, in any state, is never on the desk; it stays on its parent's ticket.
       _routed("B1"; "below"; "code"; null)
     elif .surface == "approval" then
       # E3: recorded chat approvals leave the desk (below, on the work they cover).
@@ -91,9 +92,6 @@ def route($ctx):
       _routed("G1"; "desk"; "you"; null)
     elif .surface == "stories" then
       _routed("G2"; "desk"; "you"; null)
-    elif .surface == "permit" then
-      # Hold filtering (C0/C4/C5) is a later story; open/recent cards stay on the desk today.
-      _routed("C4"; "desk"; "you"; null)
     elif .surface == "login" then
       _routed("G3"; "desk"; "you"; null)
     elif .surface == "task" then

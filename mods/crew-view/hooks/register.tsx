@@ -34,7 +34,7 @@ import type { EngineInterface, Register, RenderSurface } from 'claude-code'
 import type { CrewBoard, CrewDetail, CrewItem, CrewView, TodoItem, TodoList } from '../types'
 import { STAMP_FILE, artifactDetail, bandSegments, boardDue, configPath, detailActions, detailLines, homesPath, isUnderWorktrees, paneLines, parseBoard, parseDetail, resolveHome, samePath, stampKey } from './crew'
 import type { ActionId, Tone } from './crew'
-import { doneRefusal, parseTodo, selectableTodoRows, shownItems, todoActions, todoBandLines, todoPaneLines } from './todo'
+import { doneRefusal, parseTodo, removeTodoRef, selectableTodoRows, shownItems, todoActions, todoBandLines, todoPaneLines } from './todo'
 import type { TodoActionId } from './todo'
 
 const PANE = 'crew'
@@ -467,16 +467,7 @@ async function todoDone($: EngineInterface, row: { key: string; item: TodoItem }
   const rows = list ? todoRows(list, await read($, todoHeld)) : []
   const at = rows.findIndex(r => r.key === row.key)
   const nextKey = (rows[at + 1] ?? rows[at - 1])?.key ?? null
-  await update($, todo, l =>
-    l
-      ? {
-          ...l,
-          items: l.items
-            .filter(i => i.ref !== row.item.ref)
-            .map(i => (i.artifacts.length ? { ...i, artifacts: i.artifacts.filter(a => a.ref !== row.item.ref) } : i)),
-        }
-      : l,
-  )
+  await update($, todo, l => (l ? removeTodoRef(l, row.item.ref) : l))
   await update($, todoSelected, () => nextKey)
   await todoSay($, ran.stdout.trim().split('\n')[0] || `done ${row.item.ref}`)
   if (nextKey) void $.ui.focus({ requestId: TODO_PANE, key: nextKey }).catch(() => {})

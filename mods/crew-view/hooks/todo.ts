@@ -137,17 +137,30 @@ export function foldedItem(parent: TodoItem, a: TodoArtifact): TodoItem {
     kind: a.kind,
     owner: a.ref.split('/')[0] || parent.owner,
     project: parent.project,
-    title: a.title,
     text: a.title,
     label: `${verb}${a.title}`,
-    why: null,
-    since: parent.since,
     due: null,
+    since: parent.since,
     breaking: false,
     held: parent.held,
     tickable: true,
-    path: a.path,
-    artifacts: [],
+  }
+}
+
+/** Removes a ticked ref (top-level item or folded draft) safely even when `artifacts` is absent. */
+export function removeTodoRef(list: TodoList, ref: string | null | undefined): TodoList {
+  if (!ref) return list
+  return {
+    ...list,
+    items: list.items
+      .filter(i => i.ref !== ref)
+      .map(i => {
+        if (!i.artifacts?.length) return i
+        const kept = i.artifacts.filter(a => a.ref !== ref)
+        if (kept.length) return { ...i, artifacts: kept }
+        const { artifacts: _, ...rest } = i
+        return rest
+      }),
   }
 }
 
