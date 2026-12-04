@@ -532,10 +532,15 @@ others read between steps. `close` only marks it closed; its directory is never 
   settles only that card. A plain steer (a comment, a nudge, or a second-mate steer) never
   settles a card, and neither does a new dispatch or a progress line. A card with no link
   stays open and can still bind. Answering one card does not cancel another. A late answer
-  is delivered as a steer; the worker can ignore it. A task's typed card follows that task's
-  row, and an answer to an ask that was moved past starts `this may be late; the task has moved on`.
-  Accepting or closing the task withdraws
-  its open cards (`chartroom ask withdraw <q-id>` still takes one back by name).
+  is delivered as a steer; the worker can ignore it. Every open card is on the desk once:
+  folded onto its row's current ask, or as its own item with its controls. A worker's typed
+  card that a steer or a dispatch has moved past stays open on the task page. A card you post
+  links to the task's current ask, and a later progress line leaves that link in place; with
+  no ask row, it is its own item. A title-form or JSON card that names a task is its own item.
+  An answer to an ask that was moved past starts `this may be late; the task has moved on`.
+  An open card keeps its task in review: accept refuses until that card is answered or
+  withdrawn. `chartroom ask withdraw <q-id>` takes one back by name. Closing the task
+  withdraws an open card still on it.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

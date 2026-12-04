@@ -595,7 +595,7 @@ second_mate_fence() { # <cmd> [args...]
       local steer_target="${1:-}" has_if_unchanged=0 if_val="" resolved_t="" parent_t="" expected_off=""
       [[ -n "$steer_target" ]] || die "second-mate authority fence: 'steer' requires a target task id"
       shift || true
-      # Flags before the message. --answers waits for the second mate's own story.
+      # Parse flags strictly before the message, matching cmd_steer exactly (P2-3).
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --inbox) shift ;;

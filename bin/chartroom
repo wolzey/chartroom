@@ -1616,6 +1616,9 @@ cmd_steer() {
   local canon_id; canon_id="$(cmd_resolve "$id" 2>/dev/null || true)"
   if [[ -n "$canon_id" ]] && task_exists "$canon_id"; then id="$canon_id"; fi
   if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    # --answers settles a commander's card. The second mate's steer does not, even after
+    # --if-unchanged, which is the form its own fence already allowed through.
+    [[ -z "$answers" ]] || die "second-mate authority fence: 'steer --answers' is not the second mate's to settle"
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
@@ -1939,7 +1942,7 @@ accept_many() {
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue
       # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
-      ( ask_on_event "$sid" "$skind" "$stext" ) || true
+      ( ask_on_event "$sid" "$skind" "$stext" ) || warn "could not update typed asks on $sid"
     done <<<"$lines"
   fi
   for id in "${accepted[@]+"${accepted[@]}"}"; do

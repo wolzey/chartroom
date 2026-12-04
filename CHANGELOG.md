@@ -126,7 +126,8 @@ are stable from 0.1.0.
   `blocked|failed --needs`, `waiting --on`, `progress --phase`. The snapshot carries each open
   ask's type, options and whether it returns output; an old untyped event is still read, and
   marked guessed. A typed card stays open until it is answered, withdrawn by name
-  (`chartroom ask withdraw`), or its task is accepted or closed. Only an answer settles a
+  (`chartroom ask withdraw`), or its task is closed. Accept refuses while a card on that
+  task is still open. Only an answer settles a
   card, and it settles only that card. `chartroom steer <id> --answers <q-id> "<words>"`
   steers and records that card answered via the sender, and only that card. The app answer
   path uses it. A plain steer (a comment, a nudge, or a second-mate steer) never settles a
@@ -135,14 +136,19 @@ are stable from 0.1.0.
   not cancel another. A late answer on a posted card is delivered as a steer that starts
   "this may be late; the task has moved on" when that ask is no longer the open one; the worker can
   ignore it. An event card whose ask was replaced is still refused.
-  A card records the ask already open when it was posted. A worker's card posted before that
-  ask is logged records the ask when it is logged, and not a later one. A worker's card
-  posted while an older ask is still open moves to the next ask, so that ask shows once.
+  A worker's card records the ask still open when it was posted, and a later progress or
+  waiting line counts as moved on. A card posted from outside the worker records the row's
+  current ask, and a progress or waiting line leaves that link in place. A card posted before
+  that ask is logged records the ask when it is logged, and not a later one. A card posted
+  while an older ask is still open moves to the next ask, so that ask shows once.
   A progress report, a steer, or a new dispatch leaves it on the older ask. Once that card
-  sits on the ask logged after it, a later ask does not take it. A typed card that belongs
-  to a task follows that task's row and is not its own desk item. When a steer or a dispatch
-  moves past its ask, the card stays open on the task and off the desk. A listed permission
-  card carries it. Only an inbox card, or a card with no task, is its own desk item.
+  sits on the ask logged after it, a later ask does not take it. Every open card is on the
+  desk once: folded onto its row's current ask, or as its own item with its controls. A
+  worker's typed card that a steer or a dispatch has moved past stays open on the task and
+  off the desk. A title-form or JSON card that names a task is its own item. A listed
+  permission card carries the cards linked to that ask. An inbox card is its own item even
+  when it names a task. A second-mate steer refuses `--answers`, so that steer cannot settle
+  a card.
   A worker's card still unlinked when `done` is logged stays on the review row, and a
   card posted after that `done` does too. Answering a card on a live task from the app
   steers that worker and names the task. Answering a card on a finished task records the answer and

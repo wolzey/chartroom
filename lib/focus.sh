@@ -41,11 +41,7 @@ def focus_dur: floor as $s
 def focus_name: (.projects | join(", ")) + (if (.scope // []) | length > 0 then " (\(.scope | join(", ")))" else "" end);
 def focus_line($held):
   "🎯 focus: \(focus_name) · \($held) held (since \(now - (.since | fromdateiso8601) | focus_dur)"
-  + (if .until then ", \((.until | fromdateiso8601) - now | focus_dur) left" else "" end) + ")";
-# A flag token ([class:plan], [needs:human], [on:ci], [phase:building]) is display-only.
-# The event line keeps it. Kind and an optional [breaking] stay.
-def strip_flag_display:
-  sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");'
+  + (if .until then ", \((.until | fromdateiso8601) - now | focus_dur) left" else "" end) + ")";'
 
 focus_file() { printf '%s/focus.json' "$CR_HOME"; }
 # The focus to read: the store's (lib/store.sh) when the home has one there, else focus.json.
