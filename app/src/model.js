@@ -36,6 +36,12 @@ var AppModel = (function () {
     { id: "finished", label: "Finished", hint: "Done, waiting for your nod", heading: "Finished, waiting for your nod" },
     { id: "shipped", label: "Shipped", hint: "Landed on main: FYI, nothing to do", heading: "FYI · Shipped" },
   ];
+  // Gone cold (the commander's ruling): an ask left open two weeks folds under its own section
+  // at the bottom of Needs me, with Keep (its age starts again) and Drop (ticked off, and the XO is
+  // told). Not a group: the item keeps its own, and a tab still lists it. The rule (14 days from
+  // when it was asked, or from when it was last kept) lives in lib/route.jq alone: the snapshot
+  // stamps each item's cold_at with it, and this file only reads the clock against cold_at.
+  const COLD = { id: "cold", label: "Gone cold", hint: "Asked long ago and still open: keep it on your desk, or drop it" };
   const STATUS = {
     drafting: "Drafting", queued: "Queued", working: "Working", waiting: "Waiting",
     needs: "Needs you", review: "Review", done: "Done", closed: "Closed",
@@ -81,7 +87,9 @@ var AppModel = (function () {
   // Where an item stands: "open" (in Needs me), "sent" (answered, waiting on the XO), "snoozed", "held"
   // (focus mode), or "gone" (acted on here a moment ago; the next snapshot drops it).
   function standing(it, local) {
-    if (local && local[it.key]) return local[it.key]; // "sent" or "snoozed": an action on its way from here
+    // "sent" or "snoozed": an action on its way from here. "kept" (Keep, on an item gone cold) leaves
+    // it where it was: open, and no longer cold (cold below).
+    if (local && local[it.key] && local[it.key] !== "kept") return local[it.key];
     if (it.sent) return "sent";
     if (it.snoozed_until && Date.parse(it.snoozed_until) > Date.now()) return "snoozed";
     if (it.held) return "held";
@@ -108,12 +116,14 @@ var AppModel = (function () {
   // A live permission card a worker is blocked on: the only items with a clock, so they come first
   // (nearest expiry first), ahead of every group.
   const clocked = (it) => it.kind === "permission" && it.blocking && !it.missed;
+  // "Oldest" is the age the row shows: from when it was asked, or from its keep (ageFrom).
+  const since = (it) => { const f = ageFrom(it); return f ? f.at : -Infinity; };
   function ordered(list) {
     const rank = {}; GROUPS.forEach((g, i) => { rank[g.id] = i; });
     return list.slice().sort((a, b) =>
       (clocked(b) ? 1 : 0) - (clocked(a) ? 1 : 0) || (clocked(a) ? a.expires_epoch - b.expires_epoch : 0) ||
       (rank[a.group] ?? 9) - (rank[b.group] ?? 9) || (b.breaking ? 1 : 0) - (a.breaking ? 1 : 0) ||
-      String(a.at || "").localeCompare(String(b.at || "")) || String(a.key).localeCompare(String(b.key)));
+      (since(a) - since(b) || 0) || String(a.key).localeCompare(String(b.key)));
   }
 
   function counts(all, opts) {
@@ -122,9 +132,88 @@ var AppModel = (function () {
     const desk = open.filter((it) => !it.fyi && it.group !== "shipped");
     const c = { all: open.length, desk: desk.length,
       sent: visible(all, Object.assign({}, base, { tab: "sent" })).length,
-      snoozed: visible(all, Object.assign({}, base, { tab: "snoozed" })).length };
+      snoozed: visible(all, Object.assign({}, base, { tab: "snoozed" })).length,
+      cold: desk.filter((it) => cold(it, base)).length };
     GROUPS.forEach((g) => { c[g.id] = open.filter((it) => it.group === g.id).length; });
     return c;
+  }
+
+  // Has the item gone cold? Its cold_at (the snapshot's) has passed, and it was not kept from this
+  // page a moment ago. opts: {now: ms, local: the outbox's standings}.
+  function cold(it, opts) {
+    const o = opts || {};
+    // (an FYI, a shipped task, never goes cold: it asks nothing of the commander)
+    if (!it || !it.cold_at || it.sent || it.fyi || it.group === "shipped") return false;
+    // (kept here: no longer cold; sent or snoozed from here: out of Needs me, so nothing to keep or drop)
+    if (o.local && o.local[it.key]) return false;
+    const t = Date.parse(it.cold_at);
+    return isFinite(t) && t <= (o.now == null ? Date.now() : o.now);
+  }
+  // A list in display order, split: what is fresh, and what has gone cold (folded under its section,
+  // last). Each keeps the list's order.
+  // opts.tab: Sent and Snoozed never fold (they list what is already out of the way).
+  function fold(list, opts) {
+    const o = opts || {};
+    if (o.tab === "sent" || o.tab === "snoozed") return { fresh: list.slice(), cold: [] };
+    const fresh = [], gone = [];
+    for (const it of list) (cold(it, o) ? gone : fresh).push(it);
+    return { fresh, cold: gone };
+  }
+  // A jump to an item from search or a notification lands on it in the All tab. If it has gone
+  // cold there, it sits in the fold, so the fold opens first; otherwise the cursor would find no
+  // such row and fall back to the first one. -> {tab, key, open}.
+  function jump(all, key, opts) {
+    const o = opts || {};
+    const it = (all || []).find((x) => x.key === key);
+    const there = it ? fold(visible([it], { tab: "all", filters: o.filters, local: o.local }), { now: o.now, local: o.local, tab: "all" }) : null;
+    return { tab: "all", key, open: !!there && there.cold.length > 0 };
+  }
+  // Whether this row is shown as gone cold (it sits in the fold): only there do Enter, its row
+  // button and its card's strip keep it. Elsewhere they do what the row's button says.
+  function coldRow(it, folded) { return !!it && !!folded && folded.cold.some((x) => x.key === it.key); }
+  // Where an item's age counts from: when it was asked, or when it was last kept, whichever is
+  // later. -> {at: ms, kept: whether it is the keep} or null.
+  function ageFrom(it) {
+    const a = Date.parse((it && it.at) || ""), k = Date.parse((it && it.kept_at) || "");
+    if (isFinite(k) && (!isFinite(a) || k > a)) return { at: k, kept: true };
+    return isFinite(a) ? { at: a, kept: false } : null;
+  }
+  // The line over an item gone cold: "Asked 20 days ago and still open." (or "Kept ...").
+  function coldLine(it, now) {
+    const f = ageFrom(it);
+    if (!f) return "Asked long ago and still open.";
+    const d = Math.max(0, Math.floor(((now == null ? Date.now() : now) - f.at) / 86400e3));
+    return (f.kept ? "Kept " : "Asked ") + d + (d === 1 ? " day" : " days") + " ago and still open.";
+  }
+  // Drop tells the XO the commander no longer wants it (lib/todo.sh, todo drop). An inbox item or a
+  // draft is ticked off as Mark done ticks it; a task, its ask or a card is only told about
+  // (dropTellsOnly): nothing is closed from here, the XO withdraws or closes it, and the item shows
+  // as sent until then. Never twice: a sent item has nothing left to drop.
+  function dropTellsOnly(it) { return !!it && (it.type === "task" || it.type === "card"); }
+  function droppable(it) {
+    return !!(it && it.ref) && !it.sent && !it.fyi && it.group !== "shipped" && (it.type === "inbox" || it.type === "artifact" || dropTellsOnly(it));
+  }
+  // Keep or Drop, as the outbox sends it: Keep through /snooze (lib/snooze.sh, snooze keep), Drop
+  // through /done (lib/todo.sh, todo drop).
+  // -> {action, body} or null when the item cannot take it.
+  function coldAction(it, verb) {
+    if (verb === "keep" && it && it.ref) return { action: "snooze", body: { ref: it.ref, keep: true } };
+    // (the ref goes as "item", which an older server's done never reads: it refuses with a 400, and
+    // the page says so, rather than ticking an item off with nobody told)
+    if (verb === "drop" && droppable(it)) return { action: "done", body: { item: it.ref, drop: true } };
+    return null;
+  }
+  // What an outbox entry on its way does to its item here: "snoozed", "kept" (back on the desk), or
+  // "sent" (out of Needs me: answered, accepted, done, dropped); an unsnooze puts it back as it was.
+  function localStanding(e) {
+    if (e.action === "snooze") return e.body && e.body.keep ? "kept" : "snoozed";
+    return e.action === "unsnooze" ? undefined : "sent";
+  }
+  // What a row says of the action on its way ("pending", "done" or "failed", from the outbox): a keep
+  // sends nothing to anyone, so its row stays as it was ("sending…" and "sent" would be untrue),
+  // unless it failed.
+  function rowState(st, e) {
+    return st !== "failed" && e && localStanding(e) === "kept" ? null : st;
   }
 
   function projects(all, home) {
@@ -949,7 +1038,7 @@ var AppModel = (function () {
     return !!(own && state && state.page && !state.offline && state.page !== own);
   }
 
-  return { KINDS, GROUPS, STATUS, kind, items, homes, plain, shape, repeats, asks, view, taskIds,
+  return { KINDS, GROUPS, COLD, STATUS, kind, items, homes, cold, fold, coldRow, jump, ageFrom, coldLine, droppable, dropTellsOnly, coldAction, localStanding, rowState, plain, shape, repeats, asks, view, taskIds,
     permitReason, permitLead, permitScope, firstLine, standing, visible, ordered, counts, projects, questions, details,
     primary, answerBody, answered, move, ago, agoText, snoozes, search, askText, headline, bulkPlan, range, promote, linkParts, BOARD, boardItems, boardFilter, boardColumns, initiatives, milestones,
     freshItems, notice, noticeTarget, permitLeft, pageStale,

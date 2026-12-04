@@ -219,6 +219,8 @@ cmd_board() {
      ["ready", "Ready for you", "1;32"], ["shipped", "FYI · Shipped", "1;32"], ["recent", "Recently finished", "1;90"]] as $lanes
     | . as $b
     | ([$b.lanes[][] | (.short_id // "-") | length] | max // 4) as $w
+    # (what has gone cold, as todo and the app fold it: lib/route.jq, 14 days from asked or kept)
+    | ([$b.todo.items[]? | select(.cold) | .ref] | unique) as $cold
     | $lanes[] as [$k, $name, $col]
     | ($b.lanes[$k] // []) as $items
     | select($k != "shipped" or ($items | length) > 0)
@@ -228,7 +230,8 @@ cmd_board() {
        else $items[]
          | ((.short_id // "-") | pad($w) | c("1")) + "  "
            + (if (.project // "") != "" then ("[" + .project + "]" | c("1")) + " " else "" end) + ((.title // .id) | cut(60))
-           + "  " + ("[" + (.reason // .state // "") + (if .held then " · held" else "" end) + "]" | c("2"))
+           + "  " + ("[" + (.reason // .state // "") + (if .held then " · held" else "" end)
+                     + (if (.short_id // "") as $s | $s != "" and ($s | IN($cold[])) then " · gone cold" else "" end) + "]" | c("2"))
            + ((.artifacts // []) | if length == 0 then ""
               else "  " + ("[artifact" + (if length > 1 then "s " else " " end) + (map(.ref) | join(", ")) + "]" | c("1;35")) end)
            + ((.reviews // []) | if length == 0 then ""

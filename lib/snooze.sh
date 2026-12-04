@@ -8,11 +8,18 @@
 # With the store on (CHARTROOM_STORE=sqlite), a new record is a store doc instead (kind snooze,
 # one per ref, the same JSON). Both are read: per ref, the newest by "at" wins, the store's on a
 # tie, so a snooze off in the store ends a snooze from the file.
+#
+# `snooze keep <ref>` is the commander's "still want it" on an item gone cold (lib/route.jq,
+# cold_at): its age starts again, so it is back on the desk for another two weeks. Its own records,
+# apart from snoozes (a later snooze or snooze off never undoes a keep), in keeps.ndjson, append-only:
+#   {"schema":1,"ref":"<id>","at":"<UTC>"}     (at: when it was kept)
+# or with the store on a store doc (kind keep, one per ref). Read as snoozes are: the newest per ref.
 
 CR_SNOOZE_REF_RE='^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$'
 
 snooze_file() { printf '%s/snoozes.ndjson' "$CR_HOME"; }
-snooze_usage() { echo "usage: chartroom snooze <ref> (--for 30m|4h|2d | --until <UTC ISO time>)  |  snooze off <ref>  |  snooze list [--all] [--json]"; }
+keep_file() { printf '%s/keeps.ndjson' "$CR_HOME"; }
+snooze_usage() { echo "usage: chartroom snooze <ref> (--for 30m|4h|2d | --until <UTC ISO time>)  |  snooze off <ref>  |  snooze keep <ref>  |  snooze list [--all] [--json]"; }
 
 # {ref: until} for every snooze still in force (until in the future); --all: the newest per ref.
 snoozes_json() { # [--all]
@@ -25,6 +32,46 @@ snoozes_json() { # [--all]
     | (to_entries | sort_by(.value.at // "", .key) | map(.value))
     | reduce .[] as $r ({}; .[$r.ref] = $r.until)
     | with_entries(select($all or (.value != null and ((.value | fromdateiso8601? // 0) > now))))'
+}
+
+# {ref: kept_at}: when the commander last kept each item (snooze keep), the newest per ref.
+keeps_json() {
+  local f st; f="$(keep_file)"
+  st="$(store_doc_list keep | jq -s -c .)" || exit 1
+  { [[ -f "$f" ]] && cat "$f"; true; } | jq -R -s -c --argjson store "$st" '
+    [split("\n")[] | fromjson? | select(type == "object" and (.ref | type) == "string" and (.at | type) == "string")]
+    | (. + [$store[] | select(type == "object" and (.ref | type) == "string" and (.at | type) == "string")])
+    | reduce .[] as $r ({}; .[$r.ref] = ([.[$r.ref], $r.at] | map(select(. != null)) | max))'
+}
+
+# The ref a keep is recorded under, once it names an item there is: a task by its full id (its
+# short id and its asks find it, as lib/route.jq kept_at_of reads them), a task's ask, a posted card,
+# an open inbox item, an open artifact or an initiative's stories. A ref that names nothing is
+# refused: kept, a typo would say "kept" and the real item would stay cold. Ids are lower case, so
+# one typed in upper case is the same item (an artifact's owner keeps its case).
+keep_ref() { # <ref>
+  local q="$1" t
+  [[ "$q" == */* ]] || q="$(tr '[:upper:]' '[:lower:]' <<<"$q")"
+  if task_exists "$q"; then printf '%s' "$q"; return; fi
+  t="$(jq -r --arg q "$q" '[to_entries[] | select(.value == $q) | .key] | if length == 1 then .[0] else empty end' <<<"$(short_ids_json)")"
+  if [[ -n "$t" ]]; then printf '%s' "$t"; return; fi
+  case "$q" in
+    # (an artifact first: a draft of an inbox item or a task, i-xxxx/<slug> or <task>/<slug>, is no inbox id or ask)
+    */*) artifacts_json --open | jq -e --arg r "$q" 'any(.[]; .ref == $r)' >/dev/null && { printf '%s' "$q"; return; } ;;
+    ev-*) [[ "$q" =~ ^ev-(.+)-[0-9]+$ ]] && task_exists "${BASH_REMATCH[1]}" && { printf '%s' "$q"; return; } ;;
+    q-*) ask_posted_card "$q" >/dev/null 2>&1 && { printf '%s' "$q"; return; } ;;
+    i-*) inbox_items_json | jq -e --arg q "$q" 'any(.waiting[]?; .short_id == $q)' >/dev/null && { printf '%s' "$q"; return; } ;;
+    stories-*) [[ -f "$(init_file "${q#stories-}")" ]] && { printf '%s' "$q"; return; } ;;
+  esac
+  die "snooze keep: no item '$1' to keep (a task, its ask ev-<task>-<n>, a card q-xxxx, an open inbox item i-xxxx or an open artifact <id>/<slug>); nothing was kept"
+}
+
+keep_write() { # <ref>: prints the time it was kept
+  local rec at; at="$(now)"
+  rec="$(jq -n -c --arg r "$1" --arg at "$at" '{schema: 1, ref: $r, at: $at}')"
+  if store_on; then store_doc_put keep "$1" "$rec"; else printf '%s\n' "$rec" >>"$(keep_file)"; fi
+  stamp_changed
+  printf '%s' "$at"
 }
 
 snooze_write() { # <ref> <until|"">
@@ -44,6 +91,10 @@ cmd_snooze() {
     off)
       [[ $# -eq 2 && "$2" =~ $CR_SNOOZE_REF_RE ]] || die "$(snooze_usage)"
       snooze_write "$2" ""; echo "snooze off: $2" ;;
+    keep)
+      [[ $# -eq 2 && "$2" =~ $CR_SNOOZE_REF_RE ]] || die "$(snooze_usage)"
+      local kref at; kref="$(keep_ref "$2")" || exit 1
+      at="$(keep_write "$kref")"; echo "kept $kref at $at: its age starts again" ;;
     *)
       local ref="$1" until="" dur=""; shift
       [[ "$ref" =~ $CR_SNOOZE_REF_RE ]] || die "snooze: '$ref' is not an item's id"

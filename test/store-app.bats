@@ -34,6 +34,43 @@ db() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [print("|
   [ "$(cr snooze list --json | jq -r '.["i-cccc"]')" = 2098-01-01T00:00:00Z ]
 }
 
+@test "keep: a store row once the switch is on; the newest wins across the file and the store; a snooze never undoes it" {
+  local i first second kept
+  i="$(cr todo add "renew the domain")"
+  kept() { cr todo --json | jq -r --arg i "$i" '.items[] | select(.ref == $i) | .kept_at'; }
+  cr todo keep "$i" >/dev/null
+  [ "$(wc -l <"$CHARTROOM_HOME/keeps.ndjson" | tr -d ' ')" = 1 ]
+  first="$(kept)"
+  [[ "$first" =~ ^20[0-9-]{8}T ]]
+  store_on
+  sleep 1 # (a keep's time is to the second)
+  cr todo keep "$i" >/dev/null
+  [ "$(wc -l <"$CHARTROOM_HOME/keeps.ndjson" | tr -d ' ')" = 1 ]
+  [ "$(db "select count(*) from docs where kind = 'keep'")" = 1 ]
+  second="$(kept)"
+  [[ "$second" > "$first" ]]
+  # its own records: a snooze, and a snooze off, leave the keep as it was
+  cr snooze "$i" --for 1h >/dev/null
+  cr snooze off "$i" >/dev/null
+  [ "$(kept)" = "$second" ]
+}
+
+@test "drop: a store row once the switch is on, read beside drops.ndjson; either holds the card sent" {
+  local a b
+  printf '%s\n' '{"title": "Which banner?", "project": "shop", "questions": [{"id": 1, "text": "Red or blue?", "options": ["Red", "Blue"]}]}' >"$BATS_TEST_TMPDIR/card.json"
+  a="$(cr ask "$BATS_TEST_TMPDIR/card.json")"
+  cr todo drop "$a" >/dev/null
+  [ "$(wc -l <"$CHARTROOM_HOME/drops.ndjson" | tr -d ' ')" = 1 ]
+  store_on
+  b="$(cr ask "$BATS_TEST_TMPDIR/card.json")"
+  cr todo drop "$b" >/dev/null
+  [ "$(wc -l <"$CHARTROOM_HOME/drops.ndjson" | tr -d ' ')" = 1 ]
+  [ "$(db "select count(*) from docs where kind = 'drop'")" = 1 ]
+  [ "$(cr app snapshot --json | jq -c --arg a "$a" --arg b "$b" '[.needs[] | select(.ref == $a or .ref == $b) | .sent.dropped]')" = '[true,true]' ]
+  run cr todo drop "$a"
+  [ "$status" -ne 0 ]; [[ "$output" == *"dropped already"* ]]
+}
+
 @test "schema 3 beside an older chartroom: a newer database it may still use is not refused" {
   store_on
   new_task >/dev/null

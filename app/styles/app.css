@@ -277,3 +277,16 @@
 .page-view { display: flex; flex-direction: column; min-height: 0; }
 .page-view .a-head h1 { min-width: 0; }
 .page-frame { flex: 1; width: 100%; min-height: calc(100vh - 140px); border: 0; border-top: 1px solid var(--border); background: #fff; }
+/* Gone cold: asks left open two weeks fold under it, at the bottom of Needs me (Keep or Drop) */
+.a-group-cold { width: 100%; border: 0; border-top: 1px solid var(--border); margin-top: var(--s-4); font: inherit;
+  font-size: var(--fs-xs); font-weight: 600; text-align: left; color: var(--text-2); cursor: pointer; }
+.a-group-cold:hover { color: var(--text); }
+.a-group-cold:focus-visible { outline-offset: -2px; }
+.a-group-cold .caret { transform: rotate(-90deg); transition: transform .12s; }
+.a-group-cold.open .caret { transform: none; }
+.a-group-cold .grow { flex: 1; }
+.a-row-age.cold { color: var(--amber); font-weight: 600; }
+.cold-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin: 0 0 var(--s-3); padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md); background: var(--amber-soft); color: var(--amber); font-size: var(--fs-sm); }
+.cold-line .grow { flex: 1; min-width: 12em; }
+.cold-line .btn { color: var(--text); }

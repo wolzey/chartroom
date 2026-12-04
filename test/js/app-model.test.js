@@ -135,6 +135,109 @@ test("ordered: by group, then breaking first, then oldest first", () => {
   assert.deepStrictEqual(list.map((x) => x.id), ["ev-a-1", "q-77aa", "ev-e-3", "fix-b"]);
 });
 
+// Gone cold: the rule is lib/route.jq's (cold_at: 14 days from when an item was asked, or from when it
+// was last kept). The snapshot stamps each item with it, as coldItem does here through jq, and the
+// model folds by it.
+const { execFileSync } = require("child_process");
+const DAY = 86400e3;
+const isoS = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+function coldAt(at, kept) {
+  const out = execFileSync("jq", ["-n", "-r", "-L", require("path").join(__dirname, "../../lib"), "--arg", "at", at, "--arg", "kept", kept || "",
+    'include "route"; cold_at($at; (if $kept == "" then null else $kept end)) // ""'], { encoding: "utf8" }).trim();
+  return out || null;
+}
+function coldItem(id, kind, askedDaysAgo, now, keptDaysAgo) {
+  const at = isoS(now - askedDaysAgo * DAY), kept_at = keptDaysAgo == null ? null : isoS(now - keptDaysAgo * DAY);
+  return { id, key: "acme:" + id, home: "acme", hue: 1, ref: id, card: kind === "inbox" ? id : null, type: kind === "inbox" ? "inbox" : "task",
+    kind, group: kind === "review" ? "finished" : "decide", title: "Item " + id, at, kept_at, cold_at: coldAt(at, kept_at) };
+}
+
+test("gone cold: 13 days stays, 14 folds, Keep at day 20 brings it back, Drop takes it off with a tell to the XO", () => {
+  const now = Date.parse("2026-06-01T12:00:00Z");
+  const fresh = coldItem("i-0d13", "inbox", 13, now);
+  const old = coldItem("i-0d14", "inbox", 14, now);
+  const kept = coldItem("i-0d20", "inbox", 20, now, 0); // asked 20 days ago, kept just now
+  const task = coldItem("rev-1", "review", 30, now);
+  const all = [fresh, old, kept, task];
+  // 13 days stays on the desk; 14 folds under Gone cold, a finished task as well
+  assert.strictEqual(M.cold(fresh, { now }), false);
+  assert.strictEqual(M.cold(old, { now }), true);
+  assert.strictEqual(M.cold(task, { now }), true);
+  // kept at day 20: back on the desk for another 14 days, then cold again
+  assert.strictEqual(M.cold(kept, { now }), false);
+  assert.strictEqual(M.cold(kept, { now: now + 13 * DAY }), false);
+  assert.strictEqual(M.cold(kept, { now: now + 14 * DAY }), true);
+  // the list, split: the fresh in their groups, what has gone cold last (each in the list's order)
+  // (oldest first by the age the row shows: the item kept just now is the youngest of its group)
+  const f = M.fold(M.ordered(M.visible(all, { tab: "all" })), { now, tab: "all" });
+  assert.deepStrictEqual(f.fresh.map((x) => x.id), ["i-0d13", "i-0d20"]);
+  assert.deepStrictEqual(f.cold.map((x) => x.id), ["i-0d14", "rev-1"]);
+  // Enter and a row's button keep only a row shown as gone cold, in a tab that folds
+  assert.deepStrictEqual([M.coldRow(old, f), M.coldRow(task, f), M.coldRow(fresh, f), M.coldRow(kept, f), M.coldRow(null, f)], [true, true, false, false, false]);
+  // Sent and Snoozed never fold: a snoozed item that has gone cold shows its own button there, and Enter does that
+  const snoozedOld = Object.assign(coldItem("i-0d30", "inbox", 30, now), { snoozed_until: "2999-01-01T00:00:00Z" });
+  const inSnoozed = M.visible(all.concat([snoozedOld]), { tab: "snoozed" });
+  assert.deepStrictEqual(inSnoozed.map((x) => x.id), ["i-0d30"]);
+  assert.strictEqual(M.cold(snoozedOld, { now }), true);
+  const fs = M.fold(inSnoozed, { now, tab: "snoozed" });
+  assert.deepStrictEqual([fs.fresh.length, fs.cold.length, M.coldRow(snoozedOld, fs)], [1, 0, false]);
+  assert.deepStrictEqual(M.fold([old], { now, tab: "sent" }).cold, []);
+  // a jump from search or a notification to an item in the fold opens the fold first (else the
+  // cursor finds no such row and lands on the first one); to a fresh, kept or unknown one it does not
+  assert.deepStrictEqual(M.jump(all, old.key, { now }), { tab: "all", key: old.key, open: true });
+  assert.deepStrictEqual(M.jump(all, task.key, { now }).open, true);
+  assert.deepStrictEqual([fresh, kept].map((x) => M.jump(all, x.key, { now }).open), [false, false]);
+  assert.strictEqual(M.jump(all, old.key, { now, local: { [old.key]: "kept" } }).open, false);
+  assert.strictEqual(M.jump(all, "acme:i-gone", { now }).open, false);
+  assert.deepStrictEqual([M.counts(all, { now }).all, M.counts(all, { now }).cold], [4, 2]);
+  // its line says how long it has waited
+  assert.strictEqual(M.coldLine(old, now), "Asked 14 days ago and still open.");
+  assert.strictEqual(M.coldLine(kept, now + 3 * DAY), "Kept 3 days ago and still open.");
+  // Keep from the page: the snooze endpoint's keep; the item is back on the desk at once, open, not cold
+  const k = M.coldAction(old, "keep");
+  assert.deepStrictEqual(k, { action: "snooze", body: { ref: "i-0d14", keep: true } });
+  const keptHere = { [old.key]: M.localStanding(k) };
+  assert.strictEqual(M.standing(old, keptHere), "open");
+  assert.strictEqual(M.cold(old, { now, local: keptHere }), false);
+  assert.deepStrictEqual(M.fold(M.ordered(M.visible(all, { tab: "all", local: keptHere })), { now, local: keptHere }).cold.map((x) => x.id), ["rev-1"]);
+  // a plain snooze still snoozes
+  assert.strictEqual(M.localStanding({ action: "snooze", body: { ref: "i-0d14", for: "1h" } }), "snoozed");
+  // Drop: the done endpoint's drop (the server's todo drop ticks it off and tells the XO); it leaves Needs me at once
+  const d = M.coldAction(old, "drop");
+  assert.deepStrictEqual(d, { action: "done", body: { item: "i-0d14", drop: true } });
+  const dropped = { [old.key]: M.localStanding(d) };
+  assert.strictEqual(M.standing(old, dropped), "sent");
+  assert.ok(!M.visible(all, { tab: "all", local: dropped }).some((x) => x.id === "i-0d14"));
+  assert.strictEqual(M.counts(all, { now, local: dropped }).cold, 1);
+  // Drop on a task, its ask or a card: the same done/drop, but the server only tells the XO (nothing
+  // is closed from here); an inbox item or a draft is ticked off as well
+  assert.deepStrictEqual([M.droppable(task), M.dropTellsOnly(task), M.dropTellsOnly(old)], [true, true, false]);
+  assert.deepStrictEqual(M.coldAction(task, "drop"), { action: "done", body: { item: "rev-1", drop: true } });
+  assert.deepStrictEqual(M.coldAction(task, "keep"), { action: "snooze", body: { ref: "rev-1", keep: true } });
+  const card = Object.assign(coldItem("q-0c01", "decide", 20, now), { type: "card" });
+  assert.deepStrictEqual([M.droppable(card), M.dropTellsOnly(card)], [true, true]);
+  assert.strictEqual(M.droppable(Object.assign({}, old, { type: "artifact", kind: "artifact", ref: "i-0d14/note" })), true);
+  // nothing else drops: a permission card, a story approval (neither ever folds) or an item with no ref
+  assert.deepStrictEqual([{ type: "permit" }, { type: "initiative", kind: "stories" }, { ref: null }]
+    .map((x) => M.droppable(Object.assign({}, old, x))), [false, false, false]);
+  // once the snapshot shows the drop (sent, until the XO withdraws or closes it), it is neither cold
+  // nor droppable: it sits in Sent, and is never dropped twice
+  const sentTask = Object.assign({}, task, { sent: { at: "2026-06-01T12:00:00Z", via: "app", told: "cm-0d01", dropped: true, words: "The commander dropped task rev-1 …" } });
+  assert.deepStrictEqual([M.standing(sentTask), M.cold(sentTask, { now }), M.droppable(sentTask)], ["sent", false, false]);
+  assert.deepStrictEqual(M.visible([sentTask, fresh], { tab: "sent" }).map((x) => x.id), ["rev-1"]);
+  assert.deepStrictEqual(M.fold(M.visible([sentTask, fresh], { tab: "all" }), { now, tab: "all" }).cold, []);
+  // what the snapshot never stamps (a permission card, a breaking item) never folds
+  assert.strictEqual(M.cold(Object.assign({}, old, { cold_at: null }), { now }), false);
+  // the rule itself: 14 days after the later of asked and kept
+  assert.strictEqual(coldAt("2026-01-01T00:00:00Z", null), "2026-01-15T00:00:00Z");
+  assert.strictEqual(coldAt("2026-01-01T00:00:00Z", "2026-01-21T00:00:00Z"), "2026-02-04T00:00:00Z");
+  // a keep on its way says nothing on its row (nothing was sent), unless it failed; an answer says sending, then sent
+  const keepE = { key: "acme:i-0d20", action: "snooze", body: { ref: "i-0d20", keep: true } };
+  const answerE = { key: "acme:i-0d20", action: "tell", body: { re: "i-0d20" } };
+  assert.deepStrictEqual(["pending", "done", "failed"].map((st) => M.rowState(st, keepE)), [null, null, "failed"]);
+  assert.deepStrictEqual(["pending", "done", "failed"].map((st) => M.rowState(st, answerE)), ["pending", "done", "failed"]);
+});
+
 test("questions: a worker's options come from its own words, the recommendation marked", () => {
   const it = M.items(state).find((x) => x.id === "ev-a-1");
   const qs = M.questions(it, EF);

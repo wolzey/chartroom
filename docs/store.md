@@ -33,6 +33,11 @@ So are the app's records, each kept as the JSON its file would hold, under its o
 from before are still read beside them.
 - **Snoozes:** one per ref. The newest by time wins across `snoozes.ndjson` and the store, so a
   snooze off ends an old file snooze.
+- **Keeps:** one per ref (doc kind `keep`): when the commander last kept an item gone cold. The
+  newest wins across `keeps.ndjson` and the store. A snooze never touches one.
+- **Drops:** one per ref (doc kind `drop`): the commander dropped a task, its ask or a card, and the
+  XO was told (`at`, `via`, `told`, `words`). Nothing was closed; the app shows the item as sent
+  until the XO acts. The newest wins across `drops.ndjson` and the store.
 - **Cards and answers:** the XO's `q-` cards (`questions/`). An answer lives where its card does,
   so the first answer wins in one place: a worker's ask follows its task, an inbox item's follows
   the item.

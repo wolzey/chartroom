@@ -182,6 +182,7 @@ Each machine has its own install and its own home. To set one up, or to update i
 curl -fsSL https://raw.githubusercontent.com/wolzey/chartroom/main/install.sh | bash   # update = re-run
 chartroom install-skills --claude --agents   # once; the links follow the checkout, so updates need no re-link
 chartroom doctor
+chartroom app stop && chartroom app serve --daemon   # after an update: the app server runs the new code
 ```
 
 - **Share settings, not state.** `~/.config/chartroom/config` (home path, project roots,
@@ -379,6 +380,8 @@ chartroom todo                        # the list (--json for the views; --all wi
 chartroom todo done i-7f3a            # removes the inbox line
 chartroom todo done 21ba/reply-to-the-review   # marks the artifact done
 chartroom todo add --project shop "renew the cert by 2026-10-22"   # your own item, kept as an inbox item
+chartroom todo keep i-7f3a            # gone cold, still wanted: its age starts again
+chartroom todo drop i-7f3a            # gone cold, not wanted: ticked off, and the XO is told (a task: only told)
 ```
 
 ```
@@ -400,6 +403,14 @@ chartroom todo add --project shop "renew the cert by 2026-10-22"   # your own it
   message to send promotes to its own line after its question is answered. A task is never ticked
   here: a decision, blocker or failure clears when the XO relays your answer, and finished work
   when you accept (`chartroom accept`) or close it.
+- **Gone cold.** What was asked 14 days ago or more comes last, under a `gone cold` line, as the
+  app's Needs me folds it. `todo keep <ref>` starts its age again (another 14 days on the
+  list). `todo drop <ref>` tells the XO you dropped it. An inbox item (with its folded drafts) or
+  a draft is ticked off first, as `todo done` does. A task, its question (`ev-<task>-<n>`) or a
+  card (`q-`) is only told about: the XO withdraws the card, or closes or parks the task (and asks
+  before it discards work that has not landed). It leaves the list, under a `dropped` line, until
+  the XO acts, and is never dropped twice. `todo keep` and `todo drop` refuse a ref that names
+  no item. `chartroom board` marks the same items `gone cold` in Needs you.
 - **Focus mode.** While `chartroom focus` is on, the list shows only what focus mode does not
   hold, and the focus line says how many items it holds (`--all` shows them). Focus mode alone
   decides what is held: urgency only orders the list. An artifact follows its owner's card. The

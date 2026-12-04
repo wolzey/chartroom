@@ -27,6 +27,10 @@ function quickLabel(it) {
 
 // The title a person reads: tidied of chartroom's ids and paths (model.js, view).
 const titleOf = (it) => (it.view && it.view.title) || it.title;
+// A row's age: from when it was asked, or last kept (Keep starts it again).
+const ageOf = (it) => { const f = M.ageFrom(it); return f ? new Date(f.at).toISOString() : it.at; };
+// The quick view says when it was asked, and when it was kept if that is later (its age counts from it).
+const keptAgo = (it) => { const f = M.ageFrom(it); return f && f.kept ? " · kept " + M.agoText(new Date(f.at).toISOString()) : ""; };
 
 // The rest of a card after its title: what introduces the list, the list (several questions or
 // steps, one a line), and the remainder, folded when it is long.
@@ -50,7 +54,7 @@ function sentLine(it) {
   return it.sent.via === "terminal" ? "answered in the terminal" : "sent · not read yet";
 }
 
-function Row({ it, i, sel, ob, picked, picking, onSelect, onQuick, onPick, prs }) {
+function Row({ it, i, sel, ob, picked, picking, onSelect, onQuick, onPick, prs, cold }) {
   const pending = ob === "pending";
   const sent = ob === "failed" ? null : pending ? "sending…" : sentLine(it) || (ob === "done" ? "sent · not read yet" : null);
   return html`<div class=${"a-row" + (sel ? " sel" : "") + (pending ? " pending" : "") + (picked ? " picked" : "") + (picking ? " picking" : "")}
@@ -63,10 +67,10 @@ function Row({ it, i, sel, ob, picked, picking, onSelect, onQuick, onPick, prs }
     <span class="a-row-title"><span class="truncate"><${Linked} text=${titleOf(it)} /></span><${PrBadges} urls=${it.prs} prs=${prs} max=${2} /></span>
     <span class="a-row-quick">${ob === "failed" ? html`<span class="sent-st failed">not sent · see above</span>` : sent
       ? html`<span class=${"sent-st" + (it.sent && it.sent.read_by_xo ? " read" : "")}>${sent}</span>`
-      : html`<button class="btn sm" title="Enter" onClick=${(e) => { e.stopPropagation(); onQuick(it); }}>${quickLabel(it)}</button>`}</span>
+      : html`<button class="btn sm" title="Enter" onClick=${(e) => { e.stopPropagation(); onQuick(it); }}>${cold ? "Keep" : quickLabel(it)}</button>`}</span>
     <span class="a-row-meta"><${HomeTag} name=${it.home} hue=${it.hue} />${it.project ? html`<span class="a-row-init truncate">${it.project}</span>` : null}</span>
     <span class="a-row-m">${it.short_id || ""}</span>
-    <span class="a-row-age">${it.kind === "permission" ? html`<${Clock} it=${it} short=${true} />` : M.ago(it.at)}</span>
+    <span class=${"a-row-age" + (cold ? " cold" : "")}>${it.kind === "permission" ? html`<${Clock} it=${it} short=${true} />` : M.ago(ageOf(it))}</span>
   </div>`;
 }
 
@@ -158,16 +162,26 @@ function FinishedHead({ g, items, onAcceptAll }) {
   </div>`;
 }
 
-export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, counts, sel, setSel, ob, onQuick, notices, picked, onPick, onPickAll, prs, onAcceptAll }) {
+// Gone cold's heading: folded by default, with its count; a click unfolds it at the bottom.
+function ColdHead({ n, open, setOpen }) {
+  return html`<button class=${"a-group a-group-cold" + (open ? " open" : "")} title=${M.COLD.hint} aria-expanded=${open}
+      onClick=${() => setOpen(!open)}>
+    <span class="caret"></span><span>${M.COLD.label}</span><span class="count">${n}</span><span class="grow"></span>
+    <span class="faint a-group-note">${open ? "Hide" : "Keep or drop"}</span></button>`;
+}
+
+export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, counts, sel, setSel, ob, onQuick, notices, picked, onPick, onPickAll, prs, onAcceptAll, cold, coldOpen, setColdOpen }) {
   const picking = picked.size > 0;
   const allPicked = list.length > 0 && list.every((it) => picked.has(it.key));
   const tabs = [{ id: "all", label: "All", count: counts.all }]
     .concat(M.GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] })))
     .concat([{ id: "sent", label: "Sent", count: counts.sent || null }]);
   if (counts.snoozed) tabs.push({ id: "snoozed", label: "Snoozed", count: counts.snoozed });
-  const homesWith = new Set(list.map((it) => it.home)).size;
+  const gone = cold || [];
+  const coldKeys = new Set(gone.map((it) => it.key));
+  const homesWith = new Set(list.concat(gone).map((it) => it.home)).size;
   let rows = [], i = 0;
-  if (!list.length) {
+  if (!list.length && !gone.length) {
     rows = filters.home || filters.project || tab !== "all"
       ? html`<${Empty} title="Nothing here" text="Nothing matches. Everything else is still in All.">
           <button class="btn" onClick=${() => { setFilters({}); setTab("all"); }}>Show all</button></${Empty}>`
@@ -176,7 +190,7 @@ export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, 
     rows = list.map((it) => html`<${Row} key=${it.key} it=${it} i=${i} sel=${i++ === sel} ob=${ob[it.key]} picked=${picked.has(it.key)} picking=${picking} onSelect=${setSel} onQuick=${onQuick} onPick=${onPick} prs=${prs} />`);
   } else {
     for (const g of M.GROUPS) {
-      const inG = list.filter((it) => it.group === g.id);
+      const inG = list.filter((it) => it.group === g.id && !coldKeys.has(it.key));
       if (!inG.length) continue;
       rows.push(g.id === "finished"
         ? html`<${FinishedHead} key=${"g-" + g.id} g=${g} items=${inG} onAcceptAll=${onAcceptAll} />`
@@ -186,10 +200,20 @@ export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, 
         rows.push(html`<${Row} key=${it.key} it=${it} i=${k} sel=${k === sel} ob=${ob[it.key]} picked=${picked.has(it.key)} picking=${picking} onSelect=${setSel} onQuick=${onQuick} onPick=${onPick} prs=${prs} />`);
       }
     }
+    // what has gone cold, last: folded, its rows are not in the list at all (main.js)
+    if (gone.length) {
+      rows.push(html`<${ColdHead} key="g-cold" n=${gone.length} open=${!!coldOpen} setOpen=${setColdOpen} />`);
+      if (coldOpen) {
+        for (const it of gone) {
+          const k = i++;
+          rows.push(html`<${Row} key=${it.key} it=${it} i=${k} sel=${k === sel} ob=${ob[it.key]} picked=${picked.has(it.key)} picking=${picking} onSelect=${setSel} onQuick=${onQuick} onPick=${onPick} prs=${prs} cold=${true} />`);
+        }
+      }
+    }
   }
   return html`<main class="a-main">
     <header class="a-head">
-      <div class="a-head-l"><h1>Needs me</h1><span class="faint">${counts.desk != null ? counts.desk : counts.all} ${(counts.desk != null ? counts.desk : counts.all) === 1 ? "item" : "items"}${counts.shipped ? " · " + counts.shipped + " shipped" : ""}${homesWith > 1 ? " · " + homesWith + " homes" : ""}</span></div>
+      <div class="a-head-l"><h1>Needs me</h1><span class="faint">${counts.desk != null ? counts.desk : counts.all} ${(counts.desk != null ? counts.desk : counts.all) === 1 ? "item" : "items"}${counts.cold ? " · " + counts.cold + " gone cold" : ""}${counts.shipped ? " · " + counts.shipped + " shipped" : ""}${homesWith > 1 ? " · " + homesWith + " homes" : ""}</span></div>
       <${Tabs} tabs=${tabs} active=${tab} onPick=${(t) => { setTab(t); setSel(0); }} />
     </header>
     <div class="a-toolbar">
@@ -207,7 +231,19 @@ export function NeedsList({ all, list, tab, setTab, filters, setFilters, homes, 
 
 // An item's question and the controls that answer it: the quick view's body, and the ticket's
 // banner when the task waits on the commander.
-export function AskBody({ it, picks, setPick, note, setNote, busy, onAct, onDetails, snoozeAnchorRef, snoozeOpen, setSnoozeOpen, prs, hidePrs, undelivered, toast, onDoneArtifact }) {
+export function AskBody(props) {
+  const { it, cold, busy, onAct } = props;
+  if (!cold || !it || it.sent) return html`<${AskControls} ...${props} />`;
+  // an item gone cold asks first whether it is still wanted; its own controls stay below
+  return html`<div class="cold-line"><span class="grow">${M.coldLine(it)} Still want it?</span>
+      <button class="btn sm" disabled=${busy} title="Back on your desk; its age starts again" onClick=${() => onAct(it, { type: "keep" })}>Keep <kbd>↵</kbd></button>
+      ${M.droppable(it) ? html`<button class="btn sm ghost" disabled=${busy}
+        title=${M.dropTellsOnly(it) ? "The XO is told you no longer want it, and withdraws or closes it; nothing is closed from here" : "Ticked off, and the XO is told you no longer want it"}
+        onClick=${() => onAct(it, { type: "drop" })}>Drop</button>` : null}</div>
+    <${AskControls} ...${props} />`;
+}
+
+function AskControls({ it, picks, setPick, note, setNote, busy, onAct, onDetails, snoozeAnchorRef, snoozeOpen, setSnoozeOpen, prs, hidePrs, undelivered, toast, onDoneArtifact }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const noteRef = useRef(null);
   useEffect(() => { setConfirmClose(false); }, [it && it.key]);
@@ -326,7 +362,7 @@ export function QuickView(props) {
   return html`<aside class=${"a-detail" + (open ? " open" : "")} aria-label="Quick view">
     <div class="a-detail-h">
       <${Pill} kind=${it.kind} text=${it.sub ? M.kind(it.kind).label + " · " + it.sub : null} />
-      <span class="faint">${M.agoText(it.at)}</span><span class="grow"></span>
+      <span class="faint">${M.agoText(it.at)}${keptAgo(it)}</span><span class="grow"></span>
       ${it.task || it.kind === "round" ? html`<button class="btn ghost sm od" title="Open details (o)" onClick=${() => onDetails(it)}><span class="od-ic"></span>Open details</button>` : null}
       <button class="btn ghost icon qv-close" aria-label="Close" onClick=${onClose}>×</button>
     </div>
