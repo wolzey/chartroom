@@ -35,7 +35,7 @@ def focus_item($f):
 def focus_marks($f; $kind; $brk):
   if $f == null then {in_focus: true, held: false}
   else ($brk or focus_item($f)) as $in
-    | {in_focus: $in, held: (($in | not) and ($kind == "inbox" or (.state | test("^(decision|blocked|failed|awaiting-input|review)$"))))}
+    | {in_focus: $in, held: (($in | not) and ($kind == "inbox" or (((.review_of // "") == "") and (.state | test("^(decision|blocked|failed|review)$")))))}
   end;
 def focus_dur: floor as $s
   | def two($big; $bu; $small; $su): "\($big)\($bu)" + (if $small > 0 then "\($small)\($su)" else "" end);

@@ -232,10 +232,12 @@ chartroom focus off             # ends it and lists what was held
 ```
 
 - **What is held.** While a focus is on, an item of a project out of focus is held when it would
-  ask something of you: a task in `decision`, `blocked`, `failed`, `awaiting-input` or `review`, or
-  a "Waiting on the commander" inbox item. The count is exactly that, read from disk, so
-  `status`, `board`, the app and the crew views always agree. Workers in other projects
-  keep working: focus changes what reaches you, not what runs.
+  ask something of you: a non-review task in `decision`, `blocked`, `failed` or `review`, a
+  "Waiting on the commander" inbox item, or (on the board, in `todo`, and in the app) an unowned
+  draft (`message`/`runbook`). Cold reviews (`review_of` set) and `awaiting-input` tasks are not
+  held (`--breaking` items are never held either). `board`, `todo`, and the app count held unowned
+  drafts too, while `status` counts tasks and inbox items. Workers in other projects keep working:
+  focus changes what reaches you, not what runs.
 - **Which projects.** The names `status` prints, comma-separated. A project is in focus when it
   equals a name or starts with `<name>-` (case-insensitive), so `webapp` covers `webapp-api` but
   not `webapps`. `chartroom focus <name>` says what it covers, and warns when nothing open
@@ -366,8 +368,11 @@ What you owe the crew, in one list, made from the records chartroom already keep
 typed in twice:
 
 - open inbox items under "Waiting on the commander" (the XO's questions, and your own items);
-- open artifacts to send (`message`) or run (`runbook`); notes are not on it;
-- tasks waiting on your word: a `decision`, a `blocked` worker, finished work in `review` (`ready`).
+- open artifacts to send (`message`) or run (`runbook`): one owned by an open ask folds inside that
+  ask as an indented `↳` sub-line (not a second top-level item), while one whose owner has no open
+  ask stays its own line; notes and pages are not on the list;
+- non-review tasks waiting on your word: a `decision`, a `blocked` or `failed` worker, finished
+  work in `review` (`ready`), and any `--breaking` report.
 
 ```bash
 chartroom todo                        # the list (--json for the views; --all with focus mode's held items)
@@ -379,7 +384,9 @@ chartroom todo add --project shop "renew the cert by 2026-10-22"   # your own it
 ```
 ☐ 9c1e    [billing] blocked: prod is down, need the DB password  breaking  2h
 ☐ i-7f3a  [legal] sign the NDA by 2026-10-22  due 2026-10-22  1d
+  ↳ i-7f3a/cover-note  send: Cover note for legal
 ☐ 108a    [shop] decide: pick A or B (recommend A)  3d
+☐ 4c2d    [api] failed: schema migration aborted  1h
 ☐ 21ba/reply-to-the-review  [shop] send: Reply to the review  5h
 ```
 
@@ -388,10 +395,11 @@ chartroom todo add --project shop "renew the cert by 2026-10-22"   # your own it
   `not before 2026-10-19 06:00Z`; a date on or before the day the item was written, such as
   `(asked 2026-10-17)`, is a record, not a due date), then oldest first.
 - **Ticking off.** `todo done` changes the record the item came from: it removes the inbox line
-  (the section reads `- (none)` again once it is empty) or marks the artifact done. An inbox
-  item's artifacts outlive its line, so a message to send stays on the list after its question is
-  answered. A task is never ticked here: a decision clears when the XO relays your answer, and
-  finished work when you accept (`chartroom accept`) or close it.
+  (the section reads `- (none)` again once it is empty) or marks the artifact done (including a
+  folded `↳` draft by its `<owner>/<slug>` ref). An inbox item's artifacts outlive its line, so a
+  message to send promotes to its own line after its question is answered. A task is never ticked
+  here: a decision, blocker or failure clears when the XO relays your answer, and finished work
+  when you accept (`chartroom accept`) or close it.
 - **Focus mode.** While `chartroom focus` is on, the list shows only what focus mode does not
   hold, and the focus line says how many items it holds (`--all` shows them). Focus mode alone
   decides what is held: urgency only orders the list. An artifact follows its owner's card. The

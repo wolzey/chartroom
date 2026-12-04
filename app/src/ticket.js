@@ -223,11 +223,19 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
     </header>
     <div class="page-body task-body">
       <div class="task-title"><${Status} status=${o.status} only=${true} /><h1><${Linked} text=${o.title} /></h1></div>
+      ${o.review_of ? html`<p class="faint">Cold review of <a class="link" href=${"#/t/" + encodeURIComponent(home) + "/" + encodeURIComponent(o.review_of)}>${o.review_of}</a></p>` : null}
       ${o.warning ? html`<p class="warn-t">${o.warning}</p>` : null}
       <div class="ticket-banner">${banner}</div>
 
       ${prUrls.length ? html`<section class="t-sec t-prs"><div class="sec-h"><h2 class="i-h">Pull requests <span class="count">${prUrls.length}</span></h2></div>
         <div class="pr-list">${prUrls.map((u) => html`<${PrCard} key=${u} url=${u} pr=${prs[u]} />`)}</div></section>` : null}
+
+      ${(o.reviews || []).length ? html`<section class="t-sec"><div class="sec-h"><h2 class="i-h">Reviews <span class="count">${o.reviews.length}</span></h2></div>
+        <ul class="art-list">${o.reviews.map((r) => html`<li key=${r.id} class="art-i"><div class="row-flex wrap">
+          <span class="art-k">${r.state}</span>
+          <a class="art-t" href=${"#/t/" + encodeURIComponent(home) + "/" + encodeURIComponent(r.id)}>${r.title || r.short_id}</a>
+          <span class="faint">${r.short_id}${r.last_at ? " · " + M.agoText(r.last_at) : ""}</span></div>
+          ${r.last ? html`<p class="faint art-d"><${Linked} text=${M.plain(r.last)} /></p>` : null}</li>`)}</ul></section>` : null}
 
       ${(o.decisions || []).length ? html`<section class="t-sec t-decs"><div class="sec-h"><h2 class="i-h">Decisions <span class="count">${o.decisions.length}</span></h2></div>
         <p class="faint dec-lede">What you answered for this task, newest first.</p>

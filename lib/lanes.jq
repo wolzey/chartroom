@@ -13,16 +13,18 @@
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
-#                commander's accept or close); inbox "Waiting ..." items; unowned message/runbook
-#                artifacts (F2). Cold reviews (review_of set, B1), awaiting-input (A5), approvals
-#                (E3) and drafts owned by an open ask (F1) never land here.
+#                commander's accept or close); any --breaking task (A20, even a cold review);
+#                inbox "Waiting ..." items; unowned message/runbook artifacts (F2). Non-breaking
+#                cold reviews (review_of set, B1) stay in non-desk lanes; awaiting-input (A5),
+#                approvals (E3) and drafts owned by an open ask (F1) never land here.
 #   in_progress  working, drafting, awaiting-input (for the second mate / XO), or waiting (a
 #                stopped worker inside its `waiting` window; the card carries what it waits on
 #                and until when)
-#   on_hold      stopped-silent or waiting-overdue; working/done whose last event (other than
-#                the worker's own `waiting` event) says it waits on a person;
-#                done with an open PR that still needs someone's review (from gh)
-#   ready        done (accepted by the commander), not closed, nothing above applies
+#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in failed/blocked/decision;
+#                working/done whose last event (other than the worker's own `waiting` event) says
+#                it waits on a person; done with an open PR that still needs someone's review (from gh)
+#   ready        done (accepted by the commander), or a finished cold review (review_of set in review),
+#                not closed, nothing above applies
 #   recent       closed within $hours, or done with every known PR merged/closed (gh)
 #
 # Every card carries in_focus and held from its row or inbox item (lib/focus.sh), and breaking
@@ -37,15 +39,10 @@ def waits_on_person:
 def priority: {"decision": 0, "blocked": 1, "failed": 2, "review": 3}[.] // 4;
 def attached($type; $owner): [$artifacts[] | select(.owner_type == $type and .owner == $owner)
   | {ref, owner_type, owner, slug, title, kind, updated}];
-# Same rule as FOCUS_JQ in lib/focus.sh, for unowned artifact cards when focus mode is on.
-def focus_in($f): (. // "" | ascii_downcase) as $p | any($f.projects[]; . as $n | $p == $n or ($p | startswith($n + "-")));
-def focus_item($f):
-  ([.title, .text, .id] | map(select(type == "string")) | join(" ")) as $t
-  | (.project | focus_in($f))
-    and (($f.scope // []) | length == 0 or any(.[]; . as $w | $t | test("(^|[^A-Za-z0-9])" + ($w | gsub("\\."; "\\.")) + "($|[^A-Za-z0-9])"; "i")));
 
 now as $now
 | ($now - ($hours * 3600)) as $since
+| . as $raw_rows
 | map(
     . as $t
     | ($t | route_task) as $rt
@@ -62,9 +59,12 @@ now as $now
        artifacts: attached("task"; $t.id),
        breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: ($t.held // false)}
     | .lane = (
-        if $rt.rule == "B1" then null
-        elif $t.state == "closed" then (if $closed_at != null and $closed_at >= $since then "recent" else null end)
+        if $t.state == "closed" then (if $closed_at != null and $closed_at >= $since then "recent" else null end)
         elif $rt.route == "desk" then "needs_you"
+        elif $rt.rule == "B1" then
+          (if $t.state == "stopped-silent" or $t.state == "waiting-overdue" or $t.state == "failed" or $t.state == "blocked" or $t.state == "decision" then "on_hold"
+           elif $t.state == "review" or $t.state == "done" then "ready"
+           else "in_progress" end)
         elif $t.state == "stopped-silent" or $t.state == "waiting-overdue" then "on_hold"
         elif $t.state == "waiting" or $t.state == "awaiting-input" then "in_progress"
         elif $t.state == "done" then
@@ -78,8 +78,9 @@ now as $now
         elif .lane == "on_hold" then
           (if $t.state == "stopped-silent" then "stopped without reporting"
            elif $t.state == "waiting-overdue" then "waiting overdue"
+           elif $rt.rule == "B1" and ($t.state == "failed" or $t.state == "blocked" or $t.state == "decision") then "cold review (\($t.state))"
            elif $in_review then "PR awaiting review" else "waiting on someone" end)
-        elif .lane == "ready" then "accepted"
+        elif .lane == "ready" then (if $rt.rule == "B1" then "cold review" else "accepted" end)
         elif .lane == "recent" then (if $merged then "merged" else "closed" end)
         elif $t.state == "drafting" then "drafting the brief"
         elif $t.state == "waiting" then "waiting"
@@ -93,18 +94,13 @@ now as $now
        lane: "needs_you", state: "inbox", reason: "waiting on you (inbox)", prs: [], files: [],
        artifacts: (if .value.short_id then attached("inbox"; .value.short_id) else [] end),
        breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)})) as $waiting
-| (([$tasks[] | select(.lane == "needs_you") | {key: ask_key("task"; .id), value: true}]
-    + [$waiting[] | select(.short_id != null) | {key: ask_key("inbox"; .short_id), value: true}])
-   | map(select(.key != null)) | from_entries) as $open_asks
+| open_asks($raw_rows; ($inbox.waiting // [])) as $open_asks
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
     | (first($tasks[] | select(.id == $a.owner and $a.owner_type == "task")) // null) as $oc
     | (((.title // "") | test("^\\[breaking\\] "; "i")) or ($oc.breaking // false)) as $brk
-    | (if $focus == null then true
-       elif $brk then true
-       elif $oc != null then ($oc.in_focus != false)
-       else ({project: (.project // null), title: (.title // "")} | focus_item($focus)) end) as $inf
+    | artifact_held($focus; $oc) as $held
     | {type: "artifact", id: .ref, short_id: .ref, kind: .kind,
        owner_type: .owner_type, owner: .owner, slug: .slug,
        project: (.project // $oc.project // null), title: (.title // .ref),
@@ -112,7 +108,7 @@ now as $now
        lane: "needs_you", state: "artifact",
        reason: (if .kind == "message" then "draft to send" else "runbook to run" end),
        prs: [], files: [], artifacts: [],
-       breaking: $brk, in_focus: $inf, held: ($focus != null and ($inf | not))}] as $desk_artifacts
+       breaking: $brk, in_focus: ($held | not), held: $held}] as $desk_artifacts
 | def by_recent: sort_by(.last_at // "") | reverse;
   def lane($l): $tasks | map(select(.lane == $l));
   {

@@ -8,14 +8,19 @@ are stable from 0.1.0.
 
 ### Added
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
-  `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` agree on
-  one desk set from one input. First rules: cold review tasks (`review_of` set, carried by
-  `status_rows`) never land on the desk in any state (still kept on their parent's ticket);
-  recorded chat approvals ("Approvals given in chat, not yet in a brief") stay off Needs me;
-  `awaiting-input` leaves the board's Needs you lane for the second mate or XO; and message or
-  runbook drafts owned by an open ask fold inside that ask's attachments (rendered on its app card
-  and shown as indented sub-lines in `chartroom todo`) instead of duplicating as separate desk
-  items, while unowned drafts stay on the desk across all three surfaces.
+  `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
+  tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
+  helper (app-only surfaces like posted cards, permission cards and proposed stories route through
+  the same table; untagged inbox lines stay on the board and todo until tagged). First rules:
+  `--breaking` always reaches the desk first (even from a cold review); non-breaking cold review
+  tasks (`review_of` set, carried by `status_rows`) stay off the desk in every state, remain in
+  non-desk board lanes, and appear under **Reviews** on their parent task's ticket (`reviews` in
+  `chartroom app task <id> --json`); recorded chat approvals ("Approvals given in chat, not yet in
+  a brief") stay off Needs me; `awaiting-input` leaves the board's Needs you lane (and focus
+  held counts) for the second mate or XO; and message or runbook drafts owned by an open ask fold
+  inside that ask's attachments (rendered on its app card, including permission cards, and shown as
+  indented `↳` sub-lines in `chartroom todo` and `crew-view`), while unowned drafts stay on the
+  desk across all three surfaces and follow focus mode consistently.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown

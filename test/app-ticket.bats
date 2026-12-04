@@ -162,3 +162,21 @@ JSON
   cr initiative story link "$i" "$st" "$T" >/dev/null
   [ "$(cr initiative show "$i" --json | jq -r '.task_decisions | map("\(.task) \(.card)") | join(",")')" = "$T $q" ]
 }
+
+@test "reviews: a parent task's ticket lists its cold reviews, and each review points back to its parent" {
+  local r1 r2
+  r1="$(TITLE="Cold review 1" new_task --kind scout --backend command --command true)"
+  set_meta "$r1" ".dispatched = \"2026-01-01T00:00:00Z\" | .review_of = \"$T\""
+  cr event "$r1" done "Verdict: Rework" >/dev/null
+
+  r2="$(TITLE="Cold review 2" new_task --kind scout --backend command --command true)"
+  set_meta "$r2" ".dispatched = \"2026-01-01T00:05:00Z\" | .review_of = \"$T\""
+  cr event "$r2" failed "runner exited" >/dev/null
+
+  local revs
+  revs="$(cr app task "$T" --json | jq -c '.reviews')"
+  [ "$(jq 'length' <<<"$revs")" -eq 2 ]
+  [ "$(jq -c '[.[].id] | sort' <<<"$revs")" = "$(jq -nc --arg a "$r1" --arg b "$r2" '[$a, $b] | sort')" ]
+  [ "$(jq -r --arg a "$r1" '.[] | select(.id == $a) | "\(.state) \(.last)"' <<<"$revs")" = "review done: Verdict: Rework" ]
+  [ "$(cr app task "$r1" --json | jq -r '.review_of')" = "$T" ]
+}

@@ -27,13 +27,6 @@
 
 include "route" {search: "./"};
 
-# Same rule as FOCUS_JQ in lib/focus.sh, so todo.jq runs directly with `jq -f`.
-def focus_in($f): (. // "" | ascii_downcase) as $p | any($f.projects[]; . as $n | $p == $n or ($p | startswith($n + "-")));
-def focus_item($f):
-  ([.title, .text, .id] | map(select(type == "string")) | join(" ")) as $t
-  | (.project | focus_in($f))
-    and (($f.scope // []) | length == 0 or any(.[]; . as $w | $t | test("(^|[^A-Za-z0-9])" + ($w | gsub("\\."; "\\.")) + "($|[^A-Za-z0-9])"; "i")));
-
 def marked: test("^\\[(breaking|urgent)\\] "; "i");
 def unmark: sub("^\\[(breaking|urgent)\\] +"; ""; "i");
 def urgent: marked or test("(?<!not )(?<!non-)\\b(urgent|asap)\\b"; "i");
@@ -67,7 +60,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end)}]) as $asks
-| ([$asks[] | select(._ask_key != null) | {key: ._ask_key, value: true}] | from_entries) as $open_asks
+| open_asks([$b.lanes.needs_you[] | select(.type == "task")]; [$b.lanes.needs_you[] | select(.type == "inbox")]) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
    | group_by(.into) | map({key: .[0].into, value: map(.art)}) | from_entries) as $folded
@@ -75,9 +68,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    + [$artifacts[] | select((route_artifact($open_asks)).route == "desk") | card_of(.) as $c
      | {ref, type: "artifact", kind, owner: (.ref | split("/") | .[0]), project: (.project // $c.project),
         title, text: .title, since: .created, path, artifacts: [], card_breaking: ($c.breaking // false),
-        held: (if $f == null or ($c.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i")) then false
-               elif $c != null then $c.in_focus == false
-               else ({project, title} | focus_item($f) | not) end)}])
+        held: artifact_held($f; $c)}])
 | map(.title = (.title // .ref // .owner // "") | .text = (if (.text // "") == "" then .title else .text end)
     | .breaking = (.card_breaking or (.text | urgent)) | del(.card_breaking)
     | .text |= unmark

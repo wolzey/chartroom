@@ -106,6 +106,8 @@ function PermitBody({ it, note, setNote, noteRef, busy, onAct }) {
       ${showCmd ? html`<pre class="perm-cmd">${call}</pre>` : null}
     </div>
     ${late ? html`<p class="perm-late">The wait ran out. An allow still works: the worker is told to run it again.</p>` : null}
+    ${(it.artifacts || []).length ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
+      <${ArtifactList} home=${it.home} items=${it.artifacts} /></div>` : null}
     <textarea class="input note" rows="2" ref=${noteRef} data-note="1" placeholder=${late || !it.blocking ? "A note for the worker (optional)" : "A note for the worker, sent with a deny (optional)"}
       value=${note || ""} onInput=${(e) => setNote(e.target.value)} disabled=${busy}></textarea>
     <div class="perm-acts">

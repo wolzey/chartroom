@@ -314,6 +314,7 @@ async function pick($: EngineInterface, key: string) {
   const card = ((await read($, snapshot)).tasks ?? []).find(c => cardKey(c) === key)
   // An inbox line with no tag has no id /continue could take (`chartroom inbox tag` gives it one).
   if (card && !card.short_id && card.type === 'inbox') return say($, 'this inbox item has no id yet (chartroom inbox tag gives it one)')
+  if (card && card.type === 'artifact') return say($, `${key} is a draft (${card.reason ?? 'artifact'}), not a task: chartroom artifact show ${key}`)
   await say($, continueSubmit($, key))
 }
 
@@ -353,6 +354,7 @@ async function act($: EngineInterface, action: keyof typeof ACTIONS) {
   if (!card) return say($, 'nothing highlighted')
   const sid = cardKey(card)
   if (card.type === 'inbox') return say($, `${sid} is an inbox item, not a task: Enter brings it in to answer`)
+  if (card.type === 'artifact') return say($, `${sid} is a draft, not a task: chartroom todo done ${sid} marks it done`)
   if (card.state === 'closed') return say($, `${sid} is already closed`)
   const spec = ACTIONS[action]
   if ((await read($, armed)) === `${action}:${sid}`) {

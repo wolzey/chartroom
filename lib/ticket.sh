@@ -276,8 +276,24 @@ cmd_set() {
   echo "set $* on $id"
 }
 
+# Cold review tasks whose meta.review_of names <id>, oldest first:
+# [{id, short_id, title, state, live, last, last_at, created, closed, has_report}].
+task_reviews_json() { # <id>
+  local id="$1" rids=() rid
+  task_meta_files
+  if (( ${#TASK_METAS[@]} > 0 )); then
+    while IFS= read -r rid; do
+      [[ -n "$rid" ]] && rids+=("$rid")
+    done < <(jq -r --arg p "$id" 'select((.review_of // "") == $p) | .id' "${TASK_METAS[@]}" 2>/dev/null || true)
+  fi
+  (( ${#rids[@]} > 0 )) || { echo '[]'; return 0; }
+  for rid in "${rids[@]}"; do
+    status_rows --id "$rid" 2>/dev/null || true
+  done | jq -s -c 'map({id, short_id, title, state, live, last: (.last // null), last_at: (.last_at // null), created, closed, has_report}) | sort_by(.created // "")'
+}
+
 # The ticket as the app shows it: the status row (with the app's status), the description, the
-# open ask, the plan, attachments, links, the told messages about it, and the events.
+# open ask, the plan, attachments, links, the told messages about it, cold reviews and the events.
 ticket_json() { # <id>
   local id="$1" d row ask=null off line
   d="$(tdir "$id")"
@@ -295,6 +311,7 @@ ticket_json() { # <id>
     --argjson attachments "$(attachments_json "$id")" --argjson links "$(links_json "$id")" \
     --argjson tells "$(tells_json --all | jq -c --arg id "$id" 'map(select(.re == $id))')" \
     --argjson decisions "$(decisions_json "$id")" \
+    --argjson reviews "$(task_reviews_json "$id")" \
     --argjson artifacts "$(artifacts_json --owner task "$id" | jq -c 'map(del(.path))')" \
     --rawfile events "$EVENTS_PATH" --arg plan "$(cat "$d/plan.md" 2>/dev/null || true)" \
     --arg home "$(home_name_of "$CR_HOME")" '
@@ -313,6 +330,6 @@ ticket_json() { # <id>
        review_of: ($meta.review_of // null), plan_gate: (($meta.plan_gate // "") | tostring == "1"),
        sections: $sections, ask: (if $ask == null or ($s | test("^(decision|blocked|failed)$") | not) then null else $ask end),
        answer: $answer, plan: (if $plan == "" then null else $plan end), files: $extra.files,
-       attachments: $attachments, artifacts: $artifacts, links: $links, tells: $tells, decisions: $decisions,
+       attachments: $attachments, artifacts: $artifacts, links: $links, tells: $tells, decisions: $decisions, reviews: $reviews,
        events: ($events | split("\n") | map(select(length > 0)) | .[-400:])}'
 }

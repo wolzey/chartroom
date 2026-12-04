@@ -48,7 +48,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 | ($in.answers // {}) as $answers
 | ($in.snoozes // {}) as $snoozes
 | ([$in.tells[]? | {key: .id, value: .}] | from_entries) as $tells
-| ([$in.artifacts[]? | {ref, owner_type, owner, slug, title, kind, updated}]) as $arts
+| ([$in.artifacts[]? | {ref, owner_type, owner, slug, title, kind, project: (.project // null), updated}]) as $arts
 | def arts_of($type; $id): [$arts[] | select(.owner_type == $type and .owner == $id)];
   def sent($id): ($answers[$id] // null) as $a
     | if $a == null then null
@@ -99,11 +99,10 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
           sub: (if ($t.prs | length) > 0 then "PR to review" elif $t.has_report then "report to read" else "awaiting review" end),
           ref: $t.id, summary: ($t.last_event | cut(900))}
        elif $ask == null then
-         {kind: (if $t.state == "decision" then "decide" elif $t.state == "awaiting-input" then "input" else $t.state end),
+         {kind: (if $t.state == "decision" then "decide" else $t.state end),
           group: (if $t.state == "decision" then "decide" else "unblock" end), ref: $t.id, summary: ($t.last_event | cut(900))}
        else ($ask.line | askline) as $text
-         | {kind: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end)
-                   elif $ask.kind == "awaiting-input" then "input" else $ask.kind end),
+         | {kind: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end) else $ask.kind end),
             group: (if $ask.kind == "decision" then (if ($text | plan_ask) then "approve" else "decide" end) else "unblock" end),
             ref: $ask.id, card: $ask.id, text: $text, summary: ($text | cut(4000)), asked_at: $ask.line[0:20]} end) as $it
     | $it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
@@ -131,13 +130,13 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
     | {id: ("stories-" + .id), type: "initiative", kind: "stories", group: "approve", ref: ("stories-" + .id), initiative: .id,
        title: ("Approve the stories of " + .name), summary: "The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them.",
        project: null, at: .created, breaking: false, held: false}] as $desk_stories
-| (([$desk_tasks[] | {key: ask_key("task"; .task), value: true}]
-    + [$permit_tasks[] | {key: ask_key("task"; .), value: true}]
-    + [$desk_inbox[] | {key: ask_key("inbox"; .id), value: true}])
-   | map(select(.key != null)) | from_entries) as $open_asks
+| open_asks($tasks; ($in.inbox.waiting // [])) as $open_asks
 | [$arts[] | select((route_artifact($open_asks)).route == "desk")
-    | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title, project: null,
-       owner_type, owner, slug, at: .updated, breaking: false, held: false}] as $desk_artifacts
+    | (if .owner_type == "task" then ($by_id[.owner] // null) else null end) as $oc
+    | {id: .ref, type: "artifact", kind: "artifact", group: "read", sub: .kind, ref: .ref, title,
+       project: (.project // $oc.project // null), owner_type, owner, slug, at: .updated,
+       breaking: (($oc.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i"))),
+       held: artifact_held($in.focus; $oc)}] as $desk_artifacts
 | ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
 | ($all | map(. + {sent: (if .card then sent(.card) else null end),
                    snoozed_until: (if .ref and $snoozes[.ref] then $snoozes[.ref] else null end)})) as $all

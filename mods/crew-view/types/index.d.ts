@@ -82,13 +82,21 @@ export type CrewDetail = {
 /** Which view the pane shows. */
 export type CrewView = 'list' | 'detail' | 'report'
 
+/** A draft folded inside its owning open ask (`lib/route.jq` F1). */
+export type TodoArtifact = {
+  ref: string
+  kind: string
+  title: string
+  path: string | null
+}
+
 /** One thing the commander owes, trimmed from `chartroom board --json`'s `.todo` (lib/todo.jq). */
 export type TodoItem = {
   /** What `chartroom todo done` takes (an inbox tag, `<id>/<slug>`, a task's short id); null on an untagged inbox line. */
   ref: string | null
   /** `inbox`, `task` or `artifact`. */
   type: string
-  /** `inbox`, `decision`, `blocked`, `ready`, `message` or `runbook`. */
+  /** `inbox`, `decision`, `blocked`, `failed`, `ready`, `message` or `runbook`. */
   kind: string
   /** The id `/continue` and `/crew` take: the task's short id or the inbox tag (an artifact's owner). */
   owner: string | null
@@ -105,6 +113,8 @@ export type TodoItem = {
   held: boolean
   /** `todo done` can tick it off (an inbox item with an id, an artifact). */
   tickable: boolean
+  /** Folded message/runbook drafts attached to this open ask. */
+  artifacts?: TodoArtifact[]
 }
 
 /** Focus mode while it is on: `shop (IR-6)`. */

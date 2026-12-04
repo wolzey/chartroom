@@ -1,6 +1,6 @@
 // Pure helpers for the commander's todo list (`board --json`'s .todo, lib/todo.jq): the band's
 // rows, the /todo pane's rows and the actions. No `$`, so the tests and pi call them directly.
-import type { TodoFocus, TodoItem, TodoList } from '../types'
+import type { TodoArtifact, TodoFocus, TodoItem, TodoList } from '../types'
 import { age, columns, fit } from './crew'
 import type { Tone } from './crew'
 
@@ -18,11 +18,25 @@ function focusOf(raw: unknown): TodoFocus | null {
   return { name: `${projects.join(', ')}${scope.length ? ` (${scope.join(', ')})` : ''}`, since: str(r.since), until: str(r.until) }
 }
 
+function artifactsOf(raw: unknown): TodoArtifact[] {
+  if (!Array.isArray(raw)) return []
+  const out: TodoArtifact[] = []
+  for (const x of raw) {
+    if (typeof x !== 'object' || x === null) continue
+    const a = x as Record<string, unknown>
+    const ref = str(a.ref)
+    if (!ref) continue
+    out.push({ ref, kind: str(a.kind) ?? 'message', title: str(a.title) ?? ref, path: str(a.path) })
+  }
+  return out
+}
+
 function itemOf(raw: unknown): TodoItem | null {
   if (typeof raw !== 'object' || raw === null) return null
   const r = raw as Record<string, unknown>
   const label = str(r.label) ?? str(r.text)
   if (!label) return null
+  const artifacts = artifactsOf(r.artifacts)
   return {
     ref: str(r.ref),
     type: str(r.type) ?? 'inbox',
@@ -36,6 +50,7 @@ function itemOf(raw: unknown): TodoItem | null {
     breaking: r.breaking === true,
     held: r.held === true,
     tickable: r.tickable === true,
+    ...(artifacts.length ? { artifacts } : {}),
   }
 }
 
@@ -131,13 +146,24 @@ export function todoPaneLines(list: TodoList, width: number, nowMs: number, opts
     const parts = [`${mark} ☐`, ...(projW ? [proj(item).padEnd(projW)] : []), (item.owner ?? '-').padEnd(idW), fit(item.label, labelW), ...(dueW ? [due.padEnd(dueW)] : []), age(item.since, nowMs).padStart(3)]
     return { key, text: parts.join(' '), tone: itemTone(item), item }
   }
+  const sublines = (item: TodoItem, key: string): TodoLine[] =>
+    (item.artifacts ?? []).map(a => {
+      const verb = a.kind === 'message' ? 'send: ' : a.kind === 'runbook' ? 'run: ' : ''
+      return { key: `${key}-art-${a.ref}`, text: fit(`    ↳ ${a.ref}  ${verb}${a.title}`, width).trimEnd(), tone: 'dim' }
+    })
   const shown = list.items.map((item, i) => ({ item, i })).filter(x => !x.item.held)
   lines.push({ key: 'todo-h-next', text: `NEXT STEPS (${shown.length})`, tone: 'plain', bold: true })
   if (!shown.length) lines.push({ key: 'todo-empty', text: '  nothing waiting on you', tone: 'dim' })
-  for (const { item, i } of shown) lines.push(row(item, i))
+  for (const { item, i } of shown) {
+    const r = row(item, i)
+    lines.push(r, ...sublines(item, r.key))
+  }
   if (opts.withHeld && list.held) {
     lines.push({ key: 'todo-h-held', text: `HELD BY FOCUS (${list.held})`, tone: 'dim', bold: true })
-    for (const [i, item] of list.items.entries()) if (item.held) lines.push(row(item, i))
+    for (const [i, item] of list.items.entries()) if (item.held) {
+      const r = row(item, i)
+      lines.push(r, ...sublines(item, r.key))
+    }
   }
   return lines
 }
@@ -162,7 +188,7 @@ export function doneRefusal(item: TodoItem): string | null {
   if (item.tickable && item.ref) return null
   if (item.type === 'task') {
     if (item.kind === 'ready') return `${item.owner ?? 'this task'} is finished work awaiting your review: it clears when you accept or close it (o: /continue ${item.owner ?? ''})`.replace(/ \)$/, ')')
-    const what = item.kind === 'decision' ? 'waits on your decision' : 'is blocked on you'
+    const what = item.kind === 'decision' ? 'waits on your decision' : item.kind === 'failed' ? 'failed and waits on you' : 'is blocked on you'
     return `${item.owner ?? 'this task'} ${what}: it clears when the XO relays your answer (o: /continue ${item.owner ?? ''})`.replace(/ \)$/, ')')
   }
   return 'this inbox line has no id yet, so it cannot be ticked (chartroom inbox tag gives it one)'

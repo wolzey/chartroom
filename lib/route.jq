@@ -7,6 +7,7 @@
 #
 # Built so later stories add rows to `route($ctx)` here, never to the three callers.
 # Rules active now (all other rows keep today's routing):
+#   A20 anything `--breaking` reaches the desk first (even a cold review)
 #   B1  a cold review task (`review_of` set), in any state, is never on the desk (below)
 #   E3  "Approvals not yet in a brief" (recorded chat approvals) leave the desk (below)
 #   A5  `awaiting-input` leaves the desk; the second mate or the XO handles it (below)
@@ -21,13 +22,34 @@ def _routed($rule; $where; $handler; $into):
   {rule: $rule, route: $where, handler: $handler}
   + (if $into != null then {into: $into} else {} end);
 
+# Same rule as FOCUS_JQ in lib/focus.sh, shared by snapshot.jq, lanes.jq and todo.jq so unowned
+# artifacts follow focus mode identically across all three surfaces.
+def focus_in($f):
+  (. // "" | ascii_downcase) as $p
+  | any($f.projects[]; . as $n | $p == $n or ($p | startswith($n + "-")));
+
+def focus_item($f):
+  ([.title, .text, .id] | map(select(type == "string")) | join(" ")) as $t
+  | (.project | focus_in($f))
+    and (($f.scope // []) | length == 0
+         or any(.[]; . as $w | $t | test("(^|[^A-Za-z0-9])" + ($w | gsub("\\."; "\\.")) + "($|[^A-Za-z0-9])"; "i")));
+
+# Whether a desk artifact (F2) is held by focus mode $f, given its owner's card (or null).
+def artifact_held($f; $owner_card):
+  if $f == null or ($owner_card.breaking // false) or ((.title // "") | test("^\\[breaking\\] "; "i")) then false
+  elif $owner_card != null then ($owner_card.in_focus == false)
+  else ({project: (.project // null), title: (.title // "")} | focus_item($f) | not) end;
+
 # Route one signal against $ctx ({open_asks: {"task:<id>": true, "inbox:<short_id>": true}}).
 # Signal shape:
 #   {surface: "task"|"review"|"inbox"|"approval"|"artifact"|"card"|"stories"|"permit"|"escalation"|"relay"|"tell"|"login",
 #    id?, state?, review_of?, breaking?, kind?, owner_type?, owner?, re?}
 def route($ctx):
   ($ctx.open_asks // {}) as $open
-  | if .surface == "review" or ((.review_of // "") != "") then
+  | if .breaking == true then
+      # A20: anything --breaking reaches the desk first (matches prototype/route.js).
+      _routed("A20"; "desk"; "you"; null)
+    elif .surface == "review" or ((.review_of // "") != "") then
       # B1: a cold review task, in any state, is never on the desk; it stays on its parent's ticket.
       _routed("B1"; "below"; "code"; null)
     elif .surface == "approval" then
@@ -44,7 +66,7 @@ def route($ctx):
       elif .kind == "note" then _routed("F4"; "below"; "none"; null)
       elif .kind == "message" or .kind == "runbook" then
         ((.re // ask_key(.owner_type // ""; .owner // "")) as $k
-         | if $k != null and (($open[$k] // false) or ((.owner // "") != "" and ($open[.owner] // false))) then
+         | if $k != null and ($open[$k] // false) then
              # F1: a draft owned by an open ask folds inside that ask.
              _routed("F1"; "fold"; "you"; $k)
            else
@@ -55,9 +77,7 @@ def route($ctx):
         _routed("Z"; "below"; "none"; null)
       end
     elif .surface == "inbox" then
-      if .breaking == true then _routed("A20"; "desk"; "you"; null)
-      else _routed("E2"; "desk"; "you"; null)
-      end
+      _routed("E2"; "desk"; "you"; null)
     elif .surface == "card" then
       _routed("G1"; "desk"; "you"; null)
     elif .surface == "stories" then
@@ -77,8 +97,6 @@ def route($ctx):
         elif $st == "awaiting-input" then
           # A5: awaiting-input leaves the desk; the second mate or the XO handles it.
           _routed("A5"; "below"; "second-mate"; null)
-        elif .breaking == true and ($st == "decision" or $st == "blocked" or $st == "failed") then
-          _routed("A20"; "desk"; "you"; null)
         elif $st == "decision" then _routed("A7"; "desk"; "you"; null)
         elif $st == "blocked" then _routed("A10"; "desk"; "you"; null)
         elif $st == "failed" then _routed("A12"; "desk"; "you"; null)
@@ -108,3 +126,13 @@ def route_approval:
 def route_artifact($open_asks):
   {surface: "artifact", kind: (.kind // ""), owner_type: (.owner_type // ""),
    owner: (.owner // ""), re: (.re // null)} | route({open_asks: $open_asks});
+
+# One shared open-asks set builder, fed the same task and inbox arrays by snapshot.jq, lanes.jq
+# and todo.jq. Only tasks whose own route is "desk" and tagged inbox waiting items whose route is
+# "desk" count as open asks that fold an owned draft (F1); a permission card on a working task does
+# not swallow that task's draft.
+def open_asks($tasks; $inboxes):
+  (([$tasks[]? | select((route_task).route == "desk") | {key: ask_key("task"; .id), value: true}]
+    + [$inboxes[]? | select((.short_id // null) != null) | select((route_inbox).route == "desk")
+       | {key: ask_key("inbox"; .short_id), value: true}])
+   | map(select(.key != null)) | from_entries);

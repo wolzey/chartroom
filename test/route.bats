@@ -9,11 +9,12 @@ setup() {
   cr init >/dev/null
 }
 
-@test "route.jq: B1, E3, A5, F1 and F2 return the expected destination, rule and fold target" {
+@test "route.jq: A20, B1, E3, A5, F1 and F2 return the expected destination, rule and fold target" {
   out="$(jq -nc -L "$REPO_ROOT/lib" '
     include "route";
     {"task:t-ask": true, "inbox:i-10a1": true} as $open
     | [
+        ({surface: "task", id: "r-brk", state: "blocked", review_of: "t-ask", breaking: true} | route({open_asks: $open})),
         ({surface: "task", id: "r1", state: "review", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r2", state: "failed", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r3", state: "stopped-silent", review_of: "t-ask"} | route({open_asks: $open})),
@@ -26,7 +27,7 @@ setup() {
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -41,7 +42,8 @@ setup() {
     {"id":"t-silent","short_id":"t-silent","title":"Quiet worker","project":"shop","kind":"ship","backend":"command","state":"stopped-silent","live":"stopped","created":"2026-01-01T00:00:00Z","last":"progress: started","last_at":"2026-01-02T06:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
     {"id":"r-rev","short_id":"r-rev","title":"Review 1 of badge","project":"shop","kind":"scout","backend":"headless","state":"review","live":"done","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"done: Rework","last_at":"2026-01-02T07:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
     {"id":"r-fail","short_id":"r-fail","title":"Review 2 of badge","project":"shop","kind":"scout","backend":"headless","state":"failed","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"failed: runner timed out","last_at":"2026-01-02T08:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
-    {"id":"r-silent","short_id":"r-silent","title":"Review 3 of badge","project":"shop","kind":"scout","backend":"headless","state":"stopped-silent","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"progress: reading diff","last_at":"2026-01-02T09:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false}
+    {"id":"r-silent","short_id":"r-silent","title":"Review 3 of badge","project":"shop","kind":"scout","backend":"headless","state":"stopped-silent","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"progress: reading diff","last_at":"2026-01-02T09:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"r-brk","short_id":"r-brk","title":"Review 4 breaking","project":"shop","kind":"scout","backend":"headless","state":"blocked","live":"stopped","review_of":"t-review","created":"2026-01-01T00:00:00Z","last":"blocked: [breaking] live secret exposed in diff","last_at":"2026-01-02T10:00:00Z","prs":[],"files":[],"has_report":false,"breaking":true,"in_focus":true,"held":false}
   ]'
   inbox='{
     "waiting": [{"short_id":"i-10a1","date":"2026-01-02","project":"shop","text":"Start the sale on Monday?","in_focus":true,"held":false}],
@@ -67,7 +69,7 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  local want='["i-10a1","t-blocked","t-decide","t-failed","t-gone/orphan-runbook","t-review","t-working/standalone-msg"]'
+  local want='["i-10a1","r-brk","t-blocked","t-decide","t-failed","t-gone/orphan-runbook","t-review","t-working/standalone-msg"]'
   local snap_desk board_desk todo_desk
   snap_desk="$(jq -c '[.needs[] | if .type == "task" then .task else .id end] | sort' <<<"$snap")"
   board_desk="$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end] | sort' <<<"$board")"
@@ -77,8 +79,11 @@ setup() {
   [ "$board_desk" = "$want" ]
   [ "$todo_desk" = "$want" ]
 
-  # B1: cold reviews stay in snapshot.tasks with review_of intact (never closed, never on desk)
-  [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-fail","r-rev","r-silent"]' ]
+  # B1: cold reviews stay in snapshot.tasks with review_of intact, and in non-desk board lanes
+  [ "$(jq -c '[.tasks[] | select(.review_of == "t-review") | .id] | sort' <<<"$snap")" = '["r-brk","r-fail","r-rev","r-silent"]' ]
+  [ "$(jq -r '.lanes.ready[] | select(.id == "r-rev") | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-fail") | .reason' <<<"$board")" = "cold review (failed)" ]
+  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-silent") | .reason' <<<"$board")" = "stopped without reporting" ]
   # A5: awaiting-input leaves needs_you for in_progress on the board and working in the app
   [ "$(jq -r '.lanes.in_progress[] | select(.id == "t-prompt") | .reason' <<<"$board")" = "at a prompt (XO)" ]
   [ "$(jq -r '.tasks[] | select(.id == "t-prompt") | .status' <<<"$snap")" = "working" ]
@@ -92,8 +97,74 @@ setup() {
   [ "$(jq -c '.todo.items[] | select(.ref == "t-review") | .artifacts | map(.ref)' <<<"$todo")" = '["t-review/deploy-steps"]' ]
 }
 
-@test "end-to-end: status_rows carries review_of and CLI snapshot, board and todo agree" {
-  local parent rev_done rev_fail work tag snap board todo
+@test "parity: permission cards, posted cards, stories, untagged inbox and focus mode" {
+  local now rows inbox artifacts focus permits cards initiatives snap_in snap board todo
+  now="$(date +%s)"
+  focus='{"projects":["shop"],"scope":[],"since":"2026-01-01T00:00:00Z","until":null}'
+  rows='[
+    {"id":"t-work","short_id":"t-work","title":"Running job","project":"shop","kind":"ship","backend":"hc:claude","state":"working","live":"working","created":"2026-01-01T00:00:00Z","last":"progress: going","last_at":"2026-01-02T00:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-dec","short_id":"t-dec","title":"Push branch","project":"shop","kind":"ship","backend":"hc:claude","state":"decision","live":"working","created":"2026-01-01T00:00:00Z","last":"decision: push?","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
+    {"id":"t-api-prompt","short_id":"t-api-prompt","title":"API prompt","project":"api","kind":"ship","backend":"hc:codex","state":"awaiting-input","live":"blocked","created":"2026-01-01T00:00:00Z","last":"agent: awaiting-input: allow?","last_at":"2026-01-02T02:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":false,"held":false}
+  ]'
+  inbox='{
+    "waiting": [
+      {"short_id":"i-20b1","date":"2026-01-02","project":"shop","text":"Approve copy?","in_focus":true,"held":false},
+      {"short_id":null,"date":"2026-01-02","project":"shop","text":"Untagged note","in_focus":true,"held":false}
+    ],
+    "approvals": [],
+    "relays": []
+  }'
+  artifacts='[
+    {"ref":"t-work/note","owner_type":"task","owner":"t-work","slug":"note","title":"Working task draft","kind":"message","project":"shop","created":"2026-01-02T01:00:00Z","updated":"2026-01-02T01:00:00Z","path":"/x/note.md"},
+    {"ref":"t-dec/steps","owner_type":"task","owner":"t-dec","slug":"steps","title":"Push steps","kind":"runbook","project":"shop","created":"2026-01-02T02:00:00Z","updated":"2026-01-02T02:00:00Z","path":"/x/steps.md"},
+    {"ref":"t-old/api-draft","owner_type":"task","owner":"t-old","slug":"api-draft","title":"API release note","kind":"message","project":"api","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/api-draft.md"}
+  ]'
+  permits="$(jq -nc --argjson now "$now" '[
+    {id:"p-work",task:"t-work",created:"2026-01-02T00:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"},
+    {id:"p-dec",task:"t-dec",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"}
+  ]')"
+  cards='[{"id":"q-1111","title":"Scope check","project":"shop","asked_at":"2026-01-02T04:00:00Z","questions":[{"id":1,"text":"Ship now?"}],"answer":null}]'
+  initiatives='[{"id":"in-1111","name":"Checkout","created":"2026-01-02T05:00:00Z","progress":{"proposed":2}}]'
+
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
+    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson initiatives "$initiatives" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:$artifacts,cards:$cards,answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+
+  # A working task with an open blocking permission card does NOT swallow its draft: F2 on all three
+  [ "$(jq -c '[.needs[] | select(.type == "artifact") | .id] | sort' <<<"$snap")" = '["t-old/api-draft","t-work/note"]' ]
+  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | .id] | sort' <<<"$board")" = '["t-old/api-draft","t-work/note"]' ]
+  [ "$(jq -c '[.todo.items[] | select(.type == "artifact") | .ref] | sort' <<<"$todo")" = '["t-old/api-draft","t-work/note"]' ]
+
+  # A decision task's draft folds identically across all three (and rides on its permission card in snapshot)
+  [ "$(jq -c '.needs[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
+  [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-dec") | .artifacts | map(.ref)' <<<"$board")" = '["t-dec/steps"]' ]
+  [ "$(jq -c '.todo.items[] | select(.ref == "t-dec") | .artifacts | map(.ref)' <<<"$todo")" = '["t-dec/steps"]' ]
+
+  # Focus mode: out-of-focus unowned draft is held identically in app, board and todo; in-focus is not
+  [ "$(jq -r '.needs[] | select(.id == "t-old/api-draft") | .held' <<<"$snap")" = true ]
+  [ "$(jq -r '.lanes.needs_you[] | select(.id == "t-old/api-draft") | .held' <<<"$board")" = true ]
+  [ "$(jq -r '.todo.items[] | select(.ref == "t-old/api-draft") | .held' <<<"$todo")" = true ]
+  [ "$(jq -r '.needs[] | select(.id == "t-work/note") | .held' <<<"$snap")" = false ]
+  [ "$(jq -r '.counts.held' <<<"$snap")" -eq 1 ]
+  [ "$(jq -r '.focus.held' <<<"$board")" -eq 1 ]
+  [ "$(jq -r '.todo.held' <<<"$todo")" -eq 1 ]
+
+  # App-only surfaces route to desk; untagged inbox lines stay on board/todo while snapshot needs a tag
+  [ "$(jq -c '[.needs[] | select(.type == "card" or .type == "initiative") | .id] | sort' <<<"$snap")" = '["q-1111","stories-in-1111"]' ]
+  [ "$(jq '[.needs[] | select(.type == "inbox")] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox")] | length' <<<"$board")" -eq 2 ]
+  [ "$(jq '[.todo.items[] | select(.type == "inbox")] | length' <<<"$todo")" -eq 2 ]
+}
+
+@test "end-to-end: status_rows carries review_of, parent ticket lists reviews, and CLI snapshot, board and todo agree" {
+  local parent rev_done rev_fail rev_brk work tag snap board todo
   parent="$(TITLE="Ship badge" new_task --backend command --command true)"
   set_meta "$parent" '.dispatched = "2026-01-01T00:00:00Z"'
   cr event "$parent" done "PR ready" >/dev/null
@@ -106,6 +177,10 @@ setup() {
   set_meta "$rev_fail" ".dispatched = \"2026-01-01T00:00:00Z\" | .review_of = \"$parent\""
   cr event "$rev_fail" failed "runner failed" >/dev/null
 
+  rev_brk="$(TITLE="Cold review breaking" new_task --kind scout --backend command --command true)"
+  set_meta "$rev_brk" ".dispatched = \"2026-01-01T00:00:00Z\" | .review_of = \"$parent\""
+  cr event "$rev_brk" blocked --breaking "live credential exposed" >/dev/null
+
   work="$(TITLE="Background job" new_task --backend command --command true)"
   set_meta "$work" '.dispatched = "2026-01-01T00:00:00Z"'
 
@@ -114,8 +189,9 @@ setup() {
   cr artifact add "$tag" --kind message --title "Release note" - <<<"hello" >/dev/null
   cr artifact add "$work" --kind runbook --title "Cleanup steps" - <<<"make clean" >/dev/null
 
-  local psid wsid
+  local psid rbsid wsid
   psid="$(cr status --json | jq -r --arg id "$parent" '.[] | select(.id == $id) | .short_id')"
+  rbsid="$(cr status --json | jq -r --arg id "$rev_brk" '.[] | select(.id == $id) | .short_id')"
   wsid="$(cr status --json | jq -r --arg id "$work" '.[] | select(.id == $id) | .short_id')"
   [ "$(cr status --json | jq -r --arg id "$rev_done" '.[] | select(.id == $id) | .review_of')" = "$parent" ]
 
@@ -124,11 +200,21 @@ setup() {
   todo="$(cr todo --json)"
 
   local want_snap want_todo
-  want_snap="$(jq -nc --arg p "$parent" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $t, $a] | sort')"
-  want_todo="$(jq -nc --arg p "$psid" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $t, $a] | sort')"
+  want_snap="$(jq -nc --arg p "$parent" --arg rb "$rev_brk" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $rb, $t, $a] | sort')"
+  want_todo="$(jq -nc --arg p "$psid" --arg rb "$rbsid" --arg t "$tag" --arg a "$wsid/cleanup-steps" '[$p, $rb, $t, $a] | sort')"
 
   [ "$(jq -c '[.needs[] | if .type == "task" then .task else .id end] | sort' <<<"$snap")" = "$want_snap" ]
   [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end] | sort' <<<"$board")" = "$want_snap" ]
   [ "$(jq -c '[.items[] | .ref] | sort' <<<"$todo")" = "$want_todo" ]
   [ "$(jq -c --arg t "$tag" '.items[] | select(.ref == $t) | .artifacts | map(.ref)' <<<"$todo")" = "[\"$tag/release-note\"]" ]
+
+  # Non-breaking cold reviews stay visible on their parent's ticket and on non-desk board lanes
+  [ "$(cr app task "$parent" --json | jq -c '[.reviews[].id] | sort')" = "$(jq -nc --arg a "$rev_done" --arg b "$rev_fail" --arg c "$rev_brk" '[$a, $b, $c] | sort')" ]
+  [ "$(jq -r --arg id "$rev_done" '.lanes.ready[] | select(.id == $id) | .reason' <<<"$board")" = "cold review" ]
+  [ "$(jq -r --arg id "$rev_fail" '.lanes.on_hold[] | select(.id == $id) | .reason' <<<"$board")" = "cold review (failed)" ]
+
+  # Focus mode does not hold non-breaking cold reviews
+  cr focus other >/dev/null
+  [ "$(cr status --json | jq -r --arg id "$rev_done" '.[] | select(.id == $id) | .held')" = false ]
+  [ "$(cr status --json | jq -r --arg id "$rev_brk" '.[] | select(.id == $id) | .held')" = false ]
 }
