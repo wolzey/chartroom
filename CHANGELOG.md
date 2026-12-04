@@ -138,14 +138,20 @@ are stable from 0.1.0.
   worker and names the task. Answering a card on a finished task records the answer and
   reports it; it does not steer the worker, take the task out of review, or take the
   review row off the desk. An awaiting-input
-  line after a blocked ask does not take the typed card off that row. A progress report after
-  that ask does: the desk shows the prompt, and the card stays open on its own. On a store
+  line after a blocked ask does not take the typed card off that row. A progress report or a
+  waiting line does not either, while the task is still decision, blocked or failed: the row
+  keeps the question, the card and the answer. Two typed asks on that one event are one desk
+  item. Answering one of them leaves the other open on that same item. An answered typed card on a review row keeps Accept and does not offer the live
+  controls again. A blocked or failed line is a do even when it uses plan wording. Plan
+  wording is a guessed approve only on a decision. An explicit class of plan is an approve
+  and not a guess. An explicit human needs flag is not a guess. On a store
   home, `waiting --on` leaves the flag token out of waiting_on, and accepting several finished
   tasks closes each one's typed cards. A flag counts only as a token right after the kind.
   A declared type beats plan-like wording. A typed ask from a worker on another machine
   reaches the desk with that worker's events. The desk row keeps its kind (decide,
   approve, blocked, review) and the type rides on the answer. A card on its own uses
-  decide or approve as its kind. Answering a card on a live row keeps that row sent.
+  decide or approve as its kind. Answering the last open card on a live row keeps that
+  row sent. Answering one while a sibling on the same ask is still open does not.
   Answering one on a review row does not. A report that says Need: is a guessed do. A
   decision that says Need:, and has no options, is not. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:

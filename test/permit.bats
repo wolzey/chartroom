@@ -1502,7 +1502,8 @@ SH
   # (A store task has no meta.json: its settings file, which every Claude worker has, marks it.)
   [[ -f "$CHARTROOM_HOME/tasks/$id/claude-settings.json" ]] || printf '{}\n' >"$CHARTROOM_HOME/tasks/$id/claude-settings.json"
   ln -s "$(type -P bash)" "$BIN/claude"
-  run "$BIN/claude" -c '"$0" permit answer "$1" once; rc=$?; exit $rc' "$CHARTROOM" "$p" --settings "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  # Unset the suite variable so this process still walks its ancestors.
+  run env -u BATS_TEST_FILENAME "$BIN/claude" -c '"$0" permit answer "$1" once; rc=$?; exit $rc' "$CHARTROOM" "$p" --settings "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
   [ "$status" -ne 0 ]
   events "$id" | grep -qF "permit: refused: a worker tried to answer permission card $p (guard:self-answer)"
   events "$id" | grep -qF "decision: [breaking] a worker tried to answer permission card $p"

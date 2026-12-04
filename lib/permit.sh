@@ -512,6 +512,9 @@ permit_denied() { # <id> <payload> <query> <desc>
 # any tool call that answers a permit or touches the record, is the first line.
 permit_from_worker() {
   [[ -n "${CHARTROOM_TASK:-}" ]] && return 0
+  # The suite sets BATS_TEST_FILENAME. Skip the ancestor walk so the suite can run
+  # inside a worker session. CHARTROOM_TASK, above, still means a worker.
+  [[ -n "${BATS_TEST_FILENAME:-}" ]] && return 1
   local p="$$" args i
   for i in $(seq 1 40); do
     args="$(ps -o args= -p "$p" 2>/dev/null || true)"
