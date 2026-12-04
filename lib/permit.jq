@@ -593,13 +593,14 @@ def seg_words($g):
 # range ({a,b}, {1..3}), and no -, ~ or = to start it.
 def git_rev_arg: "[A-Za-z0-9_.@:/](?:[A-Za-z0-9_.@^~:+/=-]|\\{[A-Za-z0-9-]*\\})*";
 # $(git merge-base A B), $(git rev-parse [--verify|-q|--short|--symbolic-full-name|--symbolic] X) and
-# $(git symbolic-ref [-q] X): one SHA or a full ref name (refs/...), or what X says, or nothing. None
+# $(git symbolic-ref [-q] HEAD): one SHA or a full ref name (refs/...), or what X says, or nothing. None
 # of it is an option, a blank or a glob. (A short ref name is not this: a branch may be named
-# --output=/path, which `git rev-parse --abbrev-ref HEAD` prints.)
+# --output=/path, which `git rev-parse --abbrev-ref HEAD` prints. And symbolic-ref only of HEAD,
+# which git never points outside refs/: `git symbolic-ref FOO` may print -o.)
 def git_sha_subs:
-  "\\$\\(git[ \\t]+(?:merge-base(?:[ \\t]+--fork-point)?(?:[ \\t]+" + git_rev_arg + ")?"
+  "\\$\\(git[ \\t]+(?:(?:merge-base(?:[ \\t]+--fork-point)?(?:[ \\t]+" + git_rev_arg + ")?"
   + "|rev-parse(?:[ \\t]+(?:--verify|-q|--quiet|--short(?:=[0-9]+)?|--symbolic-full-name|--symbolic))*"
-  + "|symbolic-ref(?:[ \\t]+(?:-q|--quiet))*)[ \\t]+" + git_rev_arg + "[ \\t]*\\)";
+  + ")[ \\t]+" + git_rev_arg + "|symbolic-ref(?:[ \\t]+(?:-q|--quiet))*[ \\t]+HEAD)[ \\t]*\\)";
 # $(git rev-parse --abbrev-ref X) and $(git symbolic-ref --short X): a ref's short name, which has no
 # blank or glob but may start with -.
 def git_name_subs:
@@ -1239,7 +1240,7 @@ def ro_writes:
   ro_writes_named as $w | .head as $h | .args as $a
   | ("/__unresolved__/(flag)/" + $h) as $flag
   | (if .rargs != null and (.rargs | length) == ($a | length) then
-       (.refs != false) as $refs | .rargs as $r | (if $h == "git" then git_sub_at else -1 end) as $gk
+       (.refs == true) as $refs | .rargs as $r | (if $h == "git" then git_sub_at else -1 end) as $gk
        | ($r | map(word_mark($refs))) as $m
        | [range(0; $r | length) as $i
           # (gh's words, and sed's or awk's, whose script is read as text: any expansion)
@@ -1299,28 +1300,48 @@ def var_sets:
 def forget($s):
   if ($s.head | IN(".", "source", "eval")) then map_values(null)
   else reduce ($s | var_sets[]) as $n (.; .[$n] = null | .["\u0001" + $n] = null) end;
-# The variables whose value is a word as written (no blank, glob, quote, paren or expansion) or a
-# git_sha_subs substitution: what a word that holds one is, for hidden_word.
-def word_vars:
+# The variables of <sure> (sure_names) whose value is a word as written (not empty, and no blank,
+# glob, quote, paren or expansion) or a git_sha_subs substitution: what a word that holds one is.
+def word_vars($sure):
   . as $v
-  | reduce (keys[] | select(startswith("\u0001") | not)) as $k ({};
+  | reduce ($sure[] | select($v[.] != null or ($v["\u0001" + .] // null) != null)) as $k ({};
       if ($v["\u0001" + $k] // null) != null then .[$k] = $v["\u0001" + $k]
-      elif ($v[$k] | type) == "string" and ($v[$k] | test("\\A[^\\s*?\\[\\]()$`'\"\\\\]*\\z")) then .[$k] = $v[$k]
+      elif ($v[$k] | type) == "string" and ($v[$k] | test("\\A[^\\s*?\\[\\]()$`'\"\\\\]+\\z")) then .[$k] = $v[$k]
       else . end);
+# The names whose value the line's tracking is sure of where they are used: ones it assigns once
+# (counting commands nested in $(...)), in a command of their own at the start of a list (the line's
+# start, or after ; or a newline) that runs in the line's shell (no | or & after it), to a value with
+# no $ but a whole git_sha_subs substitution; and HOME, PWD and the like when the line assigns none.
+# None on a line with a group, a subshell, a function, a loop, an if or a case, whose bodies may run
+# or not (`false && F=x`, `(F=x)`, `F=x | true` and `if ...; then F=x; fi` leave F as it was).
+def sure_names($cmd; $segs):
+  [$segs[] | . as $s | (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end))
+   | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k] as $all
+  | ($cmd | sh_read | sh_groups) as $gs
+  | if ($gs | any(.sep | test("[(){}`]"))) or ($gs | any((.t[0] // "") | IN("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "case", "esac", "for", "select", "function", "coproc", "{", "}", "!")))
+    then []
+    else
+      [range(0; $gs | length) as $j | $gs[$j] as $g | ($gs[$j + 1].sep // "") as $next
+       | select(($g.sep | test("\\A;?\\n*\\z")) and ($next | test("\\A(;|&&|\\|\\|)?\\n*\\z")) and ($g.t | length) > 0
+                and ($g.t | all(capture("\\A[A-Za-z_][A-Za-z0-9_]*=(?<v>[\\s\\S]*)\\z").v | (test("[$`]") | not) or test("\\A" + git_sha_subs + "\\z"))))
+       | $g.t[] | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k]
+      + (["HOME", "PWD", "CHARTROOM_HOME", "CR_HOME"] - $all)
+      | [.[] | . as $n | select(([$all[] | select(. == $n)] | length) <= 1)] | unique
+    end;
 # A line on which a word's variables (word_vars) and git's ref substitutions (git_sha_subs) read as
 # they look: one that defines no function (a function called later may set any variable, and one
 # named git prints what it likes).
 def line_words_ok: test("(^|[^A-Za-z0-9_$])function[ \\t]|[A-Za-z0-9_.:-][ \\t]*\\([ \\t]*\\)") | not;
 # A command's words with the line's variables in: args by expand_vars; with <ok> (line_words_ok, and
 # no IFS set on the line, which would split them), refs for word_mark, and each word as written
-# (rargs) by word_vars, with its value (vargs) to match, but for one with a ' or a \ in it
+# (rargs) by word_vars(<sure>), with its value (vargs) to match, but for one with a ' or a \ in it
 # (`S=/tmp/scr; sort -o $S/out x` reads its word as /tmp/scr/out; `N=5; sed -n "${N}p" x` as 5p).
-def seg_vars($vars; $ok):
+def seg_vars($vars; $ok; $sure):
   .args |= map(expand_vars($vars))
   | ($ok and ($vars | has("IFS") | not)) as $ok
   | .refs = $ok
   | if $ok and .rargs != null then
-      ($vars | word_vars) as $wv | (.vargs != null and (.vargs | length) == (.rargs | length)) as $hv
+      ($vars | word_vars($sure)) as $wv | (.vargs != null and (.vargs | length) == (.rargs | length)) as $hv
       | [range(0; .rargs | length) as $i | .rargs[$i] as $r
          | if ($r | test("['\\\\]")) or ($r | test("[$`]") | not) then {r: $r, v: (if $hv then .vargs[$i] else null end)}
            else ($r | expand_vars($wv)) as $n
@@ -1384,6 +1405,7 @@ def bash_local_wr($R; $covered; $wr):
   (.input.command // "") as $cmd
   | ($cmd | line_words_ok) as $wok
   | (._bash.segs // ($cmd | segments)) as $segs
+  | sure_names($cmd; $segs) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0
     and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: init_vars($R)};
@@ -1398,7 +1420,7 @@ def bash_local_wr($R; $covered; $wr):
       # its redirects, and the files a read-only command's words write (sort -o), with the line's
       # variables
       | if (.ok | not) then .
-        elif (($s.redirs | map(expand_vars($vars))) + ($s | seg_vars($vars; $wok) | ro_writes)
+        elif (($s.redirs | map(expand_vars($vars))) + ($s | seg_vars($vars; $wok; $sure) | ro_writes)
               | any(. as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
         # A command a grant covers runs where the task works, from every directory it may run in:
@@ -1409,7 +1431,7 @@ def bash_local_wr($R; $covered; $wr):
           (if (($s.head | IN("git", "gh")) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
            elif ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
-          ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok)) as $s
+          ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $s
           | if false then .
       elif ($s.head | IN("cd", "pushd")) then
         ($s | cd_target($cmd | test("cdpath"; "i"))) as $d
@@ -1656,6 +1678,7 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
 def bash_tracked_writes($segs; $R):
   (.input.command // "") as $cmd
   | ($cmd | line_words_ok) as $wok
+  | sure_names($cmd; $segs) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   | work_roots($R) as $wr
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
@@ -1669,7 +1692,7 @@ def bash_tracked_writes($segs; $R):
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
-      | ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok)) as $sx
+      | ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $sx
       # its redirects, and the files a read-only command's words write (sort -o)
       | [ (($s.redirs[] | expand_vars($vars)), ($sx | ro_writes[] | if test("[$`]") then "/__unresolved__/(write)/" + . else . end)) | . as $rp
           | if ($rp | test("[$`]")) and ($rp | startswith("/__unresolved__/") | not) then "/__unresolved__/" + $rp

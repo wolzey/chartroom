@@ -472,6 +472,20 @@ card commander:elsewhere|IFS=a; sort -t x $(git rev-parse HEAD) y
 card commander:elsewhere|F=x; for F in -o; do sort $F /u/me/.zshrc y; done
 card commander:elsewhere|F=x; read F; sort $F /u/me/.zshrc y
 card commander:elsewhere|declare -n F=G; G=-o; sort $F /u/me/.zshrc y
+# (a variable is read only when the line surely set it, once, to a word: not empty, not maybe, not in
+# a subshell, a pipe, a background job, an if or a $(...), and not from another variable)
+card commander:elsewhere|E=; sort -T $E -o --compress-program=sh -S 1K /tmp/scr/x
+card commander:elsewhere|F=-o; false && F=x; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; (F=x); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; F=x | true; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; F=ok & sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; if false; then F=x; fi; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; X=$(F=ok); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; false && F=ok; G=$F; sort $G /u/me/.zshrc y
+card commander:elsewhere|F=/u/me/.zshrc; false && F=/tmp/scr/x; sort -o $F y
+card commander:elsewhere|git diff $(git symbolic-ref FOO)
+allow local:bash|git diff $(git symbolic-ref HEAD)
+allow local:bash|BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD | head
 card commander:elsewhere|S=/u/me; sort -o $S/.zshrc x
 card commander:elsewhere|sort -o "$X" y
 card commander:elsewhere|sort -"$X" /u/me/.zshrc y
