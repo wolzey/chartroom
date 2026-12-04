@@ -250,8 +250,9 @@ All the rules live in one file. **First match wins:**
   - node's script
 
   If one of them holds `$(...)`, a backtick or `$X`, zsh's leading `=`, or is empty, the command
-  is unread and cards `commander:elsewhere` on both hooks. An empty word catches bash dropping the
-  empty alternative of `git {,push}`. So does an unquoted glob in the command or in such a word
+  is unread and cards `commander:elsewhere` on both hooks. A brace expansion with an empty
+  alternative makes the whole line unread wherever it stands (`git {,push}`,
+  `git -C {,.} push`), since bash drops the empty word and zsh keeps it. So does an unquoted glob in the command or in such a word
   with no `/` (`npm publis*`, `git pus?`), since a file in the worktree can turn it into any verb,
   and so does zsh's alternation glob after a command's word (`git (push|zz)`). Only that first
   verb word is read this way: a later one (`npm run $(echo deploy)`, `git stash $(echo drop)`)
@@ -261,6 +262,9 @@ All the rules live in one file. **First match wins:**
     `gh -R "$REPO"`, `git --attr-source HEAD`).
   - It skips npm's `true` or `false` after a yes/no option (`npm --json false`).
   - It skips pnpm's `recursive`, and cargo's `+toolchain`.
+  - A JavaScript package manager's publish verbs (`publish`, `unpublish`, `dist-tag`, `owner`,
+    ...) are found past its options the same way: `npm -w pkg publish`, `npm -s publish` and
+    `pnpm --filter web publish` card as a publish.
   - After any other option, both of the next two words are checked, unless the option is known
     to take no value (`npx -y`, `npm -s`, `--no-...`).
 
@@ -276,6 +280,13 @@ All the rules live in one file. **First match wins:**
   - **Any runner's interpreter, shell, runner or precommand wrapper** is read the same way:
     `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
     `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code.
+  - **Bare pnpm, yarn or bun, and yarn's or bun's `run`** may run a word as a program when no
+    package script has that name (pnpm 12 ran `pnpm echo`, bun ran `bun run echo`). That word
+    is read as if typed directly, but only a verdict stricter than unlisted counts.
+    `pnpm git push --force origin main`, `bun run git push` and `pnpm wrangler deploy` card;
+    `pnpm build`, `yarn lint` and `bun run dev` stay local. A word the policy does not list is
+    taken for a script and not looked at. The tools' own commands (`pnpm install`, `bun test`)
+    are not read this way. npm's and pnpm's `run` refuse a program.
   - **Other programs that a Python or Ruby runner launches** (`uv run git ...`,
     `bundle exec git ...`) are not read past the runner yet.
   - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,

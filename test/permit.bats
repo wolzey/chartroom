@@ -2404,6 +2404,45 @@ permission|[]|allow local:bash|cargo +nightly build --release
 permission|[]|card commander:elsewhere|git (push|zz) --force origin main
 pre-tool|[]|card commander:elsewhere|git (push|zz) --force origin main
 permission|[]|allow local:bash|ls && (cd src && ls)
+# bare pnpm, yarn or bun, and yarn's or bun's run, may run the word as a program: a verdict
+# stricter than unlisted counts, a script name the policy does not list stays local
+permission|[]|card commander:outward|pnpm git push --force origin main
+pre-tool|[]|card commander:outward|pnpm git push --force origin main
+permission|[]|card commander:outward|pnpm -r git push origin main
+permission|[]|card commander:outward|yarn git push --force origin main
+permission|[]|card commander:outward|yarn run git push --force origin main
+permission|[]|card commander:outward|yarn workspace web git push origin main
+permission|[]|card commander:outward|bun git push --force origin main
+permission|[]|card commander:outward|bun run git push --force origin main
+pre-tool|[]|card commander:outward|bun run git push --force origin main
+permission|[]|card commander:outward|pnpm wrangler deploy
+permission|[]|card commander:elsewhere|pnpm git $(echo push) --force origin main
+permission|[]|allow local:bash|pnpm build
+pre-tool|[]|none none|pnpm build
+permission|[]|allow local:bash|pnpm dev
+permission|[]|allow local:bash|pnpm lint
+permission|[]|allow local:bash|pnpm test
+permission|[]|allow local:bash|pnpm install
+permission|[]|allow local:bash|yarn build
+permission|[]|allow local:bash|yarn run lint
+permission|[]|allow local:bash|bun run dev
+permission|[]|allow local:bash|bun test
+permission|[]|allow local:bash|bun index.ts
+permission|["push-branch"]|allow grant:push-branch|pnpm git push origin cap/x
+# a JS package manager's publish verb past its options
+permission|[]|card commander:outward|npm -w pkg publish
+pre-tool|[]|card commander:outward|npm -w pkg publish
+permission|[]|card commander:outward|npm -s publish
+permission|[]|card commander:outward|npm --json false publish
+permission|[]|card commander:outward|pnpm --filter web publish
+permission|[]|card commander:outward|npm -w pkg unpublish x
+permission|[]|allow local:bash|npm -s test
+# an empty word from a brace expansion, which bash drops and zsh keeps, anywhere on the line
+permission|[]|card commander:elsewhere|git -C {,.} push --force origin main
+pre-tool|[]|card commander:elsewhere|git -C {,.} push --force origin main
+permission|[]|card commander:elsewhere|npm --prefix {,.} publish
+permission|[]|allow local:bash|cp file{,.bak}
+permission|[]|allow local:bash|echo {'',a}
 # a flag known to take no value, or a known flag's value, is not read as the verb
 permission|[]|allow local:bash|npx -y prettier --write *.md
 pre-tool|[]|none none|npx -y prettier --write *.md
@@ -2475,14 +2514,15 @@ EOF
   done
 }
 
-@test "hooks: what a package launcher runs, an empty or zsh-globbed verb, npm's true or false and cargo's +toolchain are read" {
+@test "hooks: what a package launcher or bare pnpm, yarn or bun runs, an empty or zsh-globbed verb, npm's true or false and cargo's +toolchain are read" {
   task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
   local c out
   # a push or an unread verb: PreToolUse asks, PermissionRequest does not allow
   for c in "pnpm exec git push --force origin main" "pnpm -r exec git push origin main" "npx git push origin main" "bunx git push origin main" \
            "yarn exec git push origin main" "npm exec git push origin main" "corepack pnpm exec git push origin main" \
            "git {,push} --force origin main" "npm --json false \$(printf publish)" "cargo +stable publish" "cargo +nightly \$(echo publish)" \
-           "git (push|zz) --force origin main"; do
+           "git (push|zz) --force origin main" "pnpm git push --force origin main" "yarn git push --force origin main" \
+           "bun run git push --force origin main" "npm -w pkg publish" "git -C {,.} push --force origin main"; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
@@ -2495,7 +2535,7 @@ EOF
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
   done
   # ordinary work through a launcher is still allowed
-  for c in "pnpm exec jest --watch" "npx prettier --check ."; do
+  for c in "pnpm exec jest --watch" "npx prettier --check ." "pnpm build" "yarn build" "bun run dev"; do
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done

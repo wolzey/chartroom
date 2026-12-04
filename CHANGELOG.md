@@ -263,14 +263,16 @@ are stable from 0.1.0.
   `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
   allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now the
   command and the first word a tool is told (its verb) are unread when they hold a `$(...)`, backtick, `$X`, zsh
-  `=word` or unquoted glob, or are empty (bash drops the empty alternative of `git {,push}`): a
-  `commander:elsewhere` card on both hooks, with or without grants. So is zsh's alternation glob after a command's
+  `=word` or unquoted glob, or are empty: a `commander:elsewhere` card on both hooks, with or without grants. A
+  brace expansion with an empty alternative makes the whole line unread (`git {,push}`, `git -C {,.} push`), since
+  bash drops the empty word and zsh keeps it. So is zsh's alternation glob after a command's
   word (`git (push|zz)`). A later word is still compared as written (`npm run $(echo deploy)`). Arguments past the
   verb keep their verdicts (`git commit -m "$(cat msg)"`, `ls *.md`, `npx -y prettier --write *.md`): the reader skips
   the value of an option it knows takes one (`make -C "$(...)" test`, `git --attr-source HEAD`), npm's `true` or
   `false` after a yes/no option, pnpm's `recursive` and cargo's `+toolchain`, and checks both of the next two words only
   after an option it does not know. So `cargo +nightly publish`, `pnpm recursive publish` and `pnpm m publish`,
-  allowed before, card as a publish.
+  allowed before, card as a publish. So do `npm -w pkg publish`, `npm -s publish`, `npm --json false publish`
+  and `pnpm --filter web publish`: npm's publish verbs were read only as its first word.
 - A package-manager launcher ran any program as local work: `npx git push origin main`, `pnpm exec git push --force
   origin main`, `pnpm -r exec ...`, `pnpm dlx ...`, `yarn exec ...`, `npm exec ...` and `bunx ...` were allowed. Now
   what npx, bunx, pnpx, an npm, pnpm, yarn or bun exec, x or dlx, or corepack's package manager runs gets the
@@ -281,7 +283,11 @@ are stable from 0.1.0.
   `npx npx node -e`, `npx env node -e`. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`,
   `pnpm exec -c`) gets the verdict of `sh -c` with that script. The program a runner launches is unread when it is
   substituted (`pnpm exec $(echo node) -e ...`). Other programs a Python or Ruby runner launches (`uv run git ...`)
-  are not read yet. `node $(which npm) publish` cards, including past an option such as `--title x`, and
+  are not read yet. Bare pnpm, yarn or bun, and yarn's or bun's `run`, may run a word as a program when no
+  package script has that name (pnpm 12 ran `pnpm echo`, bun ran `bun run echo`), so `pnpm git push --force
+  origin main` was allowed. That word is now read as if typed directly, and only a verdict stricter than unlisted
+  counts: pushes, publishes, deploys and unread words card, and `pnpm build`, `yarn lint` and `bun run dev` stay
+  local. A program the policy does not list is taken for a script and not looked at. `node $(which npm) publish` cards, including past an option such as `--title x`, and
   `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
 - git's verb is read past `--attr-source <tree>` and `--config-env <name>=<var>`, which take the next word, so
   `git --attr-source HEAD push --force origin main` cards as a push (it was allowed), and `git --config-env ... log` is
