@@ -36,6 +36,39 @@ are stable from 0.1.0.
   - The XO skill (`skills/chartroom/SKILL.md`, Report and land) accepts verified work that landed
     under a live ruling (when the report asks nothing and no ask is open) and reports it once as
     Shipped, and notes including task short ids in task-related inbox lines.
+- **Gone cold** on the app's Needs me (the commander's ruling): an ask left open
+  14 days or more folds under a collapsed **Gone cold** section at the bottom, with its count (the
+  header adds "· N gone cold") and an amber age. Its card asks "Still want it?":
+  - **Keep** (`Enter` on its row; `chartroom todo keep <ref>` or `snooze keep <ref>`) starts its
+    age again, back on the desk for another 14 days. It is its own record (`keeps.ndjson`, or a
+    store doc of kind `keep`), so a later snooze never undoes it.
+  - **Drop** (`chartroom todo drop <ref>`) tells the XO, as the commander's words, that it was
+    dropped.
+    - An inbox question is ticked off first, as `todo done` does, with the message and runbook
+      drafts folded inside it, or a draft on its own (its tell carries its project). What `tell`
+      would refuse (the ref, words that read like a secret, which then leave the item's text out)
+      is settled before anything is ticked; if writing the tell still fails, the drop says so and
+      how to tell the XO.
+    - A task, its question (`ev-<task>-<n>`, its open one only) or a card the XO posted (`q-`) is
+      only told about: nothing is closed or withdrawn. The XO withdraws the card, or closes or parks
+      the task, and asks before it discards work that has not landed. The drop is recorded after the
+      tell (`drops.ndjson`, or a store doc of kind `drop`), so the app shows the item as sent and
+      `chartroom todo` lists it under a `dropped` line until the XO acts, and it is never dropped
+      twice. A newer question from the same task is open again.
+  - The server's existing endpoints carry both: `snooze` with `"keep": true`, `done` with
+    `"drop": true`.
+  - The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`, `gone_cold`): age counts from
+    the later of when an item was asked and when it was last kept. The snapshot stamps each
+    item's `kept_at` and `cold_at` (and `counts.cold`), cards still in the push's hold
+    (`holding`) included, the app only compares `cold_at` with its
+    clock, and `chartroom todo` lists the same items last, under a "gone cold" line. A permission
+    card, an initiative's story approval (nothing records when its stories were proposed) and
+    anything `--breaking` never fold. A kept item sorts by the age its row shows, from its keep.
+    A jump to a folded item, from search (⌘K) or a notification, opens the section first.
+    `chartroom todo` dates a task's question from its own line, as the app does, so a later
+    progress line does not make the two disagree. `chartroom board` marks gone-cold items in Needs
+    you. `todo keep` (and `snooze keep`) refuses a ref that names no item, and takes an id typed in
+    upper case.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus

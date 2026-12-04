@@ -509,6 +509,17 @@ others read between steps. `close` only marks it closed; its directory is never 
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>
   --task <id>` so it leaves the board's Drafting column. If you will not do it,
   `chartroom request done <rq-id>` alone, and tell them why.
+- **Gone cold.** An ask left on Needs me 14 days or more folds under "Gone cold", with Keep and
+  Drop. Keep only starts its age again; nothing reaches you. A `[commander ...] [re <ref>] The
+  commander dropped ... from the desk` wake is a Drop:
+  - an inbox question or a draft is already ticked off, with the drafts folded inside it. Withdraw
+    or close what it belonged to (a card you posted about it: `chartroom ask withdraw`; a worker
+    waiting on it: steer it that it is no longer needed);
+  - a task, its question or a card you posted is only told about: nothing was closed. Withdraw the
+    card (`chartroom ask withdraw <q-id>`), or close or park the task (`chartroom close`, `chartroom
+    park`). Never discard work that has not landed without asking the commander first: close
+    without `--discard`, or park it and ask. The item shows as sent in their app until you act.
+  Ack it, and do not ask them about it again.
 - **Initiatives.** An epic of one home (`chartroom initiative`). When the commander creates one,
   it starts with a shaping round (goal, criteria, scope, non-goals) in Needs me; once it is
   answered:

@@ -37,6 +37,28 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   finished task is accepted), Accept, Close, Snooze. One action per item: each one succeeds or
   fails on its own, and Close never discards work: a task that cannot be closed cleanly
   refuses and says why.
+- **Gone cold.** An ask left open 14 days or more folds under a collapsed **Gone cold** section at
+  the bottom of Needs me, with its count (the header says "· N gone cold"). Its row's age turns
+  amber, and its card asks "Still want it?":
+  - **Keep** (`Enter` on its row) starts its age again: it is back on the desk for another 14 days
+    (`snooze keep <ref>`; age counts from the later of when it was asked and when it was kept).
+  - **Drop** tells that home's XO you no longer want it (`todo drop <ref> --via app`):
+    - an inbox question or a draft is ticked off first, as Mark done does (an inbox item with the
+      drafts folded inside it), and the XO withdraws or closes what it belonged to;
+    - a task, its question or a card the XO posted is only told about: nothing is closed from the
+      page. The XO withdraws the card, or closes or parks the task, and asks you before it discards
+      work that has not landed. Until then the item sits in Sent (the drop is recorded in
+      `drops.ndjson`, or the store), and it cannot be dropped twice. A newer question from the same
+      task is open again.
+  - Never folded: a permission card (it has its own clock), an initiative's story approval
+    (nothing records when its stories were proposed, and it is what lets the initiative's work
+    start) and anything `--breaking`.
+  - In Sent and Snoozed nothing folds, and `Enter` there does what the row's button says. Rows
+    sort oldest first by the age they show, so a kept item counts from its keep.
+  - A jump to a folded item, from search (`⌘K`) or a notification, opens the section first, so
+    the cursor lands on that item.
+  The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`): the snapshot stamps each item's
+  `cold_at` with it, and `chartroom todo` lists the same items last, under "gone cold".
 - **Question cards.** A worker's `decision` (its options parsed from its own words), an inbox
   question, and a card the XO posts with `chartroom ask` are all cards. Only an explicit
   marker (`(1) RECOMMENDED: ...`) recommends an option, one per question at most. An ask with
@@ -194,7 +216,9 @@ The server never writes a record itself. Each write runs one chartroom verb in t
 | A typed message with no card | `tell --via app [--re <ref>] -` |
 | Accept, close | `accept <id>`, `close <id>` (never `--discard`) |
 | Snooze, undo | `snooze <ref> --for/--until`, `snooze off <ref>` |
+| Keep (an item gone cold) | `snooze keep <ref>` (`POST snooze` with `{"ref", "keep": true}`) |
 | Mark done | `todo done <i-id>`, `artifact done <ref>` |
+| Drop (an item gone cold) | `todo drop <ref> --via app` (`POST done` with `{"ref", "drop": true}`): an inbox item or an artifact ticked off, and the XO told; a task, its ask (`ev-`) or a card (`q-`) only told, and shown sent until the XO acts |
 | New initiative, approve its stories | `initiative new --via app`, `initiative approve <id> - --via app` |
 | A comment on the plan, a proposed edit | `initiative comment <id> --section S --via app -`, `initiative propose <id> -` |
 | Confirm a close | `initiative close <id> --confirm --via app` |
