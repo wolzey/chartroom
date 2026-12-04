@@ -272,11 +272,19 @@ def lx_code($x; $n):
   elif $x == "=(" then (if .ws then lx_push("cmd"; $x) else lx_text("=") | lx_open end)
   elif $x == "$((" or $x == "$[" then lx_push("arith"; $x)
   # (A ( glued to a word is zsh's glob qualifier, which can run code: `*(e:'cmd':)`; not a
-  # function's `f()` or an array's `a=(`.)
+  # function's `f()` or an array's `a=(`. One past a blank after a command's word is zsh's
+  # alternation glob, `git (push|zz)`: a file in the worktree picks the word. Not after a
+  # separator or a word a subshell may follow: `ls && (cd x)`, `if (...)`, `f ()`.)
   elif $x == "((" then (if .ws then lx_push("arith"; $x) else (if lx_top then .un = true else . end) | lx_open | lx_open end)
   elif $x == "${" then lx_push("param"; $x)
   elif $x == "`" then lx_push("bq"; $x)
-  elif $x == "(" then (if lx_top and (.ws | not) and $n != ")" and ((.w // "") | test("=$") | not) then .un = true else . end) | lx_open
+  elif $x == "(" then
+    (if lx_top and $n != ")"
+        and (((.ws | not) and ((.w // "") | test("=$") | not))
+             or (.ws and .s == null
+                 and ((.w // .o[-1] // null) | type == "string" and (test("^[;&|(){}\n]+$") | not) and (test("^[0-9]*[<>]") | not)
+                      and (IN("if", "then", "else", "elif", "do", "while", "until", "!", "time", "in", "coproc", "{") | not))))
+     then .un = true else . end) | lx_open
   elif $x == ")" then
     if lx_top then lx_sep(")")
     elif .st[-1].d > 0 then .st[-1].d -= 1 | .st[-1].raw += ")" | .st[-1].o += ")" | .ws = true
@@ -533,12 +541,14 @@ def sh_groups:
 # cargo publish), which the classes below compare as written. One the line cannot resolve there
 # makes its command unread (the commander's look), whether or not it holds a blank: a $ or `
 # (an expansion), an unquoted glob (* ? [...]: a file in the worktree can make it any verb) or
-# zsh's leading = (=npm is npm's path). The word is read with its quotes, as the reader gives it;
+# zsh's leading = (=npm is npm's path), or an empty word (bash drops the empty alternative of
+# `git {,push}`, zsh keeps it). The word is read with its quotes, as the reader gives it;
 # without <glob> a glob stays as written: node's script (node --test test/*.js), and a verb word
 # with a / in it (pnpm --filter ./packages/* test), since no verb has one.
 def unres_word($glob):
   [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] as $p
-  | ($p | map(select(startswith("'") | not)) | join("") | test("[$`]"))
+  | ($p | map(if test("^['\"]") then .[1:-1] else . end) | join("") == "")
+    or ($p | map(select(startswith("'") | not)) | join("") | test("[$`]"))
     or ($p[0] == "=")
     or ($glob and ($p | map(select(test("^['\"]") | not)) | join("") | test("[*?]|\\[.*\\]")));
 # A head's options before the word it runs or is told: b, ones known to take no value (and any
@@ -548,10 +558,12 @@ def unres_word($glob):
 def verb_opts($h):
   if ($h | IN("npm", "npx", "pnpx")) then
     {b: ["-y","--yes","-s","--silent","-q","--quiet","-d","--verbose","-g","--global","-f","--force","-l","--long","--json","--offline","--prefer-offline","--prefer-online","--ignore-scripts","--dry-run","--ws","--workspaces","--include-workspace-root","--if-present","--no","--legacy-peer-deps"],
-     v: (["-w","--workspace","--prefix","-C","--registry","--userconfig","--cache","--loglevel","--tag","--otp","--access","--package","-c","--call","--node-options"] + (if $h == "npm" then [] else ["-p"] end))}
+     v: (["-w","--workspace","--prefix","-C","--registry","--userconfig","--cache","--loglevel","--tag","--otp","--access","--package","-c","--call","--node-options"] + (if $h == "npm" then [] else ["-p"] end)),
+     tf: ($h == "npm")}
   elif $h == "pnpm" then
     {b: ["-r","--recursive","-s","--silent","-w","--workspace-root","-D","--dev","-P","--prod","-g","--global","-c","--shell-mode","--parallel","--stream","--aggregate-output","--frozen-lockfile","--offline","--prefer-offline","--if-present","--ignore-scripts","--no-bail","--fail-if-no-match"],
-     v: ["-C","--dir","-F","--filter","--filter-prod","--reporter","--loglevel","--registry","--workspace-concurrency","--test-pattern","--changed-files-ignore-pattern","--store-dir","--package"]}
+     v: ["-C","--dir","-F","--filter","--filter-prod","--reporter","--loglevel","--registry","--workspace-concurrency","--test-pattern","--changed-files-ignore-pattern","--store-dir","--package"],
+     w: ["recursive","multi","m"]}
   elif $h == "yarn" then
     {b: ["-s","--silent","-v","--verbose","-A","--all","-p","--parallel","-t","--topological","--topological-dev","-i","--interlaced","-R","--recursive","-W","--worktree","--frozen-lockfile","--immutable","--offline","--prefer-offline","--ignore-scripts","--json"],
      v: ["--cwd","--cache-folder","--modules-folder","--registry","--network-timeout","--mutex","--include","--exclude","--from","-j","--jobs"]}
@@ -563,7 +575,8 @@ def verb_opts($h):
      v: ["-f","--file","--makefile","-C","--directory","-I","--include-dir","-o","--old-file","--assume-old","-W","--what-if","--new-file","--assume-new"]}
   elif $h == "cargo" then
     {b: ["-q","--quiet","-v","-vv","--verbose","--locked","--frozen","--offline","--release","-r","--all-features","--no-default-features","--workspace","--all","--all-targets","--lib","--bins","--tests","--examples","--benches","--no-run","--no-fail-fast","--doc","--keep-going"],
-     v: ["-C","--manifest-path","--color","-Z","--config","--target-dir","-p","--package","-F","--features","--target","-j","--jobs","--profile","--bin","--example","--test","--bench","--exclude","--message-format"]}
+     v: ["-C","--manifest-path","--color","-Z","--config","--target-dir","-p","--package","-F","--features","--target","-j","--jobs","--profile","--bin","--example","--test","--bench","--exclude","--message-format"],
+     plus: true}
   elif ($h | IN("uv", "uvx")) then
     {b: ["-q","--quiet","-v","--verbose","-n","--no-cache","--frozen","--locked","--offline","--no-sync","--isolated","--no-project","--all-packages","--no-dev","--dev","--all-extras","--all-groups","--no-default-groups","--exact","--active","--native-tls","--no-config","--no-progress","--preview","-m","--module","-s","--script","-U","--upgrade","--refresh","--reinstall","--no-editable"],
      v: ["--directory","--project","-p","--python","--with","--with-editable","--with-requirements","--index","--index-url","--extra-index-url","--cache-dir","--config-file","--color","--package","--extra","--group","--env-file","--from"]}
@@ -593,6 +606,8 @@ def verb_opts($h):
 # The words of <args> from <from> that may be the one a command runs or is told, past its options
 # (<o>, verb_opts): each up to the first that is neither an option nor right after one of unknown
 # arity, or the word after --. As [{i (its index), m (right after such an option: maybe a value)}].
+# Also from <o>: w, words that act as options there (pnpm recursive); plus, a leading +word is one
+# (cargo +nightly); tf, a true or false after a no-value option is its value (npm --json false).
 def opt_walk($o; $from):
   . as $a
   | reduce range($from; $a | length) as $i ({at: [], stop: false, pf: false, sk: false, dd: false};
@@ -602,11 +617,14 @@ def opt_walk($o; $from):
         elif .dd then .at += [{i: $i, m: false}] | .stop = true
         elif $x == "--" then .dd = true | .pf = false
         elif ($x | startswith("-")) then
-          (if ($x | test("=")) or ($x | startswith("--no-")) or ($x | IN($o.b[])) then .pf = false
-           elif ($x | IN($o.v[])) then .sk = true | .pf = false
-           else .pf = true end)
-        elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .pf = false
-        else .at += [{i: $i, m: .pf}] | (if .pf then .pf = false else .stop = true end) end)
+          (if ($x | test("=")) then .pf = false | .bt = false
+           elif ($x | startswith("--no-")) or ($x | IN($o.b[])) then .pf = false | .bt = ($o.tf // false)
+           elif ($x | IN($o.v[])) then .sk = true | .pf = false | .bt = false
+           else .pf = true | .bt = false end)
+        elif .bt and ($x | IN("true", "false")) then .bt = false
+        elif ($x | test("^[A-Za-z_][A-Za-z0-9_]*=")) or ($x | IN(($o.w // [])[]))
+             or (($o.plus // false) and ($x | startswith("+")) and (.at | length) == 0) then .pf = false | .bt = false
+        else .at += [{i: $i, m: .pf}] | .bt = false | (if .pf then .pf = false else .stop = true end) end)
   | .at;
 # git's global options that take the next word as their value (git --attr-source HEAD push).
 def git_vopts: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env"];
@@ -620,31 +638,44 @@ def verb_at:
           if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end) | .i]
     elif ($h | IN(verb_heads[])) then [$a | opt_walk(verb_opts($h); 0)[] | .i]
     else [] end;
-# A package runner and what it launches (npx node -e, yarn node, npm exec -- python3 -c, pnpm dlx,
-# bunx, bun x, uv run, poetry run, bundle exec ruby -e, yarn workspace <name> node -e, yarn
-# workspaces foreach exec ...), from [command] + args: {at: the index of the interpreter or shell it
-# launches, or null; chk: the indexes of the words that may name the program it launches, past its
-# exec, x or dlx (or run, for a Python runner), or from the start for npx, bunx, pnpx and uvx}.
-# (A JS package manager's run names a package script: only an interpreter is read past it.)
-def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle"];
+# What a package runner launches, from [command] + args: {at: the indexes of the words that may
+# name a program it runs, each read as if typed directly; chk: those of the words that may name one
+# that are only checked to be resolvable}.
+# - A JavaScript launcher runs any program: npx, bunx, pnpx; npm, pnpm, yarn or bun's exec, x or
+#   dlx (past pnpm -r|recursive and --filter, yarn workspace <name>, yarn workspaces foreach);
+#   corepack's package manager. So npx git push is read as git push, npx jest as jest.
+# - Any runner runs an interpreter, a shell, another runner or a precommand wrapper it is given
+#   (yarn node -e, uv run python -c, bundle exec ruby -e, npx npx node -e, npx env node -e). The
+#   other words past a Python or Ruby runner's run or exec only must resolve (uv run $(echo x)).
+# - A JS package manager's run names a package script: only an interpreter past it is read.
+def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle","corepack"];
+def js_launchers: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","corepack"];
 def launched_word: sub("@[^@/]*$"; "") | split("/") | (last // "") | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
+def launch_word:
+  launched_word
+  or (sub("@[^@/]*$"; "") | split("/") | (last // "")
+      | IN(runner_heads[], "env", "nohup", "nice", "time", "timeout", "gtimeout", "setsid", "xargs", "caffeinate", "stdbuf", "sudo", "doas", "noglob", "nocorrect"));
 def launched:
   . as $w
-  | (($w[0] // "") | split("/") | last) as $h
-  | if ($h | IN(runner_heads[]) | not) then {at: null, chk: []}
-    else verb_opts($h) as $o
-      | {i: 1, chk: [], at: null, done: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx"))}
+  | (($w[0] // "") | split("/") | (last // "")) as $h
+  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: []}
+    else verb_opts($h) as $o | ($h | IN(js_launchers[])) as $all
+      | {i: 1, chk: [], at: [], done: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), ck: ($h == "corepack")}
       | until(.done;
-          .i as $from | ([$w | opt_walk($o; $from)[] | .i]) as $ws
-          | ([$ws[] | select($w[.] | launched_word)] | first) as $li
-          | if $li != null then .at = $li | .chk += (if .on then [$ws[] | select(. <= $li)] else [] end) | .done = true
-            elif ($ws | length) == 0 then .done = true
-            else ($ws | last) as $d | $w[$d] as $x
-              | .chk += (if .on then $ws else [] end)
+          (if .on then $o | del(.w) else $o end) as $oo
+          | .i as $from | ([$w | opt_walk($oo; $from)[] | .i]) as $ws
+          | ([$ws[] | select($w[.] | launch_word)] | first) as $li
+          | if ($ws | length) == 0 then .done = true
+            elif .on and $all then .at += $ws | .done = true
+            elif $li != null then .at += [$li] | .chk += (if .on or .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
+            elif .on then .chk += $ws | .done = true
+            else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
+              | $w[$d] as $x
+              | .chk += (if .ck then [$ws[] | select(. <= $d)] else [] end)
               | if ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) then .i = $d + 1 | .on = true
-                elif $x == "run" then .i = $d + 1 | .on = false
-                elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .on = true
-                elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .on = true
+                elif $x == "run" then .i = $d + 1 | .ck = false
+                elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
+                elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
                 else .done = true end end)
       | {at, chk} end;
 # A runner's own shell script, which it hands a shell (npx -c '...', npm exec -c|--call '...', pnpm
@@ -697,21 +728,25 @@ def pm_script:
 # (the code or module of -e, -p, -r, --import is never one); their indexes in args.
 def script_at: .head as $h | [.args | opt_walk(verb_opts($h); 0)[] | .i];
 # A command (seg_cmd), unread when a word that names what runs cannot be resolved (unres_word:
-# the command, its verb, the program a runner launches, node's script); then the interpreter or
-# shell a runner launches, a runner's own shell script as sh -c (runner_sh), and the package
+# the command, its verb, the program a runner launches, node's script); then what a runner
+# launches (launched), a runner's own shell script as sh -c (runner_sh), and the package
 # manager node runs by its script, each as if run directly, so their own rules apply (an inline
 # script, a publish). <raw>: [command] + args with their quotes.
 def seg_launch($raw):
   ([.path] + .args) as $w
   | ($w | launched) as $l
-  | (if (($raw[0] // "") | unres_word(true))
-        or any(verb_at[]; ($raw[. + 1] // "") | unres_word(test("/") | not))
-        or any($l.chk[]; ($raw[.] // "") | unres_word(test("/") | not))
-        or ((.head | IN("node", "nodejs")) and any(script_at[]; ($raw[. + 1] // "") | unres_word(false)))
+  | (if (($raw | length) > 0 and ($raw[0] | unres_word(true)))
+        or any(verb_at[] | $raw[. + 1] | select(. != null); unres_word(test("/") | not))
+        or any($l.chk[] | $raw[.] | select(. != null); unres_word(test("/") | not))
+        or ((.head | IN("node", "nodejs")) and any(script_at[] | $raw[. + 1] | select(. != null); unres_word(false)))
      then . + {unread: true} else . end),
-    ($l.at as $j | select($j != null)
-     | . + {wrappers: (.wrappers + [.head]), path: ($w[$j] | sub("@[^@/]*$"; "")), args: $w[($j + 1):], redirs: [], ins: []}
-     | .head = (.path | split("/") | last) | seg_launch($raw[$j:])),
+    ($l.at[] as $j
+     | ({w: $w[$j:], env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
+     | select(($sw.w | length) > 0)
+     | ($raw[(($w | length) - ($sw.w | length)):]) as $r
+     | . + {env: (.env + $sw.env), sudo: (.sudo or $sw.sudo), xargs: (.xargs or $sw.xargs),
+            wrappers: (.wrappers + [.head] + $sw.wrapped), path: ($sw.w[0] | sub("@[^@/]*$"; "")), args: $sw.w[1:], redirs: [], ins: []}
+     | .head = (.path | split("/") | (last // "")) | seg_launch($r)),
     (($w | runner_script($w)) as $sc
      | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: []}),
     (select(.head | IN("node", "nodejs", "bun"))
@@ -843,11 +878,15 @@ def positional($vopts):
 # or null. These leave the machine as a push does: no grant, ruling or local rule covers them.
 def publish_kind:
   .head as $h | .args as $a
-  | positional(
+  | (positional(
       if ($h | IN("make", "gmake")) then ["-f", "--file", "--makefile", "-C", "--directory", "-I", "--include-dir", "-o", "--old-file", "--assume-old", "-W", "--what-if", "--new-file", "--assume-new", "-j", "--jobs", "-l", "--load-average"]
       elif ($h | IN("mvn", "mvnw")) then ["-pl", "--projects", "-P", "--activate-profiles", "-f", "--file", "-s", "--settings", "-gs", "--global-settings", "-rf", "--resume-from", "-T", "--threads", "-l", "--log-file", "-t", "--toolchains", "-b", "--builder", "-D", "--define"]
       elif ($h | IN("gradle", "gradlew")) then ["-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-I", "--init-script", "-g", "--gradle-user-home", "-D", "-P", "--console"]
-      else [] end) as $p
+      else [] end)
+     # (cargo +nightly publish: rustup's toolchain, then the verb; pnpm recursive publish: as -r)
+     | if $h == "cargo" and ((.[0] // "") | startswith("+")) then .[1:]
+       elif $h == "pnpm" then until((.[0] // "") | IN("recursive", "multi", "m") | not; .[1:])
+       else . end) as $p
   | ($p[0] // "") as $p0 | ($p[1] // "") as $p1
   | ($a | index("-m")) as $mi
   | (if $mi == null then "" else ($a[$mi + 1] // "") end) as $mod

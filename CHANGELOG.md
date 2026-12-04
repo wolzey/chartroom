@@ -261,21 +261,32 @@ are stable from 0.1.0.
 ### Fixed
 - A verb the policy could not read ran as local work. `git $(echo push) --force origin main`,
   `npm -w pkg "$(printf publish)"`, `cargo $(echo publish)`, `npm -w pkg publis*` and `git pus? origin main` were
-  allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now a
-  `$(...)`, backtick, `$X`, zsh `=word` or unquoted glob in the command or its verb makes the command unread: a
-  `commander:elsewhere` card on both hooks, with or without grants. Arguments past the verb keep their verdicts
-  (`git commit -m "$(cat msg)"`, `ls *.md`, `npx -y prettier --write *.md`): the reader skips the value of an option it
-  knows takes one (`make -C "$(...)" test`), and checks both of the next two words only after an option it does not
-  know. A package runner's interpreter or shell (`npx node -e`, `yarn node -e`, `yarn workspace <name> node -e`,
-  `npm exec -- node -e`, `bunx`, `pnpm exec`/`dlx`, `uv run python -c`, `bundle exec ruby -e`) now gets the verdict
-  of the same code run directly. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`, `pnpm exec -c`) gets
-  the verdict of `sh -c` with that script. The program a runner launches is unread when it is substituted
-  (`pnpm exec $(echo node) -e ...`). Other programs a runner launches (`uv run git ...`) are not read yet.
-  `node $(which npm) publish` cards, including past an option such as `--title x`, and
-  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`. git's verb is read past `--attr-source <tree>`
-  and `--config-env <name>=<var>`, which take the next word, so `git --attr-source HEAD push --force origin main` cards
-  as a push (it was allowed), and `git --config-env ... log` is no longer read-only. A Bash line the policy fails to
-  read still meets the guards that read its text, so an error in the reader cannot turn a guard's deny into a card.
+  allowed, because a substituted word counted as unresolvable only without a blank in it, and a glob never did. Now the
+  command and the first word a tool is told (its verb) are unread when they hold a `$(...)`, backtick, `$X`, zsh
+  `=word` or unquoted glob, or are empty (bash drops the empty alternative of `git {,push}`): a
+  `commander:elsewhere` card on both hooks, with or without grants. So is zsh's alternation glob after a command's
+  word (`git (push|zz)`). A later word is still compared as written (`npm run $(echo deploy)`). Arguments past the
+  verb keep their verdicts (`git commit -m "$(cat msg)"`, `ls *.md`, `npx -y prettier --write *.md`): the reader skips
+  the value of an option it knows takes one (`make -C "$(...)" test`, `git --attr-source HEAD`), npm's `true` or
+  `false` after a yes/no option, pnpm's `recursive` and cargo's `+toolchain`, and checks both of the next two words only
+  after an option it does not know. So `cargo +nightly publish`, `pnpm recursive publish` and `pnpm m publish`,
+  allowed before, card as a publish.
+- A package-manager launcher ran any program as local work: `npx git push origin main`, `pnpm exec git push --force
+  origin main`, `pnpm -r exec ...`, `pnpm dlx ...`, `yarn exec ...`, `npm exec ...` and `bunx ...` were allowed. Now
+  what npx, bunx, pnpx, an npm, pnpm, yarn or bun exec, x or dlx, or corepack's package manager runs gets the
+  verdict it gets when typed directly. A push cards as a push, `pnpm exec jest` and `npx prettier --check .` stay
+  local, and a program the policy does not list cards as `unlisted` (`npx create-vite app`).
+  Any runner's interpreter, shell, runner or precommand wrapper is read the same way, so these get the verdict of
+  the inline code: `npx node -e`, `yarn workspace <name> node -e`, `uv run python -c`, `bundle exec ruby -e`,
+  `npx npx node -e`, `npx env node -e`. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`,
+  `pnpm exec -c`) gets the verdict of `sh -c` with that script. The program a runner launches is unread when it is
+  substituted (`pnpm exec $(echo node) -e ...`). Other programs a Python or Ruby runner launches (`uv run git ...`)
+  are not read yet. `node $(which npm) publish` cards, including past an option such as `--title x`, and
+  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
+- git's verb is read past `--attr-source <tree>` and `--config-env <name>=<var>`, which take the next word, so
+  `git --attr-source HEAD push --force origin main` cards as a push (it was allowed), and `git --config-env ... log` is
+  no longer read-only. A Bash line the policy fails to read still meets the guards that read its text, so an error in
+  the reader cannot turn a guard's deny into a card.
 - A task's push, merge, PR or production-read grant covered that action after a `cd` out of the task's work roots: a
   worker could push or auto-merge from a sibling checkout, or `curl -sO` a production file into `~`, with no card. A grant
   now covers a command only when it runs inside the work roots (git and gh inside the worktree); otherwise it is a card.

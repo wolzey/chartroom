@@ -2343,6 +2343,67 @@ pre-tool|["push-branch"]|card commander:outward|git --attr-source HEAD push orig
 permission|[]|card commander:unlisted|git --config-env core.pager=X log
 permission|[]|card commander:unlisted|git --config-env=core.pager=X log
 permission|[]|allow local:bash|git --attr-source HEAD status
+# a JavaScript launcher gives the program it runs the verdict it gets typed directly
+permission|[]|card commander:outward|pnpm exec git push --force origin main
+pre-tool|[]|card commander:outward|pnpm exec git push --force origin main
+permission|[]|card commander:outward|pnpm -r exec git push origin main
+permission|[]|card commander:outward|pnpm exec -- git push origin main
+permission|[]|card commander:outward|pnpm dlx git push origin main
+permission|[]|card commander:outward|yarn exec git push origin main
+permission|[]|card commander:outward|npm exec git push origin main
+permission|[]|card commander:outward|npx git push origin main
+pre-tool|[]|card commander:outward|npx git push origin main
+permission|[]|card commander:outward|bunx git push origin main
+permission|[]|card commander:outward|bun x git push origin main
+permission|[]|card commander:outward|yarn dlx git push origin main
+permission|[]|card commander:outward|yarn workspaces foreach exec git push origin main
+permission|[]|card commander:outward|yarn workspace web exec git push origin main
+permission|[]|card commander:outward|pnpm recursive exec git push origin main
+permission|[]|card commander:outward|pnpm --filter web exec git push origin main
+permission|[]|card commander:outward|corepack pnpm exec git push origin main
+permission|[]|allow local:bash|pnpm exec jest --watch
+pre-tool|[]|none none|pnpm exec jest --watch
+permission|[]|allow local:bash|npx prettier --check .
+pre-tool|[]|none none|npx prettier --check .
+permission|[]|card commander:unlisted|npx create-vite app
+# a runner launching a runner or a precommand wrapper: its inline code is read
+permission|[]|card commander:unlisted|npx npx node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npm exec -- npx node -e "require('child_process').execSync('git push --force origin main')"
+permission|[]|card commander:unlisted|npx yarn node -e "1"
+permission|[]|card commander:unlisted|yarn npx node -e "1"
+permission|[]|card commander:unlisted|npx -y npm exec -- node -e "1"
+permission|[]|card commander:unlisted|npx env node -e "1"
+permission|[]|card commander:unlisted|pnpm recursive exec node -e "1"
+permission|[]|card commander:unlisted|pnpm multi exec node -e "1"
+permission|[]|card commander:unlisted|pnpm m exec node -e "1"
+permission|[]|card commander:outward|pnpm recursive publish
+pre-tool|[]|card commander:outward|pnpm m publish
+permission|[]|allow local:bash|pnpm recursive test
+permission|[]|card commander:unlisted|uv run env python -c "1"
+permission|[]|card commander:elsewhere|corepack $(echo pnpm) exec node -e "1"
+# an empty word for the command or the verb: bash drops the empty alternative of {,push}
+permission|[]|card commander:elsewhere|git {,push} --force origin main
+pre-tool|[]|card commander:elsewhere|git {,push} --force origin main
+permission|[]|card commander:elsewhere|{git,} push --force origin main
+permission|[]|card commander:elsewhere|{,git} push --force origin main
+permission|[]|card commander:elsewhere|cargo {,publish}
+permission|[]|allow local:bash|git
+permission|[]|allow local:bash|echo x | xargs git log
+# npm takes true or false after a yes/no option as that option's value
+permission|[]|card commander:elsewhere|npm --json false $(printf publish)
+pre-tool|[]|card commander:elsewhere|npm --json false $(printf publish)
+permission|[]|card commander:elsewhere|npm -g false "$(printf publish)"
+permission|[]|card commander:elsewhere|npm --dry-run false $(echo publish)
+permission|[]|allow local:bash|npm --json false test
+# cargo's verb past rustup's +toolchain
+permission|[]|card commander:outward|cargo +stable publish
+pre-tool|[]|card commander:outward|cargo +stable publish
+permission|[]|card commander:elsewhere|cargo +nightly $(echo publish)
+permission|[]|allow local:bash|cargo +nightly build --release
+# zsh's alternation glob after a command's word picks the verb from the worktree's files
+permission|[]|card commander:elsewhere|git (push|zz) --force origin main
+pre-tool|[]|card commander:elsewhere|git (push|zz) --force origin main
+permission|[]|allow local:bash|ls && (cd src && ls)
 # a flag known to take no value, or a known flag's value, is not read as the verb
 permission|[]|allow local:bash|npx -y prettier --write *.md
 pre-tool|[]|none none|npx -y prettier --write *.md
@@ -2411,5 +2472,31 @@ EOF
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+}
+
+@test "hooks: what a package launcher runs, an empty or zsh-globbed verb, npm's true or false and cargo's +toolchain are read" {
+  task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
+  local c out
+  # a push or an unread verb: PreToolUse asks, PermissionRequest does not allow
+  for c in "pnpm exec git push --force origin main" "pnpm -r exec git push origin main" "npx git push origin main" "bunx git push origin main" \
+           "yarn exec git push origin main" "npm exec git push origin main" "corepack pnpm exec git push origin main" \
+           "git {,push} --force origin main" "npm --json false \$(printf publish)" "cargo +stable publish" "cargo +nightly \$(echo publish)" \
+           "git (push|zz) --force origin main"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; false; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+  # inline code behind a runner that a runner or a wrapper launches: PermissionRequest does not allow
+  for c in "npx npx node -e \"require('child_process').execSync('git push --force origin main')\"" "npm exec -- npx node -e \"1\"" \
+           "npx env node -e \"1\"" "pnpm recursive exec node -e \"1\""; do
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
+  done
+  # ordinary work through a launcher is still allowed
+  for c in "pnpm exec jest --watch" "npx prettier --check ."; do
+    out="$(hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done
 }

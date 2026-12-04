@@ -242,25 +242,49 @@ All the rules live in one file. **First match wins:**
 - Heredoc bodies are skipped unless they are fed to a shell.
 - `cd` is followed, and so are the line's own `VAR=value` assignments (`S=/tmp/x; cat $S/a`).
 - A word it cannot resolve (`$X`, `$(...)`) is never trusted in a command that writes.
-- A word that names what runs is never guessed. If the command, the verb a tool is told
-  (`git push`, `npm publish`, `cargo publish`), the program a package runner launches
-  (`npm exec -- $(echo node)`, `uv run $(echo python)`) or node's script holds `$(...)`, a
-  backtick or `$X`, or zsh's leading `=`, the command is unread and cards `commander:elsewhere`
-  on both hooks. So does an unquoted glob (`npm publis*`, `git pus?`) in the command or in such a
-  word with no `/`, since a file in the worktree can turn it into any verb. The reader steps over
-  a tool's options to find that word: the value of one it knows takes a value is skipped
-  (`npm -w pkg`, `make -C "$(...)"`, `gh -R "$REPO"`); after any other option both of the next
-  two words are checked, unless the option is known to take none (`npx -y`, `npm -s`, `--no-...`).
+- A word that names what runs is never guessed. The words read are:
+  - the command
+  - the first word a tool is told after its options (its verb: the `push` of `git push`, the
+    `publish` of `npm publish` or `cargo +nightly publish`)
+  - the program a package runner launches (`npm exec -- $(echo node)`, `uv run $(echo python)`)
+  - node's script
+
+  If one of them holds `$(...)`, a backtick or `$X`, zsh's leading `=`, or is empty, the command
+  is unread and cards `commander:elsewhere` on both hooks. An empty word catches bash dropping the
+  empty alternative of `git {,push}`. So does an unquoted glob in the command or in such a word
+  with no `/` (`npm publis*`, `git pus?`), since a file in the worktree can turn it into any verb,
+  and so does zsh's alternation glob after a command's word (`git (push|zz)`). Only that first
+  verb word is read this way: a later one (`npm run $(echo deploy)`, `git stash $(echo drop)`)
+  is still compared as written.
+- To find that word, the reader steps over a tool's options:
+  - It skips the value of an option it knows takes one (`npm -w pkg`, `make -C "$(...)"`,
+    `gh -R "$REPO"`, `git --attr-source HEAD`).
+  - It skips npm's `true` or `false` after a yes/no option (`npm --json false`).
+  - It skips pnpm's `recursive`, and cargo's `+toolchain`.
+  - After any other option, both of the next two words are checked, unless the option is known
+    to take no value (`npx -y`, `npm -s`, `--no-...`).
+
   Arguments past the verb stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and
   `npx -y prettier --write *.md` are still local.
-- An interpreter or shell that a package runner launches is read as if run directly, and so is
-  a runner's own shell script, as `sh -c` reads it. `npx node -e`, `yarn node`,
-  `yarn workspace <name> node -e`, `npm exec -- python3 -c`, `pnpm dlx`, `bunx`,
-  `uv run python -c` and `bundle exec ruby -e` get the verdict of the inline code itself.
-  `npx -c '...'`, `npm exec -c|--call '...'` and `pnpm exec -c ...` get the verdict of `sh -c`
-  and of each command in the script. `node node_modules/npm/bin/npm-cli.js publish` is read as
-  `npm publish`. Any other program a runner launches (`uv run git ...`, `bundle exec git ...`) is
-  not read past the runner yet.
+- What a package runner launches is read as if typed directly:
+  - **A JavaScript launcher runs any program.** That is npx, bunx, pnpx; the exec, x or dlx of
+    npm, pnpm, yarn and bun (also past `pnpm -r`, `--filter`, `yarn workspace <name>` and
+    `yarn workspaces foreach`); and corepack's package manager. Each gives the program it runs
+    that program's verdict: `npx git push origin main` and `pnpm exec git push` card as a push,
+    `npx prettier --check .` and `pnpm exec jest` stay local. A program the policy does not list
+    cards as `unlisted`, as it does when typed directly (`npx create-vite app`).
+  - **Any runner's interpreter, shell, runner or precommand wrapper** is read the same way:
+    `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
+    `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code.
+  - **Other programs that a Python or Ruby runner launches** (`uv run git ...`,
+    `bundle exec git ...`) are not read past the runner yet.
+  - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
+    `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
+  - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
+    is read as `npm publish`.
+- A Bash line the policy fails to read is carded, but the guards that read its text alone still
+  deny it (the permit store, the task's control files, a permit answer or the second mate's
+  commands).
 - Code given inline is never local: `python3 -c`, `node -e`, `perl -e`, or a heredoc or stdin
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,
