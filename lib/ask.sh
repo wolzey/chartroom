@@ -89,8 +89,9 @@ ask_event_at() { # <task> <offset>
 # Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
 # asked_by is ignored. A typed card with one type is stamped onto the ask already open.
-# A worker's card posted before that ask is logged is linked when the ask is logged, and
-# not to a later one. Never from input.
+# A worker's card posted before that ask is logged is linked when the ask is logged.
+# One stamped on an older ask that nothing has moved past moves to this ask. Once it
+# sits on the ask logged after it, a later ask does not take it. Never from input.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -722,26 +723,70 @@ ask_stamp_for() { # <json>
   fi
 }
 
-# The ask was just logged. A worker's card posted since the previous ask has no link yet: it
-# belongs to this event, the one it was posted for. A card posted from outside the worker stays
-# unlinked, so it cannot take the buttons of an ask it was not posted for. A card that already
-# has a link stays on that ask: a newer ask does not cancel it. A card older than the previous
-# ask, or one with no asked_at, stays unlinked.
+# First 20 characters of the event line at a byte offset: its timestamp, or empty.
+ask_time_at() { # <file> <offset>
+  local line
+  [[ -f "$1" && "$2" =~ ^[0-9]+$ ]] || return 0
+  # head closes the pipe early. pipefail must not turn that into a failed bind.
+  line="$(tail -c +"$(( $2 + 1 ))" "$1" | head -n 1 || true)"
+  printf '%s\n' "${line:0:20}"
+}
+
+# A progress, a wait, a steer, or a new dispatch between two asks means the older one was
+# left behind. A worker's card posted onto it stays there.
+ask_between_moved() { # <file> <from-offset> <to-offset>
+  [[ -f "$1" && "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
+  LC_ALL=C awk -v from="$2" -v to="$3" '
+    {
+      if (pos + 0 > from + 0 && pos + 0 < to + 0 &&
+          ($2 == "progress:" || $2 == "waiting:" || $2 == "steered:" ||
+           ($2 == "note:" && $3 == "dispatched"))) hit = 1
+      pos += length($0) + 1
+    }
+    END { exit (hit ? 0 : 1) }
+  ' "$1"
+}
+
+# The ask was just logged. A worker's card with no link, posted since the previous ask,
+# belongs to this event. A worker's card that was stamped onto an older ask still open
+# (nothing moved past it) was declared for this event: it moves here, so the ask shows
+# once. Once it sits on the event logged after it, a later ask does not take it. A card
+# posted from outside the worker stays where it was. A progress, a steer, or a dispatch
+# between the two asks leaves the card on the older one.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev by
+  local task="$1" evid="$2" cards card id linked asked prev by f thisoff foroff thistime fortime
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
+  events_path "$task" || return 0
+  f="$EVENTS_PATH"
+  thisoff="${evid##*-}"
+  [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
+  thistime="$(ask_time_at "$f" "$thisoff")"
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
     linked="$(jq -r '.for // empty' <<<"$card")"
     by="$(jq -r '.asked_by // empty' <<<"$card")"
-    [[ -z "$linked" && "$by" == worker ]] || continue
+    [[ "$by" == worker ]] || continue
     asked="$(jq -r '.asked_at // empty' <<<"$card")"
-    if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
-      card="$(jq -c --arg f "$evid" 'del(.answer) + {for: $f}' <<<"$card")"
-      ask_card_write "$id" "$card" || return 1
+    if [[ -z "$linked" ]]; then
+      if [[ -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ]]; then
+        card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+        ask_card_write "$id" "$card" || return 1
+      fi
+      continue
     fi
+    [[ "$linked" == "$evid" ]] && continue
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ && -n "$asked" && -n "$thistime" ]] || continue
+    (( foroff < thisoff )) || continue
+    fortime="$(ask_time_at "$f" "$foroff")"
+    [[ -n "$fortime" && ( "$asked" > "$fortime" || "$asked" == "$fortime" ) ]] || continue
+    [[ "$asked" < "$thistime" || "$asked" == "$thistime" ]] || continue
+    ask_between_moved "$f" "$foroff" "$thisoff" && continue
+    card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+    ask_card_write "$id" "$card" || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 

@@ -129,21 +129,25 @@ are stable from 0.1.0.
   (`chartroom ask withdraw`), or its task is accepted or closed. A steer, a comment, a nudge,
   or a progress report does not close it, and answering one card does not cancel another.
   A card records the ask already open when it was posted. A worker's card posted before that
-  ask is logged records the ask when it is logged, and not a later one. A card posted while
-  the task is still working, with no ask open, stays its own card. A card tied to an earlier
-  ask stays open when a later ask or a `done` is logged, and does not take that row's buttons.
-  A worker's card still unlinked when `done` is logged stays on the review row, and a card
-  posted after that `done` does too. Answering a card on a live task from the app steers that
+  ask is logged records the ask when it is logged, and not a later one. A worker's card
+  posted while an older ask is still open moves to the next ask, so that ask shows once.
+  A progress report, a steer, or a new dispatch leaves it on the older ask. Once that card
+  sits on the ask logged after it, a later ask does not take it. A card posted from outside
+  the worker, while no ask is open, stays its own card. A worker's card still unlinked when
+  `done` is logged stays on the review row, and a card posted after that `done` does too. Answering a card on a live task from the app steers that
   worker and names the task. Answering a card on a finished task records the answer and
-  reports it; it does not steer the worker or take the task out of review. An awaiting-input
+  reports it; it does not steer the worker, take the task out of review, or take the
+  review row off the desk. An awaiting-input
   line after a blocked ask does not take the typed card off that row. A progress report after
   that ask does: the desk shows the prompt, and the card stays open on its own. On a store
   home, `waiting --on` leaves the flag token out of waiting_on, and accepting several finished
   tasks closes each one's typed cards. A flag counts only as a token right after the kind.
   A declared type beats plan-like wording. A typed ask from a worker on another machine
   reaches the desk with that worker's events. The desk row keeps its kind (decide,
-  approve, blocked, review) and the type rides on the answer. Answering the card keeps that
-  row sent. Approving a typed approve card records the
+  approve, blocked, review) and the type rides on the answer. A card on its own uses
+  decide or approve as its kind. Answering a card on a live row keeps that row sent.
+  Answering one on a review row does not. A report that says Need: is a guessed do. A
+  decision that says Need:, and has no options, is not. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
   a JSON card is refused when any question has a type, and whenever it is an inbox card. The
   card's own `asked_by` is ignored. Option markers accept `(1, recommended)` and a trailing
