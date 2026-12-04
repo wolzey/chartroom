@@ -281,12 +281,13 @@ are stable from 0.1.0.
   no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
   them a `commander:elsewhere` card, a control file denied, and an "always" covers it no more than a redirect. The
   option is read glued, in a cluster, long or by a prefix of its name (`-o/x`, `-uo x`, `--output x`, `--outp=x`,
-  `sort -T`), and past tree's long options that take the next word (`--charset -L -o f`); every word past uniq's or
+  `sort -T`), and past tree's long options that take the next word (`--charset -L -o f`, and `--charsetX`, which tree
+  reads as `--charset`); every word past uniq's or
   xxd's first file counts, and a relative `git --output` is read from git's `-C` directory. A write the words do not
   show is a card: yq `--split-exp`, tree `-R`, and any flag of sort, uniq, xxd, tree, yq, sed, awk, find, fd, rg, ag,
   git's diff, log, show, grep and the like, or gh's download, that xargs may add from its input (`echo -o ~/.zshrc |
   xargs sort`) or that a word the policy cannot read before it runs may hold (`sort $(echo -o) ~/.zshrc x`, a loop's
-  `$F`, `git show $sha`, a glob such as `*` that a file named `-o` would fill). So is a flag that runs a program:
+  `$F` or zsh's `$=F`, `git show $sha`, a glob such as `*` that a file named `-o` would fill). So is a flag that runs a program:
   `rg --pre`, `--pre-glob` or `--hostname-bin`, `sort --compress-program` (or a prefix of it), `git grep -O`, git's
   `-c`, `--config-env` or `--exec-path` or a `GIT_` variable set on it, `fd -x` or `-X` in any spelling, `ag
   --pager`. macOS's `sed -I`, a prefix of `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and

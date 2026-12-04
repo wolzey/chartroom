@@ -256,6 +256,7 @@ card commander:elsewhere|sort --output=/u/me/.zshrc x
 card commander:elsewhere|sort --outp=/u/me/.zshrc x
 card commander:elsewhere|sort -o "/u/me/my dir/x" y
 card commander:elsewhere|sort -T /u/me/Library x
+card commander:elsewhere|sort -y -o /u/me/.zshrc x
 card commander:elsewhere|F=-o; sort $F /u/me/.zshrc x
 card commander:elsewhere|sort -o $f x
 allow local:bash|sort -to /u/me/other/x
@@ -282,10 +283,13 @@ card commander:elsewhere|tree -aoL /u/me/.zshrc 2 /tmp
 card commander:elsewhere|tree --charset -L -o /u/me/.zshrc .
 card commander:elsewhere|tree --timefmt -L -o /u/me/.zshrc .
 card commander:elsewhere|tree --sort -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --charsetX -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --infofile x -o /u/me/.zshrc .
 card commander:elsewhere|tree -R -L 1 -H . /tmp/scr
 allow local:bash|tree -L 2 /u/me/other
 allow local:bash|tree --charset=utf-8 -L 2 /u/me/other
 allow local:bash|tree --filelimit 9 -o out.txt /u/me/other
+allow local:bash|tree --info -o out.txt /u/me/other
 # yq: in place in a cluster or a long option, --split-exp's files, and the files xargs adds
 card commander:elsewhere|yq -Pi '.a = 1' /u/me/x.yml
 card commander:elsewhere|yq --inplace '.a = 1' /u/me/x.yml
@@ -317,6 +321,8 @@ card commander:elsewhere|ls | xargs sort
 card commander:elsewhere|sort $(echo -o) /u/me/.zshrc x
 card commander:elsewhere|sort `echo -o` /u/me/.zshrc x
 card commander:elsewhere|for F in -o; do sort $F /u/me/.zshrc /tmp/scr/x; done
+card commander:elsewhere|for F in -o; do sort $=F /u/me/.zshrc /tmp/scr/x; done
+card commander:elsewhere|sort $~F /u/me/.zshrc x
 card commander:elsewhere|for f in *.txt; do sort $f | head; done
 card commander:elsewhere|sort "$o" /u/me/.zshrc x
 card commander:elsewhere|sort * /u/me/.zshrc x
@@ -344,6 +350,9 @@ allow local:bash|cat $f
 allow local:bash|grep -r "$x" /u/me/other
 allow local:bash|find . -name '*.txt'
 allow local:bash|sed -n '$p' x
+allow local:bash|sed -n "/a$/p" x
+allow local:bash|sort "a$" x
+allow local:bash|sort -t$'\t' -k2 x
 # flags that run a program: rg's preprocessor, sort's compressor, git grep's pager, git's own
 # config and environment, fd's exec, ag's pager
 card commander:elsewhere|rg --pre rm x /u/me/docs

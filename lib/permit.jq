@@ -1093,7 +1093,7 @@ def awk_writes:
 def ro_writes_named:
   .head as $h | .args as $a | ("/__unresolved__/" + $h) as $unk
   | if $h == "sort" then
-      getopt(["k", "o", "S", "t", "T", "y"]; ["key", "output", "buffer-size", "field-separator", "temporary-directory", "files0-from", "random-source", "compress-program", "batch-size", "parallel"]).vals as $v
+      getopt(["k", "o", "S", "t", "T"]; ["key", "output", "buffer-size", "field-separator", "temporary-directory", "files0-from", "random-source", "compress-program", "batch-size", "parallel"]).vals as $v
       | [$v[] | select(.[0] | IN("-o", "--output", "-T", "--temporary-directory")) | .[1]]
         + (if any($v[]; .[0] == "--compress-program") then [$unk] else [] end)
     elif $h == "uniq" then
@@ -1110,13 +1110,15 @@ def ro_writes_named:
       | (if $f == null then [] else $a[($f + 1):] end) + (if .xargs then [$unk] else [] end)
     elif $h == "tree" then
       # Each letter of a cluster that takes a value takes the next word not yet taken (-oL f 2), and
-      # a long option that takes one, without its =, the next word (--charset -L: -L is the charset).
+      # a long option that takes one, without its =, the next word (--charset -L: -L is the charset;
+      # tree reads the name from the start of the word, so --charsetX is --charset too).
       reduce range(0; $a | length) as $i ({skip: 0, end: false, out: []};
         $a[$i] as $w
         | if .skip > 0 then .skip -= 1
           elif .end or $w == "-" or ($w | startswith("-") | not) then .
           elif ($w | startswith("--") and $w != "--") then
-            .skip = (if ($w[2:] | IN("charset", "filelimit", "timefmt", "sort", "compress", "gitfile", "infofile", "hintro", "houtro", "scheme", "authority")) then 1 else 0 end)
+            .skip = (first(("charset", "filelimit", "timefmt", "sort", "compress", "gitfile", "infofile", "hintro", "houtro", "scheme", "authority") as $n
+                       | select($w[2:] | startswith($n)) | if $w[(2 + ($n | length)):(3 + ($n | length))] == "=" then 0 else 1 end) // 0)
           elif $w == "--" then .end = true
           else ($w[1:] | split("")) as $cs | [$cs[] | select(IN("P", "I", "L", "o", "H", "T"))] as $vl
             | .out += [range(0; $vl | length) as $k | select($vl[$k] == "o") | ($a[$i + 1 + $k] // "")]
@@ -1161,11 +1163,13 @@ def ro_writes_named:
          else empty end]
     else [] end;
 # A word the policy cannot read as the command will get it (rargs: as written): an expansion ($x,
-# ${x}, $(...), `...`, a loop's variable) outside single quotes, or a glob that a file's name can
-# make an option (*, ?, [...] at the start of the word or after its leading -).
+# ${x}, $(...), `...`, a loop's variable, zsh's $=x) outside single quotes, any $ there but one
+# that ends the text or comes before a blank or a /, or a glob that a file's name can make an
+# option (*, ?, [...] at the start of the word or after its leading -).
 def hidden_word:
   [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] as $p
-  | ($p | map(select(startswith("'") | not)) | join("") | test("\\$[A-Za-z0-9_{(\\[@*#?$!'\"-]|`"))
+  | ($p | map(if startswith("'") then empty elif startswith("\"") and length > 1 then .[1:-1] else . end) | join("")
+     | test("\\$(?![\\s/]|\\z)|`"))
     or ((($p[0] // "") | IN("*", "?", "[", "-")) and ($p | map(select(test("^['\"]") | not)) | join("") | test("[*?]|\\[.*\\]")));
 # The read-only commands a flag can make write or run something (sort -o, sed's w, rg --pre): git's
 # subcommands that take --output, grep's -O; gh only to download.
