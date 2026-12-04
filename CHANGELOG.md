@@ -279,17 +279,24 @@ are stable from 0.1.0.
   `uniq x ~/.zshrc`, `xxd -r x ~/.zshrc`, `tree -o ~/.zshrc .`, `yq -i ... ~/.config/gh/hosts.yml`, `git diff
   --output=...` and `gh release download -O ...` overwrote files outside the worktree, or a task's control files, with
   no card. That file is now checked as a redirect's target is: inside the work roots it is still local work, outside
-  them a `commander:elsewhere` card, a control file denied. Every spelling getopt takes counts (`-o/x`, `-uo x`,
-  `--output x`, `--outp=x`, `sort -T`), so does every word past uniq's or xxd's first file, a relative `git
-  --output` is read from git's `-C` directory, and a file the words do not show (one xargs reads from its input, as
-  in `xargs -I{} sort -o {}`, or adds to uniq or xxd; yq `--split-exp`; tree `-R`) is a card. macOS's `sed -I`, a prefix of
-  `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and more are no longer reads (`-o file`
-  copies their input to it).
+  them a `commander:elsewhere` card, a control file denied, and an "always" covers it no more than a redirect. The
+  option is read glued, in a cluster, long or by a prefix of its name (`-o/x`, `-uo x`, `--output x`, `--outp=x`,
+  `sort -T`), and past tree's long options that take the next word (`--charset -L -o f`); every word past uniq's or
+  xxd's first file counts, and a relative `git --output` is read from git's `-C` directory. A write the words do not
+  show is a card: yq `--split-exp`, tree `-R`, and any flag of sort, uniq, xxd, tree, yq, sed, awk, find, fd, rg, ag,
+  git's diff, log, show, grep and the like, or gh's download, that xargs may add from its input (`echo -o ~/.zshrc |
+  xargs sort`) or that a word the policy cannot read before it runs may hold (`sort $(echo -o) ~/.zshrc x`, a loop's
+  `$F`, `git show $sha`, a glob such as `*` that a file named `-o` would fill). So is a flag that runs a program:
+  `rg --pre`, `--pre-glob` or `--hostname-bin`, `sort --compress-program` (or a prefix of it), `git grep -O`, git's
+  `-c`, `--config-env` or `--exec-path` or a `GIT_` variable set on it, `fd -x` or `-X` in any spelling, `ag
+  --pager`. macOS's `sed -I`, a prefix of `sed --in-place` and find's `-fprint0` edit or write like `sed -i`; less and
+  more are no longer reads (`-o file` copies their input to it).
 - A sed script or awk program that writes or runs something was a read: `sed -n 'w ~/.zshrc' x`, `sed 's/a/b/w f'`,
   `sed '1e cmd'`, `awk '{print > "/x"}'`, `awk '{print | "sh"}'` and `awk 'BEGIN{system("...")}'` were local work.
   A sed script is now a read only when it holds nothing but read-only commands (an address with p, d, q, =, n, g, h,
   x and the like, blocks, labels and branches, and `s///` with flags g, p, i, I, m, M or a number); any other script,
-  or one in a file (`-f`), is a card, from the worktree too. An awk program with print or printf to a file or command,
+  or one in a file (`-f`), is a card, from the worktree too. The script is read as sed gets it, quotes and all, so
+  `sed "s'a'b'w f"` (an `s` with `'` for its delimiter) is a card too. An awk program with print or printf to a file or command,
   getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
   or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
 
