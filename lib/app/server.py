@@ -655,7 +655,9 @@ class Pusher:
     pushed (a home is read minutes apart when nobody looks, so the last read may be older than the
     answer). One pushed and then answered is withdrawn: a "close" push to the devices that got it
     (never to Apple's service, which revokes a subscription whose push shows nothing; the app
-    clears it there when it opens)."""
+    clears it there when it opens). An item whose route is fyi, below or fold is never pushed. A
+    missing route is still a desk item (a fleet sign-in has none). A daily FYI digest is not sent:
+    nothing routes to fyi yet."""
 
     def __init__(self, hub, fleet, root, state_dir, mode, subject, hold=120):
         self.hub, self.fleet = hub, fleet
@@ -755,9 +757,10 @@ class Pusher:
     def scan(self):
         """The open items now; those not seen before, from a source read before, are new.
 
-        Needs me items are listed: the push may send them. Cards still inside the hold live in
-        `holding`. They are tracked so the clock runs, and not pushed until a later read lists
-        them. A key in both is the listed one.
+        Needs me items are listed when their route is the desk or absent: the push may send them.
+        A route of fyi, below or fold is not a desk item and is never pushed. Cards still inside
+        the hold live in `holding`. They are tracked so the clock runs, and not pushed until a
+        later read lists them. A key in both is the listed one.
         """
         now, cur, read = iso(), {}, set()
         for name in list(self.hub.order):
@@ -768,6 +771,8 @@ class Pusher:
             snap = h.snapshot
             listed = {}
             for it in snap.get("needs") or []:
+                if it.get("route") in ("fyi", "below", "fold"):
+                    continue
                 if it.get("held") or it.get("sent") or (it.get("snoozed_until") or "") > now:
                     continue
                 listed[name + ":" + str(it.get("id"))] = it

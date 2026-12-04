@@ -75,6 +75,10 @@ describe('todoBandLines', () => {
     expect([cover?.item?.type, cover?.item?.ref, cover?.item?.tickable, doneRefusal(cover!.item!)]).toEqual(['artifact', 'i-7f3a/cover-note', true, null])
     expect(selectableTodoRows(parsed, false).map(r => r.item.ref)).toEqual(['i-7f3a', 'i-7f3a/cover-note', 'i-7f3a/steps', '4c2d'])
     expect(doneRefusal(parsed.items[1]!)).toBe('4c2d failed and waits on you: it clears when the XO relays your answer (o: /continue 4c2d)')
+    expect(doneRefusal({
+      ref: 'p-a11a', type: 'permit', kind: 'permission', owner: 't-push', project: 'shop',
+      text: 'Bash', label: 'allow: Bash', due: null, since: null, breaking: false, held: false, tickable: false,
+    })).toBe('a permission card clears when it is answered (Allow once, Always, or Deny), not from the list')
     // removeTodoRef handles items without an `artifacts` field (parsed from `artifacts: []`) without throwing
     expect(parsed.items[1]!.artifacts).toBeUndefined()
     const afterSub = removeTodoRef(parsed, 'i-7f3a/cover-note')

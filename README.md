@@ -373,7 +373,9 @@ typed in twice:
   ask as an indented `↳` sub-line (not a second top-level item), while one whose owner has no open
   ask stays its own line; notes and pages are not on the list;
 - non-review tasks waiting on your word: a `decision`, a `blocked` or `failed` worker, finished
-  work in `review` (`ready`), and any `--breaking` report.
+  work in `review` (`ready`), and any `--breaking` report;
+- a permission card the router has put on the desk (the same card Needs me lists). It is not ticked
+  from the list: it clears when you answer it (Allow once, Always, or Deny).
 
 ```bash
 chartroom todo                        # the list (--json for the views; --all with focus mode's held items)
@@ -402,7 +404,8 @@ chartroom todo drop i-7f3a            # gone cold, not wanted: ticked off, and t
   folded `↳` draft by its `<owner>/<slug>` ref). An inbox item's artifacts outlive its line, so a
   message to send promotes to its own line after its question is answered. A task is never ticked
   here: a decision, blocker or failure clears when the XO relays your answer, and finished work
-  when you accept (`chartroom accept`) or close it.
+  when you accept (`chartroom accept`) or close it. A permission card clears when you answer it
+  (Allow once, Always, or Deny), not with `todo done`.
 - **Gone cold.** What was asked 14 days ago or more comes last, under a `gone cold` line, as the
   app's Needs me folds it. `todo keep <ref>` starts its age again (another 14 days on the
   list). `todo drop <ref>` tells the XO you dropped it. An inbox item (with its folded drafts) or
