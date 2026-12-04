@@ -624,6 +624,11 @@ test("shipped group: FYI Shipped items sit in their own group, stay out of Needs
   // A shipped card whose summary still asks something preserves asks=true so the hint is never hidden
   const askingShip = M.view({ type: "task", kind: "shipped", title: "Shipped asking", summary: "done: merged. Please confirm the portal rule" });
   assert.strictEqual(askingShip.asks, true);
+  // A ? inside a URL query string does not count as asking, while a real ? outside URLs still does
+  const urlQueryShip = M.view({ type: "task", kind: "shipped", title: "Shipped with PR diff URL", summary: "done: merged https://example.com/pull/7/files?w=1 CI green" });
+  assert.strictEqual(urlQueryShip.asks, false);
+  const urlAndQuestion = M.view({ type: "task", kind: "shipped", title: "Shipped with URL and ask", summary: "done: merged https://example.com/pull/7/files?w=1 — flip the flag?" });
+  assert.strictEqual(urlAndQuestion.asks, true);
   assert.strictEqual(M.kind("shipped").label, "Shipped");
   assert.strictEqual(M.primary(ship, EF).type, "accept");
   assert.strictEqual(M.bulkPlan([ship], "accept").run.length, 1);

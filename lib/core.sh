@@ -675,8 +675,8 @@ review_children_of() { # <parent>
 #   - unanswered inbox waiting lines (inbox_items_json, matching lib/route.jq's inbox_about_task)
 # Modes for cold reviews (review_of set):
 #   full          own decision/blocked/failed all count as open asks
-#   review_close  own blocked/failed do NOT hold close (routine review failures close with parent);
-#                 breaking alerts, open cards, inbox lines (and own decision) still guard close
+#   review_close  own non-breaking decision (including a pending permission card), blocked and
+#                 failed do NOT hold close; only breaking alerts, open cards, and inbox lines guard
 #   desk_only     own non-breaking decision/blocked/failed stay below deck (only breaking/cards/inbox)
 TASK_OPEN_ASK=""
 task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: full|review_close|desk_only]
@@ -686,7 +686,7 @@ task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: f
   st="$(state_of "$id")"
   rev_of="$(meta "$id" review_of)"
   if [[ "$st" == decision || "$st" == blocked || "$st" == failed ]]; then
-    if [[ -z "$rev_of" || "$mode" == full || ( "$mode" == review_close && "$st" == decision ) ]]; then
+    if [[ -z "$rev_of" || "$mode" == full ]]; then
       TASK_OPEN_ASK="$id has an open $st"
       return 0
     fi

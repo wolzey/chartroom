@@ -76,8 +76,9 @@ def permit_past_hold($now; $hold):
 #    escalated?, created_epoch?, expires_epoch?, blocking?}
 
 # Whether a task's done event line still asks the commander something (matches app/src/model.js ASKS).
+# URL tokens (anything containing ://) are stripped first so a ? in a query string never triggers it.
 def done_asks:
-  ((.last_event // .last // "") | tostring)
+  ((.last_event // .last // "") | tostring | gsub("\\S*://\\S*"; ""))
   | test("\\?|\\bneeds? (a |your )?(call|decision|answer|go|word|ok)\\b|\\bplease (confirm|decide|answer|check)\\b|\\bdecisions? (for|from) (you|the commander|[A-Z][a-z]+)\\b|\\bon (your|the commander's|[A-Z][a-z]+'s) (word|go)\\b|\\bawaits? (you|your|the commander)\\b|\\bNeed:"; "i");
 def route($ctx):
   ($ctx.open_asks // {}) as $open

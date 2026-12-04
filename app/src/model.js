@@ -727,8 +727,9 @@ var AppModel = (function () {
   }
 
   // A done report that still asks the commander something: never accepted in bulk.
+  // URL tokens (anything containing ://) are stripped first so a ? in a query string never triggers it.
   const ASKS = /\?|\bneeds? (?:a |your )?(?:call|decision|answer|go|word|ok)\b|\bplease (?:confirm|decide|answer|check)\b|\bdecisions? (?:for|from) (?:you|the commander|[A-Z][a-z]+)\b|\bon (?:your|the commander's|[A-Z][a-z]+'s) (?:word|go)\b|\bawaits? (?:you|your|the commander)\b|\bNeed:/i;
-  function asks(text) { return ASKS.test(String(text || "")); }
+  function asks(text) { return ASKS.test(String(text || "").replace(/\S*:\/\/\S*/g, "")); }
 
   // What a card shows, worked out once per state: {title, lead, list, more, asks}.
   function view(it, ids) {

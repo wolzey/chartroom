@@ -425,6 +425,8 @@ setup() {
     {"t-guarded": true} as $ta
     | [
         ({surface: "task", id: "t-landed", kind: "ship", state: "review", landed: true, last_event: "done: merged to main, tests green"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-url-q", kind: "ship", state: "review", landed: true, last_event: "done: merged https://example.com/pull/7/files?w=1 CI green"} | route({task_asks: $ta})),
+        ({surface: "task", id: "t-url-ask", kind: "ship", state: "review", landed: true, last_event: "done: merged https://example.com/pull/7/files?w=1 — flip the flag?"} | route({task_asks: $ta})),
         ({surface: "task", id: "t-asking", kind: "ship", state: "review", landed: true, last_event: "done: merged. Please confirm the portal rule"} | route({task_asks: $ta})),
         ({surface: "task", id: "t-qmark", kind: "ship", state: "review", landed: true, last_event: "done: landed, ready to enable the flag?"} | route({task_asks: $ta})),
         ({surface: "task", id: "t-guarded", kind: "ship", state: "review", landed: true} | route({task_asks: $ta})),
@@ -433,7 +435,7 @@ setup() {
         ({surface: "task", id: "t-brk", kind: "ship", state: "review", landed: true, breaking: true} | route({task_asks: $ta}))
       ]
     | map([.rule, .route, (.group // null)])')"
-  [ "$out" = '[["A13","fyi","shipped"],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A20","desk",null]]' ]
+  [ "$out" = '[["A13","fyi","shipped"],["A13","fyi","shipped"],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A15","desk",null],["A20","desk",null]]' ]
 }
 
 @test "A13 end-to-end: fake origin ancestor of main routes to Shipped across all three surfaces, caches landed, and honors open-ask guard" {
@@ -926,4 +928,83 @@ setup() {
   [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = false ]
   git -C "$local_proj" merge -q --ff-only "$b_l"
   [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = true ]
+}
+
+@test "P2 review 4: accept and close stop and close running cold reviews in permit-wait or non-breaking decision" {
+  # 1. accept stops & closes both a running review waiting on a permit card AND one in a technical decision
+  local p1 r_perm r_dec wt_perm wt_dec pid_perm pid_dec
+  p1="$(TITLE="Parent accept review decisions" new_task --backend command --command true)"
+  set_meta "$p1" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p1" done "shipped" >/dev/null
+
+  r_perm="$(TITLE="Review waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r_perm" >/dev/null
+  wt_perm="$(meta_of "$r_perm" worktree)"
+  pid_perm="$(meta_of "$r_perm" pid)"
+  set_meta "$r_perm" ".review_of = \"$p1\""
+  printf '%s permit: asks p-1234: Bash "git status" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r_perm")"
+  mkdir -p "$CHARTROOM_HOME/permits/$r_perm"
+  printf '{"id":"p-1234","task":"%s","state":"open"}\n' "$r_perm" >"$CHARTROOM_HOME/permits/$r_perm/p-1234.json"
+  kill -0 "$pid_perm"
+  [ "$(cr status --json | jq -r --arg id "$r_perm" '.[] | select(.id == $id) | .state')" = decision ]
+
+  r_dec="$(TITLE="Review with technical decision" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r_dec" >/dev/null
+  wt_dec="$(meta_of "$r_dec" worktree)"
+  pid_dec="$(meta_of "$r_dec" pid)"
+  set_meta "$r_dec" ".review_of = \"$p1\""
+  cr event "$r_dec" decision "Keep old helper or inline?" >/dev/null
+  kill -0 "$pid_dec"
+
+  run cr accept "$p1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"accepted $p1"* ]]
+  [[ "$output" == *"closed cold review $r_perm"* ]]
+  [[ "$output" == *"closed cold review $r_dec"* ]]
+  [ -n "$(meta_of "$r_perm" closed)" ]
+  [ -n "$(meta_of "$r_dec" closed)" ]
+  [ ! -d "$wt_perm" ]
+  [ ! -d "$wt_dec" ]
+  [ ! -d "$CHARTROOM_HOME/permits/$r_perm" ]
+  [ -f "$CHARTROOM_HOME/tasks/$r_perm/permits/p-1234.json" ]
+  run kill -0 "$pid_perm"
+  [ "$status" -ne 0 ]
+  run kill -0 "$pid_dec"
+  [ "$status" -ne 0 ]
+
+  # 2. close stops & closes a running review on a permit wait, while a breaking state on the parent still blocks cascade
+  local p2 r2_perm wt2_perm pid2_perm p3 r3 wt3
+  p2="$(TITLE="Parent close review permit" new_task --backend command --command true)"
+  set_meta "$p2" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p2" done "shipped" >/dev/null
+  r2_perm="$(TITLE="Review 2 waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r2_perm" >/dev/null
+  wt2_perm="$(meta_of "$r2_perm" worktree)"
+  pid2_perm="$(meta_of "$r2_perm" pid)"
+  set_meta "$r2_perm" ".review_of = \"$p2\""
+  printf '%s permit: asks p-5678: Bash "rg foo" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r2_perm")"
+  kill -0 "$pid2_perm"
+  [ "$(cr status --json | jq -r --arg id "$r2_perm" '.[] | select(.id == $id) | .state')" = decision ]
+
+  run cr close "$p2"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed cold review $r2_perm"* ]]
+  [ -n "$(meta_of "$r2_perm" closed)" ]
+  [ ! -d "$wt2_perm" ]
+  run kill -0 "$pid2_perm"
+  [ "$status" -ne 0 ]
+
+  p3="$(TITLE="Parent breaking blocks cascade" new_task --backend command --command true)"
+  set_meta "$p3" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$p3" blocked --breaking "prod migration paused" >/dev/null
+  r3="$(TITLE="Review on breaking parent" new_task --kind scout --backend command --command true)"
+  wt3="$(cr worktree "$r3" 2>/dev/null)"
+  set_meta "$r3" ".dispatched = \"2026-01-01T00:01:00Z\" | .review_of = \"$p3\""
+  cr event "$r3" done "Verdict: Rework" >/dev/null
+
+  run cr close "$p3"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"kept cold reviews of $p3 open"* ]]
+  [ -z "$(meta_of "$r3" closed)" ]
+  [ -d "$wt3" ]
 }

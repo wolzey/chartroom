@@ -52,7 +52,7 @@ every registered home.
 | **In progress** | `working`, `drafting` and `awaiting-input` tasks (a prompt for the second mate or XO to handle), and `waiting` ones: a worker that ended its turn right after a `waiting` event, inside its window (the item shows what it waits on and until when) |
 | **On hold** | `stopped-silent` and `waiting-overdue` tasks; non-breaking cold reviews in `failed`, `blocked` or `decision` (finished cold reviews in `review` or `done` stay out of the lanes, under their parent task); tasks whose last event (other than their own `waiting` event) says they wait on a person ("waiting on/for", "awaiting review", "pending approval", "on hold"); done tasks whose open PR still needs someone's review |
 | **Ready for you** | `done` tasks (ones you accepted) that are not closed yet |
-| **FYI · Shipped** | ship tasks in `review` whose branch has already landed on main (cached via `task_branch_judge`), with no open ask on them (row A13); shown when non-empty and never counted on the desk |
+| **FYI · Shipped** | ship tasks in `review` whose branch has already landed on the default branch (cached via `task_landed_cached` / `branch_landed`, stricter than `close` because a branch merely pushed to origin or merged into a feature branch is saved work, not shipped to main), with no open ask on them (row A13); shown when non-empty and never counted on the desk |
 | **Recently finished** | tasks closed in the last 48 hours (`CHARTROOM_DASHBOARD_RECENT_HOURS`), and done tasks whose PRs are all merged |
 
 The two rules that go by a PR's state (an open PR awaiting review, every PR merged) need PR

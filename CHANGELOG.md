@@ -10,19 +10,22 @@ are stable from 0.1.0.
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
   - `status_rows` carries a cached `landed` flag (per-task `.landed.json`) for ship tasks in
-    `review`, computed with the existing `task_branch_judge` against the project's default branch
-    (merged into default branch or merged PR; unmerged branches on origin, empty branches and
-    stacked tasks merged only into a parent feature branch stay unlanded). `landed=true` is final
-    per SHA with no TTL, read paths (`status`, `board`, `todo`, `app snapshot`) never hit the
-    network (local refs and `.landed.json` only), and `chartroom sweep --apply` refreshes remote
-    merges and squash-merged PRs via `git fetch` / `gh`.
+    `review`, checked via `branch_landed` (`task_landed_cached`) against the project's remote
+    default branch (local fallback only when no remote exists) with a `baseRefName` filter on
+    merged PRs. A13 uses a stricter landed check than `close` because `close` deletes any branch
+    safely backed up on origin or merged into a feature branch, whereas **Shipped** means merged
+    into the default branch. `landed=true` is final per SHA with no TTL, read paths (`status`,
+    `board`, `todo`, `app snapshot`) never hit the network (local refs and `.landed.json` only),
+    and `chartroom sweep --apply` refreshes remote merges and squash-merged PRs via `git fetch` /
+    `gh`.
   - Row A13 routes a landed ship task in `review` (whose done line asks nothing and with no open
     ask on it) to **FYI · Shipped** across all three surfaces: `snapshot.fyi` and the app's
     **FYI · Shipped** group (excluded from Needs me badge counts and push notifications), the
     board's `shipped` lane, and `chartroom todo`'s `fyi` section.
   - `chartroom accept <parent>` and `chartroom close <parent>` cascade to close the parent's open
-    cold-review tasks (`review_of` = parent, including routine `blocked` or `failed` rounds) with
-    their worktrees, stopping any running review first in a subshell.
+    cold-review tasks (`review_of` = parent, including non-breaking `decision` / pending
+    permission waits, `blocked`, and `failed` rounds) with their worktrees, stopping any running
+    review first in a subshell and archiving its permits.
   - Open-ask guard (`task_asks` / `done_asks` in `lib/route.jq`, `task_open_ask_reason` /
     `parent_open_ask_reason` in `lib/core.sh`): blocks A13 routing, refuses `accept`, and skips
     review cascade while an ask is open on the parent (own `decision`/`blocked`/`failed`,
