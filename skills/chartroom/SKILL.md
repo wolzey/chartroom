@@ -520,7 +520,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   nothing to relay. ...`: note it, and don't steer it again. One that says a steer `is still being
   delivered` means: check the task's events for its `steered:` line before relaying. A wake with
   neither (the worker could not take it then) is yours to relay with `steer`, as before. `chartroom ask withdraw
-  <q-id>` takes back a card you no longer need.
+  <q-id>` takes back a card you no longer need. When a steer settles a typed ask, withdraw that
+  card (`chartroom ask withdraw <q-id>`) so a later ask does not keep the old buttons. An open
+  typed card is also withdrawn when a newer ask, a steer, or done or close lands.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

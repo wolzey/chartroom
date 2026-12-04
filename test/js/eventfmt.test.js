@@ -146,6 +146,13 @@ test("flag tokens ride in the text; the new reader lifts them off and the kind s
   assert.deepStrictEqual([phase.kind, phase.phase, phase.text], ["progress", "verifying", "Live checks after the deploy."]);
   const wait = E.parseLine("2026-12-03T12:00:00Z waiting: [on:ci] CI on PR 12 until 2026-01-05T15:30:00Z");
   assert.deepStrictEqual([wait.kind, wait.on, wait.text], ["waiting", "ci", "CI on PR 12 until 2026-01-05T15:30:00Z"]);
+  const building = E.parseEvent("progress", "[phase:building] Wiring the parser.");
+  assert.strictEqual(building.headline, "Wiring the parser.");
+  assert.ok(!E.plain(building).includes("[phase:"));
+  const lead = E.parseEvent("blocked", "[breaking] [needs:human] The lead is out.");
+  assert.strictEqual(lead.breaking, true);
+  assert.strictEqual(lead.headline, "The lead is out.");
+  assert.ok(!E.plain(lead).includes("[needs:"));
 });
 test("parseLog: a line without a timestamp continues the event before it", () => {
   const evs = E.parseLog("orphan line\n2026-10-29T10:00:00Z progress: one\nsecond line\n\n2026-10-29T10:01:00Z note: created\n");

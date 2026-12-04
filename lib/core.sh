@@ -339,11 +339,23 @@ meta_set_json() { # <id> <key> <json value | "">
   else jq --arg k "$2" --argjson v "$3" '.[$k]=$v | .updated=(now|todate)' "$f" >"$f.tmp"; fi && mv "$f.tmp" "$f" && stamp_changed
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
+# After the line is kept, an ask, a steer, done, accept or close updates typed cards (lib/ask.sh).
+# A failure there is warned and the event stands: the hook never writes another event.
 log_event() {
-  if is_store_task "$1"; then store_event "$1" "$2" "${3//$'\n'/ }"
-  else printf '%s %s: %s\n' "$(now)" "$2" "${3//$'\n'/ }" >>"$(tdir "$1")/events.log"; fi
+  local text="${3//$'\n'/ }"
+  STORE_EVENT_KEPT=1
+  if is_store_task "$1"; then store_event "$1" "$2" "$text"
+  else printf '%s %s: %s\n' "$(now)" "$2" "$text" >>"$(tdir "$1")/events.log"; fi
   stamp_changed; bell_ring "" watch
   if [[ "$2" == "done" ]]; then review_mark "$1"; fi
+  # A spooled line is not in the log yet. The hook is a subshell: die in it cannot fail this
+  # command or drop the line, and it never writes another event.
+  if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
+    case "$2" in
+      decision|blocked|failed|steered|done|note)
+        ( ask_on_event "$1" "$2" "$text" ) || warn "could not update typed asks on $1" ;;
+    esac
+  fi
 }
 # Steer attribution prefix (set to "[second-mate] " by cmd_steer --by second-mate).
 STEER_LOG_PREFIX=""

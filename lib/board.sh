@@ -65,7 +65,7 @@ task_extra_json() { # <id>
   jq -n --arg prs "$prs" --arg files "${files[*]-}" --arg report "$report" '{
     prs: ($prs | split("\n") | map(select(length > 0))),
     files: ($files | split(" ") | map(select(length > 0))),
-    last_event: (if $report == "" then null else ($report[21:]) end),
+    last_event: (if $report == "" then null else ($report[21:] | sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)")) end),
     last_event_at: (if $report == "" then null else ($report[0:20]) end)}'
 }
 

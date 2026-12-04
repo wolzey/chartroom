@@ -65,6 +65,9 @@
 
 include "route" {search: "./"};
 
+# Flag tokens stay in the event line. The board and the todo list show the words.
+def strip_flag_display:
+  sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
 def ts: if . == null or . == "" then null else (try fromdateiso8601 catch null) end;
 def waits_on_person:
   (. // "") | test("waiting (on|for)|awaiting (review|approval|response|reply|feedback|merge|sign-?off)|pending (review|approval)|on hold|blocked on (a |the )?(review|approval|person|human)"; "i");
@@ -135,7 +138,7 @@ now as $now
     . as $t
     | ($t | route_task({task_asks: $task_asks})) as $rt
     | ($t.prs | map({url: .} + ($prs[.] // {}) | .state = ((.state // "unknown") | ascii_upcase))) as $pr
-    | ($t.last_event // $t.last) as $ev
+    | (($t.last_event // $t.last) | if type == "string" then strip_flag_display else . end) as $ev
     | (($ev // "") | startswith("waiting: ")) as $said_waiting
     | (($t.closed | ts) // null) as $closed_at
     | ($pr | length > 0 and all(.[]; .state == "MERGED" or .state == "CLOSED") and any(.[]; .state == "MERGED")) as $merged
