@@ -657,8 +657,8 @@ cmd_join() {
 terminal: ${where:-none recorded (peek/attach unavailable; steering uses the mailbox)}
 steering: $(joined_steer_mode "$agent")
 
-Keep CHARTROOM_TASK set to this task for the rest of the session, so an ask you post is this task's:
-     export CHARTROOM_TASK=$id
+Prefix each ask so it counts as this task's. A later command starts fresh, so the prefix is on the ask itself:
+     CHARTROOM_TASK=$id chartroom ask $id ...
 
 Next, as this task's worker:
 1. Fill the brief's "Commander's intent" (what the user asked you for in this session, in
