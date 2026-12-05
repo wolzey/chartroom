@@ -308,8 +308,9 @@ are stable from 0.1.0.
   (`git -C $DIR status`, `git -C $PWD log -1` on a line with no `cd`). Anywhere else it still cards: its value may
   point outside the worktree (`git -C $DIR reset --hard`, `make -C $DIR test`, `npm --prefix $PWD test`), or be
   empty and let its option take the verb (`gh -R $REPO pr view 1`, `kubectl -n $NS get pods`,
-  `git -C $U status -C /other reset --hard`). `$PWD` or `$HOME` cards when that directory's path holds a blank or
-  glob character.
+  `git -C $U status -C /other reset --hard`). It also cards in a program a fetching launcher runs
+  (`npx git -C $DIR status`) and in a nested script (`sh -c "git -C $DIR status"`). `$PWD` or `$HOME` cards when
+  that directory's path holds a blank or glob character.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy

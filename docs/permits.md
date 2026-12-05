@@ -304,7 +304,11 @@ All the rules live in one file. **First match wins:**
       anywhere else it cards: `git -C $DIR reset --hard`, `make -C $DIR test`,
       `npm --prefix $PWD test`, `nice -n $N git status`, and `gh -R $REPO pr view 1` and
       `kubectl -n $NS get pods` (empty, `kubectl -n get pods` runs `pods`; `git -C $U status -C
-      /other reset --hard` resets `/other`). Not one the shell sets itself (`$_`, `$IFS`,
+      /other reset --hard` resets `/other`). It cards, too, in a program a fetching launcher
+      runs, which may come from the registry (`npx git -C $DIR status`), and in a nested script,
+      where a double-quoted value becomes code (`sh -c "git -C $DIR status"`). Behind a wrapper
+      with no value, or in a list, it is still a git read: `nice git -C $DIR status`,
+      `true && git -C $DIR status`. Not one the shell sets itself (`$_`, `$IFS`,
       `$BASH_REMATCH`, `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`.
       `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
 
