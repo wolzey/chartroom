@@ -297,22 +297,23 @@ All the rules live in one file. **First match wins:**
       standing alone at the line's start or after `;` or a newline. It doesn't count past a
       pipe, `||`, `&` or a subshell, or once the name appears bare again (`unset E`, `E=`).
     - or an uppercase name the line neither sets nor names bare, read from the environment, in
-      a command that only reads: git's reads (`status`, `log`, `diff`, `show`, ...), gh's
-      `view`, `list`, `diff`, `checks` and `status`, and kubectl's `get`, `describe` and `logs`
-      (`git -C $DIR status`, `gh -R $REPO pr view 1`). Its value is the environment's, which the
-      hook cannot see and which may point outside the worktree, so anywhere else it cards:
-      `git -C $DIR reset --hard`, `make -C $DIR test`, `npm --prefix $PWD test`,
-      `nice -n $N git status`. Not one the shell sets itself (`$_`, `$IFS`, `$BASH_REMATCH`,
-      `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`. `$PWD` or `$HOME`
-      cards when that directory's path holds a blank or glob character.
+      a git read (`status`, `log`, `diff`, `show`, ...) that stays a read, or has no verb, when
+      the variable is empty: `git -C $DIR status`, `git -C $PWD log -1`. Its value is the
+      environment's, which the hook cannot see: it may point outside the worktree, and a name
+      the worker never set is empty, so its option takes the next word for its value. So
+      anywhere else it cards: `git -C $DIR reset --hard`, `make -C $DIR test`,
+      `npm --prefix $PWD test`, `nice -n $N git status`, and `gh -R $REPO pr view 1` and
+      `kubectl -n $NS get pods` (empty, `kubectl -n get pods` runs `pods`; `git -C $U status -C
+      /other reset --hard` resets `/other`). Not one the shell sets itself (`$_`, `$IFS`,
+      `$BASH_REMATCH`, `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`.
+      `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
 
     Neither counts on a line that may set a variable some other way: `eval`, `source`, `read`,
     `export`, `printf -v`, `getopts`, `trap`, zsh's `print -v` and `vared`, a function, a
     compound command, `IFS`, or a `${...}` that is more than a name (`${W::=}`).
 
   `git rev-parse`'s output is no exception: its options can make it print any word.
-  An environment variable may be empty, so the command is also read without it:
-  `git -C $DIR . push --force origin main` cards as a push. A lowercase variable the line does
+  An environment variable may be empty, so the command is also read without it. A lowercase variable the line does
   not set (`git -C $dir status`) still cards; quote it.
 
   Arguments past the words read stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and

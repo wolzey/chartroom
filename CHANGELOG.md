@@ -303,12 +303,13 @@ are stable from 0.1.0.
   - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
   These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
   ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.
-- Read-only commands no longer card for an environment variable in a value slot: an uppercase variable the line
-  neither sets nor names bare reads as one word in git's, gh's and kubectl's reads (`git -C $DIR status`,
-  `git -C $PWD log -1` on a line with no `cd`, `gh -R $REPO pr view 1`, `kubectl -n $NS get pods`). Anywhere else
-  it still cards, since its value may point outside the worktree (`git -C $DIR reset --hard`, `make -C $DIR test`,
-  `npm --prefix $PWD test`). `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
-  Such a variable may be empty, so the command is also read without it: `git -C $DIR . push` cards as a push.
+- git's reads no longer card for an environment variable in a value slot: an uppercase variable the line neither
+  sets nor names bare reads as one word in a git read that stays a read, or has no verb, when the variable is empty
+  (`git -C $DIR status`, `git -C $PWD log -1` on a line with no `cd`). Anywhere else it still cards: its value may
+  point outside the worktree (`git -C $DIR reset --hard`, `make -C $DIR test`, `npm --prefix $PWD test`), or be
+  empty and let its option take the verb (`gh -R $REPO pr view 1`, `kubectl -n $NS get pods`,
+  `git -C $U status -C /other reset --hard`). `$PWD` or `$HOME` cards when that directory's path holds a blank or
+  glob character.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
