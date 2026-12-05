@@ -3387,6 +3387,22 @@ pre-tool|[]|card commander:outward|bundle exec git push --force origin main
 permission|[]|card commander:outward|pdm run git push --force origin main
 permission|[]|card commander:outward|hatch run git push --force origin main
 permission|[]|card commander:outward|rye run git push --force origin main
+# uv tool run is uvx's long form: it fetches the package and runs it, as uvx does
+permission|[]|card commander:outward|uv tool run --from twine twine upload dist/x
+pre-tool|[]|card commander:outward|uv tool run --from twine twine upload dist/x
+permission|[]|card commander:outward|uv tool run twine upload dist/x
+permission|[]|card commander:outward|uv tool run git push --force origin main
+pre-tool|[]|card commander:outward|uv tool run git push --force origin main
+pre-tool|[]|card commander:outward|uv tool --offline run git push --force origin main
+pre-tool|[]|card commander:outward|uv tool uvx git push --force origin main
+permission|[]|allow local:bash|uv tool run ruff check .
+permission|[]|allow local:bash|uv tool install ruff
+# bundler is bundle's own name; hatch env run runs a command as hatch run does
+permission|[]|card commander:outward|bundler exec git push --force origin main
+pre-tool|[]|card commander:outward|bundler exec git push --force origin main
+permission|[]|card commander:outward|hatch env run -- git push --force origin main
+pre-tool|[]|card commander:outward|hatch env run -- git push --force origin main
+pre-tool|[]|card commander:outward|hatch env run -e test git push --force origin main
 pre-tool|[]|card commander:outward|mise exec -- git push --force origin main
 pre-tool|[]|card commander:outward|mise x -- git push --force origin main
 pre-tool|[]|card commander:outward|mise exec -c 'git push --force origin main'

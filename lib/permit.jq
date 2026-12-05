@@ -870,7 +870,7 @@ def pm_builtins($h):
   elif $h == "yarn" then ["add","install","remove","upgrade","up","upgrade-interactive","run","exec","dlx","workspace","workspaces","init","info","config","cache","why","link","unlink","pack","publish","npm","plugin","set","version","constraints","dedupe","explain","rebuild","stage","unplug","search","bin","node","patch","patch-commit","outdated","audit","autoclean","check","create","generate-lock-entry","global","help","import","licenses","list","login","logout","owner","policies","tag","team","test","versions","start"]
   elif $h == "bun" then ["run","test","x","exec","repl","install","i","add","a","remove","rm","update","outdated","link","unlink","pm","publish","patch","patch-commit","why","audit","info","build","init","create","c","upgrade","completions","discord","help","feedback"]
   else [] end;
-def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle","corepack"];
+def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle","bundler","corepack"];
 def js_launchers: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","corepack"];
 def launched_word: sub("@[^@/]*$"; "") | split("/") | (last // "") | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
 # The other launchers (launch_extra) and the precommand wrappers.
@@ -893,7 +893,8 @@ def launched:
           (if .on then $o | del(.w) else $o end) as $oo
           | .i as $from | ($w | opt_walk_st($oo; $from)) as $st | [$st.at[] | .i] as $ws
           # (a runner's own verb, bundle exec or uv run, is no launched exec)
-          | ([$ws[] | select($w[.] | launch_word and (IN("exec", "x", "dlx", "run") | not))] | first) as $li
+          # (and hatch's env is its command group, hatch env run, not the env wrapper)
+          | ([$ws[] | select($w[.] | launch_word and (IN("exec", "x", "dlx", "run") | not) and (($h == "hatch" and . == "env") | not))] | first) as $li
           | .k += 1
           | if $st.cap or .k > sh_cap then .cap = true | .done = true
             elif ($ws | length) == 0 then .open = .on | .done = true
@@ -906,8 +907,13 @@ def launched:
             else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
               | $w[$d] as $x
               | .chk += (if .ck then [$ws[] | select(. <= $d)] else [] end)
-              | if ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) then .i = $d + 1 | .on = true
-                  | .fx = ($x == "dlx" or ($h == "npm" and ($x | IN("exec", "x"))) or ($h == "bun" and $x == "x"))
+              # (uv tool run is uvx's long form, and uv tool uvx its hidden alias: they fetch the
+              # package and run it, as uvx does; hatch env run runs a command, as hatch run does)
+              | ($h == "uv" and ((.tl // false) or any($ws[] | select(. < $d); $w[.] == "tool"))) as $tl
+              | if $h == "uv" and $x == "tool" and ((.tl // false) | not) then .i = $d + 1 | .tl = true
+                elif $h == "hatch" and $x == "env" and ((.he // false) | not) then .i = $d + 1 | .he = true
+                elif ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) or ($tl and $x == "uvx") then .i = $d + 1 | .on = true
+                  | .fx = ($x == "dlx" or ($h == "npm" and ($x | IN("exec", "x"))) or ($h == "bun" and $x == "x") or $tl)
                 elif $x == "run" then .i = $d + 1 | .ck = false | .sr = ($h | IN("yarn", "bun"))
                 elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
                 elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
