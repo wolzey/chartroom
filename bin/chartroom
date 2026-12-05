@@ -1420,6 +1420,68 @@ cmd_resolve() {
   for a in "$@"; do case "$a" in --json) json=1 ;; *) q="$a" ;; esac; done
   q="$(tr '[:upper:]' '[:lower:]' <<<"$q" | sed -E 's/^[[:space:]]*\[?//; s/\]?[[:space:]]*$//')"
   [[ -n "$q" ]] || die "usage: chartroom resolve <id|short id> [--json]"
+  # A permission card: --json names the card and the task it stands in for. Plain output is the
+  # card id, so close and accept cannot treat it as the task. A task whose id has this shape
+  # (a title that slugifies to p-) is that task when no card has the id.
+  local pk=0
+  if declare -F permit_id_kind >/dev/null 2>&1; then permit_id_kind "$q" || pk=$?
+  elif [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then pk=2; fi
+  if (( pk == 0 )); then
+    if [[ $json -eq 1 ]]; then
+      local short title decision
+      short="$(jq -r --arg id "$PR_TASK" '.[$id] // $id' <<<"$(short_ids_json)")"
+      title="$(meta "$PR_TASK" title 2>/dev/null || true)"
+      decision="$(permit_open_decision "$PR_TASK")"
+      jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" --arg decision "$decision" \
+        '{type:"permit", id:$id, short_id:$id, task:$task, task_short:$short,
+          title:(if $title == "" then null else $title end), state:"permission",
+          decision:(if $decision == "" then null else $decision end)}'
+    else
+      printf '%s\n' "$PR_ID"
+    fi
+    return 0
+  fi
+  if (( pk == 2 )) && [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+    die "${PR_ERR:-unknown id '$q' (not a task or an open inbox item)}"
+  fi
+  # A posted card. Plain output is the card id. The commands that open it are on --json.
+  # A task whose id has this shape is that task when no card has the id.
+  local qk=0 card
+  if declare -F ask_id_kind >/dev/null 2>&1; then ask_id_kind "$q" || qk=$?
+  elif [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]; then qk=2; fi
+  if (( qk == 0 )); then
+    card="$(ask_posted_card "$q" 2>/dev/null || true)"
+    [[ -n "$card" ]] || die "unknown id '$q' (not a task or an open inbox item)"
+    if [[ $json -eq 1 ]]; then
+      jq -nc --arg id "$q" --argjson card "$card" \
+        '{type:"card", id:$id, short_id:$id, title:($card.title // null),
+          task:($card.task // null), state:"card",
+          text:($card.context // (if (($card.questions // []) | length) == 1 then $card.questions[0].text else $card.title end) // null),
+          show_cmd:("chartroom ask show " + $id),
+          answer_cmd:("chartroom ask answer " + $id)}'
+    else
+      printf '%s\n' "$q"
+    fi
+    return 0
+  fi
+  if (( qk == 2 )) && [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]; then
+    die "unknown id '$q' (not a task or an open inbox item)"
+  fi
+  # Proposed stories. Plain output is the stories id. --json names the initiative page.
+  if [[ "$q" =~ ^stories-in-[0-9a-f]{4,}$ ]]; then
+    local init="${q#stories-}" name
+    [[ -f "$(init_file "$init")" ]] || die "unknown id '$q' (not a task or an open inbox item)"
+    if [[ $json -eq 1 ]]; then
+      name="$(jq -r '.name // empty' "$(init_file "$init")")"
+      jq -nc --arg id "$q" --arg init "$init" --arg name "$name" \
+        '{type:"initiative", id:$id, short_id:$id, initiative:$init,
+          title:(if $name == "" then $init else $name end), state:"initiative",
+          page_cmd:("chartroom initiative show " + $init)}'
+    else
+      printf '%s\n' "$q"
+    fi
+    return 0
+  fi
   local item="" task="" shorts
   if [[ "$q" =~ ^i-[0-9a-f]{4,}$ ]]; then
     item="$(inbox_items_json | jq -c --arg q "$q" '.waiting[] | select(.short_id == $q) | {type: "inbox", id: .short_id, short_id, section: "waiting", date, project, text}' | head -1)"
@@ -1656,12 +1718,21 @@ cmd_close() {
     local a rc=0 r
     for a in "$@"; do [[ "$a" != --discard ]] || die "close --discard takes one task, on the commander's explicit word"; done
     for a in "$@"; do
+      if permit_answer_not_close "$a"; then
+        echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
+        rc=1
+        continue
+      fi
       r=0; ( cmd_close "$(cmd_resolve "$a" 2>/dev/null || printf '%s' "$a")" ) || r=$?
       (( r == 0 )) || { rc=1; echo "chartroom: $a: not closed (above)" >&2; }
     done
     return "$rc"
   fi
-  local id="${1:-}" discard=0; [[ -n "$id" ]] || die "usage: chartroom close <id>... [--discard]"; need_task "$id"
+  local id="${1:-}" discard=0; [[ -n "$id" ]] || die "usage: chartroom close <id>... [--discard]"
+  if permit_answer_not_close "$id"; then
+    die "a permission card is answered with chartroom permit answer $id once|always|deny, not closed or accepted"
+  fi
+  need_task "$id"
   [[ "${2:-}" == --discard ]] && discard=1
   if [[ $discard -eq 0 && "$(state_of "$id")" == review ]]; then
     review_ready "$id" || die "cold review for $id has not finished; cannot close it yet"
@@ -1725,6 +1796,9 @@ cmd_accept() {
   [[ $skip -eq 0 || $# -eq 1 ]] || die "accept --skip-review takes exactly one task"
   [[ $# -gt 1 ]] && { accept_many "$@"; return; }
   local id st; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
+  if permit_answer_not_close "$1"; then
+    die "a permission card is answered with chartroom permit answer $1 once|always|deny, not closed or accepted"
+  fi
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
@@ -1754,6 +1828,11 @@ accept_many() {
   local a id st accepted=() lines="" rc=0 inbox cards shorts
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
+    if permit_answer_not_close "$a"; then
+      echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
+      rc=1
+      continue
+    fi
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }

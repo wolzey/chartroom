@@ -2,8 +2,8 @@
 # todo.sh - `chartroom todo`: the commander's own list of next steps, made from the records the
 # crew already keeps, so nothing is typed in twice: open inbox items under "Waiting on the
 # commander" (the XO's questions, and the commander's own items from `todo add`), open artifacts
-# to send or run, and tasks waiting on the commander's word (a decision, a blocker, finished work
-# to land).
+# to send or run, tasks waiting on the commander's word (a decision, a blocker, finished work
+# to land), and a permission card the router has put on the desk.
 #
 # lib/todo.jq computes the list from the board, and board_json carries it as .todo, so the
 # terminal, the crew views (one `board --json` poll) and the app's Needs me read the same items.
@@ -57,10 +57,28 @@ inbox_remove() { # <i-xxxx>
 
 # `todo done <ref>`: an artifact (<owner>/<slug>) is marked done, an inbox item's line removed. A
 # task is never ticked: its decision clears when the XO relays the answer, finished work when the
-# commander accepts or closes it.
+# commander accepts or closes it. A permission card clears when it is answered.
 todo_done() { # <ref>
   [[ $# -eq 1 ]] || die "usage: chartroom todo done <ref> (the ref chartroom todo prints: i-7f3a, 21ba/reply-to-review)"
   if [[ "$1" == */* ]]; then artifact_done "$1"; return; fi
+  if permit_answer_not_close "$1"; then
+    die "a permission card clears when it is answered with chartroom permit answer $1 once|always|deny, not from the list"
+  fi
+  if [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]]; then
+    local qk=0
+    ask_id_kind "$1" || qk=$?
+    if (( qk == 0 )); then
+      die "a posted card is answered with chartroom ask show $1 and chartroom ask answer $1, not ticked from the list"
+    fi
+    if (( qk == 2 )); then
+      die "unknown id '$1' (not a task or an open inbox item)"
+    fi
+  fi
+  if [[ "$1" =~ ^stories-in-[0-9a-f]{4,}$ ]]; then
+    local init="${1#stories-}"
+    [[ -f "$(init_file "$init")" ]] || die "unknown id '$1' (not a task or an open inbox item)"
+    die "proposed stories are approved with chartroom initiative show $init, not ticked from the list"
+  fi
   local item type id text st sid
   item="$(cmd_resolve "$1" --json)" || exit 1
   IFS=$'\t' read -r type id st sid < <(jq -r '[.type, .id, (.state // ""), (.short_id // .id)] | @tsv' <<<"$item")
@@ -290,7 +308,8 @@ cmd_todo() {
       *) die "todo: unknown arg $a (usage: chartroom todo [--all] [--json] | done <ref> | add [--project P] <text>)" ;;
     esac
   done
+  # --json pretty-prints in that same jq. A second jq over the compact form only repeats it.
+  if [[ $json -eq 1 ]]; then board_json | jq '.todo'; return; fi
   todo="$(board_json | jq -c '.todo')"
-  if [[ $json -eq 1 ]]; then jq . <<<"$todo"; return; fi
   todo_print "$todo" "$all" "$color"
 }

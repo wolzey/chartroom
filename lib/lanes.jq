@@ -10,11 +10,22 @@
 #   $home, $version
 #   $home_name  the home's name in the list of homes (lib/homes.sh), "" when it has none
 #   $focus    focus mode's {projects, since, until}, or null (lib/focus.sh)
+#   $permits      permission cards (lib/permit.sh's rows). null counts as none.
+#   $permit_at    epoch seconds for that hold. Not a number: jq's now.
+#   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
+#                 jq requires the three arguments on every call.
+#   $drops        optional {ref: {at, via, told, words}}. A posted card the commander
+#                 dropped is left out, as todo leaves it out. Missing: none.
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
-#                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2).
+#                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
+#                an open posted card (an answered, withdrawn or dropped card is not), proposed initiative
+#                stories, and a permission card the router has
+#                put on the desk. That card replaces a decision that is not breaking; the decision
+#                stays on the card (its .decision). A card still inside the hold is on no lane.
+#                Live blocking permission cards lead the lane, nearest expiry first.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
 #                here.
@@ -58,6 +69,35 @@ now as $now
               last_at: (.last_event_at // .last_at // .dispatched // .created),
               has_report}}]
    | group_by(.parent) | map({key: .[0].parent, value: map(.item)}) | from_entries) as $reviews_by_parent
+# Callers that predate the desk cards pass no permit arguments. $permits is a compile
+# error when it was never set; $ARGS.named is null for a missing name.
+| (if (($ARGS.named.permits // null) | type) == "array" then $ARGS.named.permits else [] end) as $pin
+| (if (($ARGS.named.permit_at // null) | type) == "number" then $ARGS.named.permit_at else $now end) as $pc
+| (if (($ARGS.named.permit_hold // null) | type) == "number" then $ARGS.named.permit_hold else 120 end) as $ph
+| (if (($ARGS.named.drops // null) | type) == "object" then $ARGS.named.drops else {} end) as $drops
+| ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
+| [$pin[] | . as $p
+   | ($by_id[$p.task] // null) as $t
+   | select($t != null and (($t.state // "") | IN("done", "closed") | not))
+   | ({surface: "permit", state: ($p.state // "open"), escalated: $p.escalated,
+       created_epoch: $p.created_epoch, expires_epoch: $p.expires_epoch,
+       blocking: ($p.blocking == true)} | route({now: $pc, hold: $ph})) as $rt
+   | select($rt.route == "desk")
+   | {type: "permit", id: $p.id, short_id: $p.id, task: $t.id, task_short: ($t.short_id // $t.id),
+      title: ($t.title // $p.id), desc: ($p.desc // ""), project: ($t.project // null),
+      kind: "permission", state: "permission", reason: "permission", lane: "needs_you",
+      last_event: ($p.desc // ""), last_at: ($p.created // null),
+      expires_epoch: ($p.expires_epoch // null),
+      decision: ((($t.last_event // $t.last // "")) as $ev | if ($ev | startswith("decision: ")) then $ev[10:] else null end),
+      blocking: ($p.blocking == true), missed: (($p.state // "open") != "open"),
+      held: ($t.held // false), in_focus: ($t.in_focus != false), breaking: false,
+      prs: [], files: [], reviews: [],
+      artifacts: [$artifacts[]
+        | select(.owner_type == "task" and .owner == $t.id and (route_artifact($open_asks)).route == "fold")
+        | {ref, owner_type, owner, slug, title, kind, updated, path: (.path // null)}],
+      escalated: (if ($p | permit_xo_handover) then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
+      route: "desk"}] as $desk_permits
+| ([$desk_permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $replace
 | map(
     . as $t
     | ($t | route_task({task_asks: $task_asks})) as $rt
@@ -80,6 +120,7 @@ now as $now
        breaking: ($t.breaking // false), in_focus: ($t.in_focus != false), held: $held,
        lane: $lane,
        reason: ($t | board_task_reason($rt; $lane; ($pr | length); $merged; $in_review))}
+    | if ((.breaking // false) | not) and .state == "decision" and .lane == "needs_you" and (.id | IN($replace[])) then .lane = null else . end
     | select(.lane != null))
 | . as $tasks
 | ($inbox.waiting | to_entries | map(select((.value | route_inbox).route == "desk")
@@ -102,7 +143,43 @@ now as $now
        reason: (if .kind == "message" then "draft to send" else "runbook to run" end),
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}] as $desk_artifacts
+| [$inbox.cards[]?
+    | select(.answer == null)
+    | select(({surface: "card"} | route).route == "desk")
+    | select(drop_of($drops; [.id]; null; .asked_at) == null)
+    | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
+       title, project: (.project // null),
+       text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),
+       questions: (.questions // []),
+       last_at: (.asked_at // null),
+       lane: "needs_you", state: "card",
+       reason: (if ((.questions // []) | length) > 1 then "round" else "posted card" end),
+       prs: [], files: [], artifacts: [],
+       breaking: false, in_focus: true, held: false}] as $desk_cards
+| [$inbox.initiatives[]?
+    | select((.progress.proposed // 0) > 0)
+    | select(({surface: "stories"} | route).route == "desk")
+    | {type: "initiative", id: ("stories-" + .id), short_id: ("stories-" + .id), initiative: .id,
+       title: ("Approve the stories of " + (.name // .id)),
+       text: ("The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them."),
+       project: null, last_at: (.created // null),
+       lane: "needs_you", state: "initiative", reason: "stories",
+       prs: [], files: [], artifacts: [],
+       breaking: false, in_focus: true, held: false}] as $desk_stories
 | def by_recent: sort_by(.last_at // "") | reverse;
+  # Live blocking cards first (nearest expiry), then breaking. Everything else keeps
+  # the order it was built in: decision, blocked, failed, review, then inbox.
+  # The index is the tie break: jq's sort is not stable.
+  def board_desk_order:
+    to_entries
+    | sort_by(
+        .value as $v
+        | (($v.type == "permit") and ($v.blocking == true) and (($v.missed // false) | not)) as $clock
+        | [(if $clock then 0 else 1 end),
+           (if $clock then ($v.expires_epoch // 0) else 0 end),
+           (if ($v.breaking // false) then 0 else 1 end),
+           .key])
+    | map(.value);
   def lane($l): $tasks | map(select(.lane == $l));
   {
     generated_at: ($now | todate),
@@ -111,7 +188,8 @@ now as $now
     version: $version,
     recent_hours: $hours,
     lanes: {
-      needs_you: ((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")])) + $waiting + $desk_artifacts | sort_by(.breaking | not)),
+      needs_you: (((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")]))
+                   + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),
       ready: (lane("ready") | by_recent),

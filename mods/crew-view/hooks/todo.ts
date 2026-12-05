@@ -236,6 +236,18 @@ export function todoActions(item: TodoItem | null, list: TodoList, withHeld: boo
 /** Why `d` cannot tick this item off, or null when it can. */
 export function doneRefusal(item: TodoItem): string | null {
   if (item.tickable && item.ref) return null
+  if (item.type === 'permit' || item.kind === 'permission') {
+    return `a permission card clears when it is answered with chartroom permit answer ${item.ref ?? 'p-id'} once|always|deny, not from the list`
+  }
+  if (item.type === 'card') {
+    const id = item.ref ?? 'q-id'
+    return `a posted card is answered with chartroom ask show ${id} and chartroom ask answer ${id}, not ticked from the list`
+  }
+  if (item.type === 'initiative' || item.kind === 'stories') {
+    const ref = item.ref ?? ''
+    const init = ref.startsWith('stories-') ? ref.slice('stories-'.length) : ref
+    return `proposed stories are approved with chartroom initiative show ${init}, not ticked from the list`
+  }
   if (item.type === 'task') {
     if (item.kind === 'ready') return `${item.owner ?? 'this task'} is finished work awaiting your review: it clears when you accept or close it (o: /continue ${item.owner ?? ''})`.replace(/ \)$/, ')')
     const what = item.kind === 'decision' ? 'waits on your decision' : item.kind === 'failed' ? 'failed and waits on you' : 'is blocked on you'

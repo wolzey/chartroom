@@ -3235,3 +3235,31 @@ EOF
     [ "$elapsed" -lt 2000 ] || { echo "line took ${elapsed}ms (>= 2000ms)"; return 1; }
   done
 }
+
+@test "permit_write_once: six writers over two hundred rounds have a single winner" {
+  local dir
+  dir="$BATS_TEST_TMPDIR/race"
+  mkdir -p "$dir"
+  # The writer the broker ships. Two lines in one round would be two winners.
+  run bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/permit.sh"
+    export CR_HOME="$2"
+    dir="$3"
+    multi=0
+    for r in $(seq 1 200); do
+      t="$dir/a$r.json"
+      out="$dir/o$r"
+      : >"$out"
+      for w in 1 2 3 4 5 6; do
+        ( permit_write_once "$t" "{\"w\":$w}" && echo "$w" >>"$out" ) &
+      done
+      wait || true
+      n=$(wc -l <"$out" | tr -d " ")
+      if (( n > 1 )); then multi=$((multi + 1)); fi
+    done
+    printf "%s\n" "$multi"
+  ' bash "$REPO_ROOT" "$CHARTROOM_HOME" "$dir"
+  [ "$status" -eq 0 ]
+  [ "$output" = 0 ]
+}
