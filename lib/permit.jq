@@ -813,6 +813,24 @@ def value_reads($lv): value_reads($lv; null);
 def vanishes($lv):
   test("^(\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$[A-Za-z_][A-Za-z0-9_]*)+$")
   and ([scan("[A-Za-z_][A-Za-z0-9_]*")] | all(($lv[.] // null) == null));
+# A read-only form with one place for its verb, that stays read-only, or has no verb at all,
+# when an inherited variable in a value slot is empty (<raw>: [command] + args as written; <lv>:
+# the line's literals). The worker can name a variable that is unset, and then the option takes
+# the read verb for its value: git -C $U status -C /other reset --hard runs git -C status -C
+# /other reset --hard, and kubectl -n $U get delete ns prod deletes. So git -C $DIR status (git
+# -C status runs nothing) and git -C $DIR log --oneline may take $DIR as one word; gh -R $REPO pr
+# view 1 (gh -R pr view 1) and kubectl -n $NS get pods (kubectl -n get pods) may not.
+def ro_one: ro_seg and (verb_at | length) == 1;
+def ro_none: verb_at as $va | ($va | length) == 0 or (.args[$va[0]] // null) == null;
+def ro_trust($raw; $lv):
+  . as $s | ([.path] + .args) as $w
+  | ($s | ro_one)
+  and ([$s | val_at[] | select(($raw[. + 1] // null) as $x | $x != null and ($x | vanishes($lv)))] as $vz
+       | ($vz | length) == 0
+         or (($vz | if length == 1 then [.] else [[.[0]], [.[1]], .[:2]] end)
+             | all(. as $drop
+                   | [range(0; $w | length) | select(. as $k | all($drop[]; . + 1 != $k))] as $keep
+                   | $s | .args = [$keep[1:][] | $w[.]] | ro_one or ro_none)));
 # A raw word's unquoted text: its quoted parts dropped.
 def unq_text: [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] | map(select(test("^['\"]") | not)) | join("");
 # An option word (or NAME=value) that an unquoted expansion glued to it can split into more words
@@ -1181,7 +1199,7 @@ def seg_launch($raw; $val; $cx; $d):
   | (.head | IN(verb_heads[])) as $vh
   | verb_at as $va | later_at as $lt | val_at as $vl
   # (an inherited variable in this command's value slots: one word only in a read-only form)
-  | ($cx + (if ro_seg then {} else {inh: null} end)) as $cv
+  | ($cx + (if ro_trust($raw; $cx.lv // {}) then {} else {inh: null} end)) as $cv
   | [launch_extra($w; $raw; $val)] as $ex
   # the option words that can supply what runs or what it is told: those before the last word
   # that names it (all of them for a build tool, gh api, or when no such word is found)

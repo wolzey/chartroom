@@ -3271,11 +3271,16 @@ pre-tool|[]|card commander:elsewhere|touch push; git -C $(git rev-parse --show-t
 permission|[]|card commander:elsewhere|IFS=.; W=x.push; git -C $W --force origin main
 pre-tool|[]|card commander:elsewhere|IFS=.; W=x.push; git -C $W --force origin main
 permission|[]|card commander:elsewhere|IFS=.; W=pkg.publish; npm -w $W
-# an inherited variable that empties: the line is also read without it (git -C log push); outside a
-# read-only command it is a value the policy cannot read
-permission|[]|card commander:outward|git -C $DIR log push --force origin main
-pre-tool|[]|card commander:outward|git -C $DIR log push --force origin main
-pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|git -C $DIR log push origin cap/x
+# an inherited variable that may be empty, where its option would take the verb for its value
+# (git -C log push): a value the policy cannot read
+permission|[]|card commander:elsewhere|git -C $DIR log push --force origin main
+pre-tool|[]|card commander:elsewhere|git -C $DIR log push --force origin main
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:elsewhere|git -C $DIR log push origin cap/x
+pre-tool|[]|card commander:elsewhere|git -C $U status -C /u/me/other reset --hard
+pre-tool|[]|card commander:elsewhere|git -C $U log -C /u/me/other clean -fdx
+pre-tool|[]|card commander:elsewhere|kubectl -n $U get delete ns prod
+pre-tool|[]|card commander:elsewhere|kubectl --cache-dir get -n $NS delete pod x
+pre-tool|[]|card commander:elsewhere|gh -R $U pr status pr merge 1
 permission|[]|card commander:elsewhere|git -C $DIR . push --force origin main
 pre-tool|[]|card commander:elsewhere|git -C $DIR . push --force origin main
 permission|[]|card commander:elsewhere|npm --prefix $E . publish
@@ -3472,16 +3477,18 @@ pre-tool|[]|card commander:outward|npx env git push
 pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npx time git push origin cap/x
 permission|[]|allow local:bash|pnpm exec time npm test
 permission|[]|allow local:bash|uv run time pytest
-# an uppercase variable the line does not set, in a value slot of a read-only command (git's,
-# gh's and kubectl's reads), is read as one word; anywhere else it is a value the policy cannot
-# read, as on main, since it may point outside the worktree
+# an uppercase variable the line does not set, in a value slot of git's reads, is read as one
+# word when the command stays a read, or has no verb, without it; anywhere else it is a value the
+# policy cannot read, as on main, since it may point outside the worktree, or be empty and let
+# its option take the verb (gh -R pr view 1, kubectl -n get pods)
 permission|[]|allow local:bash|git -C $PWD log -1
+pre-tool|[]|none none|git -C $DIR status
 permission|[]|allow local:bash|git -C $WT status
 permission|[]|allow local:bash|git -C $TMPDIR/x status
-permission|[]|allow local:bash|gh -R $REPO pr view 1
-permission|[]|allow local:bash|gh --repo $REPO issue list
-permission|[]|card commander:unlisted|kubectl -n $NS get pods
-pre-tool|[]|none none|kubectl -n $NS get pods
+permission|[]|card commander:elsewhere|gh -R $REPO pr view 1
+permission|[]|card commander:elsewhere|gh --repo $REPO issue list
+permission|[]|card commander:elsewhere|kubectl -n $NS get pods
+pre-tool|[]|card commander:elsewhere|kubectl -n $NS get pods
 permission|[]|card commander:elsewhere|npm --prefix $PWD test
 permission|[]|card commander:elsewhere|pnpm -F $PKG test
 permission|[]|card commander:elsewhere|make -C $DIR test
