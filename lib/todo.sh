@@ -61,12 +61,18 @@ inbox_remove() { # <i-xxxx>
 todo_done() { # <ref>
   [[ $# -eq 1 ]] || die "usage: chartroom todo done <ref> (the ref chartroom todo prints: i-7f3a, 21ba/reply-to-review)"
   if [[ "$1" == */* ]]; then artifact_done "$1"; return; fi
-  if [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+  if permit_answer_not_close "$1"; then
     die "a permission card clears when it is answered with chartroom permit answer $1 once|always|deny, not from the list"
   fi
   if [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]]; then
-    ask_posted_card "$1" >/dev/null 2>&1 || die "unknown id '$1' (not a task or an open inbox item)"
-    die "a posted card is answered with chartroom ask show $1 and chartroom ask answer $1, not ticked from the list"
+    local qk=0
+    ask_id_kind "$1" || qk=$?
+    if (( qk == 0 )); then
+      die "a posted card is answered with chartroom ask show $1 and chartroom ask answer $1, not ticked from the list"
+    fi
+    if (( qk == 2 )); then
+      die "unknown id '$1' (not a task or an open inbox item)"
+    fi
   fi
   if [[ "$1" =~ ^stories-in-[0-9a-f]{4,}$ ]]; then
     local init="${1#stories-}"

@@ -127,6 +127,7 @@ board_json() { # [pr-states-file]
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
     --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
+    --argjson drops "$(drops_json)" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
     todo_attach "$arts" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }

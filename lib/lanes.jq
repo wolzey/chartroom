@@ -14,12 +14,14 @@
 #   $permit_at    epoch seconds for that hold. Not a number: jq's now.
 #   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
 #                 jq requires the three arguments on every call.
+#   $drops        optional {ref: {at, via, told, words}}. A posted card the commander
+#                 dropped is left out, as todo leaves it out. Missing: none.
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
 #                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
-#                an open posted card (an answered or withdrawn card is not), proposed initiative
+#                an open posted card (an answered, withdrawn or dropped card is not), proposed initiative
 #                stories, and a permission card the router has
 #                put on the desk. That card replaces a decision that is not breaking; the decision
 #                stays on the card (its .decision). A card still inside the hold is on no lane.
@@ -72,6 +74,7 @@ now as $now
 | (if (($ARGS.named.permits // null) | type) == "array" then $ARGS.named.permits else [] end) as $pin
 | (if (($ARGS.named.permit_at // null) | type) == "number" then $ARGS.named.permit_at else $now end) as $pc
 | (if (($ARGS.named.permit_hold // null) | type) == "number" then $ARGS.named.permit_hold else 120 end) as $ph
+| (if (($ARGS.named.drops // null) | type) == "object" then $ARGS.named.drops else {} end) as $drops
 | ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
 | [$pin[] | . as $p
    | ($by_id[$p.task] // null) as $t
@@ -143,6 +146,7 @@ now as $now
 | [$inbox.cards[]?
     | select(.answer == null)
     | select(({surface: "card"} | route).route == "desk")
+    | select(drop_of($drops; [.id]; null; .asked_at) == null)
     | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
        title, project: (.project // null),
        text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),

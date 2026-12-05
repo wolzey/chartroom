@@ -131,6 +131,24 @@ permit_ref() { # <p-id | task/p-id>
   PR_TASK="${open[0]}"
 }
 
+# 0 when $1 is a permission card on disk. 1 when no card has this id and a task does:
+# a one-letter title slugifies to p-, so the id looks like a card. 2 otherwise.
+permit_id_kind() { # <id>
+  [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]] || return 2
+  permit_ref "$1" && return 0
+  task_exists "$1" && return 1
+  return 2
+}
+# Close, accept and todo done refuse this id as a permission card. A task with this
+# id and no card is the task (return 1).
+permit_answer_not_close() { # <id>
+  local k=0
+  [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]] || return 1
+  permit_id_kind "$1" || k=$?
+  (( k == 1 )) && return 1
+  return 0
+}
+
 # The decision a permission card stands in for: the task's last event, and only when that
 # event is a decision. An earlier decision the task has moved on from is not one.
 # `permit:` lines are already left out of that event (status_rows).
@@ -279,16 +297,8 @@ permit_tool_use_id() { # <card file>
     | select(.name == $c[0].tool and .input == $c[0].input) | .id' 2>/dev/null | tail -n 1
 }
 
-# Write an answer once: 0 written, 1 there already. The bytes land in a temp file and move
-# into place, so a reader never sees an empty answer. mv -n keeps the first answer.
-permit_write_once() { # <file> <json>
-  local tmp
-  tmp="$(mktemp "${1}.XXXXXX")" || return 1
-  if ! printf '%s\n' "$2" >"$tmp"; then rm -f "$tmp"; return 1; fi
-  mv -n "$tmp" "$1" 2>/dev/null || true
-  if [[ -e "$tmp" ]]; then rm -f "$tmp"; return 1; fi
-  return 0
-}
+# Write an answer once: 0 written, 1 there already.
+permit_write_once() { ( set -o noclobber; printf '%s\n' "$2" >"$1" ) 2>/dev/null; } # <file> <json>
 
 # Wait for a card's answer, up to its expiry, into PERMIT_ANSWER (in this shell, not a subshell, so
 # a signal is handled within a second). An expired card is answered "expired" by chartroom itself,
@@ -536,59 +546,25 @@ permit_collect() { # <task id or empty> <open|all>
   (( ng )) || shopt -u nullglob
 }
 
-# One jq over every named card file. Each line is the card plus its answer, late and escalated
-# siblings (null when absent) and .state. `open` drops anything that is not still waiting.
+# One jq per named card file: the card plus its answer, late and escalated siblings
+# (null when absent or empty) and .state. A file that does not parse is skipped.
+# `open` drops anything that is not still waiting. Empty answer is no answer.
 permit_rows_read() { # <now> <open|all> <card files...>
-  local now="$1" keep="$2" py
+  local now="$1" keep="$2" f d
   shift 2
   (( $# )) || return 0
-  # Cards are pretty-printed. One python compacts each card with its siblings; one jq then
-  # applies the state formula. Answered cards are already left out of this list.
-  if [[ -n "${CR_PY+x}" && ${#CR_PY[@]} -gt 0 ]]; then py=("${CR_PY[@]}"); else py=(python3); fi
-  "${py[@]}" -c '
-import json, sys
-def load(p):
-    try:
-        with open(p) as f:
-            raw = f.read()
-    except FileNotFoundError:
-        return None, "missing"
-    except OSError:
-        return None, "bad"
-    if raw.strip() == "":
-        return None, "empty"
-    try:
-        return json.loads(raw), "ok"
-    except ValueError:
-        return None, "bad"
-for path in sys.argv[1:]:
-    base = path[:-5] if path.endswith(".json") else path
-    card, cst = load(path)
-    if cst != "ok" or not isinstance(card, dict):
-        continue
-    answer, ast = load(base + ".answer.json")
-    if ast == "bad" or (ast == "ok" and not isinstance(answer, dict)):
-        continue
-    if ast != "ok":
-        answer = None
-    late, lst = load(base + ".late.json")
-    if lst == "bad" or (lst == "ok" and not isinstance(late, dict)):
-        continue
-    if lst != "ok":
-        late = None
-    esc, est = load(base + ".escalated.json")
-    if est == "bad" or (est == "ok" and not isinstance(esc, dict)):
-        continue
-    if est != "ok":
-        esc = None
-    obj = {"card": card, "answer": answer, "late": late, "escalated": esc}
-    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-' "$@" | jq -c --argjson now "$now" --arg keep "$keep" '
-      .card + {answer, late, escalated}
+  for f in "$@"; do
+    d="${f%.json}"
+    jq -c --argjson now "$now" --arg keep "$keep" \
+      --slurpfile a <(cat "$d.answer.json" 2>/dev/null || true) \
+      --slurpfile l <(cat "$d.late.json" 2>/dev/null || true) \
+      --slurpfile x <(cat "$d.escalated.json" 2>/dev/null || true) '
+      . + {answer: ($a[0] // null), late: ($l[0] // null), escalated: ($x[0] // null)}
       | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
                   elif .answer.answer == "expired" then "expired"
                   elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
-      | if $keep == "open" then select(.state == "open") else . end'
+      | if $keep == "open" then select(.state == "open") else . end' "$f" 2>/dev/null || true
+  done
 }
 
 # A card's state: open (waiting), answered, expired, lapsed (its wait ended unanswered: the hook
