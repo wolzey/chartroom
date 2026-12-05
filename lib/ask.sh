@@ -204,6 +204,14 @@ ask_posted_card() { # <q-id>
   local c; c="$(store_doc_list card "$1")"
   [[ -n "$c" ]] && printf '%s\n' "$c"
 }
+# 0 when $1 is a posted card. 1 when no card has this id and a task does (a title "Q"
+# slugifies to q-). 2 otherwise.
+ask_id_kind() { # <id>
+  [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]] || return 2
+  [[ -n "$(ask_posted_card "$1" 2>/dev/null || true)" ]] && return 0
+  task_exists "$1" && return 1
+  return 2
+}
 
 # The card's answer (its JSON), or nothing while it is open.
 ask_answer_get() { # <id>

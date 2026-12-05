@@ -1287,10 +1287,52 @@ write_open_permit() { # <task> <p-id> <epoch-now>
   [ "$(jq -c '[.[].id]' <<<"$output")" = '["p-d44d"]' ]
   run cr show p-d44d
   [ "$status" -eq 0 ]
-  run cr permit escalate p-d44d
+  # Unset alone still sees this worker's claude on the parent chain. The detached
+  # command unsets the task env and has no worker parent, as the commander's terminal does.
+  run run_outside_worker permit escalate p-d44d
   [ "$status" -eq 0 ]
+  [[ "$output" == *"escalated p-d44d"* ]]
   listed="$(cr todo --json)"
   [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
+}
+
+# A command run outside this process's ancestors, with the task env unset.
+run_outside_worker() {
+  local o="$BATS_TEST_TMPDIR/outw.$RANDOM" i
+  (
+    unset CHARTROOM_TASK CLAUDECODE CLAUDE_PID CLAUDE_CODE_SESSION_ID
+    ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- &
+  )
+  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  cat "$o.out" 2>/dev/null || true
+  return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+}
+
+@test "permission cards are read when python3 is not on PATH" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  local a b e now nopy t p
+  a="$(TITLE="Read the tree" new_task --backend command --command true)"
+  b="$(TITLE="Read the log" new_task --backend command --command true)"
+  e="$(TITLE="Read the note" new_task --backend command --command true)"
+  now="$(date +%s)"
+  write_open_permit "$a" p-c33c "$now"
+  write_open_permit "$b" p-d44d "$now"
+  write_open_permit "$e" p-e55e "$now"
+  printf '   \n' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+  printf '{' >"$CHARTROOM_HOME/permits/$b/p-d44d.answer.json"
+  nopy="$BATS_TEST_TMPDIR/nopy"
+  mkdir -p "$nopy"
+  for t in dirname basename readlink mktemp date cat perl tr wc sed awk uname; do
+    p="$(command -v "$t" 2>/dev/null || true)"
+    [[ -n "$p" ]] && ln -sf "$p" "$nopy/$t"
+  done
+  export PATH="$BIN:$nopy:/bin:/usr/sbin:/sbin"
+  run command -v python3
+  [ "$status" -ne 0 ]
+  run cr permit ls --all --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]
+  [ "$(jq -r '[.[] | select(.id == "p-c33c" or .id == "p-e55e") | .state] | unique[]' <<<"$output")" = open ]
 }
 
 @test "a posted card and proposed stories resolve to the command that opens them" {
@@ -1352,4 +1394,71 @@ write_open_permit() { # <task> <p-id> <epoch-now>
   run cr resolve stories-in-0000
   [ "$status" -ne 0 ]
   [[ "$output" == *"unknown id"* ]]
+}
+
+@test "a task titled P or Q resolves, shows, closes and accepts as that task" {
+  local p q p2 other
+  p="$(TITLE=P new_task --backend command --command true)"
+  q="$(TITLE=Q new_task --backend command --command true)"
+  [[ "$p" =~ ^p-[0-9a-f]{4}$ ]]
+  [[ "$q" =~ ^q-[0-9a-f]{4}$ ]]
+  run cr resolve "$p"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$p" ]
+  run cr resolve "$p" --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .type <<<"$output")" = task ]
+  [ "$(jq -r .id <<<"$output")" = "$p" ]
+  run cr show "$p"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"permission card"* ]]
+  run cr show "$q"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"ask show"* ]]
+  [[ "$output" != *"posted card"* ]]
+  run cr resolve "$q" --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .type <<<"$output")" = task ]
+  [ "$(jq -r .id <<<"$output")" = "$q" ]
+  run cr todo done "$q"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"posted card"* ]]
+  [[ "$output" != *"unknown id"* ]]
+  run cr accept "$q"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$q is "* ]]
+  [[ "$output" != *"permission card"* ]]
+  other="$(TITLE="Other work" new_task --backend command --command true)"
+  run cr accept "$q" "$other"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"permission card"* ]]
+  [[ "$output" == *"not awaiting review"* ]]
+  run cr close "$p"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed $p"* ]]
+  [[ "$output" != *"permission card"* ]]
+  [ -n "$(meta_of "$p" closed)" ]
+  p2="$(TITLE=P new_task --backend command --command true)"
+  run cr close "$p2" "$other"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed $p2"* ]]
+  [[ "$output" == *"closed $other"* ]]
+  [[ "$output" != *"permission card"* ]]
+  run cr close "$q"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"closed $q"* ]]
+}
+
+@test "a dropped posted card is off the board and off todo" {
+  local q board todo
+  q="$(cr ask --title "Ship the note?" --option Yes --option No)"
+  [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]
+  [ "$(jq --arg id "$q" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  [ "$(jq --arg id "$q" '[.items[] | select(.ref == $id)] | length' <<<"$(cr todo --json)")" -eq 1 ]
+  run cr todo drop "$q"
+  [ "$status" -eq 0 ]
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  [ "$(jq --arg id "$q" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$q" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
 }
