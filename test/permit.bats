@@ -3281,6 +3281,18 @@ pre-tool|[]|card commander:elsewhere|git -C $U log -C /u/me/other clean -fdx
 pre-tool|[]|card commander:elsewhere|kubectl -n $U get delete ns prod
 pre-tool|[]|card commander:elsewhere|kubectl --cache-dir get -n $NS delete pod x
 pre-tool|[]|card commander:elsewhere|gh -R $U pr status pr merge 1
+pre-tool|[]|card commander:elsewhere|nice git -C $U status -C /u/me/other reset --hard
+pre-tool|[]|card commander:elsewhere|true && git -C $U status -C /u/me/other reset --hard
+pre-tool|[]|card commander:elsewhere|U=; git -C $U status -C /u/me/other reset --hard
+pre-tool|[]|card commander:elsewhere|git --git-dir $U status --work-tree /u/me/other clean -fdx
+# nor in a program a fetching launcher runs, which may come from the registry, nor in a nested
+# script, where a double-quoted value becomes code
+pre-tool|[]|card commander:elsewhere|npx git -C $DIR status
+pre-tool|[]|card commander:elsewhere|pnpm dlx git -C $DIR status
+pre-tool|[]|card commander:elsewhere|npm exec git -C $DIR status
+pre-tool|[]|card commander:elsewhere|sh -c "git -C $DIR status"
+pre-tool|[]|card commander:elsewhere|bash -c 'git -C $DIR log -1'
+pre-tool|[]|card commander:elsewhere|eval "git -C $DIR status"
 permission|[]|card commander:elsewhere|git -C $DIR . push --force origin main
 pre-tool|[]|card commander:elsewhere|git -C $DIR . push --force origin main
 permission|[]|card commander:elsewhere|npm --prefix $E . publish
@@ -3485,6 +3497,8 @@ permission|[]|allow local:bash|git -C $PWD log -1
 pre-tool|[]|none none|git -C $DIR status
 permission|[]|allow local:bash|git -C $WT status
 permission|[]|allow local:bash|git -C $TMPDIR/x status
+permission|[]|allow local:bash|nice git -C $DIR status
+permission|[]|allow local:bash|true && git -C $DIR status
 permission|[]|card commander:elsewhere|gh -R $REPO pr view 1
 permission|[]|card commander:elsewhere|gh --repo $REPO issue list
 permission|[]|card commander:elsewhere|kubectl -n $NS get pods

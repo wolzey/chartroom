@@ -886,7 +886,7 @@ def launch_word:
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
-  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false, pk: []}
+  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false, pk: [], fx: false}
     else verb_opts($h) as $o | ($h | IN(js_launchers[])) as $all
       | {i: 1, chk: [], at: [], soft: [], done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), fx: ($h | IN("npx", "bunx", "pnpx", "uvx")), pk: [], ck: ($h == "corepack"), k: 0, cap: false, open: false}
       | until(.done;
@@ -913,7 +913,7 @@ def launched:
                 elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
                 elif ($h | IN("pnpm", "yarn", "bun")) then .soft += [$ws[] | select($w[.] | IN(pm_builtins($h)[]) | not)] | .done = true
                 else .done = true end end)
-      | {at, chk, soft, cap, open, pk} end;
+      | {at, chk, soft, cap, open, pk, fx} end;
 # A runner's own shell script, which it hands a shell (npx -c '...', npm exec -c|--call '...', pnpm
 # exec|dlx -c ..., pnpx -c ...), from [command] + args: {at: its index, eq: it is the value of
 # --call=, rest: the words after it join it (pnpm's shell mode)}; or none. npm reads its options
@@ -1237,8 +1237,8 @@ def seg_launch($raw; $val; $cx; $d):
      | $base | del(.unread, .valx) | .args = [$keep[1:][] | $w[.]] | .soft = true
      | seg_launch([$keep[] | $raw[.]]; [$keep[] | $val[.]]; $cx + {noalt: true}; $d + 1)),
     (($base | del(.unread, .valx)) as $cur
-     | [ ($l.at[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: false}),
-         ($l.soft[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: true}),
+     | [ ($l.at[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: false, fx: $l.fx}),
+         ($l.soft[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: true, fx: $l.fx}),
          ($ex[] | select(.w != null)) ]
      | map(. as $x
            | ({w: $x.w, env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
@@ -1255,7 +1255,9 @@ def seg_launch($raw; $val; $cx; $d):
                soft: ($x.soft and (($wr.w[0] // "") | launch_word | not)),
                wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: []}
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
-     | (.head = (.path | split("/") | (last // "")) | seg_launch($wr.r; $wr.v; $cx; $d + $nc)),
+     # (a program a fetching launcher runs may be a package from the registry, npx git -C $DIR
+     # status: no inherited variable is one word in it)
+     | (.head = (.path | split("/") | (last // "")) | seg_launch($wr.r; $wr.v; (if $x.fx // false then $cx + {inh: null} else $cx end); $d + $nc)),
        (del(.unread, .valx) | wrap_alts($sw))),
     # (a wrapper's name or a scoped package where a fetching launcher takes a package, npx time npm
     # test, npx @evil/tsc: also read as that package, by its whole name, which the policy does not
@@ -1383,7 +1385,9 @@ def segments($depth; $all):
               ($c[] | .script // empty | segments($depth + 1; false)[]) end) ]
   else
     (if type == "string" then sh_read($all) else . end) as $l
-    | [$l | sh_groups[]] as $gs | ($l | line_vars($gs)) as $lvs | ($l | line_inh($gs)) as $inh
+    # (a nested script reads no inherited variable as one word: sh -c "git -C $DIR status" runs
+    # the value as code, which may hold ; or a newline)
+    | [$l | sh_groups[]] as $gs | ($l | line_vars($gs)) as $lvs | (if $depth > 0 then null else $l | line_inh($gs) end) as $inh
     | [ (range(0; $gs | length) as $k | $gs[$k] + {cx: {lv: ($lvs[$k] // {}), inh: $inh}} | segments($depth; $all)[]),
         (if $l.un then unread_seg else empty end) ]
   end;
