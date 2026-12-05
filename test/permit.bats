@@ -2478,7 +2478,7 @@ permission|[]|allow local:bash|pnpm exec jest --watch
 pre-tool|[]|none none|pnpm exec jest --watch
 permission|[]|allow local:bash|npx prettier --check .
 pre-tool|[]|none none|npx prettier --check .
-permission|[]|allow local:bash|npx create-vite app
+permission|[]|card commander:unlisted|npx create-vite app
 # a runner launching a runner or a precommand wrapper: its inline code is read
 permission|[]|card commander:unlisted|npx npx node -e "require('child_process').execSync('git push --force origin main')"
 permission|[]|card commander:unlisted|npm exec -- npx node -e "require('child_process').execSync('git push --force origin main')"
@@ -3271,10 +3271,14 @@ pre-tool|[]|card commander:elsewhere|touch push; git -C $(git rev-parse --show-t
 permission|[]|card commander:elsewhere|IFS=.; W=x.push; git -C $W --force origin main
 pre-tool|[]|card commander:elsewhere|IFS=.; W=x.push; git -C $W --force origin main
 permission|[]|card commander:elsewhere|IFS=.; W=pkg.publish; npm -w $W
-# an inherited variable that empties: the line is also read without it
-permission|[]|card commander:outward|git -C $DIR . push --force origin main
-pre-tool|[]|card commander:outward|git -C $DIR . push --force origin main
-permission|[]|card commander:outward|npm --prefix $E . publish
+# an inherited variable that empties: the line is also read without it (git -C log push); outside a
+# read-only command it is a value the policy cannot read
+permission|[]|card commander:outward|git -C $DIR log push --force origin main
+pre-tool|[]|card commander:outward|git -C $DIR log push --force origin main
+pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|git -C $DIR log push origin cap/x
+permission|[]|card commander:elsewhere|git -C $DIR . push --force origin main
+pre-tool|[]|card commander:elsewhere|git -C $DIR . push --force origin main
+permission|[]|card commander:elsewhere|npm --prefix $E . publish
 # an expansion glued into an option word can split into more words: it cards unless quoted
 permission|[]|card commander:elsewhere|npm --workspace=$(echo pkg publish)
 pre-tool|[]|card commander:elsewhere|npm --workspace=$(echo pkg publish)
@@ -3426,16 +3430,23 @@ permission|[]|allow local:bash|make -j 4 test
 # (make takes a word after -j that is no number for a goal)
 pre-tool|[]|card commander:elsewhere|make -j "$(echo deploy)"
 pre-tool|[]|card commander:elsewhere|make -l "$(echo deploy)"
-# everyday forms: what a launcher runs gets its direct verdict, an unlisted program stays local
+# everyday forms: what a JavaScript launcher runs gets its direct verdict, so the tools the policy
+# lists stay local; one it does not list fetches code and runs it, and cards, as on main
 permission|[]|allow local:bash|npx tsc
 pre-tool|[]|none none|npx tsc
 permission|[]|allow local:bash|npx eslint .
 permission|[]|allow local:bash|npx vitest run
 permission|[]|allow local:bash|npx playwright test
-permission|[]|allow local:bash|npx vite build
-permission|[]|allow local:bash|npx next build
-permission|[]|allow local:bash|npx -y @acme-fake/zz-cli do-thing
-permission|[]|allow local:bash|npm create vite@latest app
+permission|[]|card commander:unlisted|npx vite build
+permission|[]|card commander:unlisted|npx next build
+permission|[]|card commander:unlisted|pnpm exec next build
+permission|[]|card commander:unlisted|bun x zz-cli
+# (a scoped package is its whole name, not its last part: allowed on main)
+permission|[]|card commander:unlisted|npx -y @acme-fake/zz-cli do-thing
+permission|[]|card commander:unlisted|npx @evil/tsc
+permission|[]|card commander:unlisted|pnpm dlx @scope/pkg x
+permission|[]|card commander:outward|npx @evil/git push
+pre-tool|[]|card commander:outward|npx @evil/git push
 # a program the policy lists meets its own rules through a launcher, as if typed
 permission|[]|card commander:unlisted|npx git branch -D main
 permission|[]|card commander:unlisted|pnpm git branch -D main
@@ -3461,16 +3472,28 @@ pre-tool|[]|card commander:outward|npx env git push
 pre-tool|["push-branch","open-pr","merge-auto"]|card commander:outward|npx time git push origin cap/x
 permission|[]|allow local:bash|pnpm exec time npm test
 permission|[]|allow local:bash|uv run time pytest
-# an uppercase variable the line does not set, in a value slot, is read as one word
+# an uppercase variable the line does not set, in a value slot of a read-only command (git's,
+# gh's and kubectl's reads), is read as one word; anywhere else it is a value the policy cannot
+# read, as on main, since it may point outside the worktree
 permission|[]|allow local:bash|git -C $PWD log -1
 permission|[]|allow local:bash|git -C $WT status
 permission|[]|allow local:bash|git -C $TMPDIR/x status
-permission|[]|allow local:bash|npm --prefix $PWD test
 permission|[]|allow local:bash|gh -R $REPO pr view 1
 permission|[]|allow local:bash|gh --repo $REPO issue list
 permission|[]|card commander:unlisted|kubectl -n $NS get pods
-permission|[]|card commander:unlisted|pnpm -F $PKG test
-permission|[]|card commander:unlisted|make -C $DIR test
+pre-tool|[]|none none|kubectl -n $NS get pods
+permission|[]|card commander:elsewhere|npm --prefix $PWD test
+permission|[]|card commander:elsewhere|pnpm -F $PKG test
+permission|[]|card commander:elsewhere|make -C $DIR test
+pre-tool|[]|card commander:elsewhere|make -C $DIR test
+pre-tool|[]|card commander:elsewhere|git -C $DIR reset --hard
+pre-tool|[]|card commander:elsewhere|git -C $DIR clean -fdx
+pre-tool|[]|card commander:elsewhere|git -c core.pager=less -C $DIR log
+pre-tool|[]|card commander:elsewhere|make -C $DIR clean
+pre-tool|[]|card commander:elsewhere|npm --prefix $DIR install
+pre-tool|[]|card commander:elsewhere|kubectl -n $NS delete pod x
+pre-tool|[]|card commander:elsewhere|gh -R $REPO pr merge 1
+pre-tool|[]|card commander:elsewhere|nice -n $N git reset --hard
 EOF
   [ "$bad" -eq 0 ]
 }
@@ -3478,7 +3501,7 @@ EOF
 @test "policy: \$PWD read as one word cards when the directory's path holds a blank or glob character" {
   local cwd c got
   for cwd in "/w/wt" "/w/my wt" "/w/w*t"; do
-    for c in 'git -C $PWD log -1' 'npm --prefix $PWD test'; do
+    for c in 'git -C $PWD log -1' 'git -C $PWD status'; do
       got="$(jq -n --arg c "$c" --arg cwd "$cwd" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: $cwd,
         roots: {agy: false, worktree: $cwd, task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
         branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null, ruling_rules: [], repo: ""}' \
@@ -3566,7 +3589,7 @@ EOF
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
   done
-  for c in "npx vite build" "npx create-vite app" "uv run ruff check ." "git -C \$PWD log -1" "make -j 4 test"; do
+  for c in "npx vitest run" "npx tsc" "uv run ruff check ." "git -C \$PWD log -1" "make -j 4 test"; do
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done

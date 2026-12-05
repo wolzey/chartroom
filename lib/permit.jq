@@ -696,6 +696,24 @@ def verb_at:
           if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end) | .i]
     elif ($h | IN(verb_heads[])) then [$a | opt_walk(verb_opts($h); 0)[] | .i]
     else [] end;
+# The read-only forms where a value slot may hold an inherited variable read as one word
+# (inh_ok, line_inh): its value is the environment's, which the hook cannot see, so only a command
+# that reads, wherever the value points, may take it as one word (git -C $DIR status, gh -R $REPO
+# pr view 1, kubectl -n $NS get pods). Anywhere else it is a value the policy cannot read, as
+# before: git -C $DIR reset --hard, make -C $DIR clean, npm --prefix $DIR install.
+def git_ro_verbs: ["status","log","diff","show","ls-files","ls-tree","rev-parse","rev-list","describe","shortlog","blame","cat-file","show-ref","for-each-ref","merge-base","name-rev","whatchanged","diff-tree","diff-files","diff-index","count-objects","check-ignore","check-attr"];
+def ro_seg:
+  .head as $h | .args as $a | verb_at as $va | ($va[0] // null) as $vi
+  | ($a[$vi // ($a | length)] // "") as $v
+  | if $vi == null then false
+    elif $h == "git" then ($v | IN(git_ro_verbs[]))
+      # (no config a program comes from, -c core.pager=..., and no file written, --output=)
+      and all($a[:$vi][]; IN("-c", "--config-env") | not)
+      and all($a[]; test("^(--output|--ext-diff|--textconv|-O)") | not)
+    elif $h == "gh" then ($v | IN("pr", "issue", "run", "release", "repo", "workflow", "label", "gist", "cache"))
+      and (([$a[($vi + 1):][] | select(startswith("-") | not)] | first // "") | IN("view", "list", "diff", "checks", "status"))
+    elif $h == "kubectl" then ($v | IN("get", "describe", "logs", "top", "explain", "version", "api-resources", "api-versions", "cluster-info"))
+    else false end;
 # The git subcommand past -C <path>, -c <k=v> and other global flags, and its args.
 def git_sub:
   .args as $a
@@ -844,8 +862,9 @@ def launch_word:
   launched_word
   or (sub("@[^@/]*$"; "") | split("/") | (last // "") | IN(runner_heads[], other_launchers[]));
 # Also pk: where a launcher that fetches a package (npx, bunx, pnpx, uvx, npm exec|x, bun x, pnpm
-# or yarn dlx) finds a wrapper's name (time, env, nohup, nice, command, ...). It fetches and runs a
-# package of that name, not the wrapper: npx time npm test runs the package time.
+# or yarn dlx) finds a wrapper's name (time, env, nohup, nice, command, ...) or a scoped package
+# (@scope/pkg). It fetches and runs that package: npx time npm test runs the package time, and
+# npx @evil/tsc is not tsc.
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
@@ -860,8 +879,10 @@ def launched:
           | .k += 1
           | if $st.cap or .k > sh_cap then .cap = true | .done = true
             elif ($ws | length) == 0 then .open = .on | .done = true
-            elif .on then .at += [$ws[] | select($w[.] | launch_word)] | .soft += [$ws[] | select($w[.] | launch_word | not)] | .chk += $ws
-              | .pk += (if .fx then [$ws[] | select($w[.] | IN(wrappers[]))] else [] end) | .done = true
+            # (a JavaScript launcher's program gets its direct verdict, as on main: one the policy does
+            # not list cards, npx vite build; a Python or Ruby runner's is soft, as bare pnpm's is)
+            elif .on then .at += [$ws[] | select(($w[.] | launch_word) or $all)] | .soft += [$ws[] | select((($w[.] | launch_word) or $all) | not)] | .chk += $ws
+              | .pk += (if .fx then [$ws[] | select($w[.] | IN(wrappers[]) or startswith("@"))] else [] end) | .done = true
             elif $li != null then .at += [$li] | .chk += (if .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
             elif .sr then .soft += $ws | .done = true
             else (first($ws[] | select($w[.] | IN("exec", "x", "dlx", "run", "workspace", "workspaces"))) // ($ws | last)) as $d
@@ -1127,8 +1148,10 @@ def wrap_alts($sw):
 # resolve: past its last word, or with a replace string (-I R) in each word that holds it. So
 # xargs git (the verb from the input) is unread, as is xargs -I{} git {} --force origin main.
 def xin: "$__XARGS";
-def wrap_read($sw; $r; $v; $cx):
-  ($sw.n // 0) as $n
+def wrap_read($sw; $r; $v; $cx0):
+  # (a wrapper's value, nice -n $N: an inherited variable is never one word here, as on main)
+  ($cx0 + {inh: null}) as $cx
+  | ($sw.n // 0) as $n
   | [($sw.ow // [])[] | $r[.] | select(. != null) | opt_check($cx)] as $oc
   | {w: $sw.w, r: $r[$n:], v: $v[$n:],
      unread: (($sw.un // false) or any($oc[]; . == "unread")),
@@ -1157,6 +1180,8 @@ def seg_launch($raw; $val; $cx; $d):
   | ($w | launched) as $l
   | (.head | IN(verb_heads[])) as $vh
   | verb_at as $va | later_at as $lt | val_at as $vl
+  # (an inherited variable in this command's value slots: one word only in a read-only form)
+  | ($cx + (if ro_seg then {} else {inh: null} end)) as $cv
   | [launch_extra($w; $raw; $val)] as $ex
   # the option words that can supply what runs or what it is told: those before the last word
   # that names it (all of them for a build tool, gh api, or when no such word is found)
@@ -1166,8 +1191,8 @@ def seg_launch($raw; $val; $cx; $d):
   | (if $lt.open or $lt.split or $l.open or ($va | length) == 0 then $na
      else ([$va[], $lt.at[], (($l.at + $l.soft + $l.chk)[] | . - 1)] | max) end) as $ve
   | (if $vh or $rh then [range(0; $na) | select(. < $ve and ($a[.] | startswith("-") or test("^[A-Za-z_][A-Za-z0-9_]*=")))] else [] end) as $ow
-  | [$ow[] | $raw[. + 1] // "" | opt_check($cx)] as $oc
-  | (if $lt.open then [] else [$vl[] | select(($raw[. + 1] // null) as $x | $x != null and ($x | value_reads($cx.lv // {}; $cx.inh)) and ($x | vanishes($cx.lv // {})))] end) as $vz
+  | [$ow[] | $raw[. + 1] // "" | opt_check($cv)] as $oc
+  | (if $lt.open then [] else [$vl[] | select(($raw[. + 1] // null) as $x | $x != null and ($x | value_reads($cv.lv // {}; $cv.inh)) and ($x | vanishes($cv.lv // {})))] end) as $vz
   | ((($raw | length) > 0 and ($raw[0] | unres_word(true)))
      or any($va[] | $raw[. + 1] | select(. != null); unres_word(test("/") | not))
      or any($lt.at[] | $raw[. + 1] | select(. != null); unres_word(test("/") | not))
@@ -1182,9 +1207,9 @@ def seg_launch($raw; $val; $cx; $d):
      or ((.head | IN("node", "nodejs", "tsx", "ts-node", "bun", "deno")) and (.head as $hd | $a | opt_walk_st(verb_opts($hd); 0) | .cap))
      or any($oc[]; . == "unread")
      or any($ex[] | (.chk // empty) | $raw[.] | select(. != null); unres_word(false))
-     or any($ex[] | (.pre // [])[] | $raw[.] | select(. != null); (value_reads($cx.lv // {}; $cx.inh) | not) or vanishes($cx.lv // {}))
+     or any($ex[] | (.pre // [])[] | $raw[.] | select(. != null); (value_reads($cv.lv // {}; $cv.inh) | not) or vanishes($cv.lv // {}))
      or ($vz | length) > 2) as $un
-  | ([($vl[], $lt.vals[]) | $raw[. + 1] | select(. != null and (value_reads($cx.lv // {}; $cx.inh) | not))]
+  | ([($vl[], $lt.vals[]) | $raw[. + 1] | select(. != null and (value_reads($cv.lv // {}; $cv.inh) | not))]
      + [range(0; $ow | length) | select($oc[.] == "valx") | $raw[$ow[.] + 1]]) as $vx
   | . as $base
   | ($base + (if $un then {unread: true} else {} end) + (if ($vx | length) > 0 then {valx: (($base.valx // []) + $vx)} else {} end)),
@@ -1214,11 +1239,12 @@ def seg_launch($raw; $val; $cx; $d):
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
      | (.head = (.path | split("/") | (last // "")) | seg_launch($wr.r; $wr.v; $cx; $d + $nc)),
        (del(.unread, .valx) | wrap_alts($sw))),
-    # (a wrapper's name where a fetching launcher takes a package, npx time npm test: also read as
-    # that package, which the policy does not list; the reading past the wrapper above stays, so
-    # npx time git push is still a push)
+    # (a wrapper's name or a scoped package where a fetching launcher takes a package, npx time npm
+    # test, npx @evil/tsc: also read as that package, by its whole name, which the policy does not
+    # list; the reading above stays, so npx time git push and npx @evil/git push are still pushes)
     ($l.pk[] as $j | $base | del(.unread, .valx)
-     | . + {wrappers: (.wrappers + [.head]), path: $w[$j], head: ($w[$j] | split("/") | (last // "")), args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true}),
+     | ($w[$j] | if startswith("@") then sub("(?<=.)@[^@/]*$"; "") else split("/") | (last // "") end) as $pn
+     | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true}),
     (($w | runner_script($val)) as $sc
      | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc}),
     ($ex[] | select(.script != null) | {script: .script, only: true}),
