@@ -296,10 +296,15 @@ All the rules live in one file. **First match wins:**
     - set on the line to a one-word literal before it (`W=/w/wt; git -C $W status`),
       standing alone at the line's start or after `;` or a newline. It doesn't count past a
       pipe, `||`, `&` or a subshell, or once the name appears bare again (`unset E`, `E=`).
-    - or an uppercase name the line neither sets nor names bare, read from the environment
-      (`git -C $DIR status`, `gh -R $REPO pr view 1`). Not one the shell sets itself (`$_`,
-      `$IFS`, `$BASH_REMATCH`, `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or
-      `popd`. `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
+    - or an uppercase name the line neither sets nor names bare, read from the environment, in
+      a command that only reads: git's reads (`status`, `log`, `diff`, `show`, ...), gh's
+      `view`, `list`, `diff`, `checks` and `status`, and kubectl's `get`, `describe` and `logs`
+      (`git -C $DIR status`, `gh -R $REPO pr view 1`). Its value is the environment's, which the
+      hook cannot see and which may point outside the worktree, so anywhere else it cards:
+      `git -C $DIR reset --hard`, `make -C $DIR test`, `npm --prefix $PWD test`,
+      `nice -n $N git status`. Not one the shell sets itself (`$_`, `$IFS`, `$BASH_REMATCH`,
+      `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`. `$PWD` or `$HOME`
+      cards when that directory's path holds a blank or glob character.
 
     Neither counts on a line that may set a variable some other way: `eval`, `source`, `read`,
     `export`, `printf -v`, `getopts`, `trap`, zsh's `print -v` and `vared`, a function, a
@@ -317,17 +322,19 @@ All the rules live in one file. **First match wins:**
     npm, pnpm, yarn and bun (also past `pnpm -r`, `--filter`, `yarn workspace <name>` and
     `yarn workspaces foreach`); and corepack's package manager. Each gives the program it runs
     that program's verdict: `npx git push origin main` and `pnpm exec git push` card as a push,
-    `npx prettier --check .` and `pnpm exec jest` stay local. A program the policy does not list
-    stays local, as through bare pnpm (`npx vite build`, `npx create-vite app`). One it lists
-    meets its own rules as if typed: `npx git branch -D main` and `npx tee ~/.zshrc` card. Where a
-    launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`, `bun x`, `pnpm dlx`, `yarn dlx`),
-    a wrapper's name (`time`, `env`, `nohup`, `nice`, `command`, ...) is the package it fetches,
-    not the wrapper, and cards as a package the policy does not list: `npx time npm test`. The
-    words past it are still read as a command, so `npx time git push` is still a push.
+    `npx prettier --check .`, `npx tsc` and `pnpm exec jest` stay local, and `npx git branch -D
+    main` and `npx tee ~/.zshrc` card. A program the policy does not list cards as `unlisted`
+    (`npx vite build`, `npx create-vite app`): such a launcher fetches a package it does not find
+    and runs its code. Where a launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`,
+    `bun x`, `pnpm dlx`, `yarn dlx`), a scoped package is its whole name (`npx @evil/tsc` is not
+    `tsc`), and a wrapper's name (`time`, `env`, `nohup`, `nice`, `command`, ...) is the package
+    it fetches, not the wrapper: both card as packages the policy does not list. The words past
+    either are still read as a command, so `npx time git push` and `npx @evil/git push` are
+    still pushes.
   - **A Python or Ruby runner** does the same: `uv run`, `uvx`, `poetry run`, `pipenv run`,
     `pdm run`, `hatch run`, `rye run` and `bundle exec`. `uv run git push` and
-    `bundle exec git push` card as a push; `uv run ruff check .` and `bundle exec rspec` stay
-    local.
+    `bundle exec git push` card as a push. A program the policy does not list stays local, as
+    without the runner (`uv run ruff check .`, `bundle exec rspec`).
   - **Any runner's interpreter, shell, runner or precommand wrapper** is read strictly:
     `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
     `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code. A

@@ -296,19 +296,19 @@ are stable from 0.1.0.
     ...`, `npm exec command ...`, `uvx time ...`) was stripped as the wrapper, and the line was allowed. Those launchers
     fetch and run a package of that name, so it now cards as a package the policy does not list, and a grant no longer
     covers a push it runs (`npx time git push origin <branch>` with the push grant).
+  - **A scoped package** a launcher fetches (`npx @scope/pkg`, `pnpm dlx @scope/pkg`) was read by its last part, so
+    `npx -y @acme/zz-cli` and `npx @evil/tsc` were allowed. It now cards as a package the policy does not list,
+    and its words are still read (`npx @evil/git push` is a push). A program bare pnpm or yarn runs, and one the
+    policy lists, meets its own rules: `pnpm git branch -D main` cards.
   - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
   These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
   ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.
-- Everyday commands no longer card:
-  - A program a JavaScript launcher runs that the policy does not list stays local, as through bare pnpm:
-    `npx vite build`, `npx next build`, `npx create-vite app`. An interpreter, shell, runner or wrapper it runs is
-    still read strictly (`npx node -e` cards), and a program the policy lists meets its own rules as if typed:
-    `npx git branch -D main` and `pnpm git branch -D main` card (the second was allowed on main).
-  - An uppercase variable the line neither sets nor names bare reads as one word from the environment, in a value
-    the reader skips: `git -C $DIR status`, `git -C $PWD log -1` (on a line with no `cd`), `npm --prefix $PWD test`,
-    `gh -R $REPO pr view 1`. `kubectl -n $NS get pods` and `pnpm -F $PKG test` card as `unlisted`, as they do
-    without the variable. `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character. Such a
-    variable may be empty, so the command is also read without it: `git -C $DIR . push` cards as a push.
+- Read-only commands no longer card for an environment variable in a value slot: an uppercase variable the line
+  neither sets nor names bare reads as one word in git's, gh's and kubectl's reads (`git -C $DIR status`,
+  `git -C $PWD log -1` on a line with no `cd`, `gh -R $REPO pr view 1`, `kubectl -n $NS get pods`). Anywhere else
+  it still cards, since its value may point outside the worktree (`git -C $DIR reset --hard`, `make -C $DIR test`,
+  `npm --prefix $PWD test`). `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
+  Such a variable may be empty, so the command is also read without it: `git -C $DIR . push` cards as a push.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
