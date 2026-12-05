@@ -1322,11 +1322,12 @@ run_outside_worker() {
   printf '{' >"$CHARTROOM_HOME/permits/$b/p-d44d.answer.json"
   nopy="$BATS_TEST_TMPDIR/nopy"
   mkdir -p "$nopy"
-  for t in dirname basename readlink mktemp date cat perl tr wc sed awk uname; do
+  for t in dirname basename readlink mktemp date cat perl tr wc sed awk uname mkdir rm mv cp ls grep ps; do
     p="$(command -v "$t" 2>/dev/null || true)"
     [[ -n "$p" ]] && ln -sf "$p" "$nopy/$t"
   done
-  export PATH="$BIN:$nopy:/bin:/usr/sbin:/sbin"
+  # /bin is python3 where /bin and /usr/bin are the same directory. The read uses this PATH only.
+  export PATH="$BIN:$nopy"
   run command -v python3
   [ "$status" -ne 0 ]
   run cr permit ls --all --json
