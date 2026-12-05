@@ -247,20 +247,30 @@ All the rules live in one file. **First match wins:**
   - the command
   - the first word a tool is told after its options (its verb: the `push` of `git push`, the
     `publish` of `npm publish` or `cargo +nightly publish`)
-  - the program a package runner launches (`npm exec -- $(echo node)`, `uv run $(echo python)`)
+  - the later words that name what a tool does: a build tool's goals (`make`, `mvn`, `gradle`,
+    `sbt`, `lein`, `rake`, `mix`), the word after `dotnet nuget`, `pod trunk`, `dart pub` and
+    `swift package-registry`, the script `npm run` runs, the word after `git stash`, `git
+    worktree`, `git submodule`, `git bisect` and `git remote`, and the words of `git branch`,
+    `git tag` and `git config`
+  - the program a package runner or another launcher runs (`npm exec -- $(echo node)`,
+    `uv run $(echo python)`)
   - node's script
 
   If one of them holds `$(...)`, a backtick or `$X`, zsh's leading `=`, or is empty, the command
-  is unread and cards `commander:elsewhere` on both hooks. A brace expansion with an empty
+  is unread and cards `commander:elsewhere` on both hooks. So do `make build $(echo deploy)`,
+  `npm run $(echo deploy)` and `git branch $(echo -D) main`. A brace expansion with an empty
   alternative makes the whole line unread wherever it stands (`git {,push}`,
-  `git -C {,.} push`), since bash drops the empty word and zsh keeps it. So does an unquoted glob in the command or in such a word
-  with no `/` (`npm publis*`, `git pus?`), since a file in the worktree can turn it into any verb,
-  and so does zsh's alternation glob after a command's word (`git (push|zz)`). Only that first
-  verb word is read this way: a later one (`npm run $(echo deploy)`, `git stash $(echo drop)`)
-  is still compared as written.
-- To find that word, the reader steps over a tool's options:
+  `git -C {,.} push`), since bash drops the empty word and zsh keeps it. So does an unquoted glob
+  in the command or in such a word with no `/` (`npm publis*`, `git pus?`, `make build deplo?`),
+  since a file in the worktree can turn it into any verb, and so does zsh's alternation glob
+  after a command's word (`git (push|zz)`).
+- npm takes a command by any prefix that names only it, and by camelCase. The policy reads them
+  as npm does (npm 11's list): `npm publ`, `npm exe`, `npm own`, `npm run-s` and
+  `npm distTag` are `publish`, `exec`, `owner`, `run` and `dist-tag`. A prefix of two commands
+  (`npm expl`) runs nothing.
+- To find those words, the reader steps over a tool's options:
   - It skips the value of an option it knows takes one (`npm -w pkg`, `make -C "$(...)"`,
-    `gh -R "$REPO"`, `git --attr-source HEAD`).
+    `make -j 4`, `gh -R "$REPO"`, `git --attr-source HEAD`).
   - It skips npm's `true` or `false` after a yes/no option (`npm --json false`).
   - It skips pnpm's `recursive`, and cargo's `+toolchain`.
   - A JavaScript package manager's publish verbs (`publish`, `unpublish`, `dist-tag`, `owner`,
@@ -268,33 +278,72 @@ All the rules live in one file. **First match wins:**
     `pnpm --filter web publish` card as a publish.
   - After any other option, both of the next two words are checked, unless the option is known
     to take no value (`npx -y`, `npm -s`, `--no-...`).
-  - The value it skips must be one word. An unquoted expansion there can split into the verb or
-    vanish so the next word takes the slot (`npm -w $(echo pkg publish)`,
-    `E=; npm --prefix $E . publish`), and so can a glob with no `/`. Such a value cards
-    `commander:elsewhere` ("a value the policy cannot read") on both hooks. These read as one
-    word:
-    - a quoted value (`git -C "$DIR" status`, `make -C "$(...)" test`)
-    - a variable the line set to a one-word literal before it (`W=/w/wt; git -C $W status`),
+  - Past 64 option words, the command is unread.
+- An expansion glued into an option word can split into more words, and one of them can be the
+  verb or the whole command: `npm --workspace=$(echo pkg publish)`,
+  `git -$(echo -no-pager push)`, `nice -n$(echo 5 git push)`, and before the program a runner or
+  launcher runs, `npm exec --$(echo yes git push)`, `uv run -$(echo q git push)`. In an option's name
+  (`-$(...)`, `--no-pager$(...)`) the command is unread; in its value (`--opt=$(...)`,
+  `-n$(...)`) the value cannot be read (below). Quoted, it is one word.
+- The value a reader skips must be one word. An unquoted expansion there can split into the verb
+  or vanish so the next word takes the slot (`npm -w $(echo pkg publish)`,
+  `W=x; git -C ${W#x} . push`), and so can a glob with no `/`. Such a value cards
+  `commander:elsewhere` ("a value the policy cannot read") on both hooks. These read as one
+  word:
+  - a quoted value (`git -C "$DIR" status`, `make -C "$(...)" test`)
+  - `$NAME` with no letter, digit, `_`, `:` or `[` right after it, or exactly `${NAME}`, when
+    the variable is:
+    - set on the line to a one-word literal before it (`W=/w/wt; git -C $W status`),
       standing alone at the line's start or after `;` or a newline. It doesn't count past a
-      pipe, `||`, `&` or a subshell, once the name appears bare again (`unset E`, `E=`), or on a
-      line with `eval`, `source`, `read`, `export`, a function or a compound command.
-    - `$(git rev-parse ...)`, `$(git merge-base ...)` and `$(git symbolic-ref ...)`, which print
-      one ref, SHA or path
+      pipe, `||`, `&` or a subshell, or once the name appears bare again (`unset E`, `E=`).
+    - or an uppercase name the line neither sets nor names bare, read from the environment, in
+      a git read (`status`, `log`, `diff`, `show`, ...) that stays a read, or has no verb, when
+      the variable is empty: `git -C $DIR status`, `git -C $PWD log -1`. Its value is the
+      environment's, which the hook cannot see: it may point outside the worktree, and a name
+      the worker never set is empty, so its option takes the next word for its value. So
+      anywhere else it cards: `git -C $DIR reset --hard`, `make -C $DIR test`,
+      `npm --prefix $PWD test`, `nice -n $N git status`, and `gh -R $REPO pr view 1` and
+      `kubectl -n $NS get pods` (empty, `kubectl -n get pods` runs `pods`; `git -C $U status -C
+      /other reset --hard` resets `/other`). It cards, too, in a program a fetching launcher
+      runs, which may come from the registry (`npx git -C $DIR status`), and in a nested script,
+      where a double-quoted value becomes code (`sh -c "git -C $DIR status"`). Behind a wrapper
+      with no value, or in a list, it is still a git read: `nice git -C $DIR status`,
+      `true && git -C $DIR status`. Not one the shell sets itself (`$_`, `$IFS`,
+      `$BASH_REMATCH`, `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`.
+      `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
 
-    So an unquoted `kubectl -n $NS get pods` or `git -C $DIR status` cards; quote the value.
+    Neither counts on a line that may set a variable some other way: `eval`, `source`, `read`,
+    `export`, `printf -v`, `getopts`, `trap`, zsh's `print -v` and `vared`, a function, a
+    compound command, `IFS`, or a `${...}` that is more than a name (`${W::=}`).
 
-  Arguments past the verb stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and
+  `git rev-parse`'s output is no exception: its options can make it print any word.
+  An environment variable may be empty, so the command is also read without it. A lowercase variable the line does
+  not set (`git -C $dir status`) still cards; quote it.
+
+  Arguments past the words read stay as they were: `git commit -m "$(cat msg)"`, `ls *.md` and
   `npx -y prettier --write *.md` are still local.
-- What a package runner launches is read as if typed directly:
+- What a package runner or another launcher runs is read as if typed directly:
   - **A JavaScript launcher runs any program.** That is npx, bunx, pnpx; the exec, x or dlx of
     npm, pnpm, yarn and bun (also past `pnpm -r`, `--filter`, `yarn workspace <name>` and
     `yarn workspaces foreach`); and corepack's package manager. Each gives the program it runs
     that program's verdict: `npx git push origin main` and `pnpm exec git push` card as a push,
-    `npx prettier --check .` and `pnpm exec jest` stay local. A program the policy does not list
-    cards as `unlisted`, as it does when typed directly (`npx create-vite app`).
-  - **Any runner's interpreter, shell, runner or precommand wrapper** is read the same way:
+    `npx prettier --check .`, `npx tsc` and `pnpm exec jest` stay local, and `npx git branch -D
+    main` and `npx tee ~/.zshrc` card. A program the policy does not list cards as `unlisted`
+    (`npx vite build`, `npx create-vite app`): such a launcher fetches a package it does not find
+    and runs its code. Where a launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`,
+    `bun x`, `pnpm dlx`, `yarn dlx`), a scoped package is its whole name (`npx @evil/tsc` is not
+    `tsc`), and a wrapper's name (`time`, `env`, `nohup`, `nice`, `command`, ...) is the package
+    it fetches, not the wrapper: both card as packages the policy does not list. The words past
+    either are still read as a command, so `npx time git push` and `npx @evil/git push` are
+    still pushes.
+  - **A Python or Ruby runner** does the same: `uv run`, `uvx`, `poetry run`, `pipenv run`,
+    `pdm run`, `hatch run`, `rye run` and `bundle exec`. `uv run git push` and
+    `bundle exec git push` card as a push. A program the policy does not list stays local, as
+    without the runner (`uv run ruff check .`, `bundle exec rspec`).
+  - **Any runner's interpreter, shell, runner or precommand wrapper** is read strictly:
     `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
-    `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code.
+    `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code. A
+    launched `exec` (`npx exec git push`) is a command line the policy cannot read.
   - **Bare pnpm, yarn or bun, and yarn's or bun's `run`** may run a word as a program when no
     package script has that name (pnpm 12 ran `pnpm echo`, bun ran `bun run echo`). That word
     is read as if typed directly, but only a verdict stricter than unlisted counts.
@@ -302,12 +351,35 @@ All the rules live in one file. **First match wins:**
     `pnpm build`, `yarn lint` and `bun run dev` stay local. A word the policy does not list is
     taken for a script and not looked at. The tools' own commands (`pnpm install`, `bun test`)
     are not read this way. npm's and pnpm's `run` refuse a program.
-  - **Other programs that a Python or Ruby runner launches** (`uv run git ...`,
-    `bundle exec git ...`) are not read past the runner yet.
+  - **Other launchers:** `npm explore <pkg> -- <command>`, `yarn exec` (its words are shell code)
+    and `bun exec`, `deno run npm:<package>`, `mise exec|x -- <command>` and `mise exec -c`,
+    `asdf`, `rbenv`, `pyenv`, `nodenv`, `goenv`, `jenv` and `plenv exec`, `rustup run`,
+    `nix run <installable>` (its program named by the attribute: `nixpkgs#git` runs `git`),
+    `nix shell|develop -c`, `nix-shell --run`, `direnv exec <dir>`, and `dotenv` and
+    `dotenvx run`. Their command is read as if typed directly, and the words before it must
+    each be one word.
+  - **git's own command carriers** are read as `sh -c`: `git submodule foreach`,
+    `git rebase -x|--exec` (also bundled, `-ix`), `git bisect run`, `git grep -O<pager>`,
+    `git difftool -x|--extcmd`, and the `--upload-pack` or `--exec` of `git fetch`, `pull`,
+    `clone` (`-u`), `ls-remote` and `archive`. git takes a long option by any prefix that
+    names only it (`--exe=`), and so does the reader.
+  - **A precommand wrapper's options** are stepped over: `nice -n 5`, `timeout -s KILL 5`,
+    `xargs -n 1`, `env -u X`, `sudo -u u`, `stdbuf -o L`. So `nice -n 5 git push` cards as a
+    push. Such a line also reads the wrapper's value as the command, as the reader did before it
+    knew the options, so `nice -n 5 true` still cards. `env -S '...'` holds a command line of
+    its own, and is unread.
+  - **xargs puts its input where the line cannot see it**: past the command's last word, or in
+    each word that holds its replace string (`-I {}`). If that is the verb or the command
+    (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`), the command is unread;
+    elsewhere (`echo x | xargs git log`) it is an argument. The same goes for the path
+    `find -exec|-execdir|-ok` and `fd -x|-X` give a command in its `{}`.
   - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
     `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
     is read as `npm publish`.
+  - These are followed 8 levels deep. Past that, or where one command reads as more than 12
+    commands (`npm exec --u npm exec --u ...`, which reads two ways at each level), the command
+    is unread.
 - A Bash line the policy fails to read is carded, but the guards that read its text alone still
   deny it (the permit store, the task's control files, a permit answer or the second mate's
   commands).
@@ -319,7 +391,8 @@ All the rules live in one file. **First match wins:**
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
   gates what is visible on the command line; it does not inspect files.
-- A grant never covers a command with git's global options before the subcommand (`-C`, `-c`).
+- A grant never covers a command with git's global options before the subcommand (`-C`, `-c`),
+  nor one xargs, find or fd feeds words to (`echo main | xargs git push origin`).
 
 It is a policy classifier for routine work, not a sandbox. What it cannot read never becomes an
 allow, only a card or no opinion. To change a rule, edit `lib/permit.jq`. `test/permit.bats` has
