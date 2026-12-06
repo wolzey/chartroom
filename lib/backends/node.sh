@@ -444,7 +444,9 @@ node_ingest() { # <events|files|permits|asks|bundle>
         [[ -n "$off" ]] || fleet_fail 2 "the ask this card was posted for is not here yet"
         for_id="ev-${id}-${off}"
       fi
-      card="$(jq -c --arg f "$for_id" 'del(.for) | if $f == "" then . else . + {for: $f} end' <<<"$card")"
+      # for is this home's offset of for_line. A log_off from the device is that machine's
+      # file size, so it is dropped. This home does not bind the card by the clock.
+      card="$(jq -c --arg f "$for_id" 'del(.for, .log_off) | if $f == "" then . else . + {for: $f} end' <<<"$card")"
       ask_card_write "$qid" "$card" || fleet_fail 2 "the card could not be kept"
       jq -cn '{ok: true, kept: true}' ;;
     bundle)

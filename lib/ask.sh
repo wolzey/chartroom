@@ -100,9 +100,8 @@ ask_event_at() { # <task> <offset>
 # A worker's card uses the ask that a later progress or waiting line has not moved past.
 # A card posted from outside the worker uses the row's current ask, so a progress or
 # waiting line leaves that link in place. A card posted before that ask is logged is
-# linked when the ask is logged. One stamped on an older ask that nothing has moved past
-# moves to this ask. Once it sits on the ask logged after it, a later ask does not take
-# it. Never from input.
+# linked when the ask is logged, by its place in the log. A card that already has a link
+# stays there. Never from input. log_off is not copied from input; ask_commit sets it.
 ask_normalize() { # <id> <at> <by>
   local out
   out="$(jq -c --arg id "$1" --arg at "$2" --arg by "$3" '
@@ -163,7 +162,7 @@ ask_normalize() { # <id> <at> <by>
 
 # Keep a normalized card and print its id. ask_post and the typed front end share this.
 ask_commit() { # <json>
-  local json="$1" d id card kind by="xo" task=""
+  local json="$1" d id card kind by="xo" task="" end=0
   jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
   d="$(ask_dir)"
   while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
@@ -178,6 +177,13 @@ ask_commit() { # <json>
   card="$(ask_normalize "$id" "$(now)" "$by" <<<"$json")"
   if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
   card="$(ask_stamp_for "$card")"
+  # Where the events log ended when the card was posted. Bind compares this to ask-line
+  # offsets. A missing log is 0, the offset of the first line. Inbox cards have no task.
+  task="$(jq -r '.task // empty' <<<"$card")"
+  if [[ -n "$task" ]] && events_path "$task" && [[ -n "${EVENTS_PATH:-}" ]]; then
+    [[ -f "$EVENTS_PATH" ]] && end="$(ask_log_end "$EVENTS_PATH")"
+    card="$(jq -c --argjson n "$end" '. + {log_off: $n}' <<<"$card")"
+  fi
   if store_on; then
     store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
   else
@@ -611,9 +617,16 @@ ask_answer() {
 }
 
 ask_withdraw() {
-  local id="${1:-}"; shift || true
+  local id="${1:-}" via="xo" rec
+  shift || true
+  # The done path passes --via done. Every other caller, including `ask withdraw`, stays xo.
+  if [[ "${1:-}" == "--via" ]]; then
+    via="${2:-}"
+    [[ "$via" =~ ^[a-z][a-z0-9-]*$ ]] || die "ask withdraw: --via needs a short word"
+    shift 2 || true
+  fi
   [[ "$id" =~ $CR_ASK_ID_RE ]] && ask_posted_card "$id" >/dev/null || die "ask withdraw: no card $id (a q-xxxx the XO posted)"
-  local rec; rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg r "$*" '{schema: 1, id: $id, at: $at, via: "xo", withdrawn: true, note: (if $r == "" then null else $r end), answers: []}')"
+  rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg via "$via" --arg r "$*" '{schema: 1, id: $id, at: $at, via: $via, withdrawn: true, note: (if $r == "" then null else $r end), answers: []}')"
   ask_answer_put "$id" "$rec" || die "ask withdraw: $id was already answered"
   stamp_changed
   echo "withdrew $id"
@@ -742,18 +755,26 @@ ask_open_ask() { # <task>
   ' "$f"
 }
 
-# Timestamp of the ask line before this event, or empty when this is the first.
-ask_prev_ask_time() { # <task> <ev-id>
+# Byte offset where the next event line would start, counted the same way as ask offsets
+# (one plus the length of each line). An empty or missing file is 0.
+ask_log_end() { # <file>
+  [[ -f "$1" ]] || { echo 0; return 0; }
+  LC_ALL=C awk '{ pos += length($0) + 1 } END { print pos + 0 }' "$1"
+}
+
+# Byte offset of the ask line before this event, or empty when this is the first.
+# 0 is a real offset: the first line.
+ask_prev_ask_off() { # <task> <ev-id>
   local f off="${2##*-}"
   events_path "$1" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" && "$off" =~ ^[0-9]+$ ]] || return 0
   LC_ALL=C awk -v target="$off" '
     {
-      if ($2 ~ /^(decision|blocked|failed|done):$/ && pos + 0 < target + 0) ts = substr($0, 1, 20)
+      if ($2 ~ /^(decision|blocked|failed|done):$/ && pos + 0 < target + 0) { prev = pos; seen = 1 }
       pos += length($0) + 1
     }
-    END { if (ts != "") print ts }
+    END { if (seen) print prev + 0 }
   ' "$f"
 }
 
@@ -801,43 +822,19 @@ ask_stamp_for() { # <json>
   fi
 }
 
-# Second field of the event line at a byte offset (`done:`), or empty.
-ask_kind_at() { # <file> <offset>
-  local line
-  [[ -f "$1" && "$2" =~ ^[0-9]+$ ]] || return 0
-  # head closes the pipe early. pipefail must not turn that into a failed bind.
-  line="$(tail -c +"$(( $2 + 1 ))" "$1" | head -n 1 || true)"
-  awk '{ print $2 }' <<<"$line"
-}
-
-# Timestamp of the last progress line before this offset, or empty. A waiting line
-# is not a progress line.
-ask_progress_before() { # <file> <offset>
-  [[ -f "$1" && "$2" =~ ^[0-9]+$ ]] || return 0
-  awk -v target="$2" '
-    {
-      if (pos + 0 < target + 0 && $2 == "progress:") ts = substr($0, 1, 20)
-      pos += length($0) + 1
-    }
-    END { if (ts != "") print ts }
-  ' "$1"
-}
-
-# The ask was just logged. An open worker card with no link, posted since the previous
-# ask, belongs to this event. A done is the exception: an unlinked worker card whose
-# asked_at is not strictly after the last progress line before that done is not bound.
-# That card is superseded. Only a card posted after that progress line belongs to the
-# done. A worker card that already has a link stays on that ask. A later ask does not
-# take it, and a done then retires it when the link is not this done. A card posted from
-# outside the worker is not bound here. One posted while no ask is open stays unlinked.
+# The ask was just logged. An open worker card with no link belongs to this event when
+# it was posted after the previous ask and before this line was appended. Place is the
+# events-log offset recorded on the card, not the clock. A progress or waiting line
+# between the card and this ask does not drop it. log_off equal to this offset means
+# the log ended where this line starts. A card posted after this line, a card with no
+# log_off (an older record, or one ingested from a device), and a card posted from
+# outside the worker are not bound here. A worker card that already has a link stays
+# on that ask.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev f thisoff by kindtok gate take
-  prev="$(ask_prev_ask_time "$task" "$evid" || true)"
-  events_path "$task" || return 0
-  f="$EVENTS_PATH"
+  local task="$1" evid="$2" cards card id linked loff prev thisoff by
+  prev="$(ask_prev_ask_off "$task" "$evid" || true)"
   thisoff="${evid##*-}"
   [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
-  kindtok="$(ask_kind_at "$f" "$thisoff")"
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
@@ -846,19 +843,16 @@ ask_bind_open() { # <task> <ev-id>
     [[ "$by" == worker ]] || continue
     linked="$(jq -r '.for // empty' <<<"$card")"
     [[ -z "$linked" ]] || continue
-    asked="$(jq -r '.asked_at // empty' <<<"$card")"
-    take=1
-    # Other asks still bind an unlinked worker card. Only a done applies the gate.
-    if [[ "$kindtok" == "done:" ]]; then
-      gate="$(ask_progress_before "$f" "$thisoff")"
-      if [[ -n "$gate" ]] && ! [[ "$asked" > "$gate" ]]; then
-        take=0
-      fi
+    loff="$(jq -r '.log_off // empty' <<<"$card")"
+    [[ "$loff" =~ ^[0-9]+$ ]] || continue
+    # Posted after this line: a later ask can take it. Do not use the clock.
+    (( loff <= thisoff )) || continue
+    # Posted at or before the previous ask: that ask already had its chance.
+    if [[ -n "$prev" ]]; then
+      (( loff > prev )) || continue
     fi
-    if [[ "$take" -eq 1 && ( -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ) ]]; then
-      card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
-      ask_card_write "$id" "$card" || return 1
-    fi
+    card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+    ask_card_write "$id" "$card" || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
@@ -1040,10 +1034,11 @@ ask_supersede_on_steer() { # <task>
 }
 
 # A done retires a worker's open typed card that is not this done's own ask. The record
-# names the done. It is not an answer. Bind runs first, so an unlinked card that this
-# done takes stays. A card already stamped onto an earlier ask does not move here, so
-# this retires it. The review row does not fold it. A card posted from outside the
-# worker stays. A progress line does not come through here.
+# names the done and is not via xo. The worker sees a warning on this event's stderr.
+# It is not an answer. Bind runs first, so an unlinked card that this done takes stays.
+# A card already stamped onto an earlier ask does not move here, so this retires it.
+# The review row does not fold it. A card posted from outside the worker stays. A
+# progress line does not come through here.
 ask_supersede_on_done() { # <task> <ev-id>
   local task="$1" evid="$2" cards card id by linked
   [[ "$evid" == ev-${task}-* ]] || return 0
@@ -1055,7 +1050,32 @@ ask_supersede_on_done() { # <task> <ev-id>
     [[ "$by" == worker ]] || continue
     linked="$(jq -r '.for // empty' <<<"$card")"
     [[ "$linked" == "$evid" ]] && continue
-    ask_withdraw "$id" "superseded by the done $evid" >/dev/null || return 1
+    warn "$id was superseded by the done $evid"
+    ask_withdraw "$id" --via "done" "superseded by the done $evid" >/dev/null || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
+# A newer ask withdraws the worker's open cards linked to a strictly earlier ask. The
+# record names this ask. It is not an answer. Bind runs first, so a card this ask takes
+# stays. A card with no link stays unlinked. A card posted from outside the worker stays.
+# A progress line does not come through here. Done uses ask_supersede_on_done instead.
+ask_supersede_on_ask() { # <task> <ev-id>
+  local task="$1" evid="$2" cards card id by linked foroff thisoff
+  [[ "$evid" == ev-${task}-* ]] || return 0
+  thisoff="${evid##*-}"
+  [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ ]] || continue
+    (( foroff < thisoff )) || continue
+    ask_withdraw "$id" "superseded by the ask $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
@@ -1091,12 +1111,13 @@ ask_supersede_after_dispatch() { # <task> <new-id>
 }
 
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
-# An ask (including done) binds an open card that was posted for it. A done then retires
-# a worker's open typed card that is not this done's own ask. Close withdraws every open
-# typed card. A steer withdraws a worker's typed card linked to a strictly earlier ask,
-# not a sibling on the answered card's ask, and that withdraw is not an answer. A
-# dispatch by itself, a nudge, a comment and a progress line do not settle one.
-# The hook writes no event.
+# An ask (including done) binds an open card that was posted for it, by log position.
+# A newer ask then withdraws a worker card linked to an earlier ask. A done instead
+# retires a worker's open typed card that is not this done's own ask, and warns. Close
+# withdraws every open typed card. A steer withdraws a worker's typed card linked to a
+# strictly earlier ask, not a sibling on the answered card's ask, and that withdraw is
+# not an answer. A dispatch by itself, a nudge, a comment and a progress line do not
+# settle one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -1107,6 +1128,8 @@ ask_on_event() { # <task> <kind> <text>
       ask_bind_open "$id" "ev-${id}-${off}" || return 1
       if [[ "$kind" == "done" ]]; then
         ask_supersede_on_done "$id" "ev-${id}-${off}"
+      else
+        ask_supersede_on_ask "$id" "ev-${id}-${off}"
       fi
       ;;
     note)

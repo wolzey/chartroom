@@ -340,11 +340,12 @@ meta_set_json() { # <id> <key> <json value | "">
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
 # After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
-# (lib/ask.sh). A done retires a worker's open typed card that is not this done's own ask.
-# A steer withdraws a worker's typed card linked to a strictly earlier ask.
-# A sibling on the answered card's ask stays open. A dispatch by itself, a nudge,
-# a comment and a progress line do not. A failure there is warned and the event stands:
-# the hook never writes another event.
+# (lib/ask.sh). A newer ask withdraws a worker card linked to an earlier ask. A done
+# retires a worker's open typed card that is not this done's own ask, warns, and records
+# that as superseded by the done, not via xo. A steer withdraws a worker's typed card
+# linked to a strictly earlier ask. A sibling on the answered card's ask stays open. A
+# dispatch by itself, a nudge, a comment and a progress line do not. A failure there is
+# warned and the event stands: the hook never writes another event.
 log_event() {
   local text="${3//$'\n'/ }"
   STORE_EVENT_KEPT=1
