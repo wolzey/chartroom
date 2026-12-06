@@ -602,8 +602,10 @@ permit_rows() { # [<task id>] [--all] -> one JSON object per card
 # One jq reads the card files. One find selects answers older than an hour that
 # contain a non-space character, and those cards are left out before the read.
 # An empty or whitespace-only answer is no answer. A file that does not parse,
-# or a sibling that is JSON but not an object, skips that card only. A failed
-# read of the whole tree yields no rows.
+# or a sibling that is JSON but not an object, skips that card only. A file that
+# cannot be read is an empty body, so that file is skipped and the other cards
+# stay. A failed jq is a failed read, not an empty desk. An empty desk is the
+# one find, and nothing from the read is written down.
 permit_desk_add() { # <card json path>
   local base ans
   files+=("$1")
@@ -614,47 +616,12 @@ permit_desk_add() { # <card json path>
   [[ -e "$base.escalated.json" ]] && files+=("$base.escalated.json")
 }
 
-# Remember an empty desk read outside the home. The next read is one find: if nothing
-# under the permit tree is newer than that mark, the desk is still empty. A new card,
-# a rewritten answer, or a removed file moves a directory or a file, and the mark is
-# dropped. The mark's time is the start of the scan, so a card written while the scan
-# ran is newer and the empty result is not kept. The mark is not a card, and reading
-# never writes inside the home.
-permit_desk_mark() {
-  local r="${CHARTROOM_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-  printf '%s/cr-permit-desk-%s' "${r%/}" "${1//\//_}"
-}
-
-# Keep an empty result only when the tree is still what the scan saw. <started> was
-# touched before the scan. The mark copies that time. Anything newer drops the mark.
-permit_desk_keep_empty() { # <root> <mark> <started>
-  local root=$1 mark=$2 started=$3 newer=""
-  if [[ -f "$started" ]]; then
-    newer="$(find "$root" -maxdepth 2 -newer "$started" -print -quit 2>/dev/null || true)"
-    if [[ -z "$newer" ]]; then
-      mkdir -p "${mark%/*}" 2>/dev/null || true
-      touch -r "$started" "$mark" 2>/dev/null || rm -f "$mark"
-    else
-      rm -f "$mark"
-    fi
-  else
-    rm -f "$mark"
-  fi
-  rm -f "$started"
-}
-
 permit_desk_json() {
-  local now root cut d f base desk ref="" started="" ng=0 mark newer=""
+  local now root cut d f desk ref="" ng=0
   local -a files=()
   printf -v now '%(%s)T' -1
   root="$(permit_root)"
   [[ -d "$root" ]] || { echo '[]'; return 0; }
-  mark="$(permit_desk_mark "$root")"
-  if [[ -f "$mark" ]]; then
-    newer="$(find "$root" -maxdepth 2 -newer "$mark" -print -quit 2>/dev/null || true)"
-    if [[ -z "$newer" ]]; then echo '[]'; return 0; fi
-    rm -f "$mark"
-  fi
   cut=$((now - 3600))
   # One find, not a stat per card. The reference is touched at now-3600. touch -t
   # and the stamp use the same local clock on BSD and GNU. An answer that is not
@@ -663,8 +630,6 @@ permit_desk_json() {
   # only a card whose answer was not settled. No per-card fork, and no bash loop
   # over the settled ones.
   ref="$(mktemp "${TMPDIR:-/tmp}/cr-permit-cut.XXXXXX" 2>/dev/null || true)"
-  started="$(mktemp "${TMPDIR:-/tmp}/cr-permit-start.XXXXXX" 2>/dev/null || true)"
-  [[ -n "$started" ]] && touch "$started"
   if [[ -n "$ref" ]] && touch -t "$(printf '%(%Y%m%d%H%M.%S)T' "$cut")" "$ref"; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
@@ -700,19 +665,13 @@ permit_desk_json() {
   fi
   rm -f "$ref"
   if (( ${#files[@]} == 0 )); then
-    permit_desk_keep_empty "$root" "$mark" "$started"
     echo '[]'
     return 0
   fi
-  local -a args=()
-  local expr="" i=0 one filter
-  for one in "${files[@]}"; do
-    args+=(--rawfile "f$i" "$one")
-    if (( i > 0 )); then expr+=","; fi
-    expr+="\$f$i"
-    i=$((i + 1))
-  done
-  expr="[$expr]"
+  local one filter
+  # Each file is cat'd into jq. A file that cannot be opened, or that vanishes
+  # between the find and the read, is an empty body. One --rawfile of a path jq
+  # cannot open would fail the whole program, and that must not hide every card.
   filter="$(cat <<'JQ'
 def kind:
   if endswith(".answer.json") then "answer"
@@ -731,8 +690,8 @@ def parse:
     elif ($v | type) == "object" then {v: $v, st: "ok"}
     else {v: null, st: "bad"} end
   end;
-[ $ARGS.positional, __FILES__ ] | transpose
-| map({file: .[0], body: .[1]})
+(split("\u0000") | if length > 0 and .[-1] == "" then .[0:-1] else . end) as $parts
+| [range(0; ($parts | length); 2) | {file: $parts[.], body: ($parts[. + 1] // "")}]
 | group_by(.file | base)
 | map(
     (map({key: (.file | kind), value: (.body | parse)}) | from_entries) as $p
@@ -756,14 +715,15 @@ def parse:
   )
 JQ
 )"
-  filter="${filter//__FILES__/$expr}"
-  # The filter has to come before --args. After --args, jq treats every remaining word as a string, including the filter, and then tries to compile a path.
-  desk="$(jq -n --argjson now "$now" "${args[@]}" "$filter" --args "${files[@]}")" || desk='[]'
-  if [[ "$desk" == "[]" ]]; then
-    permit_desk_keep_empty "$root" "$mark" "$started"
-  else
-    rm -f "$mark" "$started"
-  fi
+  desk="$(
+    {
+      for one in "${files[@]}"; do
+        printf '%s\0' "$one"
+        cat -- "$one" 2>/dev/null || true
+        printf '\0'
+      done
+    } | jq -Rs --argjson now "$now" "$filter"
+  )" || return 1
   printf '%s\n' "$desk"
 }
 # A card of the task answered in the last <seconds> (by anyone: the commander, the app, chartroom's expiry).

@@ -1247,8 +1247,14 @@ setup() {
   [ "$(jq -r .task <<<"$output")" = "$past" ]
   [[ "$(jq -r .decision <<<"$output")" == *"which file?"* ]]
   run cr resolve p-a11a
-  [ "$status" -eq 0 ]
-  [ "$output" = "p-a11a" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id 'p-a11a'"* ]]
+  [[ "$output" != *"permit answer"* ]]
+  run cr todo drop p-a11a
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id 'p-a11a'"* ]]
+  [[ "$output" != *"is open"* ]]
+  [[ "$output" != *"not waiting"* ]]
   run cr close p-a11a
   [ "$status" -ne 0 ]
   [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
@@ -1327,6 +1333,50 @@ write_open_permit() { # <task> <p-id> <epoch-now>
   [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
 }
 
+@test "one unreadable permission file skips only that file, and an empty desk is not cached" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  export CHARTROOM_APP_PUSH_HOLD=120
+  local a b now listed root mark
+  a="$(TITLE="Read the tree" new_task --backend command --command true)"
+  b="$(TITLE="Read the log" new_task --backend command --command true)"
+  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
+  set_meta "$b" '.dispatched = "2026-01-02T10:00:00Z"'
+  cr event "$a" decision "which tree?" >/dev/null
+  cr event "$b" decision "which log?" >/dev/null
+  now="$(date +%s)"
+  write_open_permit "$a" p-c33c "$now"
+  write_open_permit "$b" p-d44d "$now"
+  root="$CHARTROOM_HOME/permits"
+  mark="$CHARTROOM_RUNTIME_DIR/cr-permit-desk-${root//\//_}"
+  mkdir -p "$CHARTROOM_RUNTIME_DIR"
+  touch -t 209901010000 "$mark"
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
+  rm -f "$mark"
+  cr board --json >/dev/null
+  [ ! -e "$mark" ]
+
+  chmod 000 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
+  if cat "$CHARTROOM_HOME/permits/$a/p-c33c.json" >/dev/null 2>&1; then
+    chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
+    skip "this user can still read a mode 000 file"
+  fi
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
+  chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
+
+  printf '{"answer":"once","by":"commander","at":"2026-01-02T10:00:00Z"}\n' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+  chmod 000 "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
+  chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
+  [ ! -e "$mark" ]
+}
+
 # A command run outside this process's ancestors, with the task env unset.
 run_outside_worker() {
   local o="$BATS_TEST_TMPDIR/outw.$RANDOM" i
@@ -1396,7 +1446,8 @@ run_outside_worker() {
   [[ "$output" != *"permit answer"* ]]
   run cr resolve p-deadbeef
   [ "$status" -ne 0 ]
-  [[ "$output" == *"no such permission card"* ]]
+  [[ "$output" == *"unknown id 'p-deadbeef'"* ]]
+  [[ "$output" != *"permit answer"* ]]
   [[ "$output" != *"no such task"* ]]
 }
 
@@ -1458,8 +1509,12 @@ run_outside_worker() {
   q="$(cr ask --title "Ship the note?" --option Yes --option No)"
   [[ "$q" =~ ^q-[0-9a-f]{4,}$ ]]
   run cr resolve "$q"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$q" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id '$q'"* ]]
+  run cr artifact add "$q" --kind message --title Reply - <<<"hello"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id '$q'"* ]]
+  [ ! -e "$CHARTROOM_HOME/tasks/$q" ]
   run cr resolve "$q" --json
   [ "$status" -eq 0 ]
   [ "$(jq -r .type <<<"$output")" = card ]
@@ -1495,8 +1550,16 @@ run_outside_worker() {
   sid="stories-$init"
   [ "$(jq --arg id "$sid" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
   run cr resolve "$sid"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$sid" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id '$sid'"* ]]
+  run cr artifact add "$sid" --kind message --title Reply - <<<"hello"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id '$sid'"* ]]
+  [ ! -e "$CHARTROOM_HOME/tasks/$sid" ]
+  run cr todo drop "$sid"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown id '$sid'"* ]]
+  [[ "$output" != *"initiative"* ]]
   run cr resolve "$sid" --json
   [ "$status" -eq 0 ]
   [ "$(jq -r .type <<<"$output")" = initiative ]

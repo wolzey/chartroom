@@ -1416,10 +1416,20 @@ inbox_with_relays() { inbox_items_json | jq -c --argjson r "$(relays_json)" '. +
 # Order: an exact task id; a short id; then a suffix (4+ characters) of exactly one open
 # task, else of exactly one closed task. Unknown or ambiguous ids fail and say why.
 cmd_resolve() {
-  local json=0 q="" a
-  for a in "$@"; do case "$a" in --json) json=1 ;; *) q="$a" ;; esac; done
+  local json=0 desk=0 q="" a
+  for a in "$@"; do
+    case "$a" in
+      --json) json=1 ;;
+      --desk) desk=1 ;;
+      *) q="$a" ;;
+    esac
+  done
   q="$(tr '[:upper:]' '[:lower:]' <<<"$q" | sed -E 's/^[[:space:]]*\[?//; s/\]?[[:space:]]*$//')"
   [[ -n "$q" ]] || die "usage: chartroom resolve <id|short id> [--json]"
+  # A permission card, a posted card and proposed stories are not tasks. Only show,
+  # `resolve --json` and todo done pass --desk, and only then are these ids resolved.
+  # Plain resolve, and every other caller, keeps the task and inbox lookup below.
+  if (( desk )); then
   # A permission card: --json names the card and the task it stands in for. Plain output is the
   # card id, so close and accept cannot treat it as the task. A task whose id has this shape
   # (a title that slugifies to p-) is that task when no card has the id.
@@ -1487,6 +1497,7 @@ cmd_resolve() {
       printf '%s\n' "$q"
     fi
     return 0
+  fi
   fi
   local item="" task="" shorts
   if [[ "$q" =~ ^i-[0-9a-f]{4,}$ ]]; then
@@ -3151,7 +3162,20 @@ if [[ "$cmd" =~ ^(status|ls|board|dashboard|todo|inbox|relay)$ ]]; then
   done
 fi
 case "$cmd" in
-  init|project|new|join|listen|worktree|dispatch|event|hook|status|board|resolve|inbox|relay|artifact|rule|focus|peek|git|steer|stop|attach|park|accept|close|sweep|watch|dashboard|radar|node|nodes|fleet|device|doctor|homes|brain|tell|ask|snooze|app|attachment|link|brief|set|request|initiative|permit|version|help|store|remove|restore|done|removed|usage|move) "cmd_$cmd" "$@" ;;
+  resolve)
+    # --desk is internal. resolve --json is the one user command that opts in.
+    _ra=()
+    _rd=()
+    for _a in "$@"; do
+      case "$_a" in
+        --json) _rd=(--desk); _ra+=("$_a") ;;
+        --desk) ;;
+        *) _ra+=("$_a") ;;
+      esac
+    done
+    cmd_resolve "${_ra[@]+"${_ra[@]}"}" "${_rd[@]+"${_rd[@]}"}"
+    ;;
+  init|project|new|join|listen|worktree|dispatch|event|hook|status|board|inbox|relay|artifact|rule|focus|peek|git|steer|stop|attach|park|accept|close|sweep|watch|dashboard|radar|node|nodes|fleet|device|doctor|homes|brain|tell|ask|snooze|app|attachment|link|brief|set|request|initiative|permit|version|help|store|remove|restore|done|removed|usage|move) "cmd_$cmd" "$@" ;;
   review-sync) need_task "${1:-}"; review_sync "$1" ;;
   migrate-home) cmd_migrate_home "$@" ;;
   second-mate) cmd_second_mate "$@" ;;

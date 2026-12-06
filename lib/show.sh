@@ -201,7 +201,7 @@ cmd_show() {
     esac
   done
   [[ -n "$q" ]] || die "usage: chartroom show <id|short id> [--json]"
-  item="$(cmd_resolve "$q" --json)" || exit 1
+  item="$(cmd_resolve "$q" --json --desk)" || exit 1
   local detail; detail="$(show_json "$(jq -r .type <<<"$item")" "$(jq -r .id <<<"$item")")"
   if [[ $json -eq 1 ]]; then echo "$detail"; return; fi
   jq -r '

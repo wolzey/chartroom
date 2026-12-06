@@ -85,7 +85,7 @@ todo_done() { # <ref>
     die "proposed stories are approved with chartroom initiative show $init, not ticked from the list"
   fi
   local item type id text st sid
-  item="$(cmd_resolve "$1" --json)" || exit 1
+  item="$(cmd_resolve "$1" --json --desk)" || exit 1
   IFS=$'\t' read -r type id st sid < <(jq -r '[.type, .id, (.state // ""), (.short_id // .id)] | @tsv' <<<"$item")
   if [[ "$type" == inbox ]]; then
     # A home with a store marks it done there (lib/marks.sh): inbox.md is never edited.

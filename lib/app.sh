@@ -108,8 +108,9 @@ app_snapshot_json() {
         initiative: ($meta[0].initiative // null), milestone: ($meta[0].milestone // null),
         review_of: ($meta[0].review_of // .review_of // null)}' <<<"$row")")
   done <<<"$all_rows"
-  local answers f
+  local answers f permit_rows
   answers="$(answers_json)" || exit 1
+  permit_rows="$(app_permits_json)" || exit 1
   f="$(mktemp)"
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" \
@@ -117,7 +118,7 @@ app_snapshot_json() {
     --argjson inbox "$(inbox_items_json)" --argjson artifacts "$(artifacts_json --open)" \
     --argjson cards "$(asks_json --all)" --argjson answers "$answers" --argjson tells "$(tells_json --all)" \
     --argjson snoozes "$(snoozes_json)" --argjson focus "$(focus_json)" --argjson requests "$(requests_json)" --argjson initiatives "$(initiatives_json)" \
-    --argjson permits "$(app_permits_json)" --argjson hold "$(app_push_hold)" --argjson now "$(date +%s)" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
+    --argjson permits "$permit_rows" --argjson hold "$(app_push_hold)" --argjson now "$(date +%s)" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
     '{home: $home, home_name: (if $home_name == "" then ($home | split("/") | last) else $home_name end),
       machine: $machine, version: $version, rows: ., inbox: $inbox, artifacts: $artifacts, cards: $cards,
       answers: $answers, tells: $tells, snoozes: $snoozes, focus: $focus, requests: $requests, initiatives: $initiatives,

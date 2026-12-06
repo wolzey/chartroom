@@ -105,7 +105,7 @@ are stable from 0.1.0.
   while the card is listed. Opening the card shows the decision only when it is still the task's
   last event. `chartroom todo done`
   does not answer a card; `chartroom permit answer <p-id> once|always|deny` does. One unreadable
-  permission answer skips that card, and an empty or whitespace-only answer is no answer.
+  permission file skips that file, and an empty or whitespace-only answer is no answer.
   Reading the board skips answered cards and reads the open ones in one pass. Recent
   answers are chosen with one find. An answer file is written once, so only the first
   writer records it. Permission cards are read with jq. A task whose title is a single

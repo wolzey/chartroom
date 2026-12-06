@@ -111,7 +111,7 @@ board_json() { # [pr-states-file]
   # ask argument uses the defaults in lanes.jq. A snoozed item is left off.
   permits='[]'
   if declare -F app_permits_json >/dev/null; then
-    permits="$(app_permits_json)"
+    permits="$(app_permits_json)" || exit 1
   fi
   [[ "$permits" == '['* ]] || permits='[]'
   printf -v permit_at '%(%s)T' -1
