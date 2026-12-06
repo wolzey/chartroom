@@ -365,8 +365,8 @@ are stable from 0.1.0.
     to another named account and has room leaves the stop unknown instead of out. A reading of a
     different, named account clears nothing. `chartroom usage`, `usage --json`, `chartroom
     nodes`, dispatch, placement and `move` all judge it the same way.
-  - One usage file that does not parse drops only itself. Before, it made dispatch read an
-    exhausted agent as free once other machines' readings were consulted.
+  - One usage file that does not parse now drops only itself: `chartroom usage`, `doctor`,
+    `nodes` and the app no longer lose every reading over it.
   - `chartroom usage` and `doctor` print why a stop no longer counts
     (`<agent> on <machine>: limit stop at <time> cleared: ...` or `... not confirmed: ...`);
     `usage --json` and `nodes --json` carry it as `hit_state` (`active`, `cleared`, `stale`) and

@@ -1765,6 +1765,14 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
   mini_says "claude.ai #a1b2c3" "$hit_ep" "$(jq -c --arg s "$(iso_offset -30)" '.sampled_at = $s | .recorded_at = $s | .windows[0].used_pct = 97 | .windows[0].left_pct = 3' <<<"$old")"
   run mini_verdict
   [ "$output" = '{"state":"out","out":true,"hit_state":"active"} out' ]
+
+  # The old reading names no account (as agy's "google" never does): another machine's reading with
+  # room since the stop leaves it unknown, not out, until a reading of mini's own decides.
+  mini_says - "$hit_ep" "$old"
+  run mini_verdict
+  [ "$output" = '{"state":"unknown","out":false,"hit_state":"stale"} free' ]
+  run cr usage --agent claude
+  [[ "$output" == *"claude on mini: limit stop at "*" not confirmed: desk read claude at "*" with room (5h 10% used, 7d 20% used); the last reading of mini is from before the stop and names no account"* ]]
 }
 
 @test "an unreadable usage file drops only itself: dispatch still sees an exhausted agent out, and the other readings still count" {
