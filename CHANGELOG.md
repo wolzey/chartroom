@@ -564,7 +564,20 @@ are stable from 0.1.0.
   delete` were reads too: reflog is now one only with no subcommand (a flag or a ref first), `show`, `list` or `exists`.
 - `gh api --method "$(echo DELETE)" ...`, `gh api -X "$(printf PUT)" ...` and `gh api --method=$M ...` were reads. A
   `gh api` call with a word the policy cannot read (`$(...)`, backticks, a variable) is now an outward card, `gh api
-  with a word the policy cannot read`; literal `GET` calls stay reads.
+  with a word the policy cannot read`.
+- `gh api graphql -fquery='mutation{x}'`, `gh api -Fbody=x ...`, `gh api -iX DELETE ...` and `gh api -iXPUT ...` were
+  reads: gh reads a flag in a cluster or with its value glued on. `gh api` is now a read only with no word that may set
+  a field, an input or the method (`^-[A-Za-z]*[fFX]`, `--field`, `--raw-field`, `--input`, `--method`), and any such
+  word is a `gh api write` card, outward. `gh api -X GET ...` cards too.
+- zsh applies a modifier or a subscript to an unbraced variable (`$F:t`, `$F:r`, `$F:s#a#b#`, `$F[2,3]`), so
+  `F=x/-o; sort $F:t ~/.zshrc x` hid `-o`, and `F=/w/x; echo hi > $F:s#/w/x#~/.zshrc#` a redirect's target. Such a
+  word is no longer read as the variable's value: it is a word the policy cannot read. `${F}:t` is read, as zsh does.
+- zsh reads a word that starts with `=` as the full path of the program it names, so `sort -o =gh x`,
+  `uniq x =chartroom`, `cp x =gh` and `cat x > =gh` overwrote a program on PATH as local work. Such a write target
+  is now a card, `a word zsh reads as a program's path (=cmd)`; reading one (`cat =gh`) is still allowed.
+- `chartroom todo done`, `drop`, `keep` and `add` were reads, so a worker could tick, drop or keep the commander's
+  asks with no card. `chartroom todo` is a read only with no subcommand, or with `--json`, `--all`, `--color` or
+  `--no-color`.
 - A variable that a loop, `read`, `printf -v`, `mapfile`, `unset` or `declare -n` (or another flag) set on the line kept
   the value an earlier assignment gave it, so `F=x; for F in ~/.zshrc; do echo hi > $F; done` was local work. Such a
   variable is no longer read, and a sourced file or `eval` makes the policy forget them all. `${N}p` now reads as N's

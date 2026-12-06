@@ -51,7 +51,11 @@ def tilde($cwd; $home):
   elif test("^~\\+(/|$)") then $cwd + .[2:]
   elif ($home // "") != "" and (($home | split("/") | last) as $u | $u != "" and test("^~" + ($u | esc) + "(/|$)")) then $home + .[(($home | split("/") | last | length) + 1):]
   else "/__unresolved__/" + . end;
-def resolve($cwd; $home): tilde($cwd; $home) | (if startswith("/") then . else $cwd + "/" + . end) | normpath;
+# A word that starts with = is, to zsh, the full path of the program it names (=gh is the gh on PATH,
+# EQUALS being on by default): a place under no root, its rest kept from normpath.
+def resolve($cwd; $home):
+  if startswith("=") and length > 1 then "/__unresolved__/(equals)/" + (.[1:] | gsub("/"; "%"))
+  else tilde($cwd; $home) | (if startswith("/") then . else $cwd + "/" + . end) | normpath end;
 def under($r): $r != "" and (. == $r or startswith($r + "/"));
 def under_any($rs): . as $p | any($rs[]; . as $r | $p | under($r));
 # Case-insensitive path predicates for guards, secrets and protected targets (APFS/macOS disks
@@ -1507,6 +1511,9 @@ def word_heads: ro_flag_heads + ["git", "gh"];
 # are read on) and as written, with their quotes (rargs, for what the shell will expand): the
 # group's last words past its redirects, as seg_cmd reads them. Neither when they do not line up.
 def seg_words($g):
+  # (none for a group with a word longer than word_cap, which the reader leaves unread: it is not
+  # scanned, and a word with a $ or ` counts as hidden)
+  if any($g.t[]; length > word_cap) then . else
   (reduce range(0; $g.t | length) as $i ({r: [], v: [], skip: false};
      $g.t[$i] as $t
      | if .skip then .skip = false
@@ -1515,7 +1522,7 @@ def seg_words($g):
        else .r += [$t] | .v += [$g.v[$i] // $t] end)) as $x
   | (.args | length) as $n
   | if ($x.r | length) >= $n and ($x.r[(($x.r | length) - $n):] | map(unq)) == .args
-    then . + {rargs: $x.r[(($x.r | length) - $n):], vargs: $x.v[(($x.v | length) - $n):]} else . end;
+    then . + {rargs: $x.r[(($x.r | length) - $n):], vargs: $x.v[(($x.v | length) - $n):]} else . end end;
 # A word git takes as a revision in a $(git ...) below: no blank, quote, glob, $ or brace list or
 # range ({a,b}, {1..3}), and no -, ~ or = to start it.
 def git_rev_arg: "[A-Za-z0-9_.@:/](?:[A-Za-z0-9_.@^~:+/=-]|\\{[A-Za-z0-9-]*\\})*";
@@ -1566,6 +1573,10 @@ def hidden_mark:
   or startswith("\u0002")
   or (startswith("-") and (split("=")[0] | contains("\u0002")))
   or ((.[0:1] | IN("*", "?", "[", "-")) and test("[*?]|\\[.*\\]"));
+# A gh api word that may set a field, an input or the method, as gh's flag parser reads it: in a
+# cluster (-iX DELETE), with its value glued on (-fquery=..., -Fbody=x, -XPUT) or as a long option.
+# With one, gh api is no read (-X GET included), and its class is a gh api write.
+def gh_api_write_word: "^-[A-Za-z]*[fFX]|^--(field|raw-field|input|method)";
 # gh with a word that may hold anything (exp_word): `gh api --method "$(echo DELETE)" ...` (without
 # its words as written, any word with a $ or `).
 def gh_api_hidden:
@@ -1655,7 +1666,8 @@ def path_args:
       elif test("^-[A-Za-z](/|~|\\.\\.?(/|$))") then sub("^-[A-Za-z]"; "")
       else . end)
    | select(. != "" and (test("[[:space:]]") | not) and (startswith("-") | not) and (test("://") | not) and (test("^[A-Za-z0-9.+_-]+@[A-Za-z0-9.-]+:") | not))
-   | select(startswith("/") or startswith("~") or startswith("./") or startswith("../") or . == ".." or test("/"))];
+   # (and =name, which zsh reads as the path of the program on PATH: resolve)
+   | select(startswith("/") or startswith("~") or startswith("./") or startswith("../") or . == ".." or test("/") or test("^=."))];
 
 
 def is_local_url: test("^(https?://)?(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])([:/]|$)");
@@ -1933,7 +1945,7 @@ def seg_classes:
         elif $a0 == "auth" and (($a1 | test("^(token|login|refresh|setup-git|switch)$")) or ($line | test("--show-token"))) then {class: "secrets", kind: "gh auth"}
         # (a word the policy cannot read may be the method: --method "$(echo DELETE)")
         elif $a0 == "api" and ($s | gh_api_hidden) then {class: "outward", kind: "gh api with a word the policy cannot read"}
-        elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test("^(-f|-F|--field|--raw-field|--input)$|^--(field|raw-field|input)=")))) then {class: "outward", kind: "gh api write"}
+        elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test(gh_api_write_word)))) then {class: "outward", kind: "gh api write"}
         else empty end else empty end),
       (if $s | pm_publishes then {class: "outward", kind: "\($h) \([$s | verb_at[] | $s.args[.] | select(. != null and test(publish_verbs))] + [$a0] | first)"} else empty end),
       ($s | (publish_kind // publish_kind_extra) | if . == "__unread__" then {class: "elsewhere", kind: "a command line the policy cannot read"} elif . != null then {class: "outward", kind: .} else empty end),
@@ -2200,9 +2212,13 @@ def seg_readonly:
   and (.head != "git" or git_readonly)
   and (.head != "gh" or (gh_words as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
        | (($a0 | test("^(pr|issue|run|release|repo|workflow|search|status|label|cache|ruleset|project|gist)$")) and ($a1 | test("^(view|list|checks|diff|status|watch|download|ls)$")))
-         or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not) and (gh_api_hidden | not))
+         # (api: no word that may set a field, an input or the method, which pflag reads in a
+         # cluster or with its value glued on, -iX DELETE, -fquery=..., -XPUT: gh_api_write_word)
+         or ($a0 == "api" and (.args | any(test(gh_api_write_word)) | not) and (gh_api_hidden | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
-  and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
+  and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")))
+  # (todo only lists: done, drop, keep and add tick, drop, keep or add the commander's asks)
+  and (.head != "chartroom" or (.args[0] // "") != "todo" or (.args[1:] | all(IN("--json", "--all", "--color", "--no-color"))));
 
 # A command's words as GNU's getopt reads them, up to `--`: <short> the option letters that take a
 # value (glued, -ofile, or the next word: -o file, last in a cluster: -uo file), <long> the long
@@ -2404,7 +2420,7 @@ def ro_writes:
   ro_writes_named as $w | .head as $h | .args as $a
   | ("/__unresolved__/(flag)/" + $h) as $flag
   # (only word_heads may hide one: for others the words are not read)
-  | (if ($h | IN(word_heads[]) | not) then []
+  | ((if ($h | IN(word_heads[]) | not) then []
      elif .rargs != null and (.rargs | length) == ($a | length) then
        (.refs == true) as $refs | .rargs as $r | (if $h == "git" then git_sub_at else -1 end) as $gk
        | (if $h == "git" then val_at else [] end) as $va
@@ -2422,7 +2438,14 @@ def ro_writes:
        # an option's value (val_at: git -C "$DIR" status), which a value the policy cannot read
        # as one word already cards (valx)
        | if $h == "git" then [range(0; $r | length) as $i | if ($i | IN($va[])) then false elif $i <= $gk then ($r[$i] | exp_word) else .[$i] end] else . end
-     else [$a[] | test("[$`]")] end) as $hw
+     else [$a[] | test("[$`]")] end)
+     # (find's primaries that take the next word as their value, whatever it is (find_vals): a
+     # pattern in find . -name "$PAT" is never a primary; but for -fprint, -fprint0 and -fls, whose
+     # value is the file they write)
+     | if $h == "find" then
+         ($a | find_vals | map(select(. > 0 and ($a[. - 1] | IN("-fprint", "-fprint0", "-fls") | not)))) as $fv
+         | [range(0; length) as $i | if ($i | IN($fv[])) then false else .[$i] end]
+       else . end) as $hw
   | (if $h == "git" then
        git_sub_at as $k
        | (.xargs or any($hw[]; .))
@@ -2433,7 +2456,8 @@ def ro_writes:
 # What a marker of ro_writes says the policy could not read, as a card says it; null for any other path.
 def unres_kind:
   (capture("^/__unresolved__/\\((?<t>[a-z]+)\\)/") | {flag: "a flag the policy cannot read", script: "a script the policy cannot read",
-     run: "a flag that runs a program", write: "a write the policy cannot read"}[.t]) // null;
+     run: "a flag that runs a program", write: "a write the policy cannot read",
+     equals: "a word zsh reads as a program's path (=cmd)"}[.t]) // null;
 # A command whose words write only where a redirect may on a line an "always" covers: nowhere, or a
 # device (/dev/null).
 def ro_writes_plain: ro_writes | all(IN(dev_roots[]) or startswith("/dev/fd/"));
@@ -2442,8 +2466,10 @@ def mutating: ["rm","mv","cp","ln","chmod","tee","touch","mkdir","rmdir","patch"
 
 # $VAR and ${VAR} replaced by the values a line assigned before (S=/tmp/x; cat $S/a), $HOME and
 # $PWD; what is left with a $ in it is not trusted.
-# (${N}p is 5p: a brace ends the name, so the next character may be one a name holds)
-def expand_vars($v): reduce ($v | keys[]) as $k (.; if $v[$k] == null then . else gsub("\\$(?:\\{" + $k + "\\}|" + $k + "(?![A-Za-z0-9_]))"; $v[$k]) end);
+# (${N}p is 5p: a brace ends the name, so the next character may be one a name holds. An unbraced
+# name followed by : or [ is left as written: zsh reads $F:t, $F:s#a#b# or $F[2,3] as a modifier or
+# a subscript of F's value, which may be -o or another path.)
+def expand_vars($v): reduce ($v | keys[]) as $k (.; if $v[$k] == null then . else gsub("\\$(?:\\{" + $k + "\\}|" + $k + "(?![A-Za-z0-9_:\\[]))"; $v[$k]) end);
 # (A value may hold newlines: `X="a<newline>b"`. A word that is no assignment changes nothing.)
 def assign($v; $kv):
   ([$kv | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>[\\s\\S]*)$")] | first) as $a

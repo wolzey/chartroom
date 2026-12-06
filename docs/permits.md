@@ -243,7 +243,9 @@ All the rules live in one file. **First match wins:**
      - an MCP tool whose name says send, create, update, delete, ….
    - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree, and a
      read-only tool's flag or script the policy cannot read, or a flag of one that runs a program
-     (the card says which).
+     (the card says which). A variable zsh modifies or subscripts (`$F:t`, `$F[2,3]`) is a word the
+     policy cannot read, and a write to a word that starts with `=` (zsh's path of a program, `=gh`)
+     is never local.
    - **controls:** the worktree's `.claude/`, `.mcp.json`, `.git/config`, `.git/hooks`, and
      `git config`.
 6. **`local:*` → allow**, only for a prompt Claude would show:

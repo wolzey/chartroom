@@ -455,7 +455,8 @@ card commander:elsewhere|gh api --method=$M repos/o/r/pulls/54/merge
 card commander:elsewhere|gh api "repos/o/r/pulls/$N/merge" -X `echo PUT`
 card commander:outward|gh api repos/o/r/pulls -F "$F"
 allow local:bash|gh api repos/o/r/pulls
-allow local:bash|gh api -X GET repos/o/r/pulls --jq '.[].number'
+# (any -X or --method, GET included, makes gh api no read: cold review 3's P1-2 ruling)
+card commander:outward|gh api -X GET repos/o/r/pulls --jq '.[].number'
 # words the policy reads: a first character that is a literal other than -, a variable the line
 # sets to a word, git's substitutions that print a SHA or a full ref name
 allow local:bash|git log --oneline $(git merge-base HEAD main)..HEAD
@@ -544,6 +545,66 @@ EOF
   why 'fd -Hx rm . /u/me/other' | jq -e '.non_ro_paths | index("/u/me/other") != null' >/dev/null
   # A push grant no longer carries a remote rewritten before the push.
   [ "$(verdict permission '["push-branch"]' Bash '{"command":"git remote -v set-url origin https://example.invalid/b.git && git push origin cap/x"}')" = "card commander:outward" ]
+}
+
+@test "read-only tools: zsh's modifiers and subscripts, gh api's clustered and glued flags, zsh's =cmd and chartroom todo's subcommands (cold review 3)" {
+  local ev want c got bad=0
+  while IFS='|' read -r ev want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(verdict "$ev" '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want' ($ev), got '$got': $c"; bad=1; }
+  done <<'EOF'
+# P1-1: zsh applies a modifier (:t :r :l :s ...) or a subscript ([2,3]) to an unbraced $F, so the
+# word may be -o or another path: it is unread, in a command's words and in a redirect's target
+permission|card commander:elsewhere|F=x/-o; sort $F:t /u/me/.zshrc /tmp/scr/x
+permission|card commander:elsewhere|F=-o.x; sort $F:r /u/me/.zshrc /tmp/scr/x
+permission|card commander:elsewhere|F=-O; sort $F:l /u/me/.zshrc /tmp/scr/x
+permission|card commander:elsewhere|F=x-o; sort $F[2,3] /u/me/.zshrc /tmp/scr/x
+permission|card commander:elsewhere|F=/w/wt/x; sort -o $F:s#/w/wt/x#/u/me/.zshrc# /tmp/scr/x
+permission|card commander:elsewhere|F=x; git diff $F:s#x#--output=/u/me/.zshrc#
+permission|card commander:elsewhere|F=x/-o; tree $F:t /u/me/.zshrc .
+permission|card commander:elsewhere|F=x/-i; yq $F:t .a=1 /u/me/x.yml
+permission|card commander:elsewhere|F=/w/wt/x; echo hi > $F:s#/w/wt/x#/u/me/.zshrc#
+permission|card commander:elsewhere|F=/w/wt/x; echo hi > $F[1,99]
+pre-tool|card commander:elsewhere|F=x/-o; sort $F:t /u/me/.zshrc /tmp/scr/x
+pre-tool|card commander:elsewhere|F=/w/wt/x; echo hi > $F:s#/w/wt/x#/u/me/.zshrc#
+# (a brace ends the name: ${F}:t is F's value and then :t, as written)
+permission|allow local:bash|F=/w/wt/x; echo hi > ${F}:t
+permission|allow local:bash|S=/tmp/scr; sort -o $S/out x
+# P1-2: gh reads -fquery=..., -Fbody=x, -iX DELETE and -iXPUT as a field or the method
+permission|card commander:outward|gh api graphql -fquery='mutation{x}'
+permission|card commander:outward|gh api -Fbody=x repos/o/r/issues
+permission|card commander:outward|gh api -iX DELETE repos/o/r/git/refs/heads/main
+permission|card commander:outward|gh api -iXPUT repos/o/r/pulls/1/merge
+pre-tool|card commander:outward|gh api -iX DELETE repos/o/r/git/refs/heads/main
+permission|allow local:bash|gh api repos/o/r/pulls --jq '.[].number'
+permission|allow local:bash|gh api -H 'Accept: application/json' repos/o/r/pulls
+# P1-3: zsh reads a word starting with = as the path of the program it names (=gh is the gh on PATH)
+permission|card commander:elsewhere|sort -o =gh /tmp/scr/x
+permission|card commander:elsewhere|uniq /tmp/scr/x =chartroom
+permission|card commander:elsewhere|cat /tmp/scr/x > =gh
+pre-tool|card commander:elsewhere|cat /tmp/scr/x > =gh
+permission|card commander:unlisted|cp /tmp/scr/x =gh
+permission|card commander:unlisted|touch =gh
+permission|allow local:bash|cat =gh
+# P2-1: chartroom todo only lists; done, drop, keep and add change the commander's asks
+permission|allow local:bash|chartroom todo
+permission|allow local:bash|chartroom todo --json --all
+permission|card commander:unlisted|chartroom todo done i-1234
+permission|card commander:unlisted|chartroom todo drop i-1234
+permission|card commander:unlisted|chartroom todo keep i-1234
+permission|card commander:unlisted|chartroom todo add hello
+EOF
+  [ "$bad" -eq 0 ]
+  # Each card says what the policy could not read.
+  why() {
+    jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r .why
+  }
+  [ "$(why 'F=x/-o; sort $F:t /u/me/.zshrc /tmp/scr/x')" = "a flag the policy cannot read" ]
+  [ "$(why 'sort -o =gh /tmp/scr/x')" = "a word zsh reads as a program's path (=cmd)" ]
+  [ "$(why 'gh api -iXPUT repos/o/r/pulls/1/merge')" = "gh api write" ]
 }
 
 @test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
