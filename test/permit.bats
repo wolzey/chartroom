@@ -3676,9 +3676,10 @@ permission|[]|allow local:bash|uv run ruff check src/git
 permission|[]|allow local:bash|uv run pytest -k git
 permission|[]|allow local:bash|bundle exec rubocop -a .
 permission|[]|allow local:bash|uv run xcrun --sdk macosx git status
-# F3: no grant for a push a runner or launcher runs (git submodule foreach pushes from the
-# submodule's checkout), or one past a wrapper's directory option in any spelling, or a script
-# either runs: it may push from another repository, as git -C may
+# F3: no grant for a push run in another directory: by git submodule foreach (from the
+# submodule's checkout), npm explore or find -execdir, past a runner's directory option, or past a
+# wrapper's in any spelling, or a script one of these runs: it may push from another repository,
+# as git -C may. Any other push a runner runs keeps the grant (pnpm git push, b0ca724)
 permission|["push-branch"]|card commander:outward|git submodule foreach 'git push origin cap/x'
 pre-tool|["push-branch"]|card commander:outward|git submodule foreach 'git push origin cap/x'
 permission|["push-branch"]|card commander:outward|git submodule foreach git push origin cap/x
@@ -3698,6 +3699,20 @@ permission|["push-branch"]|card commander:outward|npm explore pkg -- git push or
 pre-tool|["push-branch"]|card commander:outward|npm explore pkg -- git push origin cap/x
 permission|["push-branch"]|card commander:outward|npm explore pkg -- 'git push origin cap/x'
 permission|["push-branch"]|card commander:outward|uv run --directory /u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|uv --directory=/u/me/other run git push origin cap/x
+permission|["push-branch"]|card commander:outward|pnpm -C /u/me/other exec git push origin cap/x
+permission|["push-branch"]|card commander:outward|pnpm --dir=/u/me/other git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|pnpm -C/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|npm --prefix /u/me/other exec -- git push origin cap/x
+permission|["push-branch"]|card commander:outward|yarn --cwd /u/me/other exec git push origin cap/x
+permission|["push-branch"]|card commander:outward|poetry -C /u/me/other run git push origin cap/x
+permission|["push-branch"]|card commander:outward|mise -C /u/me/other exec -- git push origin cap/x
+permission|["push-branch"]|card commander:outward|uv run env -C /u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|find /u/me/other -name x -execdir git push origin cap/x \;
+permission|["push-branch"]|allow grant:push-branch|uv run git push origin cap/x
+permission|["push-branch"]|allow grant:push-branch|pnpm exec git push origin cap/x
+permission|["push-branch"]|card commander:outward|npx -c 'git push origin cap/x'
+permission|["push-branch"]|card commander:outward|uv run git -C . push origin cap/x
 permission|["push-branch"]|allow grant:push-branch|git push origin cap/x
 permission|["push-branch"]|allow grant:push-branch|env git push origin cap/x
 permission|["push-branch"]|allow grant:push-branch|timeout 60 git push origin cap/x

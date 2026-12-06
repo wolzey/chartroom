@@ -333,9 +333,11 @@ are stable from 0.1.0.
   - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
   - **A grant for a push from another repository.** `git submodule foreach 'git push origin <branch>'` pushes from
     the submodule's checkout, and `env -C/other git push origin <branch>` (also `--chdir=`, a prefix of it, or `-iC`)
-    from another directory; both were covered by the push grant. A command a runner or launcher runs (`git submodule
-    foreach`, `npm explore`, `uv run`, `npx`, ...) gets no grant now, nor one past `env`'s or `sudo`'s directory
-    option, nor a script either runs.
+    from another directory; both were covered by the push grant. A command run in another directory gets no grant
+    now: by `git submodule foreach`, `npm explore` or `find -execdir`, past a runner's directory option (`pnpm
+    -C|--dir`, `uv run --directory`, `npm --prefix`, `yarn`/`bun --cwd`, `poetry -C`, `pdm -p`, `mise -C`) or past
+    `env`'s or `sudo`'s, nor a script one of these runs. Any other push a runner runs keeps it (`pnpm git push
+    origin <branch>`).
   These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
   ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.
 - git's reads no longer card for an environment variable in a value slot: an uppercase variable the line neither

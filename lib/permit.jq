@@ -643,8 +643,8 @@ def verb_opts($h):
      v: ["-C","--manifest-path","--color","-Z","--config","--target-dir","-p","--package","-F","--features","--target","-j","--jobs","--profile","--bin","--example","--test","--bench","--exclude","--message-format"],
      plus: true}
   elif ($h | IN("uv", "uvx")) then
-    {b: ["-q","--quiet","-v","--verbose","-n","--no-cache","--frozen","--locked","--offline","--no-sync","--isolated","--no-project","--all-packages","--no-dev","--dev","--all-extras","--all-groups","--no-default-groups","--exact","--active","--native-tls","--no-config","--no-progress","--preview","-m","--module","-s","--script","-U","--upgrade","--refresh","--reinstall","--no-editable"],
-     v: ["--directory","--project","-p","--python","--with","--with-editable","--with-requirements","--index","--index-url","--extra-index-url","--cache-dir","--config-file","--color","--package","--extra","--group","--env-file","--from"]}
+    {b: ["-q","--quiet","-v","--verbose","-n","--no-cache","--system-certs","--managed-python","--no-managed-python","--no-python-downloads","--frozen","--locked","--offline","--no-sync","--isolated","--no-project","--all-packages","--no-dev","--dev","--all-extras","--all-groups","--no-default-groups","--exact","--active","--native-tls","--no-config","--no-progress","--preview","-m","--module","-s","--script","-U","--upgrade","--refresh","--reinstall","--no-editable"],
+     v: ["--directory","--project","-p","--python","--with","--with-editable","--with-requirements","--index","--index-url","--extra-index-url","--cache-dir","--config-file","--color","--allow-insecure-host","--trusted-host","--package","--extra","--group","--env-file","--from"]}
   elif $h == "poetry" then {b: ["-q","--quiet","-v","-vv","--verbose","-n","--no-interaction","--ansi","--no-ansi"], v: ["-C","--directory","-P","--project"]}
   elif ($h | IN("bundle", "bundler")) then {b: ["-V","--verbose","--no-color"], v: ["-r","--retry"]}
   elif ($h | IN("node", "nodejs")) then
@@ -948,6 +948,23 @@ def runner_known($h):
 # RubyGems' version selector, which a gem's executable takes as its first word and drops (bundle
 # _1.17.2_ exec ...): Gem::Version's form between underscores.
 def gem_version_word: test("^_[0-9]+(\\.[0-9A-Za-z]+)*(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?_$");
+# A runner's or mise's option that runs its command in another directory (pnpm -C dir, uv
+# --directory dir, npm --prefix dir, yarn --cwd dir): what it runs gets no grant (grant_for). A
+# long one by any prefix of three or more characters, a short one glued or in a bundle.
+def runner_dirs($h):
+  if ($h | IN("uv", "uvx")) then {s: [], l: ["--directory"]}
+  elif $h == "pnpm" then {s: ["C"], l: ["--dir"]}
+  elif $h == "npm" then {s: ["C"], l: ["--prefix"]}
+  elif ($h | IN("yarn", "bun")) then {s: [], l: ["--cwd"]}
+  elif $h == "poetry" then {s: ["C"], l: ["--directory"]}
+  elif $h == "pdm" then {s: ["p"], l: ["--project"]}
+  elif ($h | IN("mise", "rtx")) then {s: ["C"], l: ["--cd"]}
+  else {s: [], l: []} end;
+def dir_opt($o):
+  sub("=[\\s\\S]*$"; "") as $nm
+  | if startswith("--") then ($nm | length) >= 3 and any($o.l[]; startswith($nm))
+    elif test("^-[A-Za-z]") then (.[1:] | capture("^(?<l>[A-Za-z]*)").l) as $ls | any($o.s[]; . as $c | $ls | contains($c))
+    else false end;
 def js_launchers: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","corepack"];
 def launched_word: sub("@[^@/]*$"; "") | split("/") | (last // "") | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
 # The other launchers (launch_extra) and the precommand wrappers.
@@ -1130,7 +1147,7 @@ def git_carriers($w; $r; $v):
       (first(range($s0; $n) | select($w[.] | startswith("-") | not)) // null) as $f
       | select($f != null and $w[$f] == "foreach")
       | (first(range($f + 1; $n) | select($w[.] | IN("--recursive", "-q", "--quiet") | not)) // null) as $c
-      | select($c != null) | cmd_words($w; $r; $v; [range($c; $n)]; "argv0")
+      | select($c != null) | cmd_words($w; $r; $v; [range($c; $n)]; "argv0") | . + {nd: true}
     elif $g.sub == "bisect" then
       (first(range($s0; $n) | select($w[.] | startswith("-") | not)) // null) as $f
       | select($f != null and $w[$f] == "run") | cmd_words($w; $r; $v; [range($f + 1; $n)]; "join")
@@ -1183,7 +1200,7 @@ def launch_extra($w; $r; $v):
     elif $h == "npm" then
       (verb_at[] | select($a[.] == "explore")) as $vi
       | (first($a | opt_walk(verb_opts("npm"); $vi + 1)[] | .i) // null) as $pk | select($pk != null)
-      | {pre: [range(1; $pk + 2)]}, cmd_words($w; $r; $v; [range($pk + 2; $n) | select($w[.] != "--")]; "join")
+      | {pre: [range(1; $pk + 2)]}, cmd_words($w; $r; $v; [range($pk + 2; $n) | select($w[.] != "--")]; "join") | . + {nd: true}
     elif ($h | IN("yarn", "bun")) then
       (verb_at[] | select($a[.] == "exec")) as $vi
       | (first($a | opt_walk(verb_opts($h); $vi + 1)[] | .i) // null) as $ci | select($ci != null)
@@ -1245,7 +1262,8 @@ def launch_extra($w; $r; $v):
     elif $h == "find" then
       exec_spans($w; ["-exec", "-execdir", "-ok", "-okdir"]; [";", "+"])[] as $ks
       | {w: pick($w; $ks), r: [$ks[] | if ($w[.] | contains("%braces%")) then "$__FOUND" else $r[.] end],
-         v: [$ks[] | if ($w[.] | contains("%braces%")) then "$__FOUND" else $v[.] end], soft: false, fed: true}
+         v: [$ks[] | if ($w[.] | contains("%braces%")) then "$__FOUND" else $v[.] end], soft: false, fed: true,
+         nd: ($w[$ks[0] - 1] | IN("-execdir", "-okdir"))}
     elif ($h | IN("fd", "fdfind")) then
       exec_spans($w; ["-x", "--exec", "-X", "--exec-batch"]; [";"])[] as $ks
       | "%braces%|\\{/?/?\\.?\\}" as $ph | (pick($w; $ks) | any(test($ph))) as $has
@@ -1307,6 +1325,10 @@ def seg_launch($raw; $val; $cx; $d):
   # (an inherited variable in this command's value slots: one word only in a read-only form)
   | ($cx + (if ro_trust($raw; $cx.lv // {}) then {} else {inh: null} end)) as $cv
   | [launch_extra($w; $raw; $val)] as $ex
+  # (a runner's or mise's directory option before what it runs: pnpm -C dir exec git push)
+  | runner_dirs(.head) as $rdo
+  | ([($l.at + $l.soft)[], (range(1; $w | length) | select($w[.] == "--" or ($w[.] | IN("-c", "--command"))))] | min // ($w | length)) as $rcut
+  | any(range(1; $rcut) | $w[.]; dir_opt($rdo)) as $rd
   # the option words that can supply what runs or what it is told: those before the last word
   # that names it (all of them for a build tool, gh api, or when no such word is found)
   # (a runner that found only options where its program goes, npm exec --$(echo yes git push),
@@ -1368,7 +1390,8 @@ def seg_launch($raw; $val; $cx; $d):
      # (soft only while what runs past its wrappers is no interpreter, shell, runner or launcher)
      | $cur + {env: ($cur.env + $sw.env), sudo: ($cur.sudo or $sw.sudo), xargs: ($cur.xargs or $sw.xargs or ($x.fed // false)),
                soft: ($x.soft and (($wr.w[0] // "") | launch_word | not)),
-               wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: [], ng: true}
+               wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: [],
+               ng: (($cur.ng // false) or ($sw.cd // false) or ($x.nd // false) or $rd)}
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
      # (a program a fetching launcher runs may be a package from the registry, npx git -C $DIR
      # status: no inherited variable is one word in it)
@@ -1381,8 +1404,8 @@ def seg_launch($raw; $val; $cx; $d):
      | ($w[$j] | if startswith("@") then sub("(?<=.)@[^@/]*$"; "") else split("/") | (last // "") end) as $pn
      | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true, ng: true}),
     (($w | runner_script($val)) as $sc
-     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc, ng: true}),
-    ($ex[] | select(.script != null) | {script: .script, only: true, ng: true}),
+     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc, ng: (($base.ng // false) or $rd)}),
+    ($ex[] | select(.script != null) | {script: .script, only: true, ng: ((.nd // false) or ($base.ng // false) or $rd)}),
     # (hub read as git, besides its own reading: hub push --force origin main is a push)
     (select(.head == "hub") | $base | del(.unread, .valx) | .path = "git" | .head = "git" | seg_launch($raw; $val; $cx; $d + 1)),
     (select(.head | IN("node", "nodejs", "bun", "tsx", "ts-node"))
@@ -1390,7 +1413,7 @@ def seg_launch($raw; $val; $cx; $d):
      | (.args[$k] | pm_script) as $pm | select($pm != null)
      # (its path is the package manager, so what reads a launcher by its first word, runner_sh's
      # --call, reads node .../npx-cli.js --call '...' as npx --call '...')
-     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: $pm, head: $pm, args: .args[($k + 1):], redirs: [], ins: [], ng: true}
+     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: $pm, head: $pm, args: .args[($k + 1):], redirs: [], ins: [], ng: ($base.ng // false)}
      | seg_launch($raw[($k + 1):]; $val[($k + 1):]; $cx; $d + 1))
   end;
 # One command from its tokens and their values (<vals>), with the line's variables (<cx>); none
@@ -1944,8 +1967,9 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   # (a line that sets such a variable anywhere gets no grant: it may aim the call elsewhere; nor a gh
   # PR call with bundled short flags, where -dR <repo> or -dH <branch> would pass unseen; nor a
   # command xargs or find feeds words to: echo main | xargs git push origin)
-  # (nor one a runner or launcher runs, git submodule foreach, npm explore, uv run, ..., or one past
-  # a wrapper's directory option, env -C dir: it may run in another repository, as git -C dir may)
+  # (nor one run in another directory: by git submodule foreach, npm explore or find -execdir, past
+  # a runner's directory option, pnpm -C dir or uv run --directory dir, or past a wrapper's, env -C
+  # dir: it may run in another repository, as git -C dir may; seg_launch's and seg_cmd's ng)
   | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) or ($s.xargs // false) or ($s.ng // false) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"

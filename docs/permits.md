@@ -173,10 +173,13 @@ machine is still a card. So is a line whose other commands the local rule would 
 `github.com/owner/repo` or its URL), and a gh PR call with bundled short flags (`-dR`, `-dH`)
 gets no grant. Nor does a line that sets a `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or
 `XDG_CONFIG_HOME` (`export GH_REPO=…`, `GIT_DIR=…; export GIT_DIR`), other than a pager, editor,
-tracing, author or `GIT_SSH_COMMAND` setting. Nor does a command a runner or launcher runs
-(`git submodule foreach`, `npm explore`, `uv run`, `npx`, ...), or one past a wrapper's directory
-option in any spelling (`env -C dir`, `env -Cdir`, `env --chdir=dir` or a prefix of it, `sudo -D
-dir`), or a script either one runs: it may run in another repository, as `git -C` may.
+tracing, author or `GIT_SSH_COMMAND` setting. Nor does a command run in another directory:
+by `git submodule foreach`, `npm explore` or `find -execdir`, past a runner's directory option
+(`pnpm -C dir`, `pnpm --dir dir`, `uv run --directory dir`, `npm --prefix dir`, `yarn --cwd dir`,
+`bun --cwd dir`, `poetry -C dir`, `pdm -p dir`, `mise -C dir`), or past a wrapper's in any spelling
+(`env -C dir`, `env -Cdir`, `env --chdir=dir` or a prefix of it, `sudo -D dir`), or a script one
+of these runs: it may run in another repository, as `git -C` may. Any other push a runner runs
+keeps the grant (`pnpm git push origin <branch>`, `uv run git push origin <branch>`).
 `prod-read`
 cannot tell which host is production; it judges what a call does, not where it goes. A word
 that is only a variable (`$OPTS`) is never trusted, but a variable inside a word
