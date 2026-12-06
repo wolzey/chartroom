@@ -135,13 +135,16 @@ are stable from 0.1.0.
   untyped event is still read, and marked guessed. A declared type beats plan-like wording.
   A blocked or failed line is a do even when it uses plan wording. Plan wording is a guessed
   approve only on a decision. An explicit class of plan is an approve and not a guess. An
-  explicit human needs flag is not a guess. A report that says Need:, and has no typed card
-  on that ask, is a guessed do. A decision that says Need:, and has no options, is not.
+  explicit human needs flag is not a guess. A report that says Need: is a guessed do on the
+  review row, and a card linked to that done does not replace the guess. A decision that
+  says Need:, and has no options, is not.
 - A typed card stays open until it is answered, withdrawn by name (`chartroom ask withdraw`),
   or its task is closed. Only an answer settles a card, and it settles only that card.
-  Accept refuses while a card on that task is still open. Close withdraws the open typed
-  cards. Accept refuses first, so a card that blocked it stays open. On a store home,
-  accepting several finished tasks waits while a typed card is open.
+  Accept records Got it on a read linked to that done. A do, choose, or approve linked to
+  that done still blocks Accept, and the message names the card. Accept all skips those
+  rows. Close withdraws the open typed cards. Accept refuses first, so a card that blocked
+  it stays open. On a store home, accepting several finished tasks records Got it on each
+  such read.
 - `chartroom steer <id> --answers <q-id> "<words>"` steers and records that card answered
   via the sender, and only that card. A plain steer records no answer. A progress line
   leaves a card open. A second-mate steer refuses `--answers`.
@@ -157,11 +160,14 @@ are stable from 0.1.0.
   ask, and a progress or waiting line leaves that link in place. A card posted while an
   older ask is still open moves to the next ask, so that ask shows once. A progress report,
   a steer, or a new dispatch leaves it on the older ask. A card with no link stays open and
-  can still bind. With no ask open, a card posted from outside the worker is its own item.
+  can still bind, except an unlinked worker card with a progress line before a later done:
+  that done does not bind it and supersedes it. Only a card posted after the last progress
+  line binds to the done. With no ask open, a card posted from outside the worker is its
+  own item.
 - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
   linked to that row's current ask. Any other open card on that task is its own item. A
-  typed card linked to a done ask folds onto the review row, shows once, and is not guessed.
-  The review row stays for Accept.
+  card linked to a done stays its own item on the desk and in the ticket. The review row
+  stays for Accept and does not carry that card.
 - A folded row takes its group from the declared type. Kind becomes approve when that type
   is approve. A review row stays kind review, and a blocked row stays kind blocked. A card
   on its own uses decide or approve as its kind. A cold review's card stays off the desk

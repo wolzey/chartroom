@@ -251,16 +251,19 @@ def fold_questions:
 # and a breaking task stays even when its card is listed.
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
-# A typed card folds onto the ask it was posted for, including a review row's current ask.
-# A row folds at most one card, the one linked to its current ask (the oldest still open,
-# or the last when every one is answered). On that row the group, and kind where the app
-# keys on it, come from the declared type. A review row stays kind review, so Accept
-# remains, and the folded card is not guessed and is not also its own item. An untyped
-# review row still guesses. Answering a live row marks it sent. Any other open,
-# non-withdrawn card on that task is its own item, so it keeps its own returns and its
-# option order. An inbox card is its own item even when it names a task. A card linked
-# to the current ask of a task whose row is not on the desk stays off with that row. When a
-# listed permission card replaces the task row, it carries that same one card.
+# A typed card folds onto the ask it was posted for, except a review row. A card linked
+# to a done stays its own item on the desk and in the ticket. The review row stays kind
+# review, so Accept remains, and it does not carry that card's questions or controls.
+# pending names the open linked card that still blocks Accept all: the first open
+# non-read, or the first open card when every one is a read. A live row folds at most
+# one card, the one linked to its current ask (the oldest still open, or the last when
+# every one is answered). On that row the group, and kind where the app keys on it,
+# come from the declared type. An untyped review row still guesses. Answering a live
+# row marks it sent. Any other open, non-withdrawn card on that task is its own item,
+# so it keeps its own returns and its option order. An inbox card is its own item even
+# when it names a task. A card linked to the current ask of a task whose row is not on
+# the desk stays off with that row. When a listed permission card replaces the task
+# row, it carries that same one card.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
@@ -273,10 +276,18 @@ def fold_questions:
        else [$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
          | sort_by([.asked_at // "", .id // ""])
        end) as $linked
-    | (if ($linked | length) > 0 then
+    | (if $t.status == "review" or ($linked | length) == 0 then {decl: false, card: null, cards: [], ty: null}
+       else
          ($linked | primary_card) as $card
          | {decl: true, card: $card, cards: [$card], ty: ($card.questions[0].type // $card.type)}
-       else {decl: false, card: null, cards: [], ty: null} end) as $decl
+       end) as $decl
+    # Accept all cannot see a card that is its own item. pending is only that signal.
+    | (if $t.status != "review" then null
+       else
+         ([$linked[] | select((.answer.at // null) == null)]) as $open
+         | ([$open[] | select((.questions[0].type // .type) != "read")][0] // $open[0] // null) as $p
+         | if $p == null then null else {id: $p.id, type: ($p.questions[0].type // $p.type)} end
+       end) as $pending
     | (if $t.status == "review" then
          {kind: "review", group: "read",
           sub: (if ($t.prs | length) > 0 then "PR to review" elif $t.has_report then "report to read" else "awaiting review" end),
@@ -308,7 +319,8 @@ def fold_questions:
              at: ($it.asked_at // $t.last_at), breaking: $t.breaking, held: $t.held,
              prs: $t.prs, has_report: $t.has_report, files: $t.files, intent: $t.intent,
              artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route != "desk")],
-             live: $t.live, state: $t.state}),
+             live: $t.live, state: $t.state}
+             | if $pending == null then . else . + {pending: $pending} end),
        fold: ($decl.cards | map(.id))}] as $desk_built
 # A listed permission card that replaced the task row carries that ask's typed cards.
 # A card still in holding does not, and neither does a permit beside a task row that is

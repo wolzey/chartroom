@@ -1900,8 +1900,9 @@ cmd_accept() {
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
+  ask_settle_done_reads "$id" || die "cannot accept $id: the read card could not be settled"
   if parent_open_ask_reason "$id"; then
-    die "cannot accept $id: $TASK_OPEN_ASK"
+    die "cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")"
   fi
   if [[ $skip -eq 1 ]]; then
     meta_set "$id" review_skipped 1
@@ -1934,8 +1935,10 @@ accept_many() {
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
+    ask_settle_done_reads "$id" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+    cards="$(asks_json)"
     if parent_open_ask_reason "$id" "$inbox" "$cards" "$shorts"; then
-      echo "chartroom: $a: cannot accept $id: $TASK_OPEN_ASK" >&2; rc=1; continue
+      echo "chartroom: $a: cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")" >&2; rc=1; continue
     fi
     if ! review_ready "$id"; then echo "chartroom: $(review_wait_reason "$id")" >&2; rc=1; continue; fi
     accepted+=("$id")
@@ -1944,9 +1947,10 @@ accept_many() {
   if [[ -n "$lines" ]]; then
     printf '%s' "$lines" | store_py events-add "${STORE_HOME_ARGS[@]}" || die "the store did not take the accepts: none of the store tasks were accepted"
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
-    # A single accept goes through log_event. The guard above already refused while a card
-    # on this task was open, so the accepted note finds none of those. The store write above
-    # does not run that release, so run it once the lines are kept.
+    # A single accept goes through log_event. A read linked to the done was settled above,
+    # and the guard refused while any other card was open, so the accepted note finds none
+    # of those. The store write above does not run that release, so run it once the lines
+    # are kept.
     local sid skind stext
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue

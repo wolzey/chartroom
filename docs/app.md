@@ -67,9 +67,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     output. An older event with no type is still shown, and marked guessed.
   - A typed card stays open until it is answered, withdrawn by name, or its task is closed. Only
     an answer settles a card, and it settles only that card. Answering one card leaves the others.
-  - Accept refuses while a card on that task is still open, and while a cold review has a card on
-    the desk. Close withdraws every open typed card on the task. Accept refuses first, so a card
-    that blocked it is still open when Accept stops.
+  - Accept records Got it on a read card linked to that done. A do, choose, or approve card
+    linked to that done still blocks Accept, and the message names the card. Accept all skips
+    those rows. Close withdraws every open typed card on the task. Accept refuses first, so a
+    card that blocked it is still open when Accept stops. A cold review's card on the desk
+    still blocks Accept.
   - A worker session cannot answer a card. When relaying the commander's answer to a typed ask,
     the XO uses `chartroom steer <id> --answers <q-id> "<their words>"`: it steers and records
     that card answered via the sender, and only that card.
@@ -86,11 +88,13 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     and a progress or waiting line leaves that link in place. A card posted while an older ask is
     still open moves to the next ask, so that ask shows once. A progress report, a steer, or a
     new dispatch leaves it on the older ask. Once that card sits on the ask logged after it, a
-    later ask does not take it. A card with no link stays open and can still bind.
+    later ask does not take it. A card with no link stays open and can still bind. An unlinked
+    worker card is not bound to a later done when a progress line sits between them: that done
+    supersedes it. Only a card posted after the last progress line binds to the done.
   - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
-    linked to that row's current ask. Any other open card on that task is its own item. A typed
-    card linked to a done ask folds onto the review row, shows once, and is not guessed. The
-    review row stays for Accept.
+    linked to that row's current ask, except a review row: a card linked to a done stays its
+    own item on the desk and in the ticket. The review row stays for Accept and does not
+    carry that card.
   - Questions on a JSON card that carry a type must share one type, and that type becomes the
     card's type. Mixed types are refused: post one card per type. A question with no type stays
     the older free-text card.
@@ -110,8 +114,9 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     own uses decide or approve as its kind.
   - A blocked or failed line is a do even when the words look like a plan. Plan wording is a
     guessed approve only on a decision. An explicit class of plan is an approve and not a guess.
-    An explicit human needs flag is not a guess. A report that says Need:, and has no typed card
-    on that ask, is a guessed do. A decision that says Need:, and has no options, is not.
+    An explicit human needs flag is not a guess. A report that says Need: is a guessed do on
+    the review row. A card linked to that done is its own item and does not replace that
+    guess. A decision that says Need:, and has no options, is not.
   - Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
     or a trailing `RECOMMENDED`, one per question at most. An ask with several questions is a
     grilling round, answered on its own page and submitted together. The first answer wins, from

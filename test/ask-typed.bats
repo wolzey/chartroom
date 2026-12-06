@@ -363,17 +363,16 @@ JSON
   printf '# Report\n\nThe note.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
   s="$(cr app snapshot --json)"
   open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
-  # The read card is linked to the done ask, so the review row shows it once and does not guess.
-  [ "$(jq 'length' <<<"$open")" -eq 1 ]
-  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"review", type:"read", guessed:false, card:$q}]')" ]
-  [ "$(jq --arg q "$q" '[.[] | select(.id == $q)] | length' <<<"$open")" -eq 0 ]
+  # The read stays its own item. The review row does not carry it, and Accept records Got it.
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "task") | {kind, card, pending}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"review", card:null, pending:{id:$q, type:"read"}}]')" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card" and .id == $q) | .answer.controls]' <<<"$open")" = '[["Got it"]]' ]
   [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
-  run cr accept "$id"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"open question card ($q)"* ]]
-  cr ask withdraw "$q" "no longer needed" >/dev/null
   cr accept "$id" >/dev/null
-  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.via')" = commander ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.answers[0].choice')" = "Got it" ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn // false')" = false ]
+  ! grep -q 'steered:' "$CHARTROOM_HOME/tasks/$id/events.log"
 
   # Posted after done, which is the order once the finish line is already on the desk.
   id2="$(TITLE="Turn the flag" new_task --backend command --command true)"
@@ -383,10 +382,80 @@ JSON
   q2="$(cr ask "$id2" do "Turn the flag on in the console")"
   s2="$(cr app snapshot --json)"
   one="$(jq -c --arg id "$id2" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s2")"
-  # Posted onto the done ask, so it folds onto the review row and is not guessed.
-  [ "$(jq 'length' <<<"$one")" -eq 1 ]
-  [ "$(jq -c --arg q "$q2" '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card}]' <<<"$one")" = "$(jq -nc --arg q "$q2" '[{kind:"review", type:"do", guessed:false, card:$q}]')" ]
+  # Linked to the done, so it is its own item. Accept of a do still refuses and names it.
+  [ "$(jq 'length' <<<"$one")" -eq 2 ]
+  [ "$(jq -c --arg q "$q2" '[.[] | select(.type == "task") | {kind, card, pending}]' <<<"$one")" = "$(jq -nc --arg q "$q2" '[{kind:"review", card:null, pending:{id:$q, type:"do"}}]')" ]
+  [ "$(jq -c --arg q "$q2" '[.[] | select(.type == "card" and .id == $q) | .answer.controls]' <<<"$one")" = '[["Done it","Couldn'"'"'t do it"]]' ]
   [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
+  run cr accept "$id2"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$q2 (do) still needs an answer: Turn the flag on in the console"* ]]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer')" = null ]
+}
+
+@test "a read linked to a done stays its own item and accept records Got it" {
+  id="$(TITLE="Read the flag" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" read "The flag is on in staging")"
+  unset CHARTROOM_TASK
+  cr event "$id" done "The flag is on in staging. Need: a look"
+  printf '# Report\n\nThe flag.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "task") | {kind, card, pending}]' <<<"$open")" = "$(jq -nc --arg q "$q" '[{kind:"review", card:null, pending:{id:$q, type:"read"}}]')" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card" and .id == $q) | .answer.controls]' <<<"$open")" = '[["Got it"]]' ]
+  cr accept "$id" >/dev/null
+  [ "$(cr ask show "$q" --json | jq -r '.answer.via')" = commander ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.answers[0].choice')" = "Got it" ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn // false')" = false ]
+  [ "$(cr ask show "$q" --json | jq -c '.answer.answers')" != '[]' ]
+  ! grep -q 'steered:' "$CHARTROOM_HOME/tasks/$id/events.log"
+}
+
+@test "an unlinked worker card before a progress line is not bound to the done" {
+  id="$(TITLE="Ship the bins" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  sleep 1
+  cr event "$id" progress "Got past it myself"
+  sleep 1
+  cr event "$id" done "Shipped the bins."
+  printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.via')" = xo ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q" --json | jq -c '.answer.answers')" = '[]' ]
+  [[ "$(cr ask show "$q" --json | jq -r '.answer.note')" == "superseded by the done ev-$id-"* ]]
+  s="$(cr app snapshot --json)"
+  [ "$(jq 'length' <<<"$(card_hits "$s" "$q")")" -eq 0 ]
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -c '.[0] | {kind, card}' <<<"$open")" = '{"kind":"review","card":null}' ]
+  cr accept "$id" >/dev/null
+
+  # Posted after the progress line, so the done binds it and keeps it.
+  id2="$(TITLE="Ship the spare" new_task --backend command --command true)"
+  dispatch_mark "$id2"
+  cr event "$id2" progress "Got past it myself"
+  sleep 1
+  export CHARTROOM_TASK="$id2"
+  q2="$(cr ask "$id2" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q2" --json | jq -r '.for // "none"')" = none ]
+  sleep 1
+  cr event "$id2" done "Shipped the bins."
+  printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$id2/report.md"
+  [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer')" = null ]
+  run cr accept "$id2"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"$q2 (do) still needs an answer: Plug the lead back in"* ]]
 }
 
 @test "a card already tied to an earlier ask stays open when done lands" {
@@ -961,7 +1030,7 @@ JSON
   [ "$(cr app snapshot --json | jq -c --arg id "$id2" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed}')" = '{"kind":"approve","type":"approve","guessed":false}' ]
 }
 
-@test "accepting finished tasks on a store home waits until their typed cards are withdrawn" {
+@test "accepting finished tasks on a store home records Got it on a read linked to the done" {
   command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null || skip "no python3 with sqlite3"
   export CHARTROOM_DB="$BATS_TEST_TMPDIR/state/chartroom/chartroom.db"
   cr init >/dev/null
@@ -983,16 +1052,13 @@ JSON
   [[ "$(cr ask show "$q1" --json | jq -r .for)" == ev-"$id1"-* ]]
   [[ "$(cr ask show "$q2" --json | jq -r .for)" == ev-"$id2"-* ]]
   run cr accept "$id1" "$id2"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"open question card"* ]]
-  [ "$(cr ask show "$q1" --json | jq -r '.answer')" = null ]
-  [ "$(cr ask show "$q2" --json | jq -r '.answer')" = null ]
-  cr ask withdraw "$q1" "no longer needed" >/dev/null
-  cr ask withdraw "$q2" "no longer needed" >/dev/null
-  run cr accept "$id1" "$id2"
   [ "$status" -eq 0 ]
-  [ "$(cr ask show "$q1" --json | jq -r '.answer.withdrawn')" = true ]
-  [ "$(cr ask show "$q2" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$q1" --json | jq -r '.answer.via')" = commander ]
+  [ "$(cr ask show "$q1" --json | jq -r '.answer.answers[0].choice')" = "Got it" ]
+  [ "$(cr ask show "$q1" --json | jq -r '.answer.withdrawn // false')" = false ]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer.via')" = commander ]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer.answers[0].choice')" = "Got it" ]
+  [ "$(cr ask show "$q2" --json | jq -r '.answer.withdrawn // false')" = false ]
 }
 
 @test "the skill answers one card with steer --answers and leaves a plain steer open" {
@@ -1300,9 +1366,11 @@ pin_device() { # <id>
   [[ "$output" != *"steered"* ]]
   [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" = review ]
   s="$(cr app snapshot --json)"
-  [ "$(jq -r --arg id "$id" '[.needs[] | select(.task == $id)] | length' <<<"$s")" -eq 1 ]
-  [ "$(jq -c --arg id "$id" --arg q "$q" '.needs[] | select(.task == $id) | {kind, type: .answer.type, guessed: .answer.guessed, card, sent, controls: (.answer.controls | length), as: .answer.sent}' <<<"$s")" = "$(jq -nc --arg q "$q" '{kind:"review", type:"read", guessed:false, card:$q, sent:null, controls:0, as:true}')" ]
-  [ "$(jq -r --arg id "$id" '.needs[] | select(.task == $id) | .answer.answered_at' <<<"$s")" != null ]
+  # The answered card is its own item. The review row stays, with Accept, and is not marked sent.
+  [ "$(jq -r --arg id "$id" '[.needs[] | select(.task == $id)] | length' <<<"$s")" -eq 2 ]
+  [ "$(jq -c --arg id "$id" '.needs[] | select(.task == $id and .type == "task") | {kind, card, sent}' <<<"$s")" = '{"kind":"review","card":null,"sent":null}' ]
+  [ "$(jq -c --arg q "$q" '.needs[] | select(.id == $q) | {controls: (.answer.controls | length), as: .answer.sent}' <<<"$s")" = '{"controls":0,"as":true}' ]
+  [ "$(jq -r --arg q "$q" '.needs[] | select(.id == $q) | .answer.answered_at' <<<"$s")" != null ]
 }
 
 @test "a decision that says Need: is not a do" {

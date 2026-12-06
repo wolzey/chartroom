@@ -111,6 +111,15 @@ test("finished work: what got done first, its parts one a line; one that still a
     answer: { type: "do", guessed: false } });
   assert.strictEqual(typed.asks, true);
   assert.strictEqual(typed.guessed, false);
+  // a card linked to the done is its own item; pending is what Accept all reads
+  const pendingRead = M.view({ type: "task", kind: "review", title: "T", summary: "done: Needs a call",
+    pending: { id: "q-read", type: "read" } });
+  assert.strictEqual(pendingRead.asks, false);
+  assert.strictEqual(pendingRead.guessed, true);
+  const pendingDo = M.view({ type: "task", kind: "review", title: "T", summary: "done: shipped",
+    pending: { id: "q-do", type: "do" } });
+  assert.strictEqual(pendingDo.asks, true);
+  assert.strictEqual(pendingDo.guessed, false);
   // the notification's body never repeats its title
   const n = M.notice(Object.assign({ key: "acme:i-1", home: "acme", group: "decide", summary: "Ship it? Also: the date" },
     { view: M.view({ type: "inbox", kind: "inbox", title: "Ship it? Also…", text: "Ship it? Also: the date" }) }));
