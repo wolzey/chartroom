@@ -269,19 +269,25 @@ are stable from 0.1.0.
   - **An expansion glued into an option word** (`npm --workspace=$(echo pkg publish)`,
     `git -$(echo -no-pager push)`, `git --attr-source=$(...)`, `env -$(echo i git push ...)`, `nice -n$(...)`,
     `stdbuf -o$(...)`, `timeout -s$(...)`), or before the program a runner runs (`npm exec --$(echo yes git push)`,
-    `uv run -$(echo q git push)`, allowed on main), cards unless quoted.
+    `uv run -$(echo q git push)`, allowed on main), cards unless quoted. That includes the glued `make -j$(nproc)
+    test`, which now cards `commander:elsewhere` on both hooks (`make -j$(echo 4 deploy)` runs a deploy); write
+    `make -j"$(nproc)" test` or `make -j8 test`.
   - **npm's abbreviations.** npm takes a command by any prefix that names only it, and by camelCase: `npm exe git
     push`, `npm own add`, `npm explo`, `npm distTag` now read as `exec`, `owner`, `explore` and `dist-tag`, the way
     npm 11 does.
   - **xargs supplying the verb or the command** (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`) is
     unread, as is the path find's `-execdir` or fd's `-x` puts in a command's `{}`. A grant never covers a command
-    xargs, find or fd feeds (`echo main | xargs git push origin` with the push grant).
+    xargs, find or fd feeds (`echo main | xargs git push origin` with the push grant). A shell's `-c` script that holds
+    xargs's replace string or find's or fd's `{}` (`printf push | xargs -I{} sh -c 'git {} --force origin main'`,
+    `fd -x sh -c 'git {} ...'`) ran with no card at `PreToolUse`, as on main: it is unread now, even for a harmless
+    command (`ls | xargs -I{} sh -c 'wc -l {}'`). Pass the path as an argument (`sh -c '...' _ {}`) to keep it read.
   - **A precommand wrapper's option value** was read as the command: `nice -n 5 git push`, `timeout -s KILL 5 git
     push` and `xargs -n 1 git push` ran with no card at `PreToolUse`. The command past the value is read now, and the
     value is still read as a command too, so `nice -n 5 true` keeps its card. `env -S '...'` is unread.
-  - **A Python or Ruby runner's program**: `uv run`, `uvx`, `poetry run`, `pipenv run`, `pdm run`, `hatch run`,
-    `rye run` and `bundle exec` give it its direct verdict (`uv run git push` is a push, `uv run -m twine upload` an
-    upload).
+  - **A Python or Ruby runner's program**: `uv run`, `uvx` and `uv tool run`, `poetry run`, `pipenv run`, `pdm run`,
+    `hatch run` and `hatch env run`, `rye run`, and `bundle exec` or `bundler exec` give it its direct verdict (`uv run
+    git push` is a push, `uv run -m twine upload` an upload). `uv tool run --from twine twine upload` was allowed on
+    main at both hooks.
   - **Other launchers**: `mise exec|x`, `asdf`, `rbenv` and the other version managers' `exec`, `rustup run`,
     `nix run`, `nix shell -c`, `nix-shell --run`, `direnv exec`, `dotenv`, `dotenvx run`, `npm explore`, `yarn exec`,
     `bun exec`, `deno run npm:<package>`, find's `-exec` and fd's `-x`.

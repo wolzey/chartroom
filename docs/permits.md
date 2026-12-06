@@ -284,7 +284,9 @@ All the rules live in one file. **First match wins:**
   `git -$(echo -no-pager push)`, `nice -n$(echo 5 git push)`, and before the program a runner or
   launcher runs, `npm exec --$(echo yes git push)`, `uv run -$(echo q git push)`. In an option's name
   (`-$(...)`, `--no-pager$(...)`) the command is unread; in its value (`--opt=$(...)`,
-  `-n$(...)`) the value cannot be read (below). Quoted, it is one word.
+  `-n$(...)`) the value cannot be read (below). Quoted, it is one word. This includes
+  `make -j$(nproc) test`, which cards `commander:elsewhere` on both hooks
+  (`make -j$(echo 4 deploy)` runs a deploy). Write `make -j"$(nproc)" test` or `make -j8 test`.
 - The value a reader skips must be one word. An unquoted expansion there can split into the verb
   or vanish so the next word takes the slot (`npm -w $(echo pkg publish)`,
   `W=x; git -C ${W#x} . push`), and so can a glob with no `/`. Such a value cards
@@ -336,10 +338,13 @@ All the rules live in one file. **First match wins:**
     it fetches, not the wrapper: both card as packages the policy does not list. The words past
     either are still read as a command, so `npx time git push` and `npx @evil/git push` are
     still pushes.
-  - **A Python or Ruby runner** does the same: `uv run`, `uvx`, `poetry run`, `pipenv run`,
-    `pdm run`, `hatch run`, `rye run` and `bundle exec`. `uv run git push` and
-    `bundle exec git push` card as a push. A program the policy does not list stays local, as
-    without the runner (`uv run ruff check .`, `bundle exec rspec`).
+  - **A Python or Ruby runner** does the same: `uv run`, `uvx` and its long form
+    `uv tool run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`,
+    `rye run`, and `bundle exec` (or `bundler exec`). `uv run git push`,
+    `uv tool run twine upload` and `bundle exec git push` card as a push or an upload. A program
+    the policy does not list stays local, as without the runner (`uv run ruff check .`,
+    `bundle exec rspec`); `bundler` itself is not listed, so `bundler exec rspec` still cards as
+    unlisted.
   - **Any runner's interpreter, shell, runner or precommand wrapper** is read strictly:
     `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
     `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code. A
@@ -373,6 +378,13 @@ All the rules live in one file. **First match wins:**
     (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`), the command is unread;
     elsewhere (`echo x | xargs git log`) it is an argument. The same goes for the path
     `find -exec|-execdir|-ok` and `fd -x|-X` give a command in its `{}`.
+  - **A shell script that holds such a string** is code the line cannot read, wherever the string
+    falls in it: `printf push | xargs -I{} sh -c 'git {} --force origin main'` pushes. A shell's
+    `-c` script that holds xargs's replace string (`-I R`, `-i`, `--replace`), or find's or fd's
+    `{}` (and fd's `{/}`, `{//}`, `{.}`, `{/.}`), is unread, even for a harmless command
+    (`ls | xargs -I{} sh -c 'wc -l {}'`). Pass the path as an argument instead
+    (`find . -exec sh -c 'wc -l "$1"' _ {} \;`), which reads as before. A runner's or launcher's
+    own script that holds it (`npx -c`, `mise exec -c`, `nix-shell --run`) is unread too.
   - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
     `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
