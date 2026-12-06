@@ -354,7 +354,8 @@ are stable from 0.1.0.
     window under `CHARTROOM_USAGE_LIMIT_PCT`, clears it, a "monthly spend limit" (extra-usage
     cap) stop included. The agent's state follows its windows again. The stop is kept in the
     record as `cleared_hit` with the reading that cleared it; it is no longer sent in a node's
-    heartbeat, and a later failed reading never brings it back. A reading still at the limit, a
+    heartbeat, the brain keeps it as `cleared_hit` too when a node clears its own, and a later
+    failed reading never brings it back. A reading still at the limit, a
     failed one, or one taken before the stop clears nothing.
   - A machine with no reading of its own since the stop (an enrolled node whose device agent
     cannot find the agent, or whose reads have failed since) is judged by the other machines'
