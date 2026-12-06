@@ -3362,6 +3362,25 @@ permission|["push-branch"]|card commander:outward|echo main | xargs git push ori
 pre-tool|["push-branch"]|card commander:outward|echo main | xargs git push origin
 permission|["push-branch"]|card commander:outward|echo --force | xargs git push origin cap/x
 permission|["open-pr","merge-auto"]|card commander:outward|echo 5 | xargs gh pr merge --auto --squash
+# a shell script that holds xargs's replace string, or find's or fd's {}, is code the line cannot read
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} sh -c 'git {} --force origin main'
+permission|[]|card commander:elsewhere|printf push | xargs -I{} sh -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|printf push | xargs -i sh -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I % sh -c 'git % --force origin main'
+pre-tool|[]|card commander:elsewhere|printf push | xargs --replace=R sh -c 'git R --force origin main'
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} bash -c "git {} --force origin main"
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} sh -c "git '{}' --force origin main"
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} env sh -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|printf publish | xargs -I{} sh -c 'npm {}'
+pre-tool|[]|card commander:elsewhere|touch push; fd -x sh -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|fd -x sh -c 'git {/} --force origin main'
+pre-tool|[]|card commander:elsewhere|find . -name push -exec sh -c 'git {} --force origin main' ;
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} npx -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|printf push | xargs -I{} nix-shell --run 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|fd -x mise exec -c 'git {} --force origin main'
+pre-tool|[]|card commander:elsewhere|ls | xargs -I{} sh -c 'wc -l {}'
+pre-tool|[]|none none|find . -name '*.ts' -exec sh -c 'wc -l "$1"' _ {} ;
+pre-tool|[]|none none|ls | xargs -I{} cat {}
 permission|[]|allow local:bash|echo x | xargs git log
 permission|[]|allow local:bash|ls | xargs -I{} cat {}
 permission|[]|allow local:bash|find . -name '*.md' | xargs grep -l foo

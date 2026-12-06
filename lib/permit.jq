@@ -1326,10 +1326,23 @@ def sh_scripts:
          else .w[.w | length] = ($g.t[$i] | unq) | .v[.v | length] = $val end)) as $x
   | ({w: $x.w, env: [], sudo: false, xargs: false} | strip_wrappers | .w | length) as $rest
   | (($x.w | length) - $rest) as $k
+  # (what fills a word before the shell runs it: an xargs's replace string, -I R, -i or
+  # --replace, and find's or fd's {}, and fd's {/} {//} {.} {/.}; at, where its filler stands)
+  | ([range(0; $x.w | length) as $p | select($x.w[$p] | split("/") | last == "xargs")
+      | ({w: $x.w[$p:], env: [], sudo: false, xargs: false} | strip_wrappers | .xr // empty) as $s
+      | {at: $p, s: $s}]
+     + [range(0; $x.w | length) as $p | select($x.w[$p] | split("/") | last | IN("find", "fd", "fdfind"))
+        | {at: $p, re: "%braces%|\\{/?/?\\.?\\}"}]) as $fill
   | (range(0; $x.w | length) as $i
      | select(($x.w[$i] | split("/") | last) | IN(shells[]))
      | first(range($i + 1; $x.w | length) as $j | select($x.w[$j] | test("^-[A-Za-z]*c$")) | $j) as $j
-     | select($j + 1 < ($x.w | length)) | $x.v[$j + 1]),
+     | select($j + 1 < ($x.w | length))
+     | $x.v[$j + 1],
+       # (a script that holds such a string is code the line cannot read: xargs -I{} sh -c 'git
+       # {} --force origin main' pushes when its input is push. A word no line resolves marks it
+       # unread, as xargs's verb does.)
+       (select(any($fill[] | select(.at < $i); . as $f | any($x.w[$j + 1], $x.v[$j + 1];
+          if $f.s != null then contains($f.s) else test($f.re) end))) | xin)),
     (if any($x.w[]; split("/") | last | IN(shells[])) then range(0; $x.w | length) as $i | select($x.w[$i] == "<<<") | $x.v[$i] else empty end),
     (if $k < ($x.w | length) and $x.w[$k] == "eval" then $x.v[$k + 1:] | join(" ") else empty end);
 def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], ins: [], unread: true};
