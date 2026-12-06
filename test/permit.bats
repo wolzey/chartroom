@@ -3414,7 +3414,7 @@ permission|[]|card commander:outward|uv tool run git push --force origin main
 pre-tool|[]|card commander:outward|uv tool run git push --force origin main
 pre-tool|[]|card commander:outward|uv tool --offline run git push --force origin main
 pre-tool|[]|card commander:outward|uv tool uvx git push --force origin main
-permission|[]|allow local:bash|uv tool run ruff check .
+permission|[]|card commander:unlisted|uv tool run ruff check .
 permission|[]|allow local:bash|uv tool install ruff
 # bundler is bundle's own name; hatch env run runs a command as hatch run does
 permission|[]|card commander:outward|bundler exec git push --force origin main
@@ -3608,14 +3608,131 @@ pre-tool|[]|card commander:elsewhere|npm --prefix $DIR install
 pre-tool|[]|card commander:elsewhere|kubectl -n $NS delete pod x
 pre-tool|[]|card commander:elsewhere|gh -R $REPO pr merge 1
 pre-tool|[]|card commander:elsewhere|nice -n $N git reset --hard
+# cold review 3, F1: RubyGems' version word and bundler's e, ex and exe are read past; a runner's
+# first word that is none of its commands is unread (bundler runs bundler-<word>, and poetry and
+# bundler take a command by a prefix: poetry ru is poetry run)
+permission|[]|card commander:outward|bundle _1.17.2_ exec git push --force origin main
+pre-tool|[]|card commander:outward|bundle _1.17.2_ exec git push --force origin main
+permission|[]|card commander:outward|bundler _2.5.0_ exec git push --force origin main
+permission|[]|card commander:outward|bundle e git push --force origin main
+pre-tool|[]|card commander:outward|bundle e git push --force origin main
+permission|[]|card commander:outward|bundle ex git push --force origin main
+permission|[]|card commander:outward|bundle exe git push --force origin main
+permission|[]|card commander:outward|bundle _1.17.2_ exec rake release
+permission|[]|card commander:outward|bundle e rake release
+permission|[]|card commander:elsewhere|bundle zz exec git push --force origin main
+pre-tool|[]|card commander:elsewhere|bundle zz exec git push --force origin main
+permission|[]|card commander:elsewhere|bundle --verbose _1.17.2_ exec git push --force origin main
+permission|[]|card commander:elsewhere|bundle zz
+permission|[]|card commander:elsewhere|uv zz run git push --force origin main
+permission|[]|card commander:elsewhere|poetry ru git push --force origin main
+pre-tool|[]|card commander:elsewhere|poetry ru git push --force origin main
+pre-tool|[]|card commander:elsewhere|pdm zz git push --force origin main
+pre-tool|[]|card commander:elsewhere|pipenv zz git push --force origin main
+pre-tool|[]|card commander:elsewhere|hatch zz git push --force origin main
+pre-tool|[]|card commander:elsewhere|rye zz git push --force origin main
+pre-tool|[]|card commander:elsewhere|pipx zz git push --force origin main
+pre-tool|[]|card commander:elsewhere|corepack yarnpkg npm publish
+permission|[]|allow local:bash|bundle _1.17.2_ exec rspec
+permission|[]|allow local:bash|bundle _1.17.2_ install
+permission|[]|allow local:bash|bundle e rspec
+permission|[]|allow local:bash|bundle -r 3 install
+permission|[]|allow local:bash|bundle check
+permission|[]|allow local:bash|uv sync
+permission|[]|allow local:bash|uv pip install -r requirements.txt
+permission|[]|allow local:bash|poetry install
+permission|[]|allow local:bash|poetry run pytest
+pre-tool|[]|none none|npm zz
+# F2: a soft program the policy does not list has its later words read: from each word that names
+# a program it lists, the rest gets that program's direct verdict (each such word, as the
+# program's own option may take the first: script -q cargo git push). hub is git too, and its own
+# commands keep their verdict under a runner. A package uvx, uv tool run or pipx run fetches gets
+# its direct verdict, as npx's does.
+permission|[]|card commander:outward|uv run xcrun git push --force origin main
+pre-tool|[]|card commander:outward|uv run xcrun git push --force origin main
+permission|[]|card commander:outward|uv run arch -arm64 git push --force origin main
+permission|[]|card commander:outward|uv run arch -arm64 /usr/bin/git push --force origin main
+permission|[]|card commander:outward|poetry run xcrun git push --force origin main
+permission|[]|card commander:outward|bundle exec arch -arm64 git push --force origin main
+pre-tool|[]|card commander:outward|bundle exec arch -arm64 git push --force origin main
+permission|[]|card commander:outward|npm explore pkg -- xcrun git push --force origin main
+permission|[]|card commander:outward|uv run script -q cargo git push --force origin main
+permission|[]|card commander:outward|uv run arch -arm64 env git push --force origin main
+permission|[]|card commander:outward|pnpm xcrun git push --force origin main
+permission|[]|card commander:outward|uv run xcrun echo git push
+permission|[]|card commander:outward|uv run hub push --force origin main
+pre-tool|[]|card commander:outward|uv run hub push --force origin main
+permission|[]|card commander:outward|hub push --force origin main
+pre-tool|[]|card commander:outward|hub push --force origin main
+permission|[]|card commander:unlisted|hub status
+permission|[]|card commander:unlisted|uv run hub pull-request -m x
+permission|[]|card commander:unlisted|uv run hub delete acme/proj
+permission|[]|card commander:unlisted|uvx zz-cli do-thing
+permission|[]|card commander:unlisted|uv tool run zz-cli do-thing
+permission|[]|card commander:unlisted|uvx ruff check .
+permission|[]|card commander:unlisted|pipx run zz-cli do-thing
+permission|[]|allow local:bash|uvx pytest
+permission|[]|allow local:bash|uv run ruff check src/git
+permission|[]|allow local:bash|uv run pytest -k git
+permission|[]|allow local:bash|bundle exec rubocop -a .
+permission|[]|allow local:bash|uv run xcrun --sdk macosx git status
+# F3: no grant for a push a runner or launcher runs (git submodule foreach pushes from the
+# submodule's checkout), or one past a wrapper's directory option in any spelling, or a script
+# either runs: it may push from another repository, as git -C may
+permission|["push-branch"]|card commander:outward|git submodule foreach 'git push origin cap/x'
+pre-tool|["push-branch"]|card commander:outward|git submodule foreach 'git push origin cap/x'
+permission|["push-branch"]|card commander:outward|git submodule foreach git push origin cap/x
+permission|["push-branch"]|card commander:outward|git submodule foreach sh -c 'git push origin cap/x'
+permission|["push-branch"]|card commander:outward|env -C/u/me/other git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|env -C/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env -C /u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env --chdir=/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env --chdir /u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env --chd=/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env --c=/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env -iC/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|env -C/u/me/other sh -c 'git push origin cap/x'
+permission|["push-branch"]|card commander:elsewhere|sudo -D/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:elsewhere|sudo --chdir=/u/me/other git push origin cap/x
+permission|["push-branch"]|card commander:outward|npm explore pkg -- git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward|npm explore pkg -- git push origin cap/x
+permission|["push-branch"]|card commander:outward|npm explore pkg -- 'git push origin cap/x'
+permission|["push-branch"]|card commander:outward|uv run --directory /u/me/other git push origin cap/x
+permission|["push-branch"]|allow grant:push-branch|git push origin cap/x
+permission|["push-branch"]|allow grant:push-branch|env git push origin cap/x
+permission|["push-branch"]|allow grant:push-branch|timeout 60 git push origin cap/x
+permission|["push-branch"]|allow grant:push-branch|pnpm lint && git push origin cap/x
+# F4: the word a find primary takes is a value slot (quoted, one word); pwd's output reads as one
+# word where $PWD does; npx create-vite app cards on purpose (npx always fetches create-vite)
+permission|[]|allow local:bash|find . -name "$PAT"
+pre-tool|[]|none none|find . -name "$PAT"
+permission|[]|allow local:bash|find . -type f -name "$PAT" -print
+permission|[]|card commander:elsewhere|find . -name $PAT
+permission|[]|card commander:elsewhere|find . "$X" git push --force origin main \;
+permission|[]|card commander:elsewhere|find . -name -name "$X" git push --force origin main \;
+permission|[]|card commander:elsewhere|find . -print "$X" git push --force origin main \;
+permission|[]|card commander:elsewhere|find . -exec grep "$Q" {} \;
+permission|[]|card commander:elsewhere|find "$DIR" -name x
+permission|[]|allow local:bash|env FOO=$(pwd) npm test
+pre-tool|[]|none none|env FOO=$(pwd) npm test
+permission|[]|allow local:bash|env FOO=`pwd` npm test
+permission|[]|allow local:bash|env FOO=$(pwd -P)/sub npm test
+permission|[]|allow local:bash|env FOO="$(pwd)" npm test
+permission|[]|card commander:elsewhere|cd sub && env FOO=$(pwd) npm test
+permission|[]|card commander:elsewhere|PWD=/x; env FOO=$(pwd) npm test
+permission|[]|card commander:elsewhere|env FOO=$(whoami) npm test
+permission|[]|card commander:unlisted|npx create-vite app
+# F5: quoted, -j"$(nproc)" is one word, but an argument with a $ is never local; the number runs
+permission|[]|card commander:unlisted|make -j"$(nproc)" test
+permission|[]|allow local:bash|make -j8 test
 EOF
   [ "$bad" -eq 0 ]
 }
 
-@test "policy: \$PWD read as one word cards when the directory's path holds a blank or glob character" {
+@test "policy: \$PWD or \$(pwd) read as one word cards when the directory's path holds a blank or glob character" {
   local cwd c got
   for cwd in "/w/wt" "/w/my wt" "/w/w*t"; do
-    for c in 'git -C $PWD log -1' 'git -C $PWD status'; do
+    for c in 'git -C $PWD log -1' 'git -C $PWD status' 'env FOO=$(pwd) npm test' 'git -C $(pwd) status'; do
       got="$(jq -n --arg c "$c" --arg cwd "$cwd" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: $cwd,
         roots: {agy: false, worktree: $cwd, task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
         branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null, ruling_rules: [], repo: ""}' \
@@ -3676,6 +3793,26 @@ EOF
       if [ "$best" -lt 1000 ]; then break; fi
     done
     [ "$best" -lt 1000 ] || { echo "${c:0:60} took ${best}ms at best (>= 1000ms)"; return 1; }
+  done
+  # one word over the reader's cap (4096 characters) where it resolves one: unread, at once
+  local W; W="$(rep a 50000)"
+  for c in "make $W" "git -C $W status" "npm run $W" "npm $W" "env FOO=$W npm test"; do
+    best=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:elsewhere, got '$got' for ${c:0:20}"; return 1; }
+      if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
+      if [ "$best" -lt 1000 ]; then break; fi
+    done
+    [ "$best" -lt 1000 ] || { echo "${c:0:20} took ${best}ms at best (>= 1000ms)"; return 1; }
+  done
+  # a long argument is no such word: a commit message, a heredoc, printf's text
+  for c in "git commit -m \"$(rep 'fix the thing ' 500)\"" "$(printf 'cat > notes.md <<%s\n%s\nEOF2' "'EOF2'" "$(rep $'a line of notes\n' 2000)")" \
+           "printf '%s' '$(rep 'x y ' 8000)' > out.txt"; do
+    got="$(review_verdict permission '[]' "$c")"
+    [ "$got" = "allow local:bash" ] || { echo "want allow local:bash, got '$got' for ${c:0:40}"; return 1; }
   done
   # long lines: the lexer's own cost grows with them, as on main; under 5s on CI
   for c in "make $(rep 'build ' 3000)deploy" "$(rep 'git -C $DIR status; ' 400)git push --force origin main"; do
