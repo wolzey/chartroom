@@ -112,9 +112,10 @@ logged.
 - **A fresh reading clears a stop.** A reading of the same machine sampled after the stop
   (`sampled_at > hit_limit.at`) that succeeded, with every account-wide window under
   `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
-  included; the writer keeps it as `cleared_hit` with the reading that cleared it. A machine with
-  no usable reading of its own since the stop (a node whose device agent cannot find the agent, or
-  whose reads have failed since) is judged by the other machines' stored readings of that agent,
+  included; the writer keeps it as `cleared_hit` with the reading that cleared it (the brain too,
+  for a stop a node cleared itself). A machine that cannot read its own usage (its agent is not on
+  PATH, or every read since the stop has failed; any other waits for its own next reading) is
+  judged by the other machines' stored readings of that agent,
   each account (alias or `#<6-hex>` label; a bare label stands for its machine) by its newest
   reading after the stop, with room or not; a live stop there newer than that reading counts as no
   room. The machine's own account decides when it names one and has such a reading: room clears,

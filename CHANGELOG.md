@@ -357,9 +357,10 @@ are stable from 0.1.0.
     heartbeat, the brain keeps it as `cleared_hit` too when a node clears its own, and a later
     failed reading never brings it back. A reading still at the limit, a
     failed one, or one taken before the stop clears nothing.
-  - A machine with no reading of its own since the stop (an enrolled node whose device agent
-    cannot find the agent, or whose reads have failed since) is judged by the other machines'
-    readings of that agent, each account by its newest reading after the stop, with room or not.
+  - A machine that cannot read its own usage (its agent is not on PATH, or every read since the
+    stop has failed) is judged by the other machines' readings of that agent, each account by its
+    newest reading after the stop, with room or not. Any other machine waits for its own next
+    reading.
     A newer stop on that account counts as no room. A reading of the same account (alias or
     `#<6-hex>` label) with room clears the stop, and one at the limit keeps it. When the machine
     names no account, or no reading of its account came since, a reading that cannot be matched

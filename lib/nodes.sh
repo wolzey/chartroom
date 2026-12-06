@@ -218,7 +218,12 @@ nodes_json() { # <remote to look for, or ""> [ssh: 1 for the ssh list alone]
             | {key: (.key | split("|")[1]), value: .value}
             | select($hb == null or $pu[.key] == null
                      or (.value.hit_active == true and ((.value.hit_limit.at | epoch) // 0) > ($hb - 60)
-                         and ((.value.hit_limit.at | epoch) // 0) > (($pu[.key].hit_limit.at | epoch) // 0)))] | from_entries))),
+                         and ((.value.hit_limit.at | epoch) // 0) > (($pu[.key].hit_limit.at | epoch) // 0)))] | from_entries))
+        # a stop the node cleared itself is not in its heartbeat; the brain keeps it (cleared_hit), so
+        # the row says so as `usage` does, unless it is out
+        | .usage |= with_entries(($um["\($mn)|\(.key)"] // null) as $k
+            | if $k != null and $k.hit_state == "cleared" and .value.hit_state == null and .value.out != true
+              then .value += {hit_state: $k.hit_state, hit_note: $k.hit_note} else . end)),
        project: (if $want == "" then null else $want end), settings: {worker_cpu: $c, worker_mem_gb: $mg}}'
   rm -rf "$dir"
 }

@@ -778,10 +778,11 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   `claude on desk: limit stop at <time> cleared: a reading at <time> had room (7d 1% used)`.
   A reading still at the limit, a failed reading, or one taken before the stop clears nothing; nor
   does a later failed reading bring a cleared stop back.
-  A machine with no reading of its own since the stop (an enrolled node where the agent is not on
-  the device agent's PATH, say, or one whose reads have failed since) is judged by the other
-  machines' readings of that agent. Each account counts by its newest reading taken after the
-  stop, with room or not, and a stop there newer than that reading counts as no room:
+  A machine that cannot read its own usage is judged by the other machines' readings of that
+  agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
+  every read since the stop has failed. Any other machine waits for its own next reading. Each
+  account counts by its newest reading taken after the stop, with room or not, and a stop there
+  newer than that reading counts as no room:
   - When the machine names an account (an alias or `#<6-hex>` label), that account's newest
     reading decides: with room it clears the stop, at the limit it keeps it. With no reading of
     that account since the stop, a reading that names no account (a bare `claude.ai`) and has

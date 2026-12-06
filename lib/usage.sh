@@ -168,10 +168,19 @@ USAGE_ROOM_JQ='
     .status == "ok" and (.limit_reached != true)
     and ([usage_unscoped[] | (.used_pct // (if .left_pct != null then 100 - .left_pct else null end))] as $u
          | ($u | length) > 0 and all($u[]; . != null and . < $lim));
-  # a reading of its own a machine can judge a stop by (rule 1); one without is judged by others (rule 2)
+  # a reading of its own a machine can judge a stop by (rule 1)
   def usage_usable: .status == "ok" and (usage_unscoped | length) > 0;
   # sampled strictly after the stop (both times known)
   def usage_after($hat): (.sampled_at | usage_ep) as $s | $hat != null and $s != null and $s > $hat;
+  # A machine that cannot read its own usage since the stop at $hat, so others judge it (rule 2): it
+  # has no usable reading since the stop, and either its agent is not on PATH (or not installed), or
+  # a read failed after the stop: a failed reading in place of the record, or an older reading kept
+  # with that failure as last_error. Any other machine waits for its own next reading.
+  def usage_cannot_read($hat):
+    ((usage_usable and usage_after($hat)) | not)
+    and ((.status != "ok" and ((.reason // "") | test("not on PATH|not installed"; "i")))
+         or (.status != "ok" and usage_after($hat))
+         or (.last_error != null and ((.recorded_at | usage_ep) as $r | $hat != null and $r != null and $r > $hat)));
   # an account label that names one account: an alias, or "<provider> #<6-hex>"; never the bare defaults
   def usage_account_id:
     (.account // "") as $a
@@ -211,8 +220,8 @@ USAGE_ROOM_JQ='
 # Evaluates a raw reading against the current clock and thresholds so CLI, picker, doctor,
 # nodes, and the app always agree. Never estimates or invents numbers after reset: a window
 # whose resets_at has passed is marked reset (awaiting a fresh reading) and never locks out.
-# With $peers (every machine's stored readings), a stop on a machine with no reading of its own is
-# judged by the others' (eval_rec's rule 2); without, as before.
+# With $peers (every machine's stored readings), a stop on a machine that cannot read its own usage
+# is judged by the others' (eval_rec's rule 2); without, as before.
 # shellcheck disable=SC2016
 USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
   def epoch:
@@ -235,10 +244,11 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
     | . + {used_pct: $u, left_pct: $l, resets_epoch: $re, reset_passed: $passed, state: $ws};
   # A limit stop (hit_limit) locks the agent out until its resets_at (or the cooldown), unless:
   #   rule 1: a reading of this machine, sampled after the stop, has room (USAGE_ROOM_JQ): cleared;
-  #   rule 2: this machine has no usable reading of its own since the stop (none at all, or only an
-  #     older one a failing read kept), so the readings of the other machines judge it, each account
-  #     by its newest reading sampled after the stop, with room or not (usage_group_verdict); a live
-  #     stop there newer than that reading counts as no room:
+  #   rule 2: this machine cannot read its own usage (usage_cannot_read: its agent is not on PATH,
+  #     or every read since the stop has failed), so the readings of the other machines judge it,
+  #     each account by its newest reading sampled after the stop, with room or not
+  #     (usage_group_verdict); a live stop there newer than that reading counts as no room. Any other
+  #     machine waits for its own next reading:
   #     - when this machine names an account (usage_account_id), the newest reading of that account
   #       decides: room clears the stop, none keeps it; with no reading of it since the stop, a
   #       reading that names no account and has room leaves the stop stale;
@@ -259,7 +269,7 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
     | ($hl != null and ($hl | usage_hit_live($now; $cool_s))) as $hit_live
     | ($hit_live and ($rec | usage_after($hat)) and ($rec | usage_room($lim))) as $own_clear
     | ($rec | usage_account_id) as $acct
-    | ($hit_live and ($own_clear | not) and ((($rec | usage_usable) and ($rec | usage_after($hat))) | not)) as $judged
+    | ($hit_live and ($own_clear | not) and ($rec | usage_cannot_read($hat))) as $judged
     | (if $judged then
          [($peers // [])[] | select(type == "object" and .agent == $rec.agent and .machine != $rec.machine)]
        else [] end) as $others
