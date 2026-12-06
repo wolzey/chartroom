@@ -760,10 +760,13 @@ def git_cfg_inert: ascii_downcase | test("^(user|color|advice)\\.|^core\\.quotep
 # GIT_EXTERNAL_DIFF (the program git diff runs, as diff.external): as a prefix or an assignment, by
 # env, by export, declare, read, printf -v and the like, or by ${NAME:=...}.
 def git_env_names: "(GIT_CONFIG(_(PARAMETERS|COUNT|GLOBAL|SYSTEM|KEY_[0-9]+|VALUE_[0-9]+))?|GIT_EXTERNAL_DIFF)";
+# (every name holds GIT_: a word without it is passed over before any pattern is built)
 def git_env_cfg:
-  ((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray")) then .args else [] end)
-   | any(test("^" + git_env_names + "([+]?=|$)")))
-  or ((.env // []) + .args | any(test("\\$\\{" + git_env_names + ":{0,2}=")));
+  ((.env // []) + (.args // [])) as $all
+  | ($all | any(.[]; contains("GIT_")))
+    and (((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray")) then .args else [] end)
+          | any(test("^" + git_env_names + "([+]?=|$)")))
+         or ($all | any(test("\\$\\{" + git_env_names + ":{0,2}="))));
 # npm's staged and trusted publishing (npm 11): stage publish uploads a version, stage approve
 # publishes it and stage reject removes it; trust github|gitlab|circleci lets a CI workflow
 # publish with no token, and trust revoke removes that. Only stage list, view and download, and
@@ -772,7 +775,9 @@ def git_env_cfg:
 # "npm <command> <subcommand>", or null (npm stage alone runs nothing).
 def npm_stage_kind:
   . as $s
-  | if .head != "npm" then null
+  # (verb_at only when a word is stage or trust as written: npm_canon has already resolved npm's
+  # prefixes and aliases)
+  | if .head != "npm" or (any((.args // [])[]; . == "stage" or . == "trust") | not) then null
     else first(verb_at[] as $i | ($s.args[$i] // "") as $v | select($v | IN("stage", "trust"))
            | ($s.args | opt_walk_st(verb_opts("npm"); $i + 1)) as $st
            | [$st.at[] | $s.args[.i]] as $sub

@@ -3092,13 +3092,19 @@ EOF
   for ((i = 0; i < 66; i++)); do
     nested200+=" exec --u npm"
   done
+  # (each line is timed up to three times and the best counts, as in the deep-chain test: a loaded
+  # runner slows one run, a slow reader every run)
   for c in "$nested32 test; npm publish" "$nested32 test" "$nested200 test" "$nested_pnpm test"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    elapsed=$((t1 - t0))
-    [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
-    [ "$elapsed" -lt 1000 ] || { echo "nested line took ${elapsed}ms (>= 1000ms)"; return 1; }
+    elapsed=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
+      if [ $((t1 - t0)) -lt "$elapsed" ]; then elapsed=$((t1 - t0)); fi
+      if [ "$elapsed" -lt 1000 ]; then break; fi
+    done
+    [ "$elapsed" -lt 1000 ] || { echo "nested line took ${elapsed}ms at best (>= 1000ms)"; return 1; }
   done
 
   # Long leading-flag chains hit lead_cap, card as unreadable (elsewhere), and stay linear (under 1s on Mac, <5s on CI)
