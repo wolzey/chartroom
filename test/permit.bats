@@ -3463,6 +3463,64 @@ permission|[]|allow local:bash|git rebase -i HEAD~3
 pre-tool|[]|card commander:outward|find . -exec git push --force origin main ;
 pre-tool|[]|card commander:elsewhere|find . -name push -execdir git {} --force origin main ;
 pre-tool|[]|card commander:outward|fd -x git push --force origin main
+# a carrier's option, or find's or fd's, that comes from a substitution, a variable or a glob
+permission|[]|card commander:elsewhere|git rebase $(echo -x) 'git push --force origin main' HEAD~1
+pre-tool|[]|card commander:elsewhere|git rebase $(echo -x) 'git push --force origin main' HEAD~1
+permission|["push-branch"]|card commander:elsewhere|git rebase $(echo -x) 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|X=-x; git rebase $X 'git push --force origin main' HEAD~1
+pre-tool|[]|card commander:elsewhere|X=-x; git rebase $X 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|X=--exec; git rebase $X 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase -$(echo x) 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase --ex$(echo ec) 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase -i$(echo x) 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase "$(echo -x)" 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase $(echo --exec) 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase -? 'git push --force origin main' HEAD~1
+pre-tool|[]|card commander:elsewhere|git rebase -? 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git rebase *x 'git push --force origin main' HEAD~1
+permission|[]|card commander:elsewhere|git difftool $(echo -x) 'git push --force origin main'
+permission|[]|card commander:elsewhere|X=-x; git difftool $X 'git push --force origin main'
+permission|[]|card commander:elsewhere|git fetch $(echo --upload-pack) 'git push --force origin main;' origin
+permission|[]|card commander:elsewhere|X=--upload-pack; git fetch $X 'git push --force origin main;' origin
+permission|[]|card commander:elsewhere|git pull $(echo --upload-pack) 'git push --force origin main;' origin
+permission|[]|card commander:elsewhere|git clone $(echo -u) 'git push --force origin main;' https://example.com/r.git
+permission|[]|card commander:elsewhere|git ls-remote $(echo --upload-pack) 'git push --force origin main;' origin
+permission|[]|card commander:elsewhere|git archive $(echo --exec) 'git push --force origin main;' --remote origin HEAD
+permission|[]|card commander:elsewhere|git grep $(echo -O)'git push --force origin main' foo
+permission|[]|card commander:elsewhere|find . -maxdepth 0 $(echo -exec) git push --force origin main \;
+pre-tool|[]|card commander:elsewhere|find . -maxdepth 0 $(echo -exec) git push --force origin main \;
+permission|[]|card commander:elsewhere|X=-exec; find . $X git push --force origin main \;
+permission|[]|card commander:elsewhere|find . -exe? git push --force origin main \;
+permission|[]|card commander:elsewhere|fd . $(echo -x) git push --force origin main
+pre-tool|[]|card commander:elsewhere|fd . $(echo -x) git push --force origin main
+permission|[]|allow local:bash|git rebase -x 'npm test' HEAD~2
+permission|[]|allow local:bash|git rebase --onto main HEAD~2
+permission|[]|allow local:bash|git fetch --all --prune
+permission|[]|allow local:bash|git grep -n foo
+permission|[]|allow local:bash|git difftool HEAD
+# past env (or sudo), NAME=value is an argument: an unquoted expansion in it splits into the command
+permission|[]|card commander:elsewhere|env X=$(echo 1 git push --force origin main)
+pre-tool|[]|card commander:elsewhere|env X=$(echo 1 git push --force origin main)
+permission|[]|card commander:elsewhere|env X=`echo 1 git push --force origin main`
+permission|[]|card commander:elsewhere|env X=$(echo 1 npm publish)
+permission|[]|card commander:elsewhere|env -i X=$(echo 1 git push --force origin main)
+permission|[]|card commander:elsewhere|env X=1 Y=$(echo 1 git push --force origin main)
+permission|[]|card commander:elsewhere|env X=1$(echo ' git push --force origin main')
+permission|[]|card commander:elsewhere|nohup env X=$(echo 1 git push --force origin main)
+permission|[]|card commander:elsewhere|uv run env X=$(echo 1 git push --force origin main)
+permission|[]|card commander:elsewhere|W="1 git push --force origin main"; env X=$W
+pre-tool|[]|card commander:elsewhere|W="1 git push --force origin main"; env X=$W
+permission|[]|card commander:elsewhere|sudo X=$(echo 1 git push --force origin main)
+permission|[]|allow local:bash|env FOO=1 npm test
+permission|[]|allow local:bash|env FOO="$(pwd)" npm test
+permission|[]|allow local:bash|env -i PATH=/usr/bin npm test
+# node running npm's own npx-cli.js is npx
+permission|[]|card commander:outward|node node_modules/npm/bin/npx-cli.js --call 'git push --force origin main'
+pre-tool|[]|card commander:outward|node node_modules/npm/bin/npx-cli.js --call 'git push --force origin main'
+permission|[]|card commander:outward|node node_modules/npm/bin/npx-cli.js npm publish
+permission|[]|card commander:outward|node node_modules/npm/bin/npx-cli.js -c 'git push --force origin main'
+permission|[]|allow local:bash|node node_modules/npm/bin/npx-cli.js tsc
+permission|[]|allow local:bash|node node_modules/npm/bin/npm-cli.js test
 # a substituted or globbed later word that names what a build tool or verb does
 permission|[]|card commander:elsewhere|make build $(echo deploy)
 pre-tool|[]|card commander:elsewhere|make build $(echo deploy)
