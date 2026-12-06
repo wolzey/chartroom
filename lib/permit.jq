@@ -537,9 +537,15 @@ def wrap_opts($h):
 # its replace string (-I R, -iR, -i or --replace: {}), when it has one.
 def strip_wrappers:
   if (.w | length) == 0 then .
-  elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then .env += [.w[0]] | .w |= .[1:] | .n = ((.n // 0) + 1) | strip_wrappers
+  # (past env or sudo, NAME=value is an argument, not the shell's assignment: an unquoted
+  # expansion in it splits, and the words past the first are the command, env X=$(echo 1 git
+  # push). Its word goes with the option words, so wrap_read checks it as one.)
+  elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then
+    (if .pe // false then .ow += [(.n // 0)] else . end)
+    | .env += [.w[0]] | .w |= .[1:] | .n = ((.n // 0) + 1) | strip_wrappers
   elif (.w[0] | split("/") | last) as $h0 | wrappers | index($h0) then
     (.w[0] | split("/") | last) as $h | wrap_opts($h) as $o
+    | .pe = ((.pe // false) or ($h | IN("env", "sudo")))
     | .sudo = (.sudo or ($h | IN("sudo", "doas"))) | .xargs = (.xargs or $h == "xargs") | .xs = ((.xs // false) or $h == "xargs")
     | (if ($h | IN(keyword_heads[])) then . else .wrapped += [$h] end)
     | .w |= .[1:] | .n = ((.n // 0) + 1) | .ol = true
@@ -770,9 +776,13 @@ def later_at:
       (verb_at[0] // null) as $si
       | (if $si == null then [] else $a[$si] as $sub
          | if ($sub | IN("stash", "worktree", "submodule", "bisect", "remote")) then [range($si + 1; [$si + 2, ($a | length)] | min)]
-           elif ($sub | IN("branch", "tag", "config")) then [range($si + 1; $a | length)]
+           # (and the subcommands that carry a command, git_carriers: an option there that comes from
+           # a substitution, a variable or a glob may be the carrier, git rebase $(echo -x) '...')
+           elif ($sub | IN("branch", "tag", "config", "rebase", "difftool", "fetch", "pull", "clone", "ls-remote", "archive", "grep")) then [range($si + 1; $a | length)]
            else [] end end) as $at
       | {at: $at, vals: [], open: false, split: false}
+    # (find's -exec and fd's -x, likewise: find . $(echo -exec) git push \;)
+    elif ($h | IN("find", "fd", "fdfind")) then {at: [range(0; $a | length)], vals: [], open: false, split: false}
     elif $h == "gh" then
       (reduce range(0; $a | length) as $i ({p: [], sk: false};
          if .sk then .sk = false
@@ -961,11 +971,12 @@ def runner_script($v):
   runner_sh as $r
   | if $r.rest then $v[$r.at:] | join(" ") elif $r.eq then $v[$r.at] | sub("^--cal(l)?="; "") else $v[$r.at] end;
 # The package manager a script names when node runs it (node node_modules/npm/bin/npm-cli.js,
-# node .yarn/releases/yarn-4.1.0.cjs): npm, npx, pnpm, pnpx or yarn; or null.
+# node .yarn/releases/yarn-4.1.0.cjs): npm, npx, pnpm, pnpx or yarn; or null. The file's own
+# name comes first: npm's package holds npx too (node_modules/npm/bin/npx-cli.js is npx).
 def pm_script:
-  ([capture("(^|/)node_modules/(?<m>npm|pnpm|yarn)(/|$)") | .m]
-   + [split("/") | map(select(. != "" and . != ".")) | (last // "")
-      | capture("^(?<m>npm|npx|pnpm|pnpx|yarn)(-cli)?(\\.[cm]?js)?$|^(?<y>yarn)-[0-9][^/]*\\.[cm]?js$") | .m // .y])
+  ([split("/") | map(select(. != "" and . != ".")) | (last // "")
+    | capture("^(?<m>npm|npx|pnpm|pnpx|yarn)(-cli)?(\\.[cm]?js)?$|^(?<y>yarn)-[0-9][^/]*\\.[cm]?js$") | .m // .y]
+   + [capture("(^|/)node_modules/(?<m>npm|pnpm|yarn)(/|$)") | .m])
   | first // null;
 # The words that may be the script node (or bun) runs, past its options as opt_walk reads them
 # (the code or module of -e, -p, -r, --import is never one); their indexes in args.
@@ -1277,7 +1288,9 @@ def seg_launch($raw; $val; $cx; $d):
     (select(.head | IN("node", "nodejs", "bun", "tsx", "ts-node"))
      | script_at[] as $k
      | (.args[$k] | pm_script) as $pm | select($pm != null)
-     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: .args[$k], head: $pm, args: .args[($k + 1):], redirs: [], ins: []}
+     # (its path is the package manager, so what reads a launcher by its first word, runner_sh's
+     # --call, reads node .../npx-cli.js --call '...' as npx --call '...')
+     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: $pm, head: $pm, args: .args[($k + 1):], redirs: [], ins: []}
      | seg_launch($raw[($k + 1):]; $val[($k + 1):]; $cx; $d + 1))
   end;
 # One command from its tokens and their values (<vals>), with the line's variables (<cx>); none
