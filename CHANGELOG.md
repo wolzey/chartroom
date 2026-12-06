@@ -348,6 +348,24 @@ are stable from 0.1.0.
   `git -C $U status -C /other reset --hard`). It also cards in a program a fetching launcher runs
   (`npx git -C $DIR status`) and in a nested script (`sh -c "git -C $DIR status"`). `$PWD` or `$HOME` cards when
   that directory's path holds a blank or glob character.
+- **A fresh reading clears a usage-limit stop.** A worker's limit stop no longer outlives every
+  fresher reading until its far-off reset:
+  - A reading of the same machine taken after the stop, that succeeded, with every account-wide
+    window under `CHARTROOM_USAGE_LIMIT_PCT`, clears it, a "monthly spend limit" (extra-usage
+    cap) stop included. The agent's state follows its windows again. The stop is kept in the
+    record as `cleared_hit` with the reading that cleared it; it is no longer sent in a node's
+    heartbeat, and a later failed reading never brings it back. A reading still at the limit, a
+    failed one, or one taken before the stop clears nothing.
+  - A machine with no reading of its own (an enrolled node whose device agent cannot find the
+    agent, say) is judged by the other machines' readings of that agent: a reading of the same
+    account (alias or `#<6-hex>` label) taken after the stop with room clears it; when that
+    machine names no account, any such reading leaves the stop unknown instead of out. A
+    reading of a different account clears nothing. `chartroom usage`, `usage --json`,
+    `chartroom nodes`, dispatch, placement and `move` all judge it the same way.
+  - `chartroom usage` and `doctor` print why a stop no longer counts
+    (`<agent> on <machine>: limit stop at <time> cleared: ...` or `... not confirmed: ...`);
+    `usage --json` and `nodes --json` carry it as `hit_state` (`active`, `cleared`, `stale`) and
+    `hit_note`, and the app's Usage card says it in words.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy

@@ -1015,6 +1015,9 @@ var AppModel = (function () {
     let note = null;
     if (r.hit_active && usageHit(r, now)) note = "A worker hit the limit" + (r.out_resets_at ? "; it resets " + untilText(r.out_resets_at, now) : "");
     else if (st === "out" && r.limit_reached && !windows.some((w) => w.level === "out")) note = r.agent + " allows no more use for now" + (r.out_resets_at ? "; it resets " + untilText(r.out_resets_at, now) : "");
+    // a stop a fresher reading had room after (lib/usage.sh eval_rec: hit_state, and hit_note says when and where)
+    else if (r.hit_state === "stale") note = "A worker hit the limit here, but another machine read " + r.agent + " with room since, and this one has no reading of its own";
+    else if (r.hit_state === "cleared") note = "A worker hit the limit, but a newer reading has room";
     else if (st === "unknown") note = r.reason || "no usage reading yet";
     const sampled = Date.parse(r.sampled_at || "");
     const age = isFinite(sampled) ? ageText(Math.max(0, Math.round((now - sampled) / 1000))) : null;

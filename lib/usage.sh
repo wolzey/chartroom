@@ -79,7 +79,8 @@ usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
 }
 
 # Write one reading atomically (0600) under a per-record mkdir lock, preserving any active
-# hit_limit unless explicitly replaced so concurrent refresh + hit_limit writes never race.
+# hit_limit unless explicitly replaced so concurrent refresh + hit_limit writes never race. A
+# routine reading sampled after the stop with room clears it there and then (kept as cleared_hit).
 # With [keep_hit_after EPOCH] (a node's heartbeat, usage_sync_nodes) the reading replaces the kept
 # one whole, except that a kept limit stop recorded after EPOCH stays: the choice is made under the
 # lock, so a stop recorded meanwhile is never lost.
@@ -101,7 +102,8 @@ usage_write_record() { # <agent> <machine> <json> [replace_hit 0|1] [keep_hit_af
   done
   if [[ ( "$rep" != 1 || -n "$after" ) && -s "$f" ]]; then prev="$(cat "$f" 2>/dev/null || echo null)"; fi
   jq -e . >/dev/null 2>&1 <<<"$prev" || prev=null
-  doc="$(jq -c --argjson prev "$prev" --argjson rep "$rep" --arg after "$after" '
+  doc="$(jq -c --argjson prev "$prev" --argjson rep "$rep" --arg after "$after" \
+    --argjson lim "$((10#${CR_USAGE_LIMIT_PCT:-95}))" "$USAGE_ROOM_JQ"'
     def epoch: if . == null then null else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null) end;
     if $after != "" then
       (if ($prev | type) == "object" and $prev.hit_limit != null
@@ -110,15 +112,22 @@ usage_write_record() { # <agent> <machine> <json> [replace_hit 0|1] [keep_hit_af
        then .hit_limit = $prev.hit_limit else . end)
     elif $rep == 1 or ($prev | type) != "object" then .
     else
-      # Preserve an existing hit_limit across routine refreshes until its resets_at passes,
-      # its cooldown expires, or the user runs `chartroom usage clear`. A worker can be blocked
-      # by a spend/scoped/secondary limit even when account-wide windows look below threshold.
+      # Preserve an existing hit_limit across routine refreshes until its resets_at passes, its
+      # cooldown expires, the user runs `chartroom usage clear`, or a reading sampled after it shows
+      # room (USAGE_ROOM_JQ). A failed reading (no windows) never clears it.
       (if (.hit_limit // null) == null and ($prev.hit_limit // null) != null
        then .hit_limit = $prev.hit_limit else . end)
       | if .status == "unknown" and $prev.status == "ok" and ((.windows // []) | length) == 0 and (($prev.windows // []) | length) > 0
            and ((.reason // "") | test("not signed in|not on PATH|not installed|API key"; "i") | not)
         then $prev + {recorded_at: .recorded_at, last_error: .reason, hit_limit: (.hit_limit // $prev.hit_limit)}
         else . end
+      # The stop, once cleared, moves to cleared_hit with the reading that cleared it: kept as
+      # history, no longer sent in a node heartbeat, and never revived by a later failed reading.
+      | if (.hit_limit // null) != null and usage_after(.hit_limit.at | usage_ep) and usage_room($lim)
+        then . as $r | .cleared_hit = (.hit_limit | usage_cleared_hit($r)) | del(.hit_limit)
+        else . end
+      | if (.cleared_hit // null) == null and ($prev.cleared_hit // null) != null
+        then .cleared_hit = $prev.cleared_hit else . end
     end' <<<"$doc")" || { (( locked == 1 )) && rm -rf "$lock"; return 1; }
   tmp="$f.tmp.${BASHPID:-$$}"
   if ( umask 077; printf '%s\n' "$doc" >"$tmp" ) && mv "$tmp" "$f"; then
@@ -131,12 +140,54 @@ usage_write_record() { # <agent> <machine> <json> [replace_hit 0|1] [keep_hit_af
   fi
 }
 
+# ---------------------------------------------------------------- a fresh reading clears a limit stop (jq)
+# A worker's limit stop (hit_limit) says the agent refused work at hit_limit.at. A reading sampled
+# after that, that succeeded, with every account-wide (unscoped) window under the limit and no
+# "no more use" flag, says the account has room again: it clears the stop, whatever the stop said
+# (a monthly spend cap included). The window's raw percentage at sample time decides, never the
+# clock-dependent state, so a window whose reset passes cannot clear a stop by itself. Shared by the
+# writer (usage_write_record) and the evaluation (eval_rec) so both judge a stop the same way.
+# shellcheck disable=SC2016
+USAGE_ROOM_JQ='
+  def usage_ep:
+    if . == null or . == "" then null
+    elif type == "number" then (if . > 0 then floor else null end)
+    else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null)
+    end;
+  def usage_unscoped: [(.windows // [])[] | select((.scoped // false) | not)];
+  # a reading that succeeded with every account-wide window under $lim percent used
+  def usage_room($lim):
+    .status == "ok" and (.limit_reached != true)
+    and ([usage_unscoped[] | (.used_pct // (if .left_pct != null then 100 - .left_pct else null end))] as $u
+         | ($u | length) > 0 and all($u[]; . != null and . < $lim));
+  # a reading of its own a machine can judge a stop by (rule 1); one without is judged by others (rule 2)
+  def usage_usable: .status == "ok" and (usage_unscoped | length) > 0;
+  # sampled strictly after the stop (both times known)
+  def usage_after($hat): (.sampled_at | usage_ep) as $s | $hat != null and $s != null and $s > $hat;
+  # an account label that names one account: an alias, or "<provider> #<6-hex>"; never the bare defaults
+  def usage_account_id:
+    (.account // "") as $a
+    | if $a == "" or ($a | IN("claude.ai", "oauth", "chatgpt", "google", "claude", "codex", "agy", "grok")) then null else $a end;
+  def usage_room_text: [usage_unscoped[] | "\(.label // .id) \(.used_pct // "?")% used"] | join(", ");
+  # a stop still binding by time alone: before its resets_at, or within the cooldown when it has none
+  def usage_hit_live($now; $cool_s):
+    (.resets_at | usage_ep) as $re | (.at | usage_ep) as $at
+    | if $re != null then $now < $re elif $at != null then ($now - $at) < $cool_s else false end;
+  # the stop, kept as history with the reading that cleared it (usage_write_record)
+  def usage_cleared_hit($r):
+    . + {cleared_at: $r.sampled_at,
+         cleared_by: {machine: $r.machine, source: $r.source, sampled_at: $r.sampled_at,
+                      windows: [$r | usage_unscoped[] | {label: (.label // .id), used_pct}]}};
+'
+
 # ---------------------------------------------------------------- shared evaluation (jq)
 # Evaluates a raw reading against the current clock and thresholds so CLI, picker, doctor,
 # nodes, and the app always agree. Never estimates or invents numbers after reset: a window
 # whose resets_at has passed is marked reset (awaiting a fresh reading) and never locks out.
+# With $peers (every machine's stored readings), a stop on a machine with no reading of its own is
+# judged by the others' (eval_rec's rule 2); without, as before.
 # shellcheck disable=SC2016
-USAGE_EVAL_JQ='
+USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
   def epoch:
     if . == null or . == "" then null
     elif type == "number" then (if . > 0 then floor else null end)
@@ -155,22 +206,58 @@ USAGE_EVAL_JQ='
        elif $u >= $warn then "near"
        else "ok" end) as $ws
     | . + {used_pct: $u, left_pct: $l, resets_epoch: $re, reset_passed: $passed, state: $ws};
-  def eval_rec($now; $lim; $warn; $stale_s; $cool_s):
-    (.sampled_at | epoch) as $se
+  # A limit stop (hit_limit) locks the agent out until its resets_at (or the cooldown), unless:
+  #   rule 1: a reading of this machine, sampled after the stop, has room (USAGE_ROOM_JQ): cleared;
+  #   rule 2: this machine has no usable reading of its own (the stop came from a worker line and
+  #     nothing here can read the agent), and another machine read the same account (an identifying
+  #     label, usage_account_id) after the stop with room: cleared; or, when this machine names no
+  #     account to match, any machine read the agent after the stop with room: stale, so "unknown"
+  #     rather than out until a far-off reset.
+  # hit_state says which ("active", "cleared", "stale", or null for no binding stop) and hit_note why,
+  # including a stop the writer already cleared and kept as cleared_hit.
+  def eval_rec($now; $lim; $warn; $stale_s; $cool_s; $peers):
+    . as $rec
+    | (.sampled_at | epoch) as $se
     | (if $se != null then ([$now - $se, 0] | max) else null end) as $age
     | ($age != null and $age > $stale_s) as $stale
     | ((.windows // []) | map(eval_win($now; $lim; $warn))) as $wins
     | (.hit_limit // null) as $hl
     | ($hl.resets_at | epoch) as $hre
     | ($hl.at | epoch) as $hat
-    | ($hl != null and (
-        if $hre != null then $now < $hre
-        elif $hat != null then ($now - $hat) < $cool_s
-        else false end)) as $hit_active
+    | ($hl != null and ($hl | usage_hit_live($now; $cool_s))) as $hit_live
+    | ($hit_live and ($rec | usage_after($hat)) and ($rec | usage_room($lim))) as $own_clear
+    | ($rec | usage_account_id) as $acct
+    | (if $hit_live and ($own_clear | not) and (($rec | usage_usable) | not) then
+         [($peers // [])[] | select(type == "object" and .agent == $rec.agent and .machine != $rec.machine
+            and usage_after($hat) and usage_room($lim))]
+         | sort_by(.sampled_at | usage_ep) | reverse
+       else [] end) as $fresh
+    | (if $acct != null then (first($fresh[] | select(usage_account_id == $acct)) // null) else null end) as $peer_clear
+    | (if $acct == null then ($fresh[0] // null) else null end) as $peer_stale
+    | ($hit_live and (($own_clear or $peer_clear != null or $peer_stale != null) | not)) as $hit_active
+    | (.cleared_hit // null) as $ch
+    | (if $hit_active then "active"
+       elif $hit_live and $peer_stale != null then "stale"
+       elif $hit_live then "cleared"
+       elif $ch != null and ($ch | usage_hit_live($now; $cool_s)) then "cleared"
+       else null end) as $hit_state
+    | (if $hit_state == null or $hit_state == "active" then null
+       elif $own_clear then
+         "limit stop at \($hl.at) cleared: a reading at \(.sampled_at) has room (\($rec | usage_room_text))"
+       elif $peer_clear != null then
+         "limit stop at \($hl.at) cleared: \($peer_clear.machine) read the same account at \($peer_clear.sampled_at) with room (\($peer_clear | usage_room_text))"
+       elif $peer_stale != null then
+         "limit stop at \($hl.at) not confirmed: \($peer_stale.machine) read \(.agent) at \($peer_stale.sampled_at) with room (\($peer_stale | usage_room_text)); \(.machine) has no reading of its own, so its account is not known"
+       else
+         "limit stop at \($ch.at) cleared: "
+         + (if (($ch.cleared_by.machine // .machine) != .machine) then "\($ch.cleared_by.machine) read it" else "a reading" end)
+         + " at \($ch.cleared_at) had room (\($ch.cleared_by | usage_room_text))"
+       end) as $hit_note
     | ([$wins[] | select(.state == "out" and ((.scoped // false) | not))]) as $out_wins
     | ([$wins[] | select(.state == "near" and ((.scoped // false) | not))]) as $near_wins
     | ($hit_active or (($out_wins | length) > 0) or (.limit_reached == true and ($stale | not))) as $is_out
     | (if $is_out then "out"
+       elif $hit_state == "stale" then "unknown"
        elif ($near_wins | length) > 0 then "near"
        elif .status == "ok" and (($wins | length) > 0) then "ok"
        else "unknown" end) as $st
@@ -191,12 +278,15 @@ USAGE_EVAL_JQ='
         age_s: $age,
         stale: $stale,
         hit_active: $hit_active,
+        hit_state: $hit_state,
+        hit_note: $hit_note,
         state: $st,
         out: $is_out,
         near: ($st == "near"),
         out_resets_at: $out_resets,
         out_reason: $out_reason
       };
+  def eval_rec($now; $lim; $warn; $stale_s; $cool_s): eval_rec($now; $lim; $warn; $stale_s; $cool_s; []);
 '
 
 # ---------------------------------------------------------------- parsers (pure, tested on real samples)
@@ -859,7 +949,8 @@ usage_from_probe_line() { # <machine> <line>
 
 # ---------------------------------------------------------------- query & exhaustion checks
 
-# All stored readings evaluated against current clock and thresholds, as a JSON array.
+# All stored readings evaluated against current clock and thresholds, as a JSON array. Each is
+# judged with every other machine's reading at hand (eval_rec's rule 2).
 usage_all_json() {
   local d now_s files=()
   d="$(usage_dir)"; now_s="$(date +%s)"
@@ -869,19 +960,37 @@ usage_all_json() {
   if (( ${#files[@]} == 0 )); then echo '[]'; return 0; fi
   jq -sc --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
     --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" \
-    "$USAGE_EVAL_JQ"'map(select(type == "object" and .agent != null) | eval_rec($now; $lim; $warn; $stale; $cool))' \
+    "$USAGE_EVAL_JQ"'map(select(type == "object" and .agent != null)) as $all
+      | $all | map(eval_rec($now; $lim; $warn; $stale; $cool; $all))' \
     "${files[@]}" 2>/dev/null || echo '[]'
 }
 
-# Evaluated reading for one (agent, machine); prints JSON object or empty.
+# Every stored reading here as kept (not evaluated), as one JSON array: what a verdict on one
+# machine weighs the others' readings by (eval_rec's $peers; lib/nodes.sh passes it as $upeers).
+usage_peers_json() {
+  local d files=()
+  d="$(usage_dir)"
+  shopt -s nullglob
+  files=("$d"/*.json)
+  shopt -u nullglob
+  if (( ${#files[@]} == 0 )); then echo '[]'; return 0; fi
+  jq -sc 'map(select(type == "object" and .agent != null))' "${files[@]}" 2>/dev/null || echo '[]'
+}
+
+# Evaluated reading for one (agent, machine), judged with the agent's readings on every other
+# machine at hand; prints JSON object or empty.
 usage_of() { # <agent> [machine]
-  local f now_s
+  local f now_s files=()
   f="$(usage_file "$1" "${2:-}")"
   [[ -s "$f" ]] || return 0
   now_s="$(date +%s)"
-  jq -c --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
+  shopt -s nullglob
+  files=("$(usage_dir)"/*--"$(usage_safe_key "$1")".json)
+  shopt -u nullglob
+  jq -sc --slurpfile self "$f" --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
     --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" \
-    "$USAGE_EVAL_JQ"'eval_rec($now; $lim; $warn; $stale; $cool)' "$f" 2>/dev/null || true
+    "$USAGE_EVAL_JQ"'map(select(type == "object" and .agent != null)) as $peers
+      | $self[0] | eval_rec($now; $lim; $warn; $stale; $cool; $peers)' "${files[@]}" 2>/dev/null || true
 }
 
 # Returns 0 (and prints the reason) when <agent> on [machine] is out of usage; returns 1 otherwise.
@@ -948,8 +1057,9 @@ usage_live_counts_json() {
 
 # JSON array of rows for display (the CLI and the app, lib/app.sh):
 # - One row per agent, and per machine where machines differ (different plan, account, status,
-#   state, or window percentages). When all machines match for an agent, collapse to one row
-#   (preferring the local machine's row, with `machines: [...]`).
+#   state, window percentages, or what is said of a limit stop: hit_note). When all machines
+#   match for an agent, collapse to one row (preferring the local machine's row, with
+#   `machines: [...]`).
 # - Enriches each row with `live_workers` counted per (machine, agent) from actually dispatched
 #   live workers (summed across `.machines` when a row is collapsed).
 # shellcheck disable=SC2120
@@ -973,7 +1083,7 @@ usage_rows_json() { # [precomputed status_rows JSON array]
     | def rank($a): ($order | index($a)) // 99;
     def sig: [
       .status, .state, (.plan // ""), (.account // ""),
-      (.out_resets_at // ""),
+      (.out_resets_at // ""), (.hit_note // ""),
       ([(.windows // [])[] | [.label, (.used_pct // -1), (.resets_at // "")]] | sort)
     ];
     ($all | group_by(.agent) | map(
@@ -1853,6 +1963,9 @@ cmd_usage() {
     return 0
   fi
   jq -r --argjson now "$(date +%s)" "$USAGE_TABLE_JQ" <<<"$rows" | table
+  # why a limit stop no longer marks an agent out (a fresher reading had room), one line each
+  jq -r '.[] | select(.hit_note != null)
+    | "\(.agent) on \(if (.machines | length) > 1 then (.machines | join(", ")) else .machine end): \(.hit_note)"' <<<"$rows"
 }
 
 cmd_usage_record() {
@@ -1959,5 +2072,6 @@ usage_doctor_lines() {
          elif .state == "near" then "near limit — " + ([.windows[] | "\(.label) \(.used_pct)% used / \(.left_pct)% left" + (if .resets_at then " (resets \(.resets_at))" else "" end)] | join(", "))
          elif .state == "ok" then ([.windows[] | "\(.label) \(.used_pct)% used / \(.left_pct)% left" + (if .resets_at then " (resets \(.resets_at))" else "" end)] | join(", "))
          else "unknown (\(.reason // "no data"))" end)
-      + (if .age_s != null then " [\(.age_s | fmt_dur) ago\(if .stale then ", stale" else "" end)]" else "" end)'
+      + (if .age_s != null then " [\(.age_s | fmt_dur) ago\(if .stale then ", stale" else "" end)]" else "" end)
+      + (if .hit_note then " — \(.hit_note)" else "" end)'
 }

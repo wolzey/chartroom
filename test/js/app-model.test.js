@@ -640,6 +640,15 @@ test("usageView: a reset that passed, an unknown reset, a window not started, a 
   assert.strictEqual(M.usageView(urow("claude", "desk", { machines: ["desk", "mini"] }), NOW).where, "desk, mini");
 });
 
+test("usageView: a limit stop a fresher reading had room after reads as cleared, or as not confirmed on a machine with no reading of its own", () => {
+  const c = M.usageView(urow("claude", "desk", { hit_active: false, hit_state: "cleared" }), NOW);
+  assert.deepStrictEqual([c.state, c.note], ["ok", "A worker hit the limit, but a newer reading has room"]);
+  const st = M.usageView(urow("claude", "mini", { status: "unknown", state: "unknown", windows: [], reason: "claude not on PATH", hit_active: false, hit_state: "stale" }), NOW);
+  assert.deepStrictEqual([st.state, st.note], ["unknown", "A worker hit the limit here, but another machine read claude with room since, and this one has no reading of its own"]);
+  // a live stop still reads as one
+  assert.strictEqual(M.usageView(urow("claude", "desk", { state: "out", hit_active: true, hit_state: "active", out_resets_at: iso(5400) }), NOW).note, "A worker hit the limit; it resets in 1h 30m");
+});
+
 test("usageSummary: who is out, who is near (by machine when split), else all within limits", () => {
   assert.deepStrictEqual(M.usageSummary([]), { level: "ok", text: "No usage reading yet" });
   assert.deepStrictEqual(M.usageSummary([urow("claude", "desk")]), { level: "ok", text: "Every agent is within its limits" });
