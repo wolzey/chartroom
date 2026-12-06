@@ -324,11 +324,12 @@ setup() {
   [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox")] | length' <<<"$board")" -eq 2 ]
   [ "$(jq '[.todo.items[] | select(.type == "inbox")] | length' <<<"$todo")" -eq 2 ]
 
-  # A drop newer than the ask leaves that task and that inbox line off all three.
-  # The untagged line has no ref, so it stays. The card still inside the hold stays there.
+  # A drop newer than the ask leaves that task off all three. A drop record for an
+  # inbox ref does not: nothing writes one, and the tagged line stays. The untagged
+  # line has no ref, so it stays. The card still inside the hold stays there.
   local drops remain
   drops='{"t-dec":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d1","words":"dropped"},"i-20b1":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d2","words":"dropped"}}'
-  remain='["q-1111","stories-in-1111","t-old/api-draft","t-work/note"]'
+  remain='["i-20b1","q-1111","stories-in-1111","t-old/api-draft","t-work/note"]'
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
     --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" --argjson drops "$drops" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
@@ -342,7 +343,7 @@ setup() {
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" --argjson drops "$drops" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
   [ "$(jq -c '[.needs[] | select(.sent == null) | .id] | sort' <<<"$snap")" = "$remain" ]
-  [ "$(jq -c '[.needs[] | select(.sent.dropped == true) | .id] | sort' <<<"$snap")" = '["i-20b1","t-dec"]' ]
+  [ "$(jq -c '[.needs[] | select(.sent.dropped == true) | .id] | sort' <<<"$snap")" = '["t-dec"]' ]
   [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end | select(. != null)] | sort' <<<"$board")" = "$remain" ]
   [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox" and .short_id == null)] | length' <<<"$board")" -eq 1 ]
   [ "$(jq -c '[.todo.items[].ref | select(. != null)] | sort' <<<"$todo")" = "$remain" ]

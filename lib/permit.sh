@@ -623,14 +623,14 @@ permit_desk_json() {
   root="$(permit_root)"
   [[ -d "$root" ]] || { echo '[]'; return 0; }
   cut=$((now - 3600))
-  # One find, not a stat per card. The reference is touched at now-3600. touch -t
-  # and the stamp use the same local clock on BSD and GNU. An answer that is not
-  # newer, and that has a non-space character, is settled: its card is left out
-  # before the read. The find prints those answers and every card, and awk keeps
-  # only a card whose answer was not settled. No per-card fork, and no bash loop
-  # over the settled ones.
+  # One find, not a stat per card. The reference is touched at now-3600. The
+  # stamp and touch -t both use UTC, so the autumn daylight-saving hour cannot
+  # make the cut the later instant. An answer that is not newer, and that has a
+  # non-space character, is settled: its card is left out before the read. The
+  # find prints those answers and every card, and awk keeps only a card whose
+  # answer was not settled. No per-card fork, and no bash loop over the settled ones.
   ref="$(mktemp "${TMPDIR:-/tmp}/cr-permit-cut.XXXXXX" 2>/dev/null || true)"
-  if [[ -n "$ref" ]] && touch -t "$(printf '%(%Y%m%d%H%M.%S)T' "$cut")" "$ref"; then
+  if [[ -n "$ref" ]] && TZ=UTC0 touch -t "$(TZ=UTC0 printf '%(%Y%m%d%H%M.%S)T' "$cut")" "$ref"; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
       permit_desk_add "$f"

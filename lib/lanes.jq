@@ -14,9 +14,9 @@
 #   $permit_at    epoch seconds for that hold. Not a number: jq's now.
 #   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
 #                 A caller that passes none gets these defaults ($ARGS.named).
-#   $drops        optional {ref: {at, via, told, words}}. A posted card, a task, or an
-#                 inbox ask the commander dropped is left out, as todo leaves it out.
-#                 Missing: none.
+#   $drops        optional {ref: {at, via, told, words}}. A posted card or a task the
+#                 commander dropped is left out, as todo leaves it out. An inbox line
+#                 is ticked off and is not stashed. Missing: none.
 #   $snoozes      optional {ref: until}, snoozes still in force (lib/snooze.sh). An item
 #                 snoozed under the same ref Needs me uses is left off Needs you. Missing: none.
 #   $asks         optional {task id: its open ask id, ev-<task>-<offset>}. That is the ref
@@ -34,8 +34,10 @@
 #                put on the desk. That card replaces a decision that is not breaking; the decision
 #                stays on the card (its .decision) when the card is blocking and still open.
 #                A card still inside the hold is on no lane. A snoozed item is left off.
-#                A dropped task or inbox ask is left off. Its folded drafts stay folded:
-#                the task is kept for todo, which then leaves it out of the list.
+#                A dropped task is left off. Its folded drafts stay folded: the task is
+#                kept for todo, which then leaves it out of the list. A snoozed desk task
+#                or inbox ask is kept the same way, and todo uses it only so the draft
+#                that ask owns stays folded. An inbox line the commander ticks off is gone.
 #                Live blocking permission cards lead the lane, nearest expiry first.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
@@ -151,6 +153,7 @@ now as $now
     .lane == "needs_you"
     and (drop_of($drops; [task_ref]; .id; drop_at) != null)
     and (snooze_hit(task_ref) | not)))) as $drop_tasks
+| ($tasks | map(select(.lane == "needs_you" and snooze_hit(task_ref)))) as $snoozed_tasks
 | ($inbox.waiting | to_entries | map(select((.value | route_inbox).route == "desk")
     | {type: "inbox", id: ("inbox-" + (.key | tostring)), short_id: (.value.short_id // null), project: (.value.project // null), title: .value.text,
        date: .value.date, last_at: (if .value.date then .value.date + "T00:00:00Z" else null end),
@@ -158,8 +161,8 @@ now as $now
        artifacts: (if .value.short_id then attached("inbox"; .value.short_id; $open_asks) else [] end),
        breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)}
     )) as $inbox_desk
-| ($inbox_desk | map(select((drop_of($drops; [.short_id]; null; .last_at) == null) and (snooze_hit(.short_id) | not)))) as $waiting
-| ($inbox_desk | map(select((drop_of($drops; [.short_id]; null; .last_at) != null) and (snooze_hit(.short_id) | not)))) as $drop_inbox
+| ($inbox_desk | map(select(snooze_hit(.short_id) | not))) as $waiting
+| ($inbox_desk | map(select(snooze_hit(.short_id)))) as $snoozed_inbox
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
@@ -239,5 +242,6 @@ now as $now
   }
 | .counts = (.lanes | map_values(length))
 | if ($drop_tasks | length) > 0 then .dropped_tasks = $drop_tasks else . end
-| if ($drop_inbox | length) > 0 then .dropped_inbox = $drop_inbox else . end
+| if ($snoozed_tasks | length) > 0 then .snoozed_tasks = $snoozed_tasks else . end
+| if ($snoozed_inbox | length) > 0 then .snoozed_inbox = $snoozed_inbox else . end
 | .focus = (if $focus == null then null else $focus + {held: ([.lanes[][] | select(.held)] | length)} end)

@@ -5,12 +5,15 @@
 #               optional, none kept without it
 #   $drops      {ref: drop}: what the commander dropped and the XO was told of (lib/todo.sh,
 #               drops_json); optional. A dropped item is left out (lib/route.jq drop_of), as the
-#               app's Needs me shows it sent, until the XO acts; .todo.dropped lists them
+#               app's Needs me shows it sent, until the XO acts; .todo.dropped lists them.
+#               An inbox line is ticked off and writes no drop record, so it is not one.
 #   $asked      {task id: when its open ask was written} (lib/todo.sh, todo_asked_json, from
 #               app_last_ask, as the app's snapshot dates a task's ask); optional. A task waiting
 #               on a decision, a blocker or a failure counts from its ask, not from its last event
 #   $snoozes    {ref: until}, snoozes still in force (lib/snooze.sh); optional. An item snoozed
-#               under the same ref Needs me uses is left off the list. Missing: none.
+#               under the same ref Needs me uses is left off the list. The board passes those
+#               asks on as snoozed_tasks and snoozed_inbox, and they are used only to fold the
+#               draft the ask owns. Missing: none.
 # Routing is shared with lanes.jq and lib/app/snapshot.jq through lib/route.jq.
 #
 # .todo = {focus, count, held, cold, dropped, items}. An item is one thing the commander owes:
@@ -72,8 +75,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
   ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
 | [$b.lanes.needs_you[] | select(.type == "task")] + ($b.dropped_tasks // []) as $desk_tasks
-| [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}]
-  + [($b.dropped_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
+| [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
 | [$b.lanes.needs_you[] | select(.type == "card")] as $posted
 | task_asks($desk_tasks; $desk_inboxes; $posted) as $task_asks
 | def card_of($a):
@@ -95,7 +97,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
           _kept: kept_at_of($kept; [.id, .short_id]; .id)}
          | if .text == "" then .text = .title else . end
        end]
-   + [(($b.lanes.needs_you[] | select(.type == "inbox")), ($b.dropped_inbox // [])[])
+   + [$b.lanes.needs_you[] | select(.type == "inbox")
      | select((route_inbox).route == "desk")
      | select(snooze_hit(.short_id) | not)
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
@@ -127,7 +129,9 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    | .owner as $o
    | if .type == "permit" and ($o != null) and (($listed | index($o)) != null)
      then .artifacts = [] else . end] as $asks
-| open_asks($desk_tasks; $desk_inboxes; $posted) as $open_asks
+| ($desk_tasks + ($b.snoozed_tasks // [])) as $fold_tasks
+| ($desk_inboxes + [($b.snoozed_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}]) as $fold_inboxes
+| open_asks($fold_tasks; $fold_inboxes; $posted) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
    | group_by(.into) | map({key: .[0].into, value: map(.art)}) | from_entries) as $folded
@@ -166,7 +170,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
     | .cold_at = (if ._cold_ok then cold_at(._cold_from // .since; .kept_at) else null end)
     | .cold = gone_cold(now)
     | ._dropped = (if ._task then drop_of($drops; [._task]; ._task; .since)
-                 elif .type == "card" or .type == "inbox" then drop_of($drops; [.ref]; null; .since)
+                 elif .type == "card" then drop_of($drops; [.ref]; null; .since)
                  else null end)
     | {ref, type, kind, owner, project: (.project // null), title, text, label, why: (.why // null),
        since: (.since // null), due, breaking, held, tickable, path: (.path // null),
@@ -189,6 +193,6 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    | {ref: .short_id, type: "task", kind: "shipped", group: "shipped", rule: "A13",
       owner: .short_id, project: (.project // null), title: (.title // .id),
       label: ("shipped: " + (.title // .id)), since: (.last_at // null)}] as $fyi
-| ($b | del(.dropped_tasks, .dropped_inbox)) + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
+| ($b | del(.dropped_tasks, .dropped_inbox, .snoozed_tasks, .snoozed_inbox)) + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
                held: ([$items[] | select(.held)] | length),
                cold: ([$items[] | select(.cold and (.held | not))] | length), dropped: $dropped, items: $items, fyi: $fyi}}

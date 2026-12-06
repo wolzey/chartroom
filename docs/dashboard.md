@@ -79,6 +79,12 @@ needs from you. `chartroom resolve <id>` maps any short or full id back. Inbox i
 tag from `chartroom inbox add [--project P] <text>` (or `chartroom inbox tag` for lines written by
 hand); it never changes as other items come and go.
 
+## For later
+
+An untagged line under "Waiting on the commander" stays on the board and `chartroom todo`,
+and off Needs me, until it is tagged. Needs me needs a short id, and a line written by hand
+has none until `chartroom inbox tag`. Tagging that line when the board is read is not done.
+
 ## Every question carries its project
 
 `chartroom inbox add --project webapp "which region?"` writes

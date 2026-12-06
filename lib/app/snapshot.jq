@@ -58,8 +58,9 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
             read_by_xo: (if $a.told then ($tells[$a.told].acked // false) else null end), words: ($a.words | cut(600))} end;
   # A task's or a card's drop (lib/todo.sh todo drop): the XO is told and nothing is closed, so the
   # item shows as sent, its words the drop's, until the XO withdraws or closes it (lib/route.jq drop_of).
+  # An inbox line is ticked off and writes no drop record, so a drop object for an inbox ref is not a sent mark.
   def dropped:
-    if (.type == "task" or .type == "card" or .type == "inbox") and .ref then
+    if (.type == "task" or .type == "card") and .ref then
       drop_of($drops; [.ref]; (if .type == "task" then .task else null end); .at) as $d
       | if $d == null then null
         else {at: $d.at, via: $d.via, withdrawn: false, told: $d.told, dropped: true,
