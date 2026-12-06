@@ -259,6 +259,32 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Three more ways a worker could run a push, publish or a fetched package with no card, all live on main
+  (docs/permits.md):
+  - **git told a config that runs a program.** `git -c diff.external='<cmd>' diff`, `git -c core.fsmonitor=<cmd>
+    status` and `git -c core.pager='<cmd>' log` were allowed as git reads, and git runs `<cmd>` for the first two
+    with no terminal: `git -c diff.external='git push --force origin main' diff` was a push. A key given before the
+    subcommand by `-c` or `--config-env` now cards `commander:elsewhere` on both hooks, unless it is inert
+    (`user.*`, `color.*`, `advice.*`, `core.quotePath`, `init.defaultBranch`). That holds past a wrapper, from a runner
+    or launcher (`pnpm git`, `npx git`, `uv run git`) and for `hub`. So does git config set by the environment on the
+    line: `GIT_CONFIG_PARAMETERS`, the `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` list,
+    `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG`, and `GIT_EXTERNAL_DIFF`, whether it is a prefix, `env`,
+    `export`, `declare`, `read` or `${NAME:=...}`. `git -c color.ui=always log` still runs. Lines that carded
+    before and now card under another rule: `git -c alias.p='!...' p`, `git --config-env core.pager=X log` and
+    `export GIT_CONFIG_GLOBAL=... && git push` (`elsewhere`, where they were `unlisted` or `outward`), and
+    `git -c remote.origin.pushurl=/x push origin <branch>` (`elsewhere`, still with no grant).
+  - **npm's staged and trusted publishing.** `npm stage publish`, `npm stage approve <id>` (which publishes),
+    `npm stage reject <id>`, `npm trust github|gitlab|circleci ...` (which lets a CI workflow publish with no token)
+    and `npm trust revoke` card as a publish, past npm's options and by a prefix (`npm -w pkg stage publish`,
+    `npm stag publish`). `npm stage list|view|download` and `npm trust list` only read, and stay local.
+  - **A package named by `-p`, `--package`, a URL or a git spec.** `npx -p evil-pkg tsc`, `npx --package evil-pkg
+    tsc`, `npm exec --package=evil-pkg -- tsc`, `pnpm --package=evil-pkg dlx tsc` (and `bunx -p`, `bun x --package`)
+    checked only the bin's name against the list, and ran the fetched package. The package is now read as
+    `npx <pkg>` reads it: an unlisted one cards (`npx -p typescript tsc` too, as `npx typescript` does), and
+    `npx -p eslint eslint .` stays local. A spec with a `:` before its first `/` (`npx github:o/r`,
+    `npx https://host/x.tgz`, `npx git+https://host/r.git`, `npx -y git+ssh://host/r`, `npx file:../x`), and an
+    `owner/repo` word with one `/`, which npm fetches from GitHub, was taken for a path in the worktree; it cards now
+    as a package the policy does not list. These card at the prompt, as `npx create-vite app` does.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare

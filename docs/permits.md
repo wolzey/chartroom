@@ -224,12 +224,15 @@ All the rules live in one file. **First match wins:**
    - **outward:**
      - git: `git push`, `git remote add|set-url`;
      - GitHub: `gh pr|issue|release|repo|workflow` writes, `gh api` writes;
-     - publishing: package publish, `docker push`;
+     - publishing: package publish, npm's staged and trusted publishing (`npm stage
+       publish|approve|reject`, `npm trust github|gitlab|circleci|revoke`), `docker push`;
      - deploy CLIs;
      - messages: Slack, mail, Jira, Linear;
      - HTTP writes;
      - an MCP tool whose name says send, create, update, delete, ….
-   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree.
+   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree, a
+     command line or value the policy cannot read, and git told a config that may run a program
+     (below).
    - **controls:** the worktree's `.claude/`, `.mcp.json`, `.git/config`, `.git/hooks`, and
      `git config`.
 6. **`local:*` → allow**, only for a prompt Claude would show:
@@ -283,6 +286,13 @@ All the rules live in one file. **First match wins:**
   - A JavaScript package manager's publish verbs (`publish`, `unpublish`, `dist-tag`, `owner`,
     ...) are found past its options the same way: `npm -w pkg publish`, `npm -s publish` and
     `pnpm --filter web publish` card as a publish.
+  - So are npm 11's staged and trusted publishing: `npm stage publish` uploads a version,
+    `npm stage approve` publishes it and `npm stage reject` removes it, and `npm trust github`,
+    `gitlab` or `circleci` lets a CI workflow publish with no token (`npm trust revoke` removes
+    that). They card as a publish past npm's options and by a prefix of `stage` or `trust`
+    (`npm -w pkg stage publish`, `npm stag publish`, `npm stage --otp 1 approve x`). npm takes
+    their subcommand only as written; `npm stage list`, `view` and `download` and
+    `npm trust list` only read, and stay local.
   - After any other option, both of the next two words are checked, unless the option is known
     to take no value (`npx -y`, `npm -s`, `--no-...`).
   - Past 64 option words, the command is unread.
@@ -351,9 +361,25 @@ All the rules live in one file. **First match wins:**
     it fetches, not the wrapper: both card as packages the policy does not list. The words past
     either are still read as a command, so `npx time git push` and `npx @evil/git push` are
     still pushes.
+    - A URL or git spec is a package too, not a path in the worktree: a word with a `:` before
+      its first `/` (`npx github:o/r`, `npx https://host/x.tgz`, `npx git+https://host/r.git`,
+      `npx -y git+ssh://host/r`, `npx file:../x`), and an `owner/repo` word with one `/`, which
+      npm reads as a GitHub repository (`npx o/r`). Both card as packages the policy does not
+      list. npm reads a word with more than one `/` as a path, and so does the policy;
+      `npx ./tools/x` still runs the worktree's own code.
+    - The package `-p` or `--package` names is the one fetched, not only the bin run from it:
+      `npx -p <pkg> <bin>`, `npx --package <pkg> <bin>`, `npm exec --package=<pkg> -- <bin>`,
+      `pnpm --package=<pkg> dlx <bin>`, `bunx -p`, `bun x --package` and `yarn dlx -p`. It is
+      read as `npx <pkg>` reads it: `npx -p evil-pkg tsc` and `npx -p typescript tsc` card as
+      unlisted, as `npx evil-pkg` and `npx typescript` do, and `npx -p eslint eslint .` stays
+      local, as `npx eslint .` does. A scoped package, a wrapper's name or a spec there cards
+      as a package. (npm's own `-p` is `--parseable`.) Like `npx create-vite app`, these card
+      at the prompt (`PermissionRequest`); `PreToolUse` gives them no opinion.
   - **A Python launcher that fetches a package** does the same: `uvx`, its long form
     `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
-    (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local.
+    (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local. A URL or git
+    spec there is a package too (`uvx git+https://host/r.git`). The package named by
+    `uvx --from` or `--with`, or `pipx run --spec`, is not read yet.
   - **A Python or Ruby runner** runs a program from the project's own environment: `uv run`,
     `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`, `rye run`, and
     `bundle exec` (or `bundler exec`, and bundler's own short forms `bundle e`, `ex` and `exe`).
@@ -457,6 +483,23 @@ All the rules live in one file. **First match wins:**
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,
   `worktree remove`).
+- **git told a config that may run a program** cards `commander:elsewhere` on both hooks, for a
+  read as for any other subcommand. Many config keys name a program git runs as it reads:
+  `git -c diff.external=<cmd> diff` and `git -c core.fsmonitor=<cmd> status` run `<cmd>` with
+  no terminal, and `core.pager`, a diff or filter driver's command, an alias, `core.sshCommand`,
+  `credential.helper`, `gpg.program` and `include.path` are of the same kind. So a key given
+  before the subcommand by `-c <key>=<value>` or `--config-env <key>=<var>` cards, unless it is
+  inert: `user.*`, `color.*`, `advice.*`, `core.quotePath` and `init.defaultBranch` (in any
+  case, as git reads them). `git -c color.ui=always log` stays local, and a command other than a
+  read that is given an inert key (`git -c user.name=x commit`) cards `commander:unlisted`, as
+  before. `--config-env` is never local, even with an inert key. This holds
+  wherever git runs: past a wrapper, from a runner or launcher (`pnpm git ...`,
+  `npx git ...`, `uv run git ...`), and for `hub`. The same goes for git config set by the
+  environment on the line: `GIT_CONFIG_PARAMETERS`, the `GIT_CONFIG_COUNT`,
+  `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` list, a config file named by
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG`, and `GIT_EXTERNAL_DIFF` (the
+  program `git diff` runs). Any command that sets one cards, whether it is a prefix, an
+  assignment, `env`, `export`, `declare`, `read`, `printf -v` or `${NAME:=...}`.
 - **What `local:bash` does allow: running the worktree's own code.** That covers `node x.js`,
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
