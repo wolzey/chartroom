@@ -78,7 +78,8 @@ logged.
   the agent itself reports no more use allowed (Codex `ordinaryUsageAllowed: false`,
   `rateLimitReachedType` or `spendControlReached`: `limit_reached`, while the reading is fresh), or after
   a worker hits a usage-limit stop (`hit_limit`), until `resets_at` (or fallback cooldown
-  `CHARTROOM_USAGE_COOLDOWN_MINUTES`, 60). `spread_local_backends`, `spread_node_agents`,
+  `CHARTROOM_USAGE_COOLDOWN_MINUTES`, 60), or until a fresh reading clears the stop (next point).
+  `spread_local_backends`, `spread_node_agents`,
   re-dispatch of already-dispatched automatic tasks (placed on a node too), `place_remote_lacks`, and `$CR_BACKEND_ORDER`
   fallback all skip out agents; an explicit `--backend` for an exhausted agent prints a warning
   with its reset time. `chartroom doctor` and `chartroom nodes` report exhausted agents with their
@@ -103,11 +104,21 @@ logged.
   machine's agent out until its reset time (a clock-only one such as "3am" or "3:05 PM", and a
   relative one, read from the earliest the stop can have happened: its transcript entry, its
   headless output, or the last look that saw the worker not stopped, never from when it was first
-  noticed) (or fallback cooldown / `chartroom usage clear`, never
-  wiped early by routine account-wide readings) and raises
+  noticed) (or fallback cooldown / `chartroom usage clear`, or a fresh reading that clears it:
+  below) and raises
   `agent: out-of-usage: <agent>[ on <node>] resets <time>; available: <agents> (move with: chartroom move <id>)`
   once per stop: again after a re-dispatch or steer, once the worker is seen working again however
   it was resumed, or for a stop with another reset time.
+- **A fresh reading clears a stop.** A reading of the same machine sampled after the stop
+  (`sampled_at > hit_limit.at`) that succeeded, with every account-wide window under
+  `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
+  included; the writer keeps it as `cleared_hit` with the reading that cleared it. A machine with
+  no usable reading of its own (a node whose device agent cannot find the agent) is judged by the
+  other machines' stored readings of that agent: the same account (alias or `#<6-hex>` label)
+  read after the stop with room clears it; when the machine names no account, any such reading
+  leaves it `unknown` (`hit_state: stale`), not out. A reading still at the limit, a failed one, one
+  taken before the stop, or one of another account clears nothing. `chartroom usage` and `doctor`
+  print why (`hit_note`); `usage --json` / `nodes --json` carry `hit_state` and `hit_note`.
 - **Moving work (`chartroom move <id>`).** Pre-checks target usage, brief readiness, and node
   eligibility before stopping the old worker; refuses `--node <device>` for started tasks with
   local commits or worktree edits so remote dispatch never strands unpushed work (recalling a
