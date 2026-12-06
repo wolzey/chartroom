@@ -173,6 +173,25 @@ USAGE_ROOM_JQ='
   def usage_hit_live($now; $cool_s):
     (.resets_at | usage_ep) as $re | (.at | usage_ep) as $at
     | if $re != null then $now < $re elif $at != null then ($now - $at) < $cool_s else false end;
+  # The records of usage files joined by RS lines (usage_record_stream): a file that does not parse
+  # drops only itself.
+  def usage_records: split("\u001e") | map(fromjson? | select(type == "object" and .agent != null));
+  # Rule 2 judges by account: readings of one identifying account (usage_account_id) are one group;
+  # a reading that names no account stands for its own machine.
+  def usage_peer_key: usage_account_id // ("machine " + (.machine // ""));
+  # On a stop at $hat, a group of readings ($more_stops: other records whose live stops count too):
+  # its newest reading sampled after the stop, with room or not (null when it has none since), and
+  # whether that reading has room with no live stop newer than it.
+  def usage_group_verdict($hat; $lim; $now; $cool_s; $more_stops):
+    . as $g
+    | ([$g[] | select(usage_usable and usage_after($hat))] | sort_by(.sampled_at | usage_ep) | last) as $r
+    | if $r == null then null
+      else ($r.sampled_at | usage_ep) as $rs
+        | {r: $r,
+           room: (($r | usage_room($lim))
+                  and ([($g + $more_stops)[] | (.hit_limit // empty)
+                        | select(usage_hit_live($now; $cool_s) and (((.at | usage_ep) // 0) > $rs))] | length) == 0)}
+      end;
   # the stop, kept as history with the reading that cleared it (usage_write_record)
   def usage_cleared_hit($r):
     . + {cleared_at: $r.sampled_at,
@@ -208,13 +227,18 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
     | . + {used_pct: $u, left_pct: $l, resets_epoch: $re, reset_passed: $passed, state: $ws};
   # A limit stop (hit_limit) locks the agent out until its resets_at (or the cooldown), unless:
   #   rule 1: a reading of this machine, sampled after the stop, has room (USAGE_ROOM_JQ): cleared;
-  #   rule 2: this machine has no usable reading of its own (the stop came from a worker line and
-  #     nothing here can read the agent), and another machine read the same account (an identifying
-  #     label, usage_account_id) after the stop with room: cleared; or, when this machine names no
-  #     account to match, any machine read the agent after the stop with room: stale, so "unknown"
-  #     rather than out until a far-off reset.
+  #   rule 2: this machine has no usable reading of its own since the stop (none at all, or only an
+  #     older one a failing read kept), so the readings of the other machines judge it, each account
+  #     by its newest reading sampled after the stop, with room or not (usage_group_verdict); a live
+  #     stop there newer than that reading counts as no room:
+  #     - when this machine names an account (usage_account_id), the newest reading of that account
+  #       decides: room clears the stop, none keeps it; with no reading of it since the stop, a
+  #       reading that names no account and has room leaves the stop stale;
+  #     - when it names none, any account with room leaves the stop stale.
+  #     Stale shows "unknown" rather than out until a far-off reset; a reading of another named
+  #     account never clears.
   # hit_state says which ("active", "cleared", "stale", or null for no binding stop) and hit_note why,
-  # including a stop the writer already cleared and kept as cleared_hit.
+  # including a stop the writer already cleared and kept as cleared_hit; never on a row that is out.
   def eval_rec($now; $lim; $warn; $stale_s; $cool_s; $peers):
     . as $rec
     | (.sampled_at | epoch) as $se
@@ -227,13 +251,19 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
     | ($hl != null and ($hl | usage_hit_live($now; $cool_s))) as $hit_live
     | ($hit_live and ($rec | usage_after($hat)) and ($rec | usage_room($lim))) as $own_clear
     | ($rec | usage_account_id) as $acct
-    | (if $hit_live and ($own_clear | not) and (($rec | usage_usable) | not) then
-         [($peers // [])[] | select(type == "object" and .agent == $rec.agent and .machine != $rec.machine
-            and usage_after($hat) and usage_room($lim))]
-         | sort_by(.sampled_at | usage_ep) | reverse
-       else [] end) as $fresh
-    | (if $acct != null then (first($fresh[] | select(usage_account_id == $acct)) // null) else null end) as $peer_clear
-    | (if $acct == null then ($fresh[0] // null) else null end) as $peer_stale
+    | ($hit_live and ($own_clear | not) and ((($rec | usage_usable) and ($rec | usage_after($hat))) | not)) as $judged
+    | (if $judged then
+         [($peers // [])[] | select(type == "object" and .agent == $rec.agent and .machine != $rec.machine)]
+       else [] end) as $others
+    | [$others[] | select($acct != null and usage_account_id == $acct)] as $mine
+    | ($mine | usage_group_verdict($hat; $lim; $now; $cool_s; [])) as $same
+    | (if $same != null and $same.room then $same.r else null end) as $peer_clear
+    | (if $judged and $same == null then
+         [$others[] | select($acct == null or usage_account_id == null)]
+         | group_by(usage_peer_key)
+         | map(usage_group_verdict($hat; $lim; $now; $cool_s; $mine) | select(. != null and .room) | .r)
+         | sort_by(.sampled_at | usage_ep) | last
+       else null end) as $peer_stale
     | ($hit_live and (($own_clear or $peer_clear != null or $peer_stale != null) | not)) as $hit_active
     | (.cleared_hit // null) as $ch
     | (if $hit_active then "active"
@@ -247,7 +277,10 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
        elif $peer_clear != null then
          "limit stop at \($hl.at) cleared: \($peer_clear.machine) read the same account at \($peer_clear.sampled_at) with room (\($peer_clear | usage_room_text))"
        elif $peer_stale != null then
-         "limit stop at \($hl.at) not confirmed: \($peer_stale.machine) read \(.agent) at \($peer_stale.sampled_at) with room (\($peer_stale | usage_room_text)); \(.machine) has no reading of its own, so its account is not known"
+         "limit stop at \($hl.at) not confirmed: \($peer_stale.machine) read \(.agent) at \($peer_stale.sampled_at) with room (\($peer_stale | usage_room_text))"
+         + (if $acct != null then ", but that reading names no account to match \($acct)"
+            elif ($rec | usage_usable) then "; the last reading of \(.machine) is from before the stop and names no account"
+            else "; \(.machine) has no reading of its own, so its account is not known" end)
        else
          "limit stop at \($ch.at) cleared: "
          + (if (($ch.cleared_by.machine // .machine) != .machine) then "\($ch.cleared_by.machine) read it" else "a reading" end)
@@ -279,7 +312,7 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
         stale: $stale,
         hit_active: $hit_active,
         hit_state: $hit_state,
-        hit_note: $hit_note,
+        hit_note: (if $is_out then null else $hit_note end),
         state: $st,
         out: $is_out,
         near: ($st == "near"),
@@ -951,6 +984,12 @@ usage_from_probe_line() { # <machine> <line>
 
 # All stored readings evaluated against current clock and thresholds, as a JSON array. Each is
 # judged with every other machine's reading at hand (eval_rec's rule 2).
+# The text of usage files, each followed by an RS line, for USAGE_ROOM_JQ's usage_records: one file
+# that does not parse (cut short, empty) drops only itself, never the others with it.
+usage_record_stream() { # <file>...
+  local f
+  for f in "$@"; do printf '%s\n\036\n' "$(<"$f")"; done 2>/dev/null
+}
 usage_all_json() {
   local d now_s files=()
   d="$(usage_dir)"; now_s="$(date +%s)"
@@ -958,11 +997,11 @@ usage_all_json() {
   files=("$d"/*.json)
   shopt -u nullglob
   if (( ${#files[@]} == 0 )); then echo '[]'; return 0; fi
-  jq -sc --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
-    --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" \
-    "$USAGE_EVAL_JQ"'map(select(type == "object" and .agent != null)) as $all
-      | $all | map(eval_rec($now; $lim; $warn; $stale; $cool; $all))' \
-    "${files[@]}" 2>/dev/null || echo '[]'
+  usage_record_stream "${files[@]}" \
+    | jq -Rsc --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
+      --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" \
+      "$USAGE_EVAL_JQ"'usage_records as $all | $all | map(eval_rec($now; $lim; $warn; $stale; $cool; $all))' \
+      2>/dev/null || echo '[]'
 }
 
 # Every stored reading here as kept (not evaluated), as one JSON array: what a verdict on one
@@ -974,23 +1013,28 @@ usage_peers_json() {
   files=("$d"/*.json)
   shopt -u nullglob
   if (( ${#files[@]} == 0 )); then echo '[]'; return 0; fi
-  jq -sc 'map(select(type == "object" and .agent != null))' "${files[@]}" 2>/dev/null || echo '[]'
+  usage_record_stream "${files[@]}" | jq -Rsc "$USAGE_ROOM_JQ"'usage_records' 2>/dev/null || echo '[]'
 }
 
 # Evaluated reading for one (agent, machine), judged with the agent's readings on every other
 # machine at hand; prints JSON object or empty.
+# The machine's own record judged with the other machines' readings of the agent (rule 2). The record
+# is read on its own: a peer file that does not parse drops only that peer, and should judging with
+# the peers fail at all, the record is judged alone, as without them (never "not out" by error).
 usage_of() { # <agent> [machine]
-  local f now_s files=()
+  local f now_s rec files=() args=()
   f="$(usage_file "$1" "${2:-}")"
   [[ -s "$f" ]] || return 0
   now_s="$(date +%s)"
   shopt -s nullglob
   files=("$(usage_dir)"/*--"$(usage_safe_key "$1")".json)
   shopt -u nullglob
-  jq -sc --slurpfile self "$f" --argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT" \
-    --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" \
-    "$USAGE_EVAL_JQ"'map(select(type == "object" and .agent != null)) as $peers
-      | $self[0] | eval_rec($now; $lim; $warn; $stale; $cool; $peers)' "${files[@]}" 2>/dev/null || true
+  args=(--argjson now "$now_s" --argjson lim "$CR_USAGE_LIMIT_PCT" --argjson warn "$CR_USAGE_WARN_PCT"
+    --argjson stale "$((CR_USAGE_STALE_MIN * 60))" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))")
+  rec="$(usage_record_stream "${files[@]}" | jq -Rsc --slurpfile self "$f" "${args[@]}" \
+    "$USAGE_EVAL_JQ"'usage_records as $peers | $self[0] | eval_rec($now; $lim; $warn; $stale; $cool; $peers)' 2>/dev/null)" || rec=""
+  [[ -n "$rec" ]] || rec="$(jq -c "${args[@]}" "$USAGE_EVAL_JQ"'eval_rec($now; $lim; $warn; $stale; $cool)' "$f" 2>/dev/null)" || rec=""
+  [[ -z "$rec" ]] || printf '%s\n' "$rec"
 }
 
 # Returns 0 (and prints the reason) when <agent> on [machine] is out of usage; returns 1 otherwise.

@@ -107,7 +107,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   old the reading is (stale ones flagged) and its live workers. An agent that is out of usage or
   near its limit is marked, and the sidebar's Usage item carries a mark while one is out. A
   worker's limit stop that a fresher reading had room after is no longer out, and its card says
-  so; on a machine with no reading of its own it shows as not known, not out. A
+  so, after the reason when the card is not known (never on a card that is out). Where the
+  account cannot be matched to the fresher reading, the card shows as not known, not out. A
   window that covers one model only (Claude's Opus week) is shown as information and never makes
   the agent "out". The readings are `chartroom usage`'s ([the README](../README.md#subscription-usage-and-moving-exhausted-work)).
 - **Every home.** It reads each registered home on the machine (`chartroom homes`) in the

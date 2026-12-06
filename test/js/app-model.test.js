@@ -644,7 +644,14 @@ test("usageView: a limit stop a fresher reading had room after reads as cleared,
   const c = M.usageView(urow("claude", "desk", { hit_active: false, hit_state: "cleared" }), NOW);
   assert.deepStrictEqual([c.state, c.note], ["ok", "A worker hit the limit, but a newer reading has room"]);
   const st = M.usageView(urow("claude", "mini", { status: "unknown", state: "unknown", windows: [], reason: "claude not on PATH", hit_active: false, hit_state: "stale" }), NOW);
-  assert.deepStrictEqual([st.state, st.note], ["unknown", "A worker hit the limit here, but another machine read claude with room since, and this one has no reading of its own"]);
+  assert.deepStrictEqual([st.state, st.note], ["unknown", "claude not on PATH. A worker hit the limit here; another machine read claude with room since, but not as an account known to be this one"]);
+  // a stop cleared before a later reading at the limit: the row is out, and says nothing of the cleared stop
+  const out = M.usageView(urow("claude", "desk", { state: "out", hit_active: false, hit_state: "cleared",
+    windows: [{ id: "seven_day", label: "7d", used_pct: 97, left_pct: 3, state: "out", resets_at: iso(86400) }] }), NOW);
+  assert.deepStrictEqual([out.state, out.note], ["out", null]);
+  // a stop cleared, then a reading that failed: the reason first, then the cleared stop
+  const un = M.usageView(urow("claude", "desk", { status: "unknown", state: "unknown", windows: [], reason: "claude not on PATH", hit_active: false, hit_state: "cleared" }), NOW);
+  assert.deepStrictEqual([un.state, un.note], ["unknown", "claude not on PATH. A worker hit the limit, but a newer reading has room"]);
   // a live stop still reads as one
   assert.strictEqual(M.usageView(urow("claude", "desk", { state: "out", hit_active: true, hit_state: "active", out_resets_at: iso(5400) }), NOW).note, "A worker hit the limit; it resets in 1h 30m");
 });

@@ -113,12 +113,16 @@ logged.
   (`sampled_at > hit_limit.at`) that succeeded, with every account-wide window under
   `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
   included; the writer keeps it as `cleared_hit` with the reading that cleared it. A machine with
-  no usable reading of its own (a node whose device agent cannot find the agent) is judged by the
-  other machines' stored readings of that agent: the same account (alias or `#<6-hex>` label)
-  read after the stop with room clears it; when the machine names no account, any such reading
-  leaves it `unknown` (`hit_state: stale`), not out. A reading still at the limit, a failed one, one
-  taken before the stop, or one of another account clears nothing. `chartroom usage` and `doctor`
-  print why (`hit_note`); `usage --json` / `nodes --json` carry `hit_state` and `hit_note`.
+  no usable reading of its own since the stop (a node whose device agent cannot find the agent, or
+  whose reads have failed since) is judged by the other machines' stored readings of that agent,
+  each account (alias or `#<6-hex>` label; a bare label stands for its machine) by its newest
+  reading after the stop, with room or not; a live stop there newer than that reading counts as no
+  room. The machine's own account decides when it names one and has such a reading: room clears,
+  none keeps the stop. Otherwise a reading of an unmatched account (any account when the machine
+  names none, a bare-label one when it does) with room leaves it `unknown` (`hit_state: stale`),
+  not out. A reading still at the limit, a failed one, one taken before the stop, or one of
+  another named account clears nothing. `chartroom usage` and `doctor` print why (`hit_note`,
+  never on a row that is out); `usage --json` / `nodes --json` carry `hit_state` and `hit_note`.
 - **Moving work (`chartroom move <id>`).** Pre-checks target usage, brief readiness, and node
   eligibility before stopping the old worker; refuses `--node <device>` for started tasks with
   local commits or worktree edits so remote dispatch never strands unpushed work (recalling a
