@@ -1944,8 +1944,9 @@ accept_many() {
   if [[ -n "$lines" ]]; then
     printf '%s' "$lines" | store_py events-add "${STORE_HOME_ARGS[@]}" || die "the store did not take the accepts: none of the store tasks were accepted"
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
-    # A single accept goes through log_event, which closes the task's typed cards. The store
-    # write above does not, so close them the same way once the lines are kept.
+    # A single accept goes through log_event. The guard above already refused while a card
+    # on this task was open, so the accepted note finds none of those. The store write above
+    # does not run that release, so run it once the lines are kept.
     local sid skind stext
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue

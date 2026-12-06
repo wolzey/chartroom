@@ -18,7 +18,8 @@
 # inserts only once; a worker's ask follows its task, an inbox item's follows the item. An answer
 # from the app is also told to the XO as the commander's words (lib/tell.sh). Relaying the
 # commander's answer to a typed ask is `steer --answers <q-id>`: that records only that card,
-# via the steer's sender. A plain steer records nothing.
+# via the steer's sender. A plain steer records no answer. It withdraws a worker's typed
+# card linked to a strictly earlier ask, and that withdraw is not an answer.
 #
 # A card the XO posts (stdin or a file, JSON):
 #   {"title": "...", "kind": "grill"|"choice", "context": "...", "project": "...", "task": "<id>",
@@ -45,16 +46,20 @@ usage: chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
        chartroom ask withdraw <q-id> [reason]       the XO no longer needs it
        chartroom ask list [--all] [--json]          open cards (--all: answered ones too)
        chartroom ask show <id> [--json]
-A typed ask is a card whose question carries a type. choose needs at least two --option labels
+A typed ask is a card with one type. Questions that carry a type must share that one type,
+and it becomes the card's type. Mixed types are refused: post one card per type. choose
+needs at least two --option labels
 (mark one --recommended; --note on an option asks for a short note with that button). open
 needs --why. --returns output asks for a paste after Done it. A worker posts only on its own
 task; the XO may also use --inbox for a question that belongs to no task.
 A card (JSON):
   {"title": "...", "context": "...", "project": "...", "task": "<id>", "type": "do|choose|approve|read|open",
    "returns": "output", "round": {"n": 1, "of": 3},
-   "questions": [{"text": "...", "type": "...", "context": "...", "why": "...",
+   "questions": [{"text": "...", "type": "do|choose|approve|read|open", "context": "...", "why": "...",
                   "options": ["a", {"label": "b", "detail": "...", "note": true}], "recommended": 0}]}
-  (recommended: an option's 0-based index or its label; a question with no type is the older free-text card)
+  (recommended: an option's 0-based index or its label; questions that carry a type share one
+   type, which becomes the card's type; post one card per type; a question with no type is
+   the older free-text card)
 An answer (JSON): {"answers": [{"q": 1, "choice": "<option label>", "note": "..."}]}
   or, for a plan approval: {"action": "approve"|"changes", "note": "..."}
 EOF
@@ -87,7 +92,9 @@ ask_event_at() { # <task> <offset>
 
 # Normalize a posted card (JSON on stdin) or die with what is wrong.
 # A question's type (do|choose|approve|read|open), when set, is how that question is answered.
-# Absent, the card is the older free-text or choice card. choose needs two options; open needs why.
+# Questions that carry a type must share one type, and that type becomes the card's type.
+# Mixed types are refused. Absent, the card is the older free-text or choice card.
+# choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
 # asked_by is ignored. A typed card with one type is stamped onto the ask already open.
 # A worker's card uses the ask that a later progress or waiting line has not moved past.
@@ -139,7 +146,9 @@ ask_normalize() { # <id> <at> <by>
               | if .note then . else del(.note) end]}
          | if $ty == null then . else . + {type: $ty} end]}
     | ([.questions[].type // empty] | unique) as $ts
-    | (if ($ts | length) == 1 then $ts[0] else atype($card.type) end) as $ct
+    | (if ($ts | length) > 1 then error("questions that carry a type must share one type: post one card per type")
+       elif ($ts | length) == 1 then $ts[0]
+       else atype($card.type) end) as $ct
     | if $ct == null then . else . + {type: $ct} end
     | if (.returns == null or .returns == false) then del(.returns)
       elif .returns == "output" then .
@@ -154,18 +163,19 @@ ask_normalize() { # <id> <at> <by>
 
 # Keep a normalized card and print its id. ask_post and the typed front end share this.
 ask_commit() { # <json>
-  local json="$1" d id card kind by="xo"
+  local json="$1" d id card kind by="xo" task=""
   jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
   d="$(ask_dir)"
   while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
   ask_from_worker && by=worker
-  card="$(ask_normalize "$id" "$(now)" "$by" <<<"$json")"
   # The positional form already fences. The JSON form reaches here with no fence of its own.
-  # A card is typed when it has a type, any question has a type, or it is an inbox card.
-  # An untyped card with no question types is not.
-  if ask_from_worker && jq -e '.type != null or .inbox == true or any(.questions[]?; .type != null)' >/dev/null <<<"$card"; then
-    ask_worker_fence "$(jq -r '.task // empty' <<<"$card")" "$(jq -r 'if .inbox == true then 1 else 0 end' <<<"$card")"
+  # Fence before normalize so a mixed card on another task, or an inbox card, still dies
+  # with that reason. A card is typed when it has a type, any question has a type, or it
+  # is an inbox card. An untyped card with no question types is not.
+  if [[ "$by" == worker ]] && jq -e '.type != null or .inbox == true or any(.questions[]?; .type != null)' >/dev/null <<<"$json"; then
+    ask_worker_fence "$(jq -r '.task // empty' <<<"$json")" "$(jq -r 'if .inbox == true then 1 else 0 end' <<<"$json")"
   fi
+  card="$(ask_normalize "$id" "$(now)" "$by" <<<"$json")"
   if kind="$(relay_secret_kind "$card")"; then die "ask refused: the card looks like it holds $kind (nothing was posted)"; fi
   card="$(ask_stamp_for "$card")"
   if store_on; then
@@ -175,6 +185,14 @@ ask_commit() { # <json>
     printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
   fi
   stamp_changed
+  # A dispatch line leaves the open cards in place. The next worker typed ask after one
+  # retires the older worker cards that dispatch moved past. Outside cards stay.
+  if [[ "$by" == worker ]]; then
+    task="$(jq -r '.task // empty' <<<"$card")"
+    if [[ -n "$task" ]] && jq -e '.type != null' >/dev/null <<<"$card"; then
+      ask_supersede_after_dispatch "$task" "$id" || warn "could not retire an older typed ask on $task"
+    fi
+  fi
   printf '%s\n' "$id"
 }
 
@@ -847,8 +865,10 @@ ask_bind_open() { # <task> <ev-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# Accept and close withdraw every open typed card. A steer, a dispatch, a nudge, a comment
-# and a progress line do not. Only an answer settles a card, and it settles only that card.
+# Close withdraws every open typed card on the task. Accept refuses while a card that
+# blocks it is open, so the accepted note finds none of those. A steer, a dispatch by
+# itself, a nudge, a comment and a progress line do not withdraw every card. Only an
+# answer settles a card, and it settles only that card.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -941,11 +961,62 @@ ask_supersede_on_steer() { # <task>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
+# A done retires a worker's open typed card that is not this done's own ask. The record
+# names the done. It is not an answer. Bind runs first, so a card that moves onto this
+# done stays and the review row can fold it. A card posted from outside the worker stays.
+# A progress line does not come through here.
+ask_supersede_on_done() { # <task> <ev-id>
+  local task="$1" evid="$2" cards card id by linked
+  [[ "$evid" == ev-${task}-* ]] || return 0
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == "$evid" ]] && continue
+    ask_withdraw "$id" "superseded by the done $evid" >/dev/null || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
+# A new worker typed ask, posted after a dispatch, retires the worker's older open cards
+# whose ask that dispatch moved past. The record names the new card. It is not an answer.
+# A card on an ask the dispatch has not moved past stays, including two cards posted on
+# the ask that is still open. A card with no link, and a card posted from outside the
+# worker, stay open. The dispatch line itself does not come through here.
+ask_supersede_after_dispatch() { # <task> <new-id>
+  local task="$1" newid="$2" cards card id by linked foroff doff f
+  events_path "$task" || return 0
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || return 0
+  doff="$(awk '
+    { if ($2 == "note:" && $3 == "dispatched") at = pos; pos += length($0) + 1 }
+    END { if (at != "") print at }
+  ' "$f")"
+  [[ "$doff" =~ ^[0-9]+$ ]] || return 0
+  cards="$(ask_open_typed "$task")" || return 1
+  while IFS= read -r card; do
+    [[ -n "$card" ]] || continue
+    id="$(jq -r .id <<<"$card")"
+    [[ "$id" == "$newid" ]] && continue
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
+    linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ "$linked" == ev-${task}-* ]] || continue
+    foroff="${linked##*-}"
+    [[ "$foroff" =~ ^[0-9]+$ ]] || continue
+    (( foroff < doff )) || continue
+    ask_withdraw "$id" "superseded by the ask $newid" >/dev/null || return 1
+  done < <(jq -c '.[]' <<<"$cards")
+}
+
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
-# An ask (including done) binds an open card that was posted for it. Accept and close
-# withdraw every open typed card. A steer withdraws a worker's typed card linked to a
-# strictly earlier ask, not a sibling on the answered card's ask, and that withdraw is
-# not an answer. A dispatch, a nudge, a comment and a progress line do not settle one.
+# An ask (including done) binds an open card that was posted for it. A done then retires
+# a worker's open typed card that is not this done's own ask. Close withdraws every open
+# typed card. A steer withdraws a worker's typed card linked to a strictly earlier ask,
+# not a sibling on the answered card's ask, and that withdraw is not an answer. A
+# dispatch by itself, a nudge, a comment and a progress line do not settle one.
 # The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
@@ -954,7 +1025,11 @@ ask_on_event() { # <task> <kind> <text>
       events_path_fresh "$id" || return 0
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
-      ask_bind_open "$id" "ev-${id}-${off}" ;;
+      ask_bind_open "$id" "ev-${id}-${off}" || return 1
+      if [[ "$kind" == "done" ]]; then
+        ask_supersede_on_done "$id" "ev-${id}-${off}"
+      fi
+      ;;
     note)
       case "$text" in
         accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;

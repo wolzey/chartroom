@@ -340,8 +340,9 @@ meta_set_json() { # <id> <key> <json value | "">
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
 # After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
-# (lib/ask.sh). A steer withdraws a worker's typed card linked to a strictly earlier ask.
-# A sibling on the answered card's ask stays open. A dispatch, a nudge,
+# (lib/ask.sh). A done retires a worker's open typed card that is not this done's own ask.
+# A steer withdraws a worker's typed card linked to a strictly earlier ask.
+# A sibling on the answered card's ask stays open. A dispatch by itself, a nudge,
 # a comment and a progress line do not. A failure there is warned and the event stands:
 # the hook never writes another event.
 log_event() {
@@ -703,7 +704,7 @@ review_children_of() { # <parent>
 TASK_OPEN_ASK=""
 task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: full|review_close|desk_only]
   local id="$1" inbox="${2:-}" cards="${3:-}" shorts="${4:-}" mode="${5:-full}"
-  local st rev_of sid qid iid
+  local st rev_of sid qid iid skip_for="" aoff=""
   TASK_OPEN_ASK=""
   st="$(state_of "$id")"
   rev_of="$(meta "$id" review_of)"
@@ -719,10 +720,16 @@ task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: f
   fi
   [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
   sid="$(jq -r --arg id "$id" '.[$id] // $id' <<<"$shorts")"
+  # A cold review's row stays off the desk, and so does a card linked to that row's current
+  # ask. desk_only is the parent's accept check: count the cards that still show.
+  if [[ "$mode" == desk_only ]] && declare -F ask_row_ask >/dev/null 2>&1; then
+    IFS=$'\t' read -r aoff _ < <(ask_row_ask "$id") || true
+    if [[ "${aoff:-}" =~ ^[0-9]+$ ]]; then skip_for="ev-${id}-${aoff}"; fi
+  fi
   if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
   if [[ -n "$cards" && "$cards" != "[]" ]]; then
-    qid="$(jq -r --arg id "$id" --arg sid "$sid" \
-      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid))) | .id) // empty' \
+    qid="$(jq -r --arg id "$id" --arg sid "$sid" --arg skip "$skip_for" \
+      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid)) and ($skip == "" or (.for // "") != $skip)) | .id) // empty' \
       <<<"$cards" 2>/dev/null || true)"
     if [[ -n "$qid" ]]; then
       TASK_OPEN_ASK="$id has an open question card ($qid)"
