@@ -367,12 +367,23 @@ All the rules live in one file. **First match wins:**
     `git rebase -x|--exec` (also bundled, `-ix`), `git bisect run`, `git grep -O<pager>`,
     `git difftool -x|--extcmd`, and the `--upload-pack` or `--exec` of `git fetch`, `pull`,
     `clone` (`-u`), `ls-remote` and `archive`. git takes a long option by any prefix that
-    names only it (`--exe=`), and so does the reader.
+    names only it (`--exe=`), and so does the reader. These options are matched as written, so
+    after `rebase`, `difftool`, `fetch`, `pull`, `clone`, `ls-remote`, `archive` and `grep` any
+    word the line cannot resolve, or an unquoted glob, makes the command unread: it may be the
+    carrier (`git rebase $(echo -x) '...'`, `X=-x; git rebase $X '...'`, `git rebase -? '...'`,
+    a file named `-x` matching the glob). So `git fetch origin "$BRANCH"` cards too.
+  - **find's `-exec` and fd's `-x`** the same way: any word of a `find` or `fd` command that the
+    line cannot resolve, or an unquoted glob, makes it unread (`find . $(echo -exec) git push \;`,
+    `find . -exe? ...`, `fd . $(echo -x) ...`, and `find . -name "$PAT"` as well).
   - **A precommand wrapper's options** are stepped over: `nice -n 5`, `timeout -s KILL 5`,
     `xargs -n 1`, `env -u X`, `sudo -u u`, `stdbuf -o L`. So `nice -n 5 git push` cards as a
     push. Such a line also reads the wrapper's value as the command, as the reader did before it
     knew the options, so `nice -n 5 true` still cards. `env -S '...'` holds a command line of
-    its own, and is unread.
+    its own, and is unread. Past `env` or `sudo`, `NAME=value` is an argument, not the shell's
+    assignment, so an unquoted expansion in its value splits and the words past the first become
+    the command: `env X=$(echo 1 git push --force origin main)`, `` env X=`...` ``, and
+    `env X=$W` with a `W` of several words. Such a value cards `commander:elsewhere`; quoted
+    (`env FOO="$(pwd)" npm test`) or literal, it is one word.
   - **xargs puts its input where the line cannot see it**: past the command's last word, or in
     each word that holds its replace string (`-I {}`). If that is the verb or the command
     (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`), the command is unread;
@@ -388,7 +399,8 @@ All the rules live in one file. **First match wins:**
   - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
     `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
-    is read as `npm publish`.
+    is read as `npm publish`, and npm's own `node_modules/npm/bin/npx-cli.js` as `npx`, by its
+    file name first (`node .../npx-cli.js --call '...'` is `npx --call '...'`).
   - These are followed 8 levels deep. Past that, or where one command reads as more than 12
     commands (`npm exec --u npm exec --u ...`, which reads two ways at each level), the command
     is unread.

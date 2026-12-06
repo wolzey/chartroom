@@ -283,7 +283,10 @@ are stable from 0.1.0.
     command (`ls | xargs -I{} sh -c 'wc -l {}'`). Pass the path as an argument (`sh -c '...' _ {}`) to keep it read.
   - **A precommand wrapper's option value** was read as the command: `nice -n 5 git push`, `timeout -s KILL 5 git
     push` and `xargs -n 1 git push` ran with no card at `PreToolUse`. The command past the value is read now, and the
-    value is still read as a command too, so `nice -n 5 true` keeps its card. `env -S '...'` is unread.
+    value is still read as a command too, so `nice -n 5 true` keeps its card. `env -S '...'` is unread. Past `env` or
+    `sudo`, `NAME=value` is an argument whose unquoted expansion splits into the command: `env X=$(echo 1 git push
+    --force origin main)`, `` env X=`...` ``, `env -i X=$(...)`, `nohup env X=$(...)` and `uv run env X=$(...)` were
+    allowed on main, and card `elsewhere` now. `env FOO="$(pwd)" npm test` still runs.
   - **A Python or Ruby runner's program**: `uv run`, `uvx` and `uv tool run`, `poetry run`, `pipenv run`, `pdm run`,
     `hatch run` and `hatch env run`, `rye run`, and `bundle exec` or `bundler exec` give it its direct verdict (`uv run
     git push` is a push, `uv run -m twine upload` an upload). `uv tool run --from twine twine upload` was allowed on
@@ -292,7 +295,12 @@ are stable from 0.1.0.
     `nix run`, `nix shell -c`, `nix-shell --run`, `direnv exec`, `dotenv`, `dotenvx run`, `npm explore`, `yarn exec`,
     `bun exec`, `deno run npm:<package>`, find's `-exec` and fd's `-x`.
   - **git's own carriers**, read as `sh -c`: `git submodule foreach`, `git rebase -x|--exec` (also `-ix` and
-    `--exe=`), `git bisect run`, `git grep -O<pager>`, `git difftool -x`, and `--upload-pack` or `--exec`.
+    `--exe=`), `git bisect run`, `git grep -O<pager>`, `git difftool -x`, and `--upload-pack` or `--exec`. Such an
+    option that comes from a substitution, a variable or a glob (`git rebase $(echo -x) '...'`, `X=-x; git rebase $X
+    '...'`, `git rebase -? '...'`, `git fetch $(echo --upload-pack) '...' origin`) was allowed on main: after those
+    subcommands any word the line cannot resolve, or an unquoted glob, now makes the command unread, and so does one in
+    a `find` or `fd` command (`find . $(echo -exec) git push \;`, `fd . $(echo -x) ...`). `git fetch origin "$BRANCH"`
+    and `find . -name "$PAT"` card too.
   - **A substituted or globbed later word**: a build tool's goals (`make build $(echo deploy)`, `mvn clean
     $(echo deploy)`, `make build deplo?`), the word after `dotnet nuget`, `pod trunk`, `dart pub` and
     `swift package-registry`, `npm run $(echo deploy)`, `git stash $(echo drop)`, `git branch $(echo -D) main`.
@@ -358,7 +366,8 @@ are stable from 0.1.0.
   origin main` was allowed. That word is now read as if typed directly, and only a verdict stricter than unlisted
   counts: pushes, publishes, deploys and unread words card, and `pnpm build`, `yarn lint` and `bun run dev` stay
   local. A program the policy does not list is taken for a script and not looked at. `node $(which npm) publish` cards, including past an option such as `--title x`, and
-  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`.
+  `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`, and `node node_modules/npm/bin/npx-cli.js`
+  as `npx` (it was read as npm, so `--call '<push>'` and `npm publish` past it were allowed).
 - git's verb is read past `--attr-source <tree>` and `--config-env <name>=<var>`, which take the next word, so
   `git --attr-source HEAD push --force origin main` cards as a push (it was allowed), and `git --config-env ... log` is
   no longer read-only. A Bash line the policy fails to read still meets the guards that read its text, so an error in
