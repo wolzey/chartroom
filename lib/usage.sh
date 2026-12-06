@@ -83,7 +83,9 @@ usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
 # routine reading sampled after the stop with room clears it there and then (kept as cleared_hit).
 # With [keep_hit_after EPOCH] (a node's heartbeat, usage_sync_nodes) the reading replaces the kept
 # one whole, except that a kept limit stop recorded after EPOCH stays: the choice is made under the
-# lock, so a stop recorded meanwhile is never lost.
+# lock, so a stop recorded meanwhile is never lost. A kept stop the heartbeat no longer carries,
+# where its reading was sampled after the stop with room (the node cleared it), is kept as
+# cleared_hit, and an earlier cleared_hit is carried forward, as on a routine write.
 usage_write_record() { # <agent> <machine> <json> [replace_hit 0|1] [keep_hit_after EPOCH]
   local agent="$1" machine="$2" doc="$3" rep="${4:-0}" after="${5:-}" f tmp prev='null' lock i locked=0
   f="$(usage_file "$agent" "$machine")"
@@ -110,6 +112,12 @@ usage_write_record() { # <agent> <machine> <json> [replace_hit 0|1] [keep_hit_af
           and (($prev.hit_limit.at | epoch) // 0) > ($after | tonumber)
           and (($prev.hit_limit.at | epoch) // 0) > ((.hit_limit.at | epoch) // 0)
        then .hit_limit = $prev.hit_limit else . end)
+      | (if ($prev | type) == "object" then $prev else {} end) as $p
+      | if ($p.hit_limit // null) != null and (.hit_limit.at // null) != $p.hit_limit.at
+           and usage_after($p.hit_limit.at | usage_ep) and usage_room($lim)
+        then . as $r | .cleared_hit = ($p.hit_limit | usage_cleared_hit($r)) else . end
+      | if (.cleared_hit // null) == null and ($p.cleared_hit // null) != null
+        then .cleared_hit = $p.cleared_hit else . end
     elif $rep == 1 or ($prev | type) != "object" then .
     else
       # Preserve an existing hit_limit across routine refreshes until its resets_at passes, its
@@ -982,14 +990,15 @@ usage_from_probe_line() { # <machine> <line>
 
 # ---------------------------------------------------------------- query & exhaustion checks
 
-# All stored readings evaluated against current clock and thresholds, as a JSON array. Each is
-# judged with every other machine's reading at hand (eval_rec's rule 2).
 # The text of usage files, each followed by an RS line, for USAGE_ROOM_JQ's usage_records: one file
 # that does not parse (cut short, empty) drops only itself, never the others with it.
 usage_record_stream() { # <file>...
   local f
   for f in "$@"; do printf '%s\n\036\n' "$(<"$f")"; done 2>/dev/null
 }
+
+# All stored readings evaluated against current clock and thresholds, as a JSON array. Each is
+# judged with every other machine's reading at hand (eval_rec's rule 2).
 usage_all_json() {
   local d now_s files=()
   d="$(usage_dir)"; now_s="$(date +%s)"

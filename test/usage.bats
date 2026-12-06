@@ -1818,6 +1818,48 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
   [[ "$output" == *"claude: unknown (claude not on PATH)"*" — limit stop at "*" cleared: "* ]]
 }
 
+@test "a stop a node cleared itself stays on the brain as cleared_hit, so the brain's usage says why it went" {
+  local hit_ep hit_iso node_rec="$XDG_STATE_HOME/chartroom/usage/mini--claude.json" ep7
+  hit_ep=$(( $(date +%s) - 600 )); hit_iso="$(jq -rn --argjson e "$hit_ep" '$e | todate')"
+  # Heartbeat 1: a worker on mini stopped ten minutes ago, and mini's last reading of its own is from
+  # before that. The brain's sync (usage_sync_nodes: usage_from_probe_line, usage_write_record)
+  # stores the stop.
+  mini_says "claude.ai #a1b2c3" "$hit_ep" "$(jq -cn --arg s "$(iso_offset -900)" --arg re "$(iso_offset 300000)" \
+    '{status: "ok", reason: null, sampled_at: $s, recorded_at: $s, windows: [{id: "seven_day", label: "7d", used_pct: 40, left_pct: 60, resets_at: $re}]}')"
+  cr usage --json >/dev/null
+  [ "$(jq -c '{at: .hit_limit.at, cleared: .cleared_hit}' "$CHARTROOM_HOME/usage/mini--claude.json")" = "{\"at\":\"$hit_iso\",\"cleared\":null}" ]
+
+  # Heartbeat 2: mini reads its account now (7d 58%, with room), and its own writer clears the stop,
+  # so the line carries no stop.
+  ep7="$(jq -rn '(now | floor) + 320000')"
+  jq --argjson e "$ep7" '(.seven_day.resets_at, .seven_day_opus.resets_at) = ($e | todate) | .limits |= map(.resets_at = ($e | todate))' \
+    "$REPO_ROOT/test/fixtures/usage/claude-oauth-api-real.json" >"$BATS_TEST_TMPDIR/claude-real.json"
+  CHARTROOM_CLAUDE_USAGE_FILE="$BATS_TEST_TMPDIR/claude-real.json" CHARTROOM_MACHINE_NAME=mini CHARTROOM_HOME="" \
+    cr node usage-refresh >/dev/null 2>&1 || true
+  [ "$(jq -c '{hit: .hit_limit, cleared: .cleared_hit.at}' "$node_rec")" = "{\"hit\":null,\"cleared\":\"$hit_iso\"}" ]
+  CHARTROOM_MACHINE_NAME=mini CHARTROOM_HOME="" cr node probe | grep $'^usage\tclaude\t' >"$BATS_TEST_TMPDIR/line"
+  printf 'runner\thc\tup\t0.9\ntool\tclaude\tok\t2.0\nlogin\tclaude\tok\t-\n' | cat - "$BATS_TEST_TMPDIR/line" >"$BATS_TEST_TMPDIR/probe.out"
+  heartbeat_from_mini "$BATS_TEST_TMPDIR/probe.out"
+
+  # The brain drops the stop and keeps it as cleared_hit (the stop as the brain heard it: a heartbeat
+  # carries no message), with mini's reading that cleared it.
+  run cr usage --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '{hit: .hit_limit, at: .cleared_hit.at, msg: .cleared_hit.message, by: .cleared_hit.cleared_by.machine}' "$CHARTROOM_HOME/usage/mini--claude.json")" \
+    = "{\"hit\":null,\"at\":\"$hit_iso\",\"msg\":\"worker hit usage limit on mini\",\"by\":\"mini\"}" ]
+  [ "$(jq -c '.[] | select(.agent == "claude" and (.machines | index("mini"))) | {state, out, hit_state}' <<<"$output")" = '{"state":"ok","out":false,"hit_state":"cleared"}' ]
+  [[ "$(jq -r '.[] | select(.agent == "claude" and (.machines | index("mini"))) | .hit_note' <<<"$output")" == "limit stop at $hit_iso cleared: a reading at "*" had room ("* ]]
+  run cr usage --agent claude
+  [[ "$output" == *"claude on mini: limit stop at $hit_iso cleared: a reading at "* ]]
+
+  # Heartbeat 3: mini's next read fails; the line carries no cleared stop, and the brain keeps its own.
+  sed $'s/\tok\t/\tunknown\t/' "$BATS_TEST_TMPDIR/probe.out" >"$BATS_TEST_TMPDIR/probe3.out"
+  grep -q $'^usage\tclaude\tunknown\t' "$BATS_TEST_TMPDIR/probe3.out"
+  heartbeat_from_mini "$BATS_TEST_TMPDIR/probe3.out"
+  cr usage --json >/dev/null
+  [ "$(jq -c '{hit: .hit_limit, at: .cleared_hit.at}' "$CHARTROOM_HOME/usage/mini--claude.json")" = "{\"hit\":null,\"at\":\"$hit_iso\"}" ]
+}
+
 @test "a monthly spend limit banner is recorded as a limit stop, and cleared like any other by a fresh reading with room" {
   local tid scr day
   tid="$(new_task --backend hc:claude)"
