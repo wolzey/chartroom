@@ -270,8 +270,8 @@ are stable from 0.1.0.
     `git -$(echo -no-pager push)`, `git --attr-source=$(...)`, `env -$(echo i git push ...)`, `nice -n$(...)`,
     `stdbuf -o$(...)`, `timeout -s$(...)`), or before the program a runner runs (`npm exec --$(echo yes git push)`,
     `uv run -$(echo q git push)`, allowed on main), cards unless quoted. That includes the glued `make -j$(nproc)
-    test`, which now cards `commander:elsewhere` on both hooks (`make -j$(echo 4 deploy)` runs a deploy); write
-    `make -j"$(nproc)" test` or `make -j8 test`.
+    test`, which now cards `commander:elsewhere` on both hooks (`make -j$(echo 4 deploy)` runs a deploy). Quoted,
+    `make -j"$(nproc)" test` still cards as unlisted, as any argument holding a `$` does; write `make -j8 test`.
   - **npm's abbreviations.** npm takes a command by any prefix that names only it, and by camelCase: `npm exe git
     push`, `npm own add`, `npm explo`, `npm distTag` now read as `exec`, `owner`, `explore` and `dist-tag`, the way
     npm 11 does.
@@ -286,11 +286,26 @@ are stable from 0.1.0.
     value is still read as a command too, so `nice -n 5 true` keeps its card. `env -S '...'` is unread. Past `env` or
     `sudo`, `NAME=value` is an argument whose unquoted expansion splits into the command: `env X=$(echo 1 git push
     --force origin main)`, `` env X=`...` ``, `env -i X=$(...)`, `nohup env X=$(...)` and `uv run env X=$(...)` were
-    allowed on main, and card `elsewhere` now. `env FOO="$(pwd)" npm test` still runs.
+    allowed on main, and card `elsewhere` now. `env FOO="$(pwd)" npm test` still runs, and so does
+    `env FOO=$(pwd) npm test`: pwd's output reads as one word where `$PWD` does (no `cd` on the line), and cards
+    like it when the working directory's path holds a blank or glob character.
   - **A Python or Ruby runner's program**: `uv run`, `uvx` and `uv tool run`, `poetry run`, `pipenv run`, `pdm run`,
     `hatch run` and `hatch env run`, `rye run`, and `bundle exec` or `bundler exec` give it its direct verdict (`uv run
     git push` is a push, `uv run -m twine upload` an upload). `uv tool run --from twine twine upload` was allowed on
-    main at both hooks.
+    main at both hooks. `uvx`, `uv tool run` and `pipx run` fetch the package they run, so, as with `npx`, a program
+    the policy does not list cards as unlisted (`uvx ruff check .`). A project runner's unlisted program stays local
+    (`uv run ruff check .`, `bundle exec rspec`), but its later words are read: from each word that names a program
+    the policy lists, the rest gets that program's direct verdict, so `uv run xcrun git push --force origin main`,
+    `bundle exec arch -arm64 git push ...`, `uv run script -q cargo git push ...` and `pnpm xcrun git push ...`,
+    allowed on main, card as a push (and so does the harmless `uv run xcrun echo git push`).
+  - **A runner's unknown first word**: bundler runs `bundler-<word>` for a word it does not know, and poetry and
+    bundler take a command by a prefix, so `bundle zz exec git push ...` and `poetry ru git push ...` ran a push with
+    no card. Any word but a runner's own commands, written in full, is now unread there (uv, poetry, pdm, pipenv,
+    hatch, rye, pipx, bundler, corepack). RubyGems' version word is stepped over, and bundler's `e`, `ex` and
+    `exe` read as its `exec`: `bundle _1.17.2_ exec git push ...` and `bundle e git push ...` were allowed and are a
+    push now.
+  - **hub** is read as git too: `hub push --force origin main` and `uv run hub push ...` card as a push. Its own
+    GitHub commands keep their direct verdict under a runner (`uv run hub delete owner/repo` cards).
   - **Other launchers**: `mise exec|x`, `asdf`, `rbenv` and the other version managers' `exec`, `rustup run`,
     `nix run`, `nix shell -c`, `nix-shell --run`, `direnv exec`, `dotenv`, `dotenvx run`, `npm explore`, `yarn exec`,
     `bun exec`, `deno run npm:<package>`, find's `-exec` and fd's `-x`.
@@ -300,7 +315,8 @@ are stable from 0.1.0.
     '...'`, `git rebase -? '...'`, `git fetch $(echo --upload-pack) '...' origin`) was allowed on main: after those
     subcommands any word the line cannot resolve, or an unquoted glob, now makes the command unread, and so does one in
     a `find` or `fd` command (`find . $(echo -exec) git push \;`, `fd . $(echo -x) ...`). `git fetch origin "$BRANCH"`
-    and `find . -name "$PAT"` card too.
+    cards too. The word a find primary takes (`-name`, `-path`, `-type`, ...) is a value slot, so `find . -name
+    "$PAT"` still runs, and `find . -name $PAT` cards as a value the policy cannot read.
   - **A substituted or globbed later word**: a build tool's goals (`make build $(echo deploy)`, `mvn clean
     $(echo deploy)`, `make build deplo?`), the word after `dotnet nuget`, `pod trunk`, `dart pub` and
     `swift package-registry`, `npm run $(echo deploy)`, `git stash $(echo drop)`, `git branch $(echo -D) main`.
@@ -315,6 +331,11 @@ are stable from 0.1.0.
     and its words are still read (`npx @evil/git push` is a push). A program bare pnpm or yarn runs, and one the
     policy lists, meets its own rules: `pnpm git branch -D main` cards.
   - **Past 64 option words**, the command a launcher, node or a tool's verb names is unread (`npx -y ... -y git push`).
+  - **A grant for a push from another repository.** `git submodule foreach 'git push origin <branch>'` pushes from
+    the submodule's checkout, and `env -C/other git push origin <branch>` (also `--chdir=`, a prefix of it, or `-iC`)
+    from another directory; both were covered by the push grant. A command a runner or launcher runs (`git submodule
+    foreach`, `npm explore`, `uv run`, `npx`, ...) gets no grant now, nor one past `env`'s or `sudo`'s directory
+    option, nor a script either runs.
   These are followed 8 levels deep, and a command read as more than 12 commands is unread, so a chain that reads two
   ways at each level (`npm exec --u npm exec --u ...`) still reads in well under a second.
 - git's reads no longer card for an environment variable in a value slot: an uppercase variable the line neither
@@ -355,7 +376,8 @@ are stable from 0.1.0.
   origin main`, `pnpm -r exec ...`, `pnpm dlx ...`, `yarn exec ...`, `npm exec ...` and `bunx ...` were allowed. Now
   what npx, bunx, pnpx, an npm, pnpm, yarn or bun exec, x or dlx, or corepack's package manager runs gets the
   verdict it gets when typed directly. A push cards as a push, `pnpm exec jest` and `npx prettier --check .` stay
-  local, and a program the policy does not list cards as `unlisted` (`npx create-vite app`).
+  local, and a program the policy does not list cards as `unlisted` (`npx create-vite app`, on purpose: npx always
+  fetches and runs create-vite).
   Any runner's interpreter, shell, runner or precommand wrapper is read the same way, so these get the verdict of
   the inline code: `npx node -e`, `yarn workspace <name> node -e`, `uv run python -c`, `bundle exec ruby -e`,
   `npx npx node -e`, `npx env node -e`. A runner's own shell script (`npx -c`, `npm exec -c`/`--call`,
@@ -365,7 +387,8 @@ are stable from 0.1.0.
   package script has that name (pnpm 12 ran `pnpm echo`, bun ran `bun run echo`), so `pnpm git push --force
   origin main` was allowed. That word is now read as if typed directly, and only a verdict stricter than unlisted
   counts: pushes, publishes, deploys and unread words card, and `pnpm build`, `yarn lint` and `bun run dev` stay
-  local. A program the policy does not list is taken for a script and not looked at. `node $(which npm) publish` cards, including past an option such as `--title x`, and
+  local. A program the policy does not list is taken for a script, and its later words are read as a runner's
+  program's are (above). `node $(which npm) publish` cards, including past an option such as `--title x`, and
   `node node_modules/npm/bin/npm-cli.js publish` is read as `npm publish`, and `node node_modules/npm/bin/npx-cli.js`
   as `npx` (it was read as npm, so `--call '<push>'` and `npm publish` past it were allowed).
 - git's verb is read past `--attr-source <tree>` and `--config-env <name>=<var>`, which take the next word, so

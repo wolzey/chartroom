@@ -173,7 +173,11 @@ machine is still a card. So is a line whose other commands the local rule would 
 `github.com/owner/repo` or its URL), and a gh PR call with bundled short flags (`-dR`, `-dH`)
 gets no grant. Nor does a line that sets a `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or
 `XDG_CONFIG_HOME` (`export GH_REPO=…`, `GIT_DIR=…; export GIT_DIR`), other than a pager, editor,
-tracing, author or `GIT_SSH_COMMAND` setting. `prod-read`
+tracing, author or `GIT_SSH_COMMAND` setting. Nor does a command a runner or launcher runs
+(`git submodule foreach`, `npm explore`, `uv run`, `npx`, ...), or one past a wrapper's directory
+option in any spelling (`env -C dir`, `env -Cdir`, `env --chdir=dir` or a prefix of it, `sudo -D
+dir`), or a script either one runs: it may run in another repository, as `git -C` may.
+`prod-read`
 cannot tell which host is production; it judges what a call does, not where it goes. A word
 that is only a variable (`$OPTS`) is never trusted, but a variable inside a word
 (`https://…/x$EXTRA`) is read as part of a URL. wget, httpie, aws, az, helm, ldcli and MCP tools
@@ -286,13 +290,18 @@ All the rules live in one file. **First match wins:**
   (`-$(...)`, `--no-pager$(...)`) the command is unread; in its value (`--opt=$(...)`,
   `-n$(...)`) the value cannot be read (below). Quoted, it is one word. This includes
   `make -j$(nproc) test`, which cards `commander:elsewhere` on both hooks
-  (`make -j$(echo 4 deploy)` runs a deploy). Write `make -j"$(nproc)" test` or `make -j8 test`.
+  (`make -j$(echo 4 deploy)` runs a deploy). Quoted, `make -j"$(nproc)" test` is one word but
+  still cards `commander:unlisted`, as any argument holding a `$` does outside a read. Write the
+  number: `make -j8 test`.
 - The value a reader skips must be one word. An unquoted expansion there can split into the verb
   or vanish so the next word takes the slot (`npm -w $(echo pkg publish)`,
   `W=x; git -C ${W#x} . push`), and so can a glob with no `/`. Such a value cards
   `commander:elsewhere` ("a value the policy cannot read") on both hooks. These read as one
   word:
   - a quoted value (`git -C "$DIR" status`, `make -C "$(...)" test`)
+  - pwd's output, `$(pwd)`, `$(pwd -P)` or `` `pwd` ``, on a line with no `cd`, `pushd` or
+    `popd` and none of the forms below that may set a variable: it is the working directory's
+    path (`env FOO=$(pwd) npm test`, `git -C $(pwd) status`)
   - `$NAME` with no letter, digit, `_`, `:` or `[` right after it, or exactly `${NAME}`, when
     the variable is:
     - set on the line to a one-word literal before it (`W=/w/wt; git -C $W status`),
@@ -312,7 +321,7 @@ All the rules live in one file. **First match wins:**
       with no value, or in a list, it is still a git read: `nice git -C $DIR status`,
       `true && git -C $DIR status`. Not one the shell sets itself (`$_`, `$IFS`,
       `$BASH_REMATCH`, `$RANDOM`), and `$PWD` only on a line with no `cd`, `pushd` or `popd`.
-      `$PWD` or `$HOME` cards when that directory's path holds a blank or glob character.
+      `$PWD`, `$(pwd)` or `$HOME` cards when that directory's path holds a blank or glob character.
 
     Neither counts on a line that may set a variable some other way: `eval`, `source`, `read`,
     `export`, `printf -v`, `getopts`, `trap`, zsh's `print -v` and `vared`, a function, a
@@ -332,19 +341,43 @@ All the rules live in one file. **First match wins:**
     `npx prettier --check .`, `npx tsc` and `pnpm exec jest` stay local, and `npx git branch -D
     main` and `npx tee ~/.zshrc` card. A program the policy does not list cards as `unlisted`
     (`npx vite build`, `npx create-vite app`): such a launcher fetches a package it does not find
-    and runs its code. Where a launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`,
+    and runs its code. `npx create-vite app` cards on purpose: create-vite is a package nobody
+    installs, so npx always fetches and runs it. Where a launcher fetches a package (npx, bunx, pnpx, uvx, `npm exec`,
     `bun x`, `pnpm dlx`, `yarn dlx`), a scoped package is its whole name (`npx @evil/tsc` is not
     `tsc`), and a wrapper's name (`time`, `env`, `nohup`, `nice`, `command`, ...) is the package
     it fetches, not the wrapper: both card as packages the policy does not list. The words past
     either are still read as a command, so `npx time git push` and `npx @evil/git push` are
     still pushes.
-  - **A Python or Ruby runner** does the same: `uv run`, `uvx` and its long form
-    `uv tool run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`,
-    `rye run`, and `bundle exec` (or `bundler exec`). `uv run git push`,
-    `uv tool run twine upload` and `bundle exec git push` card as a push or an upload. A program
-    the policy does not list stays local, as without the runner (`uv run ruff check .`,
-    `bundle exec rspec`); `bundler` itself is not listed, so `bundler exec rspec` still cards as
-    unlisted.
+  - **A Python launcher that fetches a package** does the same: `uvx`, its long form
+    `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
+    (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local.
+  - **A Python or Ruby runner** runs a program from the project's own environment: `uv run`,
+    `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`, `rye run`, and
+    `bundle exec` (or `bundler exec`, and bundler's own short forms `bundle e`, `ex` and `exe`).
+    `uv run git push` and `bundle exec git push` card as a push. A program the policy does not
+    list counts only by a verdict stricter than unlisted, so `uv run ruff check .` and
+    `bundle exec rspec` stay local, though `ruff check .` and `rspec` typed directly card as
+    unlisted: carding every such line would stop most Python and Ruby work. Such a program's
+    later words are read, though: from each word that names a program the policy lists (git,
+    gh, npm, docker, kubectl, aws, curl, ssh, a shell, an interpreter, a runner or a wrapper,
+    by its last path part), the rest is read as that program's command and gets its direct
+    verdict. So `uv run xcrun git push`, `bundle exec arch -arm64 git push` and
+    `uv run script -q out git push` card as a push. Each such word counts, not only the first,
+    since the program's own option may take one (`script -q cargo git push`); a harmless line
+    like `uv run xcrun echo git push` cards too. `bundler` itself is not listed, so
+    `bundler exec rspec` still cards as unlisted.
+  - **A runner's own first word** must be one of its commands, written in full: uv's, poetry's,
+    pdm's, pipenv's, hatch's, rye's, pipx's, bundler's and corepack's. Any other word
+    there makes the command unread: bundler runs a program named `bundler-<word>` for a word it
+    does not know (`bundle zz exec git push`), and poetry and bundler take a prefix of a command
+    (`poetry ru git push` is `poetry run git push`), so a prefix cards too. RubyGems' version
+    word before bundler's (`bundle _1.17.2_ exec ...`) is stepped over, as RubyGems drops it.
+    npm's words come from npm's own table (a prefix is the command it names), and npm runs
+    nothing for any other word.
+  - **hub** is read as git as well (`hub push --force origin main` cards as a push), besides
+    its own reading, which the policy does not list. Its own GitHub commands (`hub
+    pull-request`, `hub release`, `hub delete`, ...) keep their direct verdict under a runner:
+    `uv run hub delete owner/repo` cards as unlisted.
   - **Any runner's interpreter, shell, runner or precommand wrapper** is read strictly:
     `yarn node -e`, `uv run python -c`, `bundle exec ruby -e`, `npx npx node -e`,
     `npx env node -e` and `corepack yarn node -e` get the verdict of the inline code. A
@@ -354,7 +387,8 @@ All the rules live in one file. **First match wins:**
     is read as if typed directly, but only a verdict stricter than unlisted counts.
     `pnpm git push --force origin main`, `bun run git push` and `pnpm wrangler deploy` card;
     `pnpm build`, `yarn lint` and `bun run dev` stay local. A word the policy does not list is
-    taken for a script and not looked at. The tools' own commands (`pnpm install`, `bun test`)
+    taken for a script, and its later words are read as a Python runner's program's are
+    (`pnpm xcrun git push` cards). The tools' own commands (`pnpm install`, `bun test`)
     are not read this way. npm's and pnpm's `run` refuse a program.
   - **Other launchers:** `npm explore <pkg> -- <command>`, `yarn exec` (its words are shell code)
     and `bun exec`, `deno run npm:<package>`, `mise exec|x -- <command>` and `mise exec -c`,
@@ -374,7 +408,13 @@ All the rules live in one file. **First match wins:**
     a file named `-x` matching the glob). So `git fetch origin "$BRANCH"` cards too.
   - **find's `-exec` and fd's `-x`** the same way: any word of a `find` or `fd` command that the
     line cannot resolve, or an unquoted glob, makes it unread (`find . $(echo -exec) git push \;`,
-    `find . -exe? ...`, `fd . $(echo -x) ...`, and `find . -name "$PAT"` as well).
+    `find . -exe? ...`, `fd . $(echo -x) ...`, `find "$DIR" -name x`). The word a find primary
+    takes as its value (`-name`, `-path`, `-type`, `-newer`, `-mtime`, ...) is its value whatever
+    it holds, so there it is a value slot: quoted, it is one word (`find . -name "$PAT"` runs);
+    unquoted, it cards as a value the policy cannot read (`find . -name $PAT`). A quoted word in
+    a primary's place (`find . "$X" ...`, `find . -name -name "$X" ...`) or in the command
+    `-exec` runs (`find . -exec grep "$Q" {} \;`, where `$Q` may be the `;` that ends it) still
+    makes the command unread.
   - **A precommand wrapper's options** are stepped over: `nice -n 5`, `timeout -s KILL 5`,
     `xargs -n 1`, `env -u X`, `sudo -u u`, `stdbuf -o L`. So `nice -n 5 git push` cards as a
     push. Such a line also reads the wrapper's value as the command, as the reader did before it
@@ -383,7 +423,10 @@ All the rules live in one file. **First match wins:**
     assignment, so an unquoted expansion in its value splits and the words past the first become
     the command: `env X=$(echo 1 git push --force origin main)`, `` env X=`...` ``, and
     `env X=$W` with a `W` of several words. Such a value cards `commander:elsewhere`; quoted
-    (`env FOO="$(pwd)" npm test`) or literal, it is one word.
+    (`env FOO="$(pwd)" npm test`) or literal, it is one word. So is pwd's output (`$(pwd)`,
+    `$(pwd -P)`, `` `pwd` ``) on a line with no `cd`, `pushd` or `popd`, where `$PWD` reads as
+    one word: `env FOO=$(pwd) npm test` runs, and like `$PWD` it cards when the working
+    directory's path holds a blank or glob character.
   - **xargs puts its input where the line cannot see it**: past the command's last word, or in
     each word that holds its replace string (`-I {}`). If that is the verb or the command
     (`echo push | xargs git`, `printf push | xargs -I{} git {} --force`), the command is unread;

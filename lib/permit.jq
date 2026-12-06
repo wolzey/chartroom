@@ -534,7 +534,11 @@ def wrap_opts($h):
 # The words past VAR=value and wrappers, with what they hold: n, how many words went; ow, the
 # indexes of the wrappers' option words and vw, of their values (seg_cmd reads them, wrap_read);
 # un, a word that is a command line of its own (env -S '...'); xs and xr, an xargs among them and
-# its replace string (-I R, -iR, -i or --replace: {}), when it has one.
+# its replace string (-I R, -iR, -i or --replace: {}), when it has one; cd, a directory option of
+# env or sudo in any spelling (env -C dir, -Cdir, -iCdir, --chdir[=]dir or a prefix of it, --c=dir;
+# sudo -D, -R, --chdir, --chroot): what runs past it runs in another directory, which may be another
+# repository, so no grant covers it (grant_for).
+def wrap_dirs($h): if $h == "env" then {s: ["C"], l: ["--chdir"]} elif $h == "sudo" then {s: ["D", "R"], l: ["--chdir", "--chroot"]} else {s: [], l: []} end;
 def strip_wrappers:
   if (.w | length) == 0 then .
   # (past env or sudo, NAME=value is an argument, not the shell's assignment: an unquoted
@@ -554,6 +558,7 @@ def strip_wrappers:
         | if $x == "--" then .ow += [.n] | .w |= .[1:] | .n += 1 | .ol = false
           elif ($x | test("^--.")) then
             ($x | sub("=[\\s\\S]*$"; "")) as $nm | ($x | contains("=")) as $eq | (($nm | length) >= 4) as $pre
+            | (if ($nm | length) >= 3 and any(wrap_dirs($h).l[]; startswith($nm)) then .cd = true else . end)
             | (if $h == "env" and $pre and ("--split-string" | startswith($nm)) then .un = true else . end)
             | (if $h == "xargs" and $pre and ("--replace" | startswith($nm)) then .xr = (if $eq then ($x | sub("^[^=]*="; "")) else "%braces%" end) else . end)
             | .ow += [.n] | .w |= .[1:] | .n += 1
@@ -563,6 +568,7 @@ def strip_wrappers:
             | (first(range(0; $cs | length) as $k | select($cs[$k] | IN(($o.v // [])[], ($o.ov // [])[])) | $k) // null) as $k
             | (if $k == null then "" else $cs[($k + 1):] | join("") end) as $rest
             | (if $k != null and $h == "env" and $cs[$k] == "S" then .un = true else . end)
+            | (if $k != null and ($cs[$k] | IN(wrap_dirs($h).s[])) then .cd = true else . end)
             | (if $k != null and $h == "xargs" and ($cs[$k] | IN("I", "J")) then .xr = (if $rest != "" then $rest else (.w[1] // "") end)
                elif $k != null and $h == "xargs" and $cs[$k] == "i" then .xr = (if $rest != "" then $rest else "%braces%" end)
                else . end)
@@ -635,6 +641,7 @@ def verb_opts($h):
     {b: ["-q","--quiet","-v","--verbose","-n","--no-cache","--frozen","--locked","--offline","--no-sync","--isolated","--no-project","--all-packages","--no-dev","--dev","--all-extras","--all-groups","--no-default-groups","--exact","--active","--native-tls","--no-config","--no-progress","--preview","-m","--module","-s","--script","-U","--upgrade","--refresh","--reinstall","--no-editable"],
      v: ["--directory","--project","-p","--python","--with","--with-editable","--with-requirements","--index","--index-url","--extra-index-url","--cache-dir","--config-file","--color","--package","--extra","--group","--env-file","--from"]}
   elif $h == "poetry" then {b: ["-q","--quiet","-v","-vv","--verbose","-n","--no-interaction","--ansi","--no-ansi"], v: ["-C","--directory","-P","--project"]}
+  elif ($h | IN("bundle", "bundler")) then {b: ["-V","--verbose","--no-color"], v: ["-r","--retry"]}
   elif ($h | IN("node", "nodejs")) then
     {b: ["--inspect","--inspect-brk","--inspect-wait","--test","--watch","--watch-preserve-output","--no-warnings","--enable-source-maps","--experimental-vm-modules","--experimental-strip-types","--experimental-transform-types","--no-experimental-strip-types","--experimental-detect-module","--experimental-require-module","--experimental-test-coverage","--test-only","--expose-gc","--trace-warnings","--trace-deprecation","--trace-uncaught","--trace-exit","--abort-on-uncaught-exception","--preserve-symlinks","--preserve-symlinks-main","--pending-deprecation","--throw-deprecation","--no-deprecation","--frozen-intrinsics","--no-addons","--prof","--cpu-prof","--heap-prof","-i","--interactive","-c","--check"],
      v: ["-e","-p","--eval","--print","-r","--require","--import","--loader","--experimental-loader","-C","--conditions","--title","--input-type","--env-file","--env-file-if-exists","--inspect-port","--test-reporter","--test-reporter-destination","--test-name-pattern","--test-skip-pattern","--test-concurrency","--test-timeout","--test-shard","--watch-path","--run","--disable-warning","--redirect-warnings"]}
@@ -761,6 +768,22 @@ def goal_walk($vo; $dv):
 # config). {at: their indexes in args; vals: a build tool's option values; open: every word may be
 # one (a build tool's goals), so every option word counts too (seg_launch); split: any word that
 # can split counts (gh api, whose method and fields any word can add)}.
+# find's primaries that take the next word as their value, whatever it is (find . -name "$PAT"):
+# that word is never a primary, so a quoted expansion there is one value (later_at's vals). find
+# reads the words in order, so a value is only where a primary before it took it: find . -name
+# -name "$X" ... has "$X" where a primary goes, and so has the command an -exec runs up to its ;.
+def find_vopts: ["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname",
+  "-type", "-xtype", "-user", "-group", "-uid", "-gid", "-perm", "-size", "-newer", "-anewer", "-cnewer",
+  "-atime", "-ctime", "-mtime", "-Btime", "-amin", "-cmin", "-mmin", "-Bmin", "-used", "-links", "-inum", "-samefile",
+  "-maxdepth", "-mindepth", "-fstype", "-regextype", "-printf", "-fprint", "-fprint0", "-fls", "-flags", "-context"];
+def find_vals:
+  . as $a
+  | reduce range(0; $a | length) as $i ({out: [], sk: false, ex: false};
+      if .sk then .sk = false | .out += [$i]
+      elif .ex then .ex = ($a[$i] | IN(";", "+") | not)
+      elif ($a[$i] | IN("-exec", "-execdir", "-ok", "-okdir")) then .ex = true
+      elif ($a[$i] | IN(find_vopts[]) or test("^-newer[aBcmt][aBcmt]$")) then .sk = true
+      else . end) | .out;
 def later_at:
   .args as $a | .head as $h
   | if ($h | IN("make", "gmake", "mvn", "mvnw", "gradle", "gradlew", "sbt", "lein", "rake", "mix")) then
@@ -782,7 +805,9 @@ def later_at:
            else [] end end) as $at
       | {at: $at, vals: [], open: false, split: false}
     # (find's -exec and fd's -x, likewise: find . $(echo -exec) git push \;)
-    elif ($h | IN("find", "fd", "fdfind")) then {at: [range(0; $a | length)], vals: [], open: false, split: false}
+    elif ($h | IN("find", "fd", "fdfind")) then
+      (if $h == "find" then $a | find_vals else [] end) as $fv
+      | {at: [range(0; $a | length) | select(IN($fv[]) | not)], vals: $fv, open: false, split: false}
     elif $h == "gh" then
       (reduce range(0; $a | length) as $i ({p: [], sk: false};
          if .sk then .sk = false
@@ -812,8 +837,12 @@ def inh_ok($k):
   . != null and ($k | test("^[A-Z][A-Z0-9_]*$")) and (.bare[$k] // false | not)
   and (($k | IN(shell_set_vars[]) | not) or ($k == "PWD" and (.cd | not)))
   and ($k | test("^(BASH|ZSH|COMP_|READLINE)") | not);
+# Also pwd's output, $(pwd), $(pwd -P), `pwd`, on a line whose $PWD reads as one word (segments
+# marks it in <lv> as "(pwd)"): the working directory's path, which the policy cards when it holds
+# a blank or glob character, as for $PWD (env FOO=$(pwd) npm test).
 def value_reads($lv; $inh):
-  [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")]
+  (if ($lv["(pwd)"] // false) then gsub("\\$\\(pwd( +-[LP])?\\)|`pwd( +-[LP])?`"; "_") else . end)
+  | [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")]
   | map(select(test("^['\"]") | not)) | join("")
   | gsub(var_refs; (.k1 // .k2) as $k | if ($lv[$k] // null) != null or ($inh | inh_ok($k)) then "_" else "$" end)
   | (test("[$`]") or (test("[*?]|\\[.*\\]") and (test("/") | not))) | not;
@@ -880,7 +909,38 @@ def pm_builtins($h):
   elif $h == "yarn" then ["add","install","remove","upgrade","up","upgrade-interactive","run","exec","dlx","workspace","workspaces","init","info","config","cache","why","link","unlink","pack","publish","npm","plugin","set","version","constraints","dedupe","explain","rebuild","stage","unplug","search","bin","node","patch","patch-commit","outdated","audit","autoclean","check","create","generate-lock-entry","global","help","import","licenses","list","login","logout","owner","policies","tag","team","test","versions","start"]
   elif $h == "bun" then ["run","test","x","exec","repl","install","i","add","a","remove","rm","update","outdated","link","unlink","pm","publish","patch","patch-commit","why","audit","info","build","init","create","c","upgrade","completions","discord","help","feedback"]
   else [] end;
+# The programs the policy has rules for (the local rule and the classes); listed_head and
+# prog_word below.
+def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway"];
+# Commands that only read: their paths may be anywhere (a secret's path was carded before this).
+def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
+# Programs the policy knows beyond the read-only and local lists: the shell's own words.
+def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
+# Commands that change only their own paths, which must be inside the work roots.
+def rw_heads: ["mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zip","unzip","gzip","gunzip","bzip2","xz","zcat","patch","mktemp","sed","awk","gawk","base64","sqlite3","kill","git","node","npx","bunx","bun","npm","pnpm","yarn","deno","tsx","ts-node","tsc","python","python3","pip","pip3","uv","uvx","poetry","pytest","ruby","bundle","rake","go","cargo","rustc","make","cmake","ninja","bats","shellcheck","shfmt","eslint","prettier","vitest","jest","playwright","dotnet","java","javac","mvn","gradle","swift","perl","curl","wget","open","pbcopy","pbpaste","yes","envsubst"];
 def runner_heads: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","uv","uvx","poetry","pdm","pipenv","hatch","rye","pipx","bundle","bundler","corepack"];
+# A runner's own commands, as its first word names them; any other word there is one the reader
+# cannot follow, which makes the command unread (launched's uk). Some run a program the reader
+# does not see: bundler runs bundler-<word> for a word it does not know (bundle zz exec ...),
+# and poetry (cleo) and bundler (Thor) take a prefix of a command, poetry ru as poetry run. Only
+# the exact names are listed, so a prefix cards. bundler's e, ex and exe are its exec (launched).
+# true for a runner whose first word is its program or a package script (npx, pnpm, yarn, bun),
+# and for npm, whose words the reader takes from npm's own table (npm_canon: a prefix is the
+# command it names) and which runs nothing for any other word.
+def runner_known($h):
+  if $h == "uv" then IN("auth","run","init","add","remove","version","sync","lock","export","tree","format","check","audit","tool","python","pip","venv","build","publish","workspace","cache","self","generate-shell-completion","help")
+  elif $h == "poetry" then IN("about","add","build","cache","check","config","debug","env","export","help","init","install","list","lock","new","publish","python","remove","run","search","self","shell","show","source","sync","update","version")
+  elif $h == "pdm" then IN("add","build","cache","completion","config","export","fix","import","info","init","install","list","lock","outdated","plugin","publish","py","python","remove","run","search","self","show","sync","update","use","venv")
+  elif $h == "pipenv" then IN("check","clean","graph","install","lock","open","requirements","run","scripts","shell","sync","uninstall","update","upgrade","verify")
+  elif $h == "hatch" then IN("build","clean","config","dep","env","fmt","new","project","publish","python","run","self","shell","status","test","version")
+  elif $h == "rye" then IN("add","build","config","fetch","fmt","init","install","lint","list","lock","make-req","pin","publish","remove","run","self","show","sync","test","toolchain","tools","uninstall","version")
+  elif $h == "pipx" then IN("completions","ensurepath","environment","inject","install","install-all","interpreter","list","pin","reinstall","reinstall-all","run","runpip","uninject","uninstall","uninstall-all","unpin","upgrade","upgrade-all","upgrade-shared")
+  elif ($h | IN("bundle", "bundler")) then IN("add","binstubs","cache","check","clean","config","console","doctor","env","exec","fund","gem","help","info","init","inject","install","issue","licenses","list","lock","open","outdated","package","pack","platform","plugin","pristine","remove","show","update","version","viz","i","c","ls","e","ex","exe")
+  elif $h == "corepack" then IN("enable","disable","install","pack","prepare","use","up","cache","hydrate","help")
+  else true end;
+# RubyGems' version selector, which a gem's executable takes as its first word and drops (bundle
+# _1.17.2_ exec ...): Gem::Version's form between underscores.
+def gem_version_word: test("^_[0-9]+(\\.[0-9A-Za-z]+)*(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?_$");
 def js_launchers: ["npx","bunx","pnpx","npm","pnpm","yarn","bun","corepack"];
 def launched_word: sub("@[^@/]*$"; "") | split("/") | (last // "") | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|bash|sh|zsh|dash|ksh)$");
 # The other launchers (launch_extra) and the precommand wrappers.
@@ -889,6 +949,18 @@ def other_launchers: ["mise", "rtx", "asdf", "nix", "nix-shell", "direnv", "dote
 def launch_word:
   launched_word
   or (sub("@[^@/]*$"; "") | split("/") | (last // "") | IN(runner_heads[], other_launchers[]));
+# A command head the policy lists (hub is git, seg_launch); and a word that names such a program
+# or one launched reads (its last path part), from which a soft program the policy does not list
+# may run the rest of its words: uv run xcrun git push runs git push, bundle exec arch -arm64 git
+# push and uv run script -q out git push too (seg_launch reads the rest from each such word).
+# Not . or cd: a soft program's . is a path (uv run ruff check .).
+def listed_head: IN((ro_heads + rw_heads + infra_heads + known_heads + verb_heads)[], "hub");
+def prog_word:
+  (sub("@[^@/]*$"; "") | split("/") | (last // "")) as $p
+  | ($p | IN((verb_heads + infra_heads + rw_heads + known_heads)[], "hub", "find", "fd") and ($p | IN(".", "cd", "pushd", "popd") | not))
+    or launch_word;
+# hub's own GitHub commands (hub pull-request, hub release, hub delete): its other words are git's.
+def hub_own: ["api", "browse", "ci-status", "compare", "create", "delete", "fork", "gist", "issue", "pr", "pull-request", "release", "sync"];
 # Also pk: where a launcher that fetches a package (npx, bunx, pnpx, uvx, npm exec|x, bun x, pnpm
 # or yarn dlx) finds a wrapper's name (time, env, nohup, nice, command, ...) or a scoped package
 # (@scope/pkg). It fetches and runs that package: npx time npm test runs the package time, and
@@ -896,7 +968,7 @@ def launch_word:
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
-  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false, pk: [], fx: false}
+  | if ($h | IN(runner_heads[]) | not) then {at: [], chk: [], soft: [], cap: false, open: false, pk: [], fx: false, uk: false}
     else verb_opts($h) as $o | ($h | IN(js_launchers[])) as $all
       | {i: 1, chk: [], at: [], soft: [], done: false, sr: false, on: ($h | IN("npx", "bunx", "pnpx", "uvx")), fx: ($h | IN("npx", "bunx", "pnpx", "uvx")), pk: [], ck: ($h == "corepack"), k: 0, cap: false, open: false}
       | until(.done;
@@ -909,8 +981,10 @@ def launched:
           | if $st.cap or .k > sh_cap then .cap = true | .done = true
             elif ($ws | length) == 0 then .open = .on | .done = true
             # (a JavaScript launcher's program gets its direct verdict, as on main: one the policy does
-            # not list cards, npx vite build; a Python or Ruby runner's is soft, as bare pnpm's is)
-            elif .on then .at += [$ws[] | select(($w[.] | launch_word) or $all)] | .soft += [$ws[] | select((($w[.] | launch_word) or $all) | not)] | .chk += $ws
+            # not list cards, npx vite build; so does a package a Python launcher fetches and runs,
+            # uvx, uv tool run, pipx run; a Python or Ruby runner's is soft, as bare pnpm's is)
+            elif .on then ($all or .fx) as $dv
+              | .at += [$ws[] | select(($w[.] | launch_word) or $dv)] | .soft += [$ws[] | select((($w[.] | launch_word) or $dv) | not)] | .chk += $ws
               | .pk += (if .fx then [$ws[] | select($w[.] | IN(wrappers[]) or startswith("@"))] else [] end) | .done = true
             elif $li != null then .at += [$li] | .chk += (if .ck then [$ws[] | select(. < $li)] else [] end) | .done = true
             elif .sr then .soft += $ws | .done = true
@@ -920,16 +994,22 @@ def launched:
               # (uv tool run is uvx's long form, and uv tool uvx its hidden alias: they fetch the
               # package and run it, as uvx does; hatch env run runs a command, as hatch run does)
               | ($h == "uv" and ((.tl // false) or any($ws[] | select(. < $d); $w[.] == "tool"))) as $tl
+              | ($h | IN("bundle", "bundler")) as $bd
+              # (RubyGems drops a leading _<version>_ before bundler reads its words)
+              | if $bd and $d == 1 and ($x | gem_version_word) and ((.gv // false) | not) then .i = $d + 1 | .gv = true
+              # (the runner's first word, past its options: one it does not know is unread)
+              elif ((.fc // false) | not) and any($ws[]; $w[.] | runner_known($h) | not) then .uk = true | .done = true
+              else .fc = true
               | if $h == "uv" and $x == "tool" and ((.tl // false) | not) then .i = $d + 1 | .tl = true
                 elif $h == "hatch" and $x == "env" and ((.he // false) | not) then .i = $d + 1 | .he = true
-                elif ($x | IN("exec", "x", "dlx")) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) or ($tl and $x == "uvx") then .i = $d + 1 | .on = true
-                  | .fx = ($x == "dlx" or ($h == "npm" and ($x | IN("exec", "x"))) or ($h == "bun" and $x == "x") or $tl)
+                elif ($x | IN("exec", "x", "dlx")) or ($bd and ($x | IN("e", "ex", "exe"))) or ($x == "run" and ($h | IN("npm", "pnpm", "yarn", "bun") | not)) or ($tl and $x == "uvx") then .i = $d + 1 | .on = true
+                  | .fx = ($x == "dlx" or ($h == "npm" and ($x | IN("exec", "x"))) or ($h == "bun" and $x == "x") or $tl or ($h == "pipx" and $x == "run"))
                 elif $x == "run" then .i = $d + 1 | .ck = false | .sr = ($h | IN("yarn", "bun"))
                 elif $h == "yarn" and $x == "workspace" then .i = $d + 2 | .ck = true
                 elif $h == "yarn" and $x == "workspaces" and ($w[$d + 1] // "") == "foreach" then .i = $d + 2 | .ck = true
                 elif ($h | IN("pnpm", "yarn", "bun")) then .soft += [$ws[] | select($w[.] | IN(pm_builtins($h)[]) | not)] | .done = true
-                else .done = true end end)
-      | {at, chk, soft, cap, open, pk, fx} end;
+                else .done = true end end end)
+      | {at, chk, soft, cap, open, pk, fx, uk: (.uk // false)} end;
 # A runner's own shell script, which it hands a shell (npx -c '...', npm exec -c|--call '...', pnpm
 # exec|dlx -c ..., pnpx -c ...), from [command] + args: {at: its index, eq: it is the value of
 # --call=, rest: the words after it join it (pnpm's shell mode)}; or none. npm reads its options
@@ -1211,6 +1291,8 @@ def seg_launch($raw; $val; $cx; $d):
   if $d > sh_cap then . + {unread: true}
   else
   (if .head == "npm" then npm_canon else . end)
+  # (hub's own GitHub commands get its direct verdict, not soft: uv run hub delete o/r cards)
+  | (if .head == "hub" and (git_sub.sub | IN(hub_own[])) then .soft = false else . end)
   | .args as $a | ([.path] + $a) as $w | ($a | length) as $na
   | ($w | launched) as $l
   | (.head | IN(verb_heads[])) as $vh
@@ -1235,6 +1317,8 @@ def seg_launch($raw; $val; $cx; $d):
      or ($lt.split and any($raw[1:][]; test("^(-X|--method=)") and test("[$`]")))
      or any($l.chk[] | $raw[.] | select(. != null); unres_word(test("/") | not))
      or $l.cap
+     # (a runner's first word that is none of its commands: bundle zz exec ..., poetry ru ...)
+     or $l.uk
      # (a launched exec, npx exec git push: unread, and not followed)
      or any(($l.at[], $l.soft[]); $w[.] == "exec")
      or ($vh and .head != "git" and (.head as $hd | $a | opt_walk_st(verb_opts($hd); 0) | .cap))
@@ -1256,7 +1340,14 @@ def seg_launch($raw; $val; $cx; $d):
     (($base | del(.unread, .valx)) as $cur
      | [ ($l.at[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: false, fx: $l.fx}),
          ($l.soft[] | select($w[.] != "exec") | {w: $w[.:], r: $raw[.:], v: $val[.:], soft: true, fx: $l.fx}),
-         ($ex[] | select(.w != null)) ]
+         ($ex[] | select(.w != null)),
+         # (a soft program the policy does not list, uv run xcrun git push: from each later word
+         # that names a program it lists, the rest is read as that program's command, which gets
+         # its direct verdict; each such word, as the program's own option may take the first one,
+         # script -q cargo git push)
+         (select((.soft // false) and (.head | listed_head | not))
+          | range(1; $w | length) as $k | select($w[$k] | prog_word)
+          | {w: $w[$k:], r: $raw[$k:], v: $val[$k:], soft: false, fx: false}) ]
      | map(. as $x
            | ({w: $x.w, env: [], sudo: false, xargs: false, wrapped: []} | strip_wrappers) as $sw
            | wrap_read($sw; $x.r; $x.v; $cx) as $wr
@@ -1270,7 +1361,7 @@ def seg_launch($raw; $val; $cx; $d):
      # (soft only while what runs past its wrappers is no interpreter, shell, runner or launcher)
      | $cur + {env: ($cur.env + $sw.env), sudo: ($cur.sudo or $sw.sudo), xargs: ($cur.xargs or $sw.xargs or ($x.fed // false)),
                soft: ($x.soft and (($wr.w[0] // "") | launch_word | not)),
-               wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: []}
+               wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: [], ng: true}
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
      # (a program a fetching launcher runs may be a package from the registry, npx git -C $DIR
      # status: no inherited variable is one word in it)
@@ -1281,16 +1372,18 @@ def seg_launch($raw; $val; $cx; $d):
     # list; the reading above stays, so npx time git push and npx @evil/git push are still pushes)
     ($l.pk[] as $j | $base | del(.unread, .valx)
      | ($w[$j] | if startswith("@") then sub("(?<=.)@[^@/]*$"; "") else split("/") | (last // "") end) as $pn
-     | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true}),
+     | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: $w[$j + 1:], redirs: [], ins: [], soft: false, pkg: true, ng: true}),
     (($w | runner_script($val)) as $sc
-     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc}),
-    ($ex[] | select(.script != null) | {script: .script, only: true}),
+     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc, ng: true}),
+    ($ex[] | select(.script != null) | {script: .script, only: true, ng: true}),
+    # (hub read as git, besides its own reading: hub push --force origin main is a push)
+    (select(.head == "hub") | $base | del(.unread, .valx) | .path = "git" | .head = "git" | seg_launch($raw; $val; $cx; $d + 1)),
     (select(.head | IN("node", "nodejs", "bun", "tsx", "ts-node"))
      | script_at[] as $k
      | (.args[$k] | pm_script) as $pm | select($pm != null)
      # (its path is the package manager, so what reads a launcher by its first word, runner_sh's
      # --call, reads node .../npx-cli.js --call '...' as npx --call '...')
-     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: $pm, head: $pm, args: .args[($k + 1):], redirs: [], ins: []}
+     | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: $pm, head: $pm, args: .args[($k + 1):], redirs: [], ins: [], ng: true}
      | seg_launch($raw[($k + 1):]; $val[($k + 1):]; $cx; $d + 1))
   end;
 # One command from its tokens and their values (<vals>), with the line's variables (<cx>); none
@@ -1315,6 +1408,7 @@ def seg_cmd($vals; $cx):
   | select(($wr.w | length) > 0 or ($sw.env | length) > 0 or ($redirs | length) > 0 or ($ins | length) > 0 or $wr.unread or ($wr.valx | length) > 0)
   | {env: $sw.env, sudo: $sw.sudo, xargs: $sw.xargs, wrappers: ($sw.wrapped // []), path: ($wr.w[0] // ""), head: (($wr.w[0] // "") | split("/") | last // ""), args: $wr.w[1:],
      redirs: $redirs, ins: $ins}
+    + (if $sw.cd // false then {ng: true} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
   # (one command read as more than seg_max commands, the many readings of a pathological chain,
   # keeps the first and is unread: it cards whatever the rest would add, and costs no more)
@@ -1411,16 +1505,21 @@ def segments($depth; $all):
     | [.t | seg_cmd($g.v // []; $g.cx // {lv: {}, inh: null})] as $c
     | .n as $nest
     | ($all or any(.t[]; sh_feed_word)) as $feeds
+    # (a script a command runs in another directory or through a launcher, env -C dir sh -c '...',
+    # git submodule foreach '...', gets no grant, as that command gets none: grant_for)
+    | any($c[]; .ng // false) as $ng
     | [ ($c[] | select(.only != true) | del(.script)),
         (if $depth >= sh_cap then (if ($nest | length) > 0 or ([$g | sh_scripts] | length) > 0 or any($c[]; .script != null) then unread_seg else empty end)
-         else ($nest[] | segments($depth + 1; $feeds)[]), ($g | sh_scripts | segments($depth + 1; $all)[]),
-              ($c[] | .script // empty | segments($depth + 1; false)[]) end) ]
+         else ($nest[] | segments($depth + 1; $feeds)[]),
+              (($g | sh_scripts | segments($depth + 1; $all)[]), ($c[] | .script // empty | segments($depth + 1; false)[])
+               | if $ng then .ng = true else . end) end) ]
   else
     (if type == "string" then sh_read($all) else . end) as $l
     # (a nested script reads no inherited variable as one word: sh -c "git -C $DIR status" runs
     # the value as code, which may hold ; or a newline)
     | [$l | sh_groups[]] as $gs | ($l | line_vars($gs)) as $lvs | (if $depth > 0 then null else $l | line_inh($gs) end) as $inh
-    | [ (range(0; $gs | length) as $k | $gs[$k] + {cx: {lv: ($lvs[$k] // {}), inh: $inh}} | segments($depth; $all)[]),
+    | ($inh != null and ($inh | inh_ok("PWD"))) as $pw
+    | [ (range(0; $gs | length) as $k | $gs[$k] + {cx: {lv: (($lvs[$k] // {}) + (if $pw then {"(pwd)": true} else {} end)), inh: $inh}} | segments($depth; $all)[]),
         (if $l.un then unread_seg else empty end) ]
   end;
 def segments($depth): segments($depth; false);
@@ -1454,7 +1553,6 @@ def secret_text:
 def flags_text: test("launch[-_ ]?darkly|ldcli"; "i");
 def money_text: test("sk_live_|rk_live_|api\\.stripe\\.com|dashboard\\.stripe\\.com"; "i");
 
-def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","ssh","scp","rsync","sftp","curl","wget","http","https","xh","docker","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway"];
 def cloud_mutation: test("^(create|delete|update|set|add|remove|deploy|assign|grant|revoke|patch|put|start|stop|restart|swap|import|attach|detach|rotate|enable|disable|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding|assign-roles|reset|rm|cp|mv|sync|publish|ssh|scp|apply|destroy|up|scale|resize|upgrade|rollback|purge|terminate|reboot|modify|tag|untag|execute|exec|run)$");
 def publish_verbs: "^(publish|unpublish|deprecate|dist-tag|owner|access|login|adduser|logout|token|team|org|star)$";
 # A JS package manager told one of them, past its options as verb_at reads them (npm -w pkg
@@ -1839,7 +1937,9 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   # (a line that sets such a variable anywhere gets no grant: it may aim the call elsewhere; nor a gh
   # PR call with bundled short flags, where -dR <repo> or -dH <branch> would pass unseen; nor a
   # command xargs or find feeds words to: echo main | xargs git push origin)
-  | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) or ($s.xargs // false) then null
+  # (nor one a runner or launcher runs, git submodule foreach, npm explore, uv run, ..., or one past
+  # a wrapper's directory option, env -C dir: it may run in another repository, as git -C dir may)
+  | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) or ($s.xargs // false) or ($s.ng // false) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
     elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo)) then "open-pr"
@@ -1933,8 +2033,6 @@ def git_readonly:
     or ($g.sub == "worktree" and (($g.sargs[0] // "") == "list"))
     or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url"))));
 
-# Commands that only read: their paths may be anywhere (a secret's path was carded before this).
-def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
 def seg_readonly:
   .head as $h | (ro_heads | index($h)) != null
   and (.head != "find" or (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not))
@@ -1948,10 +2046,6 @@ def seg_readonly:
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
   and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
 
-# Programs the policy knows beyond the read-only and local lists: the shell's own words.
-def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
-# Commands that change only their own paths, which must be inside the work roots.
-def rw_heads: ["mkdir","touch","cp","mv","rm","rmdir","ln","chmod","tee","tar","zip","unzip","gzip","gunzip","bzip2","xz","zcat","patch","mktemp","sed","awk","gawk","base64","sqlite3","kill","git","node","npx","bunx","bun","npm","pnpm","yarn","deno","tsx","ts-node","tsc","python","python3","pip","pip3","uv","uvx","poetry","pytest","ruby","bundle","rake","go","cargo","rustc","make","cmake","ninja","bats","shellcheck","shfmt","eslint","prettier","vitest","jest","playwright","dotnet","java","javac","mvn","gradle","swift","perl","curl","wget","open","pbcopy","pbpaste","yes","envsubst"];
 def mutating: ["rm","mv","cp","ln","chmod","tee","touch","mkdir","rmdir","patch","sed","perl"];
 
 # $VAR and ${VAR} replaced by the values a line assigned before (S=/tmp/x; cat $S/a), $HOME and
@@ -2463,9 +2557,9 @@ def decide:
            then [{class: "controls", kind: "chartroom's task store"}] else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
         + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
-        # A value slot read as one word by $PWD or $HOME (inh_ok): only while that directory's
-        # path holds no blank or glob character, which would split it.
-        + (if $tool == "Bash" and ((($cmd | test("\\$\\{?PWD")) and (($R.cwd // "") | test("[[:space:]*?\\[]")))
+        # A value slot read as one word by $PWD, $(pwd) or $HOME (inh_ok): only while that
+        # directory's path holds no blank or glob character, which would split it.
+        + (if $tool == "Bash" and ((($cmd | test("\\$\\{?PWD|\\$\\(pwd|`pwd")) and (($R.cwd // "") | test("[[:space:]*?\\[]")))
                                    or (($cmd | test("\\$\\{?HOME")) and (($R.user_home // "") | test("[[:space:]*?\\[]"))))
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
       ) as $m
