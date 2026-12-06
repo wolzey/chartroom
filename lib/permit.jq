@@ -604,12 +604,17 @@ def sh_groups:
 # `git {,push}`, zsh keeps it). The word is read with its quotes, as the reader gives it;
 # without <glob> a glob stays as written: node's script (node --test test/*.js), and a verb word
 # with a / in it (pnpm --filter ./packages/* test), since no verb has one.
+# (a word longer than word_cap is not resolved: it cards, and its scan costs nothing; no command,
+# verb, option or value it names is that long, and a long argument, a message or a heredoc, is
+# never such a word)
+def word_cap: 4096;
 def unres_word($glob):
+  if length > word_cap then true else
   [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] as $p
   | ($p | map(if test("^['\"]") then .[1:-1] else . end) | join("") == "")
     or ($p | map(select(startswith("'") | not)) | join("") | test("[$`]"))
     or ($p[0] == "=")
-    or ($glob and ($p | map(select(test("^['\"]") | not)) | join("") | test("[*?]|\\[.*\\]")));
+    or ($glob and ($p | map(select(test("^['\"]") | not)) | join("") | test("[*?]|\\[.*\\]"))) end;
 # A head's options before the word it runs or is told: b, ones known to take no value (and any
 # --no-...); v, ones known to take one, whose value is never that word (npm -w pkg publish, make -C
 # "$(dir)" test). Any other option may take one, so both the word after it and the next are read
@@ -841,11 +846,12 @@ def inh_ok($k):
 # marks it in <lv> as "(pwd)"): the working directory's path, which the policy cards when it holds
 # a blank or glob character, as for $PWD (env FOO=$(pwd) npm test).
 def value_reads($lv; $inh):
+  if length > word_cap then false else
   (if ($lv["(pwd)"] // false) then gsub("\\$\\(pwd( +-[LP])?\\)|`pwd( +-[LP])?`"; "_") else . end)
   | [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")]
   | map(select(test("^['\"]") | not)) | join("")
   | gsub(var_refs; (.k1 // .k2) as $k | if ($lv[$k] // null) != null or ($inh | inh_ok($k)) then "_" else "$" end)
-  | (test("[$`]") or (test("[*?]|\\[.*\\]") and (test("/") | not))) | not;
+  | (test("[$`]") or (test("[*?]|\\[.*\\]") and (test("/") | not))) | not end;
 def value_reads($lv): value_reads($lv; null);
 # A value word that is only variables, unquoted, none of them a line's literal: each may be empty,
 # and then the word is gone (git -C $DIR . push: git -C . push).
@@ -878,12 +884,13 @@ def unq_text: [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|[\\s\\S]")] | map(s
 # --no-pager$(...), --$(...)) and a glob in its name (-?, --x*: a file can name the option); else
 # "ok".
 def opt_check($cx):
+  if length > word_cap then "unread" else
   . as $raw | unq_text as $u
   | if ($u | sub("=[\\s\\S]*$"; "") | test("[*?]|\\[")) then "unread"
     elif ($u | test("[$`]") | not) then "ok"
     elif ($raw | test("^(--?[A-Za-z0-9][A-Za-z0-9_-]*=|-[A-Za-z0-9]|[A-Za-z_][A-Za-z0-9_]*=)")) then
       (if $raw | value_reads($cx.lv // {}; $cx.inh) then "ok" else "valx" end)
-    else "unread" end;
+    else "unread" end end;
 # What a package runner launches, from [command] + args: {at, soft: the indexes of the words that
 # may name a program it runs, each read as if typed directly; chk: those of the words that may name
 # one, which must resolve; cap: a walk that stopped at its cap (lead_cap), which is unread}.
