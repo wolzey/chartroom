@@ -124,29 +124,47 @@ board_json() { # [pr-states-file]
   fi
   [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
   # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
-  # A review is snoozed under the task id, so it gets no ask id.
-  local asks='{}' aid aoff
-  if declare -F app_last_ask >/dev/null && (( ${#rows[@]} > 0 )); then
-    asks="$(
+  # A review is snoozed under the task id, so it gets no ask id. The ask's own time is
+  # what a drop is compared with: a later progress line is not a newer ask.
+  local asks='{}' asked='{}' aid aoff aline packed drops='{}' snoozes='{}' row_need=0
+  for row in "${rows[@]+"${rows[@]}"}"; do
+    if [[ "$row" == *'"state":"decision"'* || "$row" == *'"state":"blocked"'* || "$row" == *'"state":"failed"'* || "$row" == *'"state":"awaiting-input"'* ]]; then
+      row_need=1
+      break
+    fi
+  done
+  if (( row_need )) && declare -F app_last_ask >/dev/null; then
+    packed="$(
       {
         while IFS= read -r aid; do
           [[ -n "$aid" ]] || continue
-          if IFS=$'\t' read -r aoff _ < <(app_last_ask "$aid"); then
-            printf '%s\t%s\n' "$aid" "ev-$aid-$aoff"
+          if IFS=$'\t' read -r aoff aline < <(app_last_ask "$aid"); then
+            printf '%s\t%s\t%s\n' "$aid" "ev-$aid-$aoff" "${aline:0:20}"
           fi
         done < <(printf '%s\n' "${rows[@]}" | jq -r 'select(.state | IN("decision", "blocked", "failed", "awaiting-input")) | .id')
-      } | jq -R -s -c '([split("\n")[] | select(length > 0) | split("\t") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries)'
+      } | jq -R -s -c '
+        [split("\n")[] | select(length > 0) | split("\t") | select(length >= 2)] as $r
+        | {asks: ([$r[] | {key: .[0], value: .[1]}] | from_entries),
+           asked: ([$r[] | select(.[2] != "") | {key: .[0], value: .[2]}] | from_entries)}'
     )"
+    asks="$(jq -c '.asks // {}' <<<"$packed")"
+    asked="$(jq -c '.asked // {}' <<<"$packed")"
   fi
   [[ "$asks" == '{'* ]] || asks='{}'
+  [[ "$asked" == '{'* ]] || asked='{}'
+  # Read once. todo_attach used to read drops and snoozes again for the same board.
+  drops="$(drops_json)"
+  snoozes="$(snoozes_json)"
+  [[ "$drops" == '{'* ]] || drops='{}'
+  [[ "$snoozes" == '{'* ]] || snoozes='{}'
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
     --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
-    --argjson drops "$(drops_json)" --argjson snoozes "$(snoozes_json)" --argjson asks "$asks" \
+    --argjson drops "$drops" --argjson snoozes "$snoozes" --argjson asks "$asks" --argjson asked "$asked" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
-    todo_attach "$arts" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
+    todo_attach "$arts" "$drops" "$snoozes" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }
 
 # ---------------------------------------------------------------- the retired web dashboard

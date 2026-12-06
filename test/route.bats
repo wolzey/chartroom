@@ -323,6 +323,30 @@ setup() {
   [ "$(jq '[.needs[] | select(.type == "inbox")] | length' <<<"$snap")" -eq 1 ]
   [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox")] | length' <<<"$board")" -eq 2 ]
   [ "$(jq '[.todo.items[] | select(.type == "inbox")] | length' <<<"$todo")" -eq 2 ]
+
+  # A drop newer than the ask leaves that task and that inbox line off all three.
+  # The untagged line has no ref, so it stays. The card still inside the hold stays there.
+  local drops remain
+  drops='{"t-dec":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d1","words":"dropped"},"i-20b1":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d2","words":"dropped"}}'
+  remain='["q-1111","stories-in-1111","t-old/api-draft","t-work/note"]'
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
+    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" --argjson drops "$drops" '
+    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
+     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},drops:$drops,focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
+  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
+  board="$(jq -c --argjson inbox "$(jq -c --argjson cards "$cards" --argjson initiatives "$initiatives" '. + {cards: $cards, initiatives: $initiatives}' <<<"$inbox")" --argjson prs '{}' --argjson hours 48 \
+    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' \
+    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
+    --argjson permits "$permits" --argjson permit_at "$now" --argjson permit_hold 120 \
+    --argjson drops "$drops" \
+    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
+  todo="$(jq -c --argjson artifacts "$artifacts" --argjson drops "$drops" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
+  [ "$(jq -c '[.needs[] | select(.sent == null) | .id] | sort' <<<"$snap")" = "$remain" ]
+  [ "$(jq -c '[.needs[] | select(.sent.dropped == true) | .id] | sort' <<<"$snap")" = '["i-20b1","t-dec"]' ]
+  [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end | select(. != null)] | sort' <<<"$board")" = "$remain" ]
+  [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox" and .short_id == null)] | length' <<<"$board")" -eq 1 ]
+  [ "$(jq -c '[.todo.items[].ref | select(. != null)] | sort' <<<"$todo")" = "$remain" ]
+  [ "$(jq -c '.holding[] | select(.permit == "p-dec") | .permit' <<<"$snap")" = '"p-dec"' ]
 }
 
 @test "end-to-end: status_rows carries review_of, parent ticket lists reviews, and CLI snapshot, board and todo agree" {
@@ -1199,6 +1223,10 @@ setup() {
   [ "$(jq -c '[.lanes.needs_you[] | select(.type == "permit") | .id] | sort' <<<"$board")" = '["p-a11a"]' ]
   [ "$(jq --arg id "$past" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
   [ "$(jq --arg id "$fresh" '[.lanes.needs_you[] | select(.id == $id and .state == "decision")] | length' <<<"$board")" -eq 1 ]
+  run cr show "$past_sid"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"lane: none"* ]]
+  [[ "$output" == *"card: p-a11a"* ]]
   [ "$(jq -c '[.items[] | select(.type == "permit") | [.ref, .kind, .tickable, .owner]]' <<<"$todo")" = "$(jq -nc --arg s "$past_sid" '[["p-a11a","permission",false,$s]]')" ]
   [ "$(jq --arg s "$past_sid" '[.items[] | select(.ref == $s and .type == "task")] | length' <<<"$todo")" -eq 0 ]
   [ "$(jq --arg s "$fresh_sid" '[.items[] | select(.ref == $s and .type == "task")] | length' <<<"$todo")" -eq 1 ]
@@ -1272,6 +1300,9 @@ write_open_permit() { # <task> <p-id> <epoch-now>
   write_open_permit "$b" p-d44d "$now"
   : >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
 
+  run cr permit ls --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-d44d"]' ]
   run cr permit ls --all --json
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-d44d"]' ]
@@ -1310,7 +1341,7 @@ run_outside_worker() {
 
 @test "permission cards are read when perl and python3 are not on PATH" {
   cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  local a b e now nopy t p listed
+  local a b e now nopy t p listed stamp
   a="$(TITLE="Read the tree" new_task --backend command --command true)"
   b="$(TITLE="Read the log" new_task --backend command --command true)"
   e="$(TITLE="Read the note" new_task --backend command --command true)"
@@ -1320,9 +1351,12 @@ run_outside_worker() {
   write_open_permit "$e" p-e55e "$now"
   printf '   \n' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
   printf '{' >"$CHARTROOM_HOME/permits/$b/p-d44d.answer.json"
+  # Two hours old, so the hour skip sees it. Space alone is no answer, so the card stays listed.
+  stamp="$(date -r "$((now - 7200))" +%Y%m%d%H%M.%S 2>/dev/null)" || stamp="$(date -d "@$((now - 7200))" +%Y%m%d%H%M.%S)"
+  touch -t "$stamp" "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
   nopy="$BATS_TEST_TMPDIR/nopy"
   mkdir -p "$nopy"
-  for t in dirname basename readlink mktemp date cat stat tr wc sed awk uname mkdir rm mv cp ls grep ps sort tail head; do
+  for t in dirname basename readlink mktemp date cat stat tr wc sed awk uname mkdir rm mv cp ls grep ps sort tail head find touch; do
     p="$(command -v "$t" 2>/dev/null || true)"
     [[ -n "$p" ]] && ln -sf "$p" "$nopy/$t"
   done
@@ -1332,6 +1366,13 @@ run_outside_worker() {
   [ "$status" -ne 0 ]
   run command -v perl
   [ "$status" -ne 0 ]
+  run command -v find
+  [ "$status" -eq 0 ]
+  run command -v touch
+  [ "$status" -eq 0 ]
+  run cr permit ls --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]
   run cr permit ls --all --json
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]

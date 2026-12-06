@@ -105,12 +105,13 @@ are stable from 0.1.0.
   while the card is listed. Opening the card shows the decision only when it is still the task's
   last event. `chartroom todo done`
   does not answer a card; `chartroom permit answer <p-id> once|always|deny` does. One unreadable
-  permission answer skips that card, and an empty answer is no answer. Reading the
-  board skips answered cards and reads the open ones in one pass. An answer file is
-  written once, so only the first writer records it. Permission cards are read with jq.
-  A task whose title is a single letter still resolves as that task. A posted card the
-  commander dropped leaves the board and `chartroom todo` together. A snoozed item leaves
-  the board and `chartroom todo`, the same as Needs me.
+  permission answer skips that card, and an empty or whitespace-only answer is no answer.
+  Reading the board skips answered cards and reads the open ones in one pass. Recent
+  answers are chosen with one find. An answer file is written once, so only the first
+  writer records it. Permission cards are read with jq. A task whose title is a single
+  letter still resolves as that task. A posted card the commander dropped leaves the
+  board and `chartroom todo` together. A snoozed item leaves the board and `chartroom todo`,
+  the same as Needs me. A dropped task or inbox ask leaves the board and `chartroom todo`.
 - The phone push sends a Needs me item only when its route is the desk. An item routed to fyi
   or fold is not pushed. A card still inside its hold is stamped below and is not pushed while
   that hold is running; once the hold is over, a failed confirming read can still send it. An

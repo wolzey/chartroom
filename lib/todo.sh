@@ -11,12 +11,13 @@
 # an artifact done. A task's decision is never ticked here; it clears when the XO relays the
 # answer.
 
-# The board on stdin, plus .todo. <artifacts> is artifacts_json --open. Keeps, drops and
-# snoozes still in force are read here, and when each task's open ask was written.
-todo_attach() { # <artifacts json>
+# The board on stdin, plus .todo. <artifacts> is artifacts_json --open. Drops and snoozes
+# are the objects board_json just read (one read for the lane and the list). Keeps, and
+# when each task's open ask was written, are read here.
+todo_attach() { # <artifacts json> <drops json> <snoozes json>
   local b; b="$(cat)"
-  jq -L "$CR_ROOT/lib" --argjson artifacts "$1" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
-    --argjson snoozes "$(snoozes_json)" \
+  jq -L "$CR_ROOT/lib" --argjson artifacts "$1" --argjson kept "$(keeps_json)" --argjson drops "$2" \
+    --argjson snoozes "$3" \
     --argjson asked "$(todo_asked_json "$b")" -f "$CR_ROOT/lib/todo.jq" <<<"$b"
 }
 
@@ -29,7 +30,7 @@ todo_asked_json() { # <board json>
     [[ -n "$id" ]] || continue
     IFS=$'\t' read -r off line < <(app_last_ask "$id") || continue
     out="$(jq -c --arg id "$id" --arg at "${line:0:20}" '.[$id] = $at' <<<"$out")"
-  done < <(jq -r '.lanes.needs_you[]? | select(.type == "task" and (.state | IN("decision", "blocked", "failed", "awaiting-input"))) | .id' <<<"$1")
+  done < <(jq -r '(.lanes.needs_you[]?, .dropped_tasks[]?) | select(.type == "task" and (.state | IN("decision", "blocked", "failed", "awaiting-input"))) | .id' <<<"$1")
   printf '%s\n' "$out"
 }
 
@@ -116,6 +117,8 @@ todo_done() { # <ref>
 drop_file() { printf '%s/drops.ndjson' "$CR_HOME"; }
 drops_json() {
   local f st; f="$(drop_file)"
+  store_uid_of
+  if [[ -z "$STORE_UID" && ! -s "$f" ]]; then echo '{}'; return 0; fi
   st="$(store_doc_list drop | jq -s -c .)" || exit 1
   { [[ -f "$f" ]] && cat "$f"; true; } | jq -R -s -c --argjson store "$st" '
     [split("\n")[] | fromjson? | select(type == "object" and (.ref | type) == "string" and (.at | type) == "string")]

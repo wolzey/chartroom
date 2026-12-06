@@ -14,12 +14,16 @@
 #   $permit_at    epoch seconds for that hold. Not a number: jq's now.
 #   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
 #                 A caller that passes none gets these defaults ($ARGS.named).
-#   $drops        optional {ref: {at, via, told, words}}. A posted card the commander
-#                 dropped is left out, as todo leaves it out. Missing: none.
+#   $drops        optional {ref: {at, via, told, words}}. A posted card, a task, or an
+#                 inbox ask the commander dropped is left out, as todo leaves it out.
+#                 Missing: none.
 #   $snoozes      optional {ref: until}, snoozes still in force (lib/snooze.sh). An item
 #                 snoozed under the same ref Needs me uses is left off Needs you. Missing: none.
 #   $asks         optional {task id: its open ask id, ev-<task>-<offset>}. That is the ref
 #                 a decision, blocker or failure is snoozed under. Missing: none.
+#   $asked        optional {task id: when its open ask was written}. A drop is compared
+#                 with that time, as todo does. A later progress line is not a newer ask.
+#                 Missing: the task's last event time.
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
@@ -30,6 +34,8 @@
 #                put on the desk. That card replaces a decision that is not breaking; the decision
 #                stays on the card (its .decision) when the card is blocking and still open.
 #                A card still inside the hold is on no lane. A snoozed item is left off.
+#                A dropped task or inbox ask is left off. Its folded drafts stay folded:
+#                the task is kept for todo, which then leaves it out of the list.
 #                Live blocking permission cards lead the lane, nearest expiry first.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
@@ -82,7 +88,14 @@ now as $now
 | (if (($ARGS.named.drops // null) | type) == "object" then $ARGS.named.drops else {} end) as $drops
 | (if (($ARGS.named.snoozes // null) | type) == "object" then $ARGS.named.snoozes else {} end) as $snoozes
 | (if (($ARGS.named.asks // null) | type) == "object" then $ARGS.named.asks else {} end) as $asks
+| (if (($ARGS.named.asked // null) | type) == "object" then $ARGS.named.asked else {} end) as $asked
 | def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
+  def task_ref:
+    if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and ((.ask_id // null) | type) == "string"
+    then .ask_id else .id end;
+  def drop_at:
+    if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and (($asked[.id] // null) | type) == "string"
+    then $asked[.id] else .last_at end;
   ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
 | [$pin[] | . as $p
    | ($by_id[$p.task] // null) as $t
@@ -134,13 +147,19 @@ now as $now
     | if ((.breaking // false) | not) and .state == "decision" and .lane == "needs_you" and (.id | IN($replace[])) then .lane = null else . end
     | select(.lane != null))
 | . as $tasks
+| ($tasks | map(select(
+    .lane == "needs_you"
+    and (drop_of($drops; [task_ref]; .id; drop_at) != null)
+    and (snooze_hit(task_ref) | not)))) as $drop_tasks
 | ($inbox.waiting | to_entries | map(select((.value | route_inbox).route == "desk")
     | {type: "inbox", id: ("inbox-" + (.key | tostring)), short_id: (.value.short_id // null), project: (.value.project // null), title: .value.text,
        date: .value.date, last_at: (if .value.date then .value.date + "T00:00:00Z" else null end),
        lane: "needs_you", state: "inbox", reason: "waiting on you (inbox)", prs: [], files: [],
        artifacts: (if .value.short_id then attached("inbox"; .value.short_id; $open_asks) else [] end),
        breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)}
-    | select(snooze_hit(.short_id) | not))) as $waiting
+    )) as $inbox_desk
+| ($inbox_desk | map(select((drop_of($drops; [.short_id]; null; .last_at) == null) and (snooze_hit(.short_id) | not)))) as $waiting
+| ($inbox_desk | map(select((drop_of($drops; [.short_id]; null; .last_at) != null) and (snooze_hit(.short_id) | not)))) as $drop_inbox
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
@@ -204,9 +223,9 @@ now as $now
     recent_hours: $hours,
     lanes: {
       needs_you: (((lane("needs_you")
-                   | map(select(snooze_hit(
-                       if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and ((.ask_id // null) | type) == "string"
-                       then .ask_id else .id end) | not))
+                   | map(select(
+                       (drop_of($drops; [task_ref]; .id; drop_at) == null)
+                       and (snooze_hit(task_ref) | not)))
                    | sort_by([(.state | priority), (.last_at // "")]))
                    + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
       in_progress: (lane("in_progress") | by_recent),
@@ -219,4 +238,6 @@ now as $now
     artifacts: $artifact_counts
   }
 | .counts = (.lanes | map_values(length))
+| if ($drop_tasks | length) > 0 then .dropped_tasks = $drop_tasks else . end
+| if ($drop_inbox | length) > 0 then .dropped_inbox = $drop_inbox else . end
 | .focus = (if $focus == null then null else $focus + {held: ([.lanes[][] | select(.held)] | length)} end)

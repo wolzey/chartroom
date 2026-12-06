@@ -144,8 +144,15 @@ show_json() { # <task|inbox|permit> <id>
   if [[ "$type" == permit ]]; then show_permit_json "$id"; return; fi
   if [[ "$type" == card ]]; then show_card_json "$id"; return; fi
   if [[ "$type" == initiative ]]; then show_initiative_json "$id"; return; fi
-  card="$(CR_BOARD_ID="$id" board_json | jq -c --arg t "$type" --arg id "$id" \
-    '[.lanes[][] | select(.type == $t and (if $t == "task" then .id else .short_id end) == $id)] | first // empty')"
+  local board stand=""
+  board="$(CR_BOARD_ID="$id" board_json)"
+  card="$(jq -c --arg t "$type" --arg id "$id" \
+    '[.lanes[][] | select(.type == $t and (if $t == "task" then .id else .short_id end) == $id)] | first // empty' <<<"$board")"
+  # A listed permission card replaces a non-breaking decision, so the task is on no lane.
+  # Name that card.
+  if [[ "$type" == task && -z "$card" ]]; then
+    stand="$(jq -r --arg id "$id" 'first(.lanes.needs_you[] | select(.type == "permit" and .task == $id) | .id) // empty' <<<"$board")"
+  fi
   arts="$(artifacts_json --open --owner "$type" "$id" | jq -c 'map({ref, owner_type, owner, slug, title, kind, updated})')"
   if [[ "$type" == inbox ]]; then
     [[ -n "$card" ]] || die "inbox item $id is not on the board"
@@ -157,8 +164,9 @@ show_json() { # <task|inbox|permit> <id>
   d="$(tdir "$id")"
   # A closed task past the recent window is on no lane: its status row stands in for the card.
   if [[ -z "$card" ]]; then
-    card="$(status_rows --id "$id" | jq -c --argjson x "$(task_extra_json "$id")" \
-      '{type: "task"} + . + $x + {lane: null, reason: .state, prs: ($x.prs | map({url: ., state: "UNKNOWN"}))}')"
+    card="$(status_rows --id "$id" | jq -c --argjson x "$(task_extra_json "$id")" --arg stand "$stand" \
+      '{type: "task"} + . + $x + {lane: null, reason: .state, permit: (if $stand == "" then null else $stand end),
+        prs: ($x.prs | map({url: ., state: "UNKNOWN"}))}')"
   fi
   where="$(show_where "$id")"
   if [[ -s "$d/report.md" ]]; then report="$d/report.md"; summary="$(show_report_summary "$report")"; fi
@@ -200,6 +208,7 @@ cmd_show() {
     def indent: split("\n") | map("  " + .) | join("\n");
     "\(.short_id // .id)  \(if .project then "[\(.project)] " else "" end)\(.title)",
     "state: \(.state)\(if .reason and .reason != .state then " (\(.reason))" else "" end) · lane: \(.lane // "none")\(if .type == "task" then " · live: \(.live) · \(.backend)" else "" end)",
+    (if .permit then "card: \(.permit)" else empty end),
     (if .decision then "decision: \(.decision)" else empty end),
     (if .answer_cmd then "answer: \(.answer_cmd)" else empty end),
     (if .show_cmd then "show: \(.show_cmd)" else empty end),

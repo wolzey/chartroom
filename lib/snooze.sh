@@ -25,6 +25,9 @@ snooze_usage() { echo "usage: chartroom snooze <ref> (--for 30m|4h|2d | --until 
 snoozes_json() { # [--all]
   local f all=false st; f="$(snooze_file)"
   [[ "${1:-}" == --all ]] && all=true
+  # No store and no file is an empty object. Skip the two jq starts a board read would otherwise pay.
+  store_uid_of
+  if [[ -z "$STORE_UID" && ! -s "$f" ]]; then echo '{}'; return 0; fi
   st="$(store_doc_list snooze | jq -s -c .)" || exit 1
   { [[ -f "$f" ]] && cat "$f"; true; } | jq -R -s -c --argjson all "$all" --argjson store "$st" '
     [split("\n")[] | fromjson? | select(type == "object" and (.ref | type) == "string")]
@@ -37,6 +40,8 @@ snoozes_json() { # [--all]
 # {ref: kept_at}: when the commander last kept each item (snooze keep), the newest per ref.
 keeps_json() {
   local f st; f="$(keep_file)"
+  store_uid_of
+  if [[ -z "$STORE_UID" && ! -s "$f" ]]; then echo '{}'; return 0; fi
   st="$(store_doc_list keep | jq -s -c .)" || exit 1
   { [[ -f "$f" ]] && cat "$f"; true; } | jq -R -s -c --argjson store "$st" '
     [split("\n")[] | fromjson? | select(type == "object" and (.ref | type) == "string" and (.at | type) == "string")]

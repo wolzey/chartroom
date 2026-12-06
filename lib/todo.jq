@@ -71,8 +71,9 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
   ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
-| [$b.lanes.needs_you[] | select(.type == "task")] as $desk_tasks
-| [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
+| [$b.lanes.needs_you[] | select(.type == "task")] + ($b.dropped_tasks // []) as $desk_tasks
+| [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}]
+  + [($b.dropped_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
 | [$b.lanes.needs_you[] | select(.type == "card")] as $posted
 | task_asks($desk_tasks; $desk_inboxes; $posted) as $task_asks
 | def card_of($a):
@@ -80,7 +81,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
       and (if .type == "task" then .id else .short_id end) == $a.owner))
     // (if $a.owner_type == "task" then first($cards[] | .reviews[]? | select(.id == $a.owner)) else null end)
     // null;
-  ([$b.lanes.needs_you[] | select(.type == "task" and (route_task({task_asks: $task_asks})).route == "desk")
+  ([$desk_tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
      | select(snooze_hit(if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and ((.ask_id // null) | type) == "string" then .ask_id else .id end) | not)
      | .state as $s
      | if $s == "review" then
@@ -94,7 +95,8 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
           _kept: kept_at_of($kept; [.id, .short_id]; .id)}
          | if .text == "" then .text = .title else . end
        end]
-   + [$b.lanes.needs_you[] | select(.type == "inbox" and (route_inbox).route == "desk")
+   + [(($b.lanes.needs_you[] | select(.type == "inbox")), ($b.dropped_inbox // [])[])
+     | select((route_inbox).route == "desk")
      | select(snooze_hit(.short_id) | not)
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
@@ -164,7 +166,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
     | .cold_at = (if ._cold_ok then cold_at(._cold_from // .since; .kept_at) else null end)
     | .cold = gone_cold(now)
     | ._dropped = (if ._task then drop_of($drops; [._task]; ._task; .since)
-                 elif .type == "card" then drop_of($drops; [.ref]; null; .since)
+                 elif .type == "card" or .type == "inbox" then drop_of($drops; [.ref]; null; .since)
                  else null end)
     | {ref, type, kind, owner, project: (.project // null), title, text, label, why: (.why // null),
        since: (.since // null), due, breaking, held, tickable, path: (.path // null),
@@ -187,6 +189,6 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    | {ref: .short_id, type: "task", kind: "shipped", group: "shipped", rule: "A13",
       owner: .short_id, project: (.project // null), title: (.title // .id),
       label: ("shipped: " + (.title // .id)), since: (.last_at // null)}] as $fyi
-| $b + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
+| ($b | del(.dropped_tasks, .dropped_inbox)) + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
                held: ([$items[] | select(.held)] | length),
                cold: ([$items[] | select(.cold and (.held | not))] | length), dropped: $dropped, items: $items, fyi: $fyi}}
