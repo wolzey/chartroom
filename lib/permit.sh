@@ -143,14 +143,18 @@ permit_id_kind() { # <id>
   task_exists "$1" && return 1
   return 2
 }
-# Close, accept and todo done refuse this id as a permission card. A task with this
-# id and no card is the task (return 1).
+# Close, accept and todo done refuse this id as a permission card only when a card
+# has it (return 0). A task with this id and no card is the task (return 1). No card
+# and no task (return 2) is the same refusal as any other missing task.
 permit_answer_not_close() { # <id>
   local k=0
   [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]] || return 1
   permit_id_kind "$1" || k=$?
-  (( k == 1 )) && return 1
-  return 0
+  case "$k" in
+    0) return 0 ;;
+    2) return 2 ;;
+    *) return 1 ;;
+  esac
 }
 
 # The decision a permission card stands in for: the task's last event, and only when that
@@ -583,90 +587,97 @@ permit_rows() { # [<task id>] [--all] -> one JSON object per card
   else permit_rows_read "$now" open "${PERMIT_FILES[@]}"; fi
 }
 
-# A non-empty .answer.json sibling older than an hour is skipped before it is parsed.
-# An empty answer is no answer. A file that does not parse skips that card only. Perl walks
-# the tree once (one stat per card, no per-file process). One jq then applies the same
-# state rule as permit_rows_read: open while now is before expires_epoch, otherwise
-# lapsed; an answer of expired or lapsed keeps that word; anything else is answered.
-# Open cards stay, and a lapsed or expired card with no late answer stays for an hour.
-DESK_WALK_PL='
-use strict;
-use warnings;
-use JSON::PP;
-my $now = 0 + shift;
-my $root = shift;
-my $cut = $now - 3600;
-my $J = JSON::PP->new->utf8;
-sub load {
-  my ($p) = @_;
-  open my $fh, "<:raw", $p or return (undef, "missing");
-  local $/;
-  my $t = <$fh>;
-  close $fh;
-  return (undef, "empty") if !defined $t || $t !~ /\S/;
-  my $v;
-  my $ok = eval { $v = JSON::PP->new->utf8->decode($t); 1 };
-  return (undef, "bad") if !$ok;
-  return ($v, "ok");
-}
-opendir my $td, $root or exit 0;
-my @tasks = sort grep { $_ ne "." && $_ ne ".." && -d "$root/$_" } readdir $td;
-closedir $td;
-for my $task (@tasks) {
-  my $d = "$root/$task";
-  opendir my $dh, $d or next;
-  my @names = sort readdir $dh;
-  closedir $dh;
-  for my $name (@names) {
-    next unless $name =~ /^p-.*\.json$/;
-    next if $name =~ /\.(?:answer|late|escalated)\.json$/;
-    my $path = "$d/$name";
-    next unless -f $path;
-    my $base = substr($path, 0, -5);
-    my $ans = $base . ".answer.json";
-    if (-e $ans) {
-      my @s = stat($ans);
-      next if @s && $s[7] > 0 && $s[9] <= $cut;
-    }
-    my ($card, $cst) = load($path);
-    next unless $cst eq "ok" && ref($card) eq "HASH";
-    my ($answer, $ast) = (-e $ans) ? load($ans) : (undef, "missing");
-    next if $ast eq "bad" || ($ast eq "ok" && ref($answer) ne "HASH");
-    $answer = undef if $ast ne "ok";
-    my ($late, $lst) = load($base . ".late.json");
-    next if $lst eq "bad" || ($lst eq "ok" && ref($late) ne "HASH");
-    $late = undef if $lst ne "ok";
-    my ($esc, $est) = load($base . ".escalated.json");
-    next if $est eq "bad" || ($est eq "ok" && ref($esc) ne "HASH");
-    $esc = undef if $est ne "ok";
-    print $J->encode({ card => $card, answer => $answer, late => $late, escalated => $esc }), "\n";
-  }
-}
-'
-
 # What the desk lists: open cards, plus expired or lapsed ones from the last hour.
+# One jq reads the card files. A non-empty answer older than an hour is left out
+# before that read. An empty or whitespace-only answer is no answer. A file that
+# does not parse, or a sibling that is JSON but not an object, skips that card
+# only. A failed read of the whole tree yields no rows.
 permit_desk_json() {
-  local now root desk
+  local now root cut d f base ans mt ng=0 desk
+  local -a files=()
   printf -v now '%(%s)T' -1
   root="$(permit_root)"
   [[ -d "$root" ]] || { echo '[]'; return 0; }
-  # A failed walk yields no rows. One card that does not parse is skipped; the others stay.
-  # An empty answer is no answer.
-  desk="$(perl -e "$DESK_WALK_PL" "$now" "$root" | jq -c -s --argjson now "$now" '
-    map(
-      .card + {answer, late, escalated}
-      | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
-                  elif .answer.answer == "expired" then "expired"
-                  elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
-      | (.answer.at // null) as $at
-      | (if ($at | type) == "string" and ($at | length) >= 19 then
-           try ($at[0:19] + "Z" | fromdateiso8601) catch null
-         else null end) as $at_epoch
-      | (if (.expires_epoch | type) == "number" then .expires_epoch else null end) as $exp
-      | (if $at_epoch != null then $at_epoch elif $exp != null then $exp else null end) as $base
-      | select(.state == "open"
-          or ((.state == "expired" or .state == "lapsed") and .late == null and $base != null and ($now - $base) < 3600))
-    )')" || desk='[]'
+  cut=$((now - 3600))
+  shopt -q nullglob || ng=1
+  shopt -s nullglob
+  for d in "$root"/*/; do
+    [[ -d "$d" ]] || continue
+    for f in "$d"p-*.json; do
+      case "${f##*/}" in
+        *.answer.json|*.late.json|*.escalated.json) continue ;;
+      esac
+      [[ -f "$f" ]] || continue
+      base="${f%.json}"
+      ans="$base.answer.json"
+      if [[ -f "$ans" && -s "$ans" ]]; then
+        mt="$(stat -c %Y "$ans" 2>/dev/null || stat -f %m "$ans" 2>/dev/null || true)"
+        [[ "$mt" =~ ^[0-9]+$ ]] || mt=0
+        (( mt <= cut )) && continue
+      fi
+      files+=("$f")
+      [[ -e "$ans" ]] && files+=("$ans")
+      [[ -e "$base.late.json" ]] && files+=("$base.late.json")
+      [[ -e "$base.escalated.json" ]] && files+=("$base.escalated.json")
+    done
+  done
+  (( ng )) && shopt -u nullglob
+  if (( ${#files[@]} == 0 )); then echo '[]'; return 0; fi
+  local -a args=()
+  local expr="" i=0 one filter
+  for one in "${files[@]}"; do
+    args+=(--rawfile "f$i" "$one")
+    if (( i > 0 )); then expr+=","; fi
+    expr+="\$f$i"
+    i=$((i + 1))
+  done
+  expr="[$expr]"
+  filter="$(cat <<'JQ'
+def kind:
+  if endswith(".answer.json") then "answer"
+  elif endswith(".late.json") then "late"
+  elif endswith(".escalated.json") then "escalated"
+  else "card" end;
+def base:
+  if endswith(".answer.json") then .[0:-12]
+  elif endswith(".late.json") then .[0:-10]
+  elif endswith(".escalated.json") then .[0:-15]
+  else .[0:-5] end;
+def parse:
+  if (. == "" or (test("\\S") | not)) then {v: null, st: "empty"}
+  else (try fromjson catch "BAD") as $v
+  | if $v == "BAD" then {v: null, st: "bad"}
+    elif ($v | type) == "object" then {v: $v, st: "ok"}
+    else {v: null, st: "bad"} end
+  end;
+[ $ARGS.positional, __FILES__ ] | transpose
+| map({file: .[0], body: .[1]})
+| group_by(.file | base)
+| map(
+    (map({key: (.file | kind), value: (.body | parse)}) | from_entries) as $p
+    | ($p.card // {v: null, st: "missing"}) as $c
+    | ($p.answer // {v: null, st: "missing"}) as $a
+    | ($p.late // {v: null, st: "missing"}) as $l
+    | ($p.escalated // {v: null, st: "missing"}) as $e
+    | select($c.st == "ok" and $a.st != "bad" and $l.st != "bad" and $e.st != "bad")
+    | $c.v + {answer: $a.v, late: $l.v, escalated: $e.v}
+    | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
+                elif .answer.answer == "expired" then "expired"
+                elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
+    | (.answer.at // null) as $at
+    | (if ($at | type) == "string" and ($at | length) >= 19 then
+         try ($at[0:19] + "Z" | fromdateiso8601) catch null
+       else null end) as $at_epoch
+    | (if (.expires_epoch | type) == "number" then .expires_epoch else null end) as $exp
+    | (if $at_epoch != null then $at_epoch elif $exp != null then $exp else null end) as $base
+    | select(.state == "open"
+        or ((.state == "expired" or .state == "lapsed") and .late == null and $base != null and ($now - $base) < 3600))
+  )
+JQ
+)"
+  filter="${filter//__FILES__/$expr}"
+  # The filter has to come before --args. After --args, jq treats every remaining word as a string, including the filter, and then tries to compile a path.
+  desk="$(jq -n --argjson now "$now" "${args[@]}" "$filter" --args "${files[@]}")" || desk='[]'
   printf '%s\n' "$desk"
 }
 # A card of the task answered in the last <seconds> (by anyone: the commander, the app, chartroom's expiry).

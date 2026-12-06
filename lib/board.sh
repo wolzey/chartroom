@@ -107,7 +107,8 @@ board_json() { # [pr-states-file]
   fi
   if [[ -d "$CR_HOME/initiatives" ]] && declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
   _inbox="$(jq -c --argjson cards "$_cards" --argjson initiatives "$_inits" '. + {cards: $cards, initiatives: $initiatives}' <<<"$(inbox_with_relays)")"
-  # The same cards and the same hold as Needs me. lanes.jq requires the three arguments.
+  # The same cards and the same hold as Needs me. A missing permit, drop, snooze or
+  # ask argument uses the defaults in lanes.jq. A snoozed item is left off.
   permits='[]'
   if declare -F app_permits_json >/dev/null; then
     permits="$(app_permits_json)"
@@ -122,12 +123,28 @@ board_json() { # [pr-states-file]
     permit_hold=120
   fi
   [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
+  # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
+  # A review is snoozed under the task id, so it gets no ask id.
+  local asks='{}' aid aoff
+  if declare -F app_last_ask >/dev/null && (( ${#rows[@]} > 0 )); then
+    asks="$(
+      {
+        while IFS= read -r aid; do
+          [[ -n "$aid" ]] || continue
+          if IFS=$'\t' read -r aoff _ < <(app_last_ask "$aid"); then
+            printf '%s\t%s\n' "$aid" "ev-$aid-$aoff"
+          fi
+        done < <(printf '%s\n' "${rows[@]}" | jq -r 'select(.state | IN("decision", "blocked", "failed", "awaiting-input")) | .id')
+      } | jq -R -s -c '([split("\n")[] | select(length > 0) | split("\t") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries)'
+    )"
+  fi
+  [[ "$asks" == '{'* ]] || asks='{}'
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
     --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
-    --argjson drops "$(drops_json)" \
+    --argjson drops "$(drops_json)" --argjson snoozes "$(snoozes_json)" --argjson asks "$asks" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
     todo_attach "$arts" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }

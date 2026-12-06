@@ -58,32 +58,48 @@ show_where() { # <id>
 # is picked by its id, so the decision the card replaced is on this one item. A card still
 # inside the hold is not on a lane: the card file stands in, with the task's decision beside it.
 show_permit_json() { # <p-id>
-  local pid="$1" task card decision=""
+  local pid="$1" task card decision="" pstate=open prow=""
   declare -F permit_ref >/dev/null 2>&1 || die "unknown id '$pid' (not a task or an open inbox item)"
   permit_ref "$pid" || die "$PR_ERR"
   task="$PR_TASK"; pid="$PR_ID"
+  prow="$(permit_rows "$task" 1 | jq -c --arg id "$pid" 'select(.id == $id)')" || prow=""
+  if [[ -n "$prow" ]]; then pstate="$(jq -r '.state // "open"' <<<"$prow")"; fi
+  case "$pstate" in open|answered|expired|lapsed) ;; *) pstate=open ;; esac
   card="$(CR_BOARD_ID="$task" board_json | jq -c --arg id "$pid" \
     '[.lanes[][] | select(.type == "permit" and .short_id == $id)] | first // empty')"
   if [[ -z "$card" ]]; then
-    decision="$(permit_open_decision "$task")"
-    card="$(permit_rows "$task" 1 | jq -c --arg id "$pid" --arg decision "$decision" '
+    if [[ "$pstate" != answered ]]; then decision="$(permit_open_decision "$task")"; fi
+    [[ -n "$prow" ]] || die "no such permission card: $pid"
+    card="$(jq -c --arg id "$pid" --arg decision "$decision" --arg pstate "$pstate" '
       select(.id == $id)
       | {type: "permit", id, short_id: .id, task, title: (.desc // .id), desc, text: (.desc // ""),
-         state: "permission", lane: null, reason: "permission",
-         decision: (if $decision == "" then null else $decision end),
+         state: $pstate, lane: null, reason: "permission",
+         decision: (if $decision == "" or $pstate == "answered" then null else $decision end),
          blocking: (.blocking == true), missed: (.state != "open"),
-         events: [], intent: null, artifacts: [], prs: []}')"
+         events: [], intent: null, artifacts: [], prs: []}' <<<"$prow")"
     [[ -n "$card" ]] || die "no such permission card: $pid"
   fi
   # The board card already carries .decision, and only when that decision is the task's last
-  # event. An earlier decision is not filled back in.
-  jq -c --arg pid "$pid" --arg task "$task" '
-    .text = (.decision // .text // .desc // .title)
-    | .intent = (.intent // .decision)
-    | .events = (if ((.events // []) | length) > 0 then .events
-                 elif .decision != null then [{at: "", kind: "decision", text: .decision}]
-                 else [] end)
-    | .answer_cmd = ("chartroom permit answer " + $pid + " once|always|deny")
+  # event. An earlier decision is not filled back in. The lane keeps state "permission";
+  # this item carries the card's own state. An answered card is not asked again.
+  jq -c --arg pid "$pid" --arg task "$task" --arg pstate "$pstate" '
+    if $pstate == "answered" then
+      .state = "answered"
+      | .reason = "permission"
+      | .decision = null
+      | .intent = null
+      | .text = "already answered"
+      | .events = []
+      | del(.answer_cmd)
+    else
+      .state = $pstate
+      | .text = (.decision // .text // .desc // .title)
+      | .intent = (.intent // .decision)
+      | .events = (if ((.events // []) | length) > 0 then .events
+                   elif .decision != null then [{at: "", kind: "decision", text: .decision}]
+                   else [] end)
+      | .answer_cmd = ("chartroom permit answer " + $pid + " once|always|deny")
+    end
     | .task = (.task // $task)' <<<"$card"
 }
 

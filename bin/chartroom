@@ -1428,13 +1428,19 @@ cmd_resolve() {
   elif [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then pk=2; fi
   if (( pk == 0 )); then
     if [[ $json -eq 1 ]]; then
-      local short title decision
+      local short title decision pstate prow
       short="$(jq -r --arg id "$PR_TASK" '.[$id] // $id' <<<"$(short_ids_json)")"
       title="$(meta "$PR_TASK" title 2>/dev/null || true)"
-      decision="$(permit_open_decision "$PR_TASK")"
-      jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" --arg decision "$decision" \
+      prow="$(permit_rows "$PR_TASK" 1 | jq -c --arg id "$PR_ID" 'select(.id == $id)')" || prow=""
+      pstate=open
+      if [[ -n "$prow" ]]; then pstate="$(jq -r '.state // "open"' <<<"$prow")"; fi
+      case "$pstate" in open|answered|expired|lapsed) ;; *) pstate=open ;; esac
+      if [[ "$pstate" == answered ]]; then decision=""
+      else decision="$(permit_open_decision "$PR_TASK")"; fi
+      jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" \
+        --arg decision "$decision" --arg state "$pstate" \
         '{type:"permit", id:$id, short_id:$id, task:$task, task_short:$short,
-          title:(if $title == "" then null else $title end), state:"permission",
+          title:(if $title == "" then null else $title end), state:$state,
           decision:(if $decision == "" then null else $decision end)}'
     else
       printf '%s\n' "$PR_ID"
@@ -1804,10 +1810,12 @@ cmd_accept() {
   set -- "${ids[@]}"
   [[ $skip -eq 0 || $# -eq 1 ]] || die "accept --skip-review takes exactly one task"
   [[ $# -gt 1 ]] && { accept_many "$@"; return; }
-  local id st; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
-  if permit_answer_not_close "$1"; then
+  local id st pk=0; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
+  permit_answer_not_close "$1" || pk=$?
+  if (( pk == 0 )); then
     die "a permission card is answered with chartroom permit answer $1 once|always|deny, not closed or accepted"
   fi
+  if (( pk == 2 )); then need_task "$1"; fi
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"

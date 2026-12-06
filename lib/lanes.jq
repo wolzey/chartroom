@@ -13,9 +13,13 @@
 #   $permits      permission cards (lib/permit.sh's rows). null counts as none.
 #   $permit_at    epoch seconds for that hold. Not a number: jq's now.
 #   $permit_hold  seconds (CHARTROOM_APP_PUSH_HOLD). Not a number: 120.
-#                 jq requires the three arguments on every call.
+#                 A caller that passes none gets these defaults ($ARGS.named).
 #   $drops        optional {ref: {at, via, told, words}}. A posted card the commander
 #                 dropped is left out, as todo leaves it out. Missing: none.
+#   $snoozes      optional {ref: until}, snoozes still in force (lib/snooze.sh). An item
+#                 snoozed under the same ref Needs me uses is left off Needs you. Missing: none.
+#   $asks         optional {task id: its open ask id, ev-<task>-<offset>}. That is the ref
+#                 a decision, blocker or failure is snoozed under. Missing: none.
 #
 # Rules (docs/dashboard.md, "The board", documents the same table; needs_you follows lib/route.jq):
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
@@ -24,7 +28,8 @@
 #                an open posted card (an answered, withdrawn or dropped card is not), proposed initiative
 #                stories, and a permission card the router has
 #                put on the desk. That card replaces a decision that is not breaking; the decision
-#                stays on the card (its .decision). A card still inside the hold is on no lane.
+#                stays on the card (its .decision) when the card is blocking and still open.
+#                A card still inside the hold is on no lane. A snoozed item is left off.
 #                Live blocking permission cards lead the lane, nearest expiry first.
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
@@ -75,7 +80,10 @@ now as $now
 | (if (($ARGS.named.permit_at // null) | type) == "number" then $ARGS.named.permit_at else $now end) as $pc
 | (if (($ARGS.named.permit_hold // null) | type) == "number" then $ARGS.named.permit_hold else 120 end) as $ph
 | (if (($ARGS.named.drops // null) | type) == "object" then $ARGS.named.drops else {} end) as $drops
-| ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
+| (if (($ARGS.named.snoozes // null) | type) == "object" then $ARGS.named.snoozes else {} end) as $snoozes
+| (if (($ARGS.named.asks // null) | type) == "object" then $ARGS.named.asks else {} end) as $asks
+| def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
+  ([$raw_rows[] | {key: .id, value: .}] | from_entries) as $by_id
 | [$pin[] | . as $p
    | ($by_id[$p.task] // null) as $t
    | select($t != null and (($t.state // "") | IN("done", "closed") | not))
@@ -88,7 +96,9 @@ now as $now
       kind: "permission", state: "permission", reason: "permission", lane: "needs_you",
       last_event: ($p.desc // ""), last_at: ($p.created // null),
       expires_epoch: ($p.expires_epoch // null),
-      decision: ((($t.last_event // $t.last // "")) as $ev | if ($ev | startswith("decision: ")) then $ev[10:] else null end),
+      decision: (if ($p.blocking == true) and (($p.state // "open") == "open") then
+                  ((($t.last_event // $t.last // "")) as $ev | if ($ev | startswith("decision: ")) then $ev[10:] else null end)
+                else null end),
       blocking: ($p.blocking == true), missed: (($p.state // "open") != "open"),
       held: ($t.held // false), in_focus: ($t.in_focus != false), breaking: false,
       prs: [], files: [], reviews: [],
@@ -113,6 +123,7 @@ now as $now
        review_of: ($t.review_of // null),
        landed: ($t.landed // false),
        has_open_ask: ($task_asks[$t.id] // false),
+       ask_id: ($asks[$t.id] // null),
        reviews: ($reviews_by_parent[$t.id] // []),
        last_event: $ev, last_at: ($t.last_event_at // $t.last_at // $t.dispatched // $t.created),
        prs: $pr, files, has_report, waiting_on: ($t.waiting_on // null), waiting_until: ($t.waiting_until // null),
@@ -128,7 +139,8 @@ now as $now
        date: .value.date, last_at: (if .value.date then .value.date + "T00:00:00Z" else null end),
        lane: "needs_you", state: "inbox", reason: "waiting on you (inbox)", prs: [], files: [],
        artifacts: (if .value.short_id then attached("inbox"; .value.short_id; $open_asks) else [] end),
-       breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)})) as $waiting
+       breaking: (.value.text | startswith("[breaking] ")), in_focus: (.value.in_focus != false), held: (.value.held // false)}
+    | select(snooze_hit(.short_id) | not))) as $waiting
 | [$artifacts[]
     | select((route_artifact($open_asks)).route == "desk")
     | . as $a
@@ -142,11 +154,13 @@ now as $now
        lane: "needs_you", state: "artifact",
        reason: (if .kind == "message" then "draft to send" else "runbook to run" end),
        prs: [], files: [], artifacts: [],
-       breaking: $brk, in_focus: ($held | not), held: $held}] as $desk_artifacts
+       breaking: $brk, in_focus: ($held | not), held: $held}
+    | select(snooze_hit(.id) | not)] as $desk_artifacts
 | [$inbox.cards[]?
     | select(.answer == null)
     | select(({surface: "card"} | route).route == "desk")
     | select(drop_of($drops; [.id]; null; .asked_at) == null)
+    | select(snooze_hit(.id) | not)
     | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
        title, project: (.project // null),
        text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),
@@ -159,6 +173,7 @@ now as $now
 | [$inbox.initiatives[]?
     | select((.progress.proposed // 0) > 0)
     | select(({surface: "stories"} | route).route == "desk")
+    | select(snooze_hit("stories-" + .id) | not)
     | {type: "initiative", id: ("stories-" + .id), short_id: ("stories-" + .id), initiative: .id,
        title: ("Approve the stories of " + (.name // .id)),
        text: ("The XO proposes \(.progress.proposed) \(if .progress.proposed == 1 then "story" else "stories" end): edit, drop, add, order and approve them."),
@@ -188,7 +203,11 @@ now as $now
     version: $version,
     recent_hours: $hours,
     lanes: {
-      needs_you: (((lane("needs_you") | sort_by([(.state | priority), (.last_at // "")]))
+      needs_you: (((lane("needs_you")
+                   | map(select(snooze_hit(
+                       if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and ((.ask_id // null) | type) == "string"
+                       then .ask_id else .id end) | not))
+                   | sort_by([(.state | priority), (.last_at // "")]))
                    + $waiting + $desk_artifacts + $desk_permits + $desk_cards + $desk_stories) | board_desk_order),
       in_progress: (lane("in_progress") | by_recent),
       on_hold: (lane("on_hold") | by_recent),

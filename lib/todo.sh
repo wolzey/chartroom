@@ -11,11 +11,12 @@
 # an artifact done. A task's decision is never ticked here; it clears when the XO relays the
 # answer.
 
-# The board on stdin, plus .todo. <artifacts> is artifacts_json --open; what the commander kept
-# (lib/snooze.sh) and dropped (drops_json) is read here, and when each task's open ask was written.
+# The board on stdin, plus .todo. <artifacts> is artifacts_json --open. Keeps, drops and
+# snoozes still in force are read here, and when each task's open ask was written.
 todo_attach() { # <artifacts json>
   local b; b="$(cat)"
   jq -L "$CR_ROOT/lib" --argjson artifacts "$1" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
+    --argjson snoozes "$(snoozes_json)" \
     --argjson asked "$(todo_asked_json "$b")" -f "$CR_ROOT/lib/todo.jq" <<<"$b"
 }
 
@@ -61,9 +62,12 @@ inbox_remove() { # <i-xxxx>
 todo_done() { # <ref>
   [[ $# -eq 1 ]] || die "usage: chartroom todo done <ref> (the ref chartroom todo prints: i-7f3a, 21ba/reply-to-review)"
   if [[ "$1" == */* ]]; then artifact_done "$1"; return; fi
-  if permit_answer_not_close "$1"; then
+  local pk=0
+  permit_answer_not_close "$1" || pk=$?
+  if (( pk == 0 )); then
     die "a permission card clears when it is answered with chartroom permit answer $1 once|always|deny, not from the list"
   fi
+  if (( pk == 2 )); then need_task "$1"; fi
   if [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]]; then
     local qk=0
     ask_id_kind "$1" || qk=$?

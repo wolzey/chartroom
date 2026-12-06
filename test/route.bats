@@ -1308,9 +1308,9 @@ run_outside_worker() {
   return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 
-@test "permission cards are read when python3 is not on PATH" {
+@test "permission cards are read when perl and python3 are not on PATH" {
   cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  local a b e now nopy t p
+  local a b e now nopy t p listed
   a="$(TITLE="Read the tree" new_task --backend command --command true)"
   b="$(TITLE="Read the log" new_task --backend command --command true)"
   e="$(TITLE="Read the note" new_task --backend command --command true)"
@@ -1322,18 +1322,94 @@ run_outside_worker() {
   printf '{' >"$CHARTROOM_HOME/permits/$b/p-d44d.answer.json"
   nopy="$BATS_TEST_TMPDIR/nopy"
   mkdir -p "$nopy"
-  for t in dirname basename readlink mktemp date cat perl tr wc sed awk uname mkdir rm mv cp ls grep ps; do
+  for t in dirname basename readlink mktemp date cat stat tr wc sed awk uname mkdir rm mv cp ls grep ps sort tail head; do
     p="$(command -v "$t" 2>/dev/null || true)"
     [[ -n "$p" ]] && ln -sf "$p" "$nopy/$t"
   done
-  # /bin is python3 where /bin and /usr/bin are the same directory. The read uses this PATH only.
+  # /bin is perl and python3 where /bin and /usr/bin are the same directory. The read uses this PATH only.
   export PATH="$BIN:$nopy"
   run command -v python3
+  [ "$status" -ne 0 ]
+  run command -v perl
   [ "$status" -ne 0 ]
   run cr permit ls --all --json
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]
   [ "$(jq -r '[.[] | select(.id == "p-c33c" or .id == "p-e55e") | .state] | unique[]' <<<"$output")" = open ]
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-e55e"]' ]
+}
+
+@test "an unknown permission id is no such task" {
+  run cr close p-deadbeef
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no such task"* ]]
+  [[ "$output" != *"permit answer"* ]]
+  run cr accept p-deadbeef
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no such task"* ]]
+  [[ "$output" != *"permit answer"* ]]
+  run cr todo done p-deadbeef
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no such task"* ]]
+  [[ "$output" != *"permit answer"* ]]
+  run cr resolve p-deadbeef
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no such permission card"* ]]
+  [[ "$output" != *"no such task"* ]]
+}
+
+@test "an answered permission card carries its own state" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  export CHARTROOM_APP_PUSH_HOLD=120
+  local a now at
+  a="$(TITLE="Pick one" new_task --backend command --command true)"
+  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
+  cr event "$a" decision "pick one?" >/dev/null
+  now="$(date +%s)"
+  write_open_permit "$a" p-0007abcd "$now"
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  jq -n --arg at "$at" '{answer:"once", by:"commander", at:$at}' >"$CHARTROOM_HOME/permits/$a/p-0007abcd.answer.json"
+  run cr resolve p-0007abcd --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .state <<<"$output")" = answered ]
+  [ "$(jq -r .decision <<<"$output")" = null ]
+  run cr show p-0007abcd
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"state: answered"* ]]
+  [[ "$output" != *"permit answer"* ]]
+  [[ "$output" != *"pick one?"* ]]
+  run cr show p-0007abcd --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .text <<<"$output")" = "already answered" ]
+  [ "$(jq -r .state <<<"$output")" = answered ]
+  [ "$(jq -r .decision <<<"$output")" = null ]
+  [ "$(jq -r '.answer_cmd // empty' <<<"$output")" = "" ]
+}
+
+@test "a non-blocking card does not repeat the decision, and a lapsed card is marked missed" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  export CHARTROOM_APP_PUSH_HOLD=120
+  local t now sid todo exp
+  t="$(TITLE="Retry the call" new_task --backend command --command true)"
+  set_meta "$t" '.dispatched = "2026-01-02T10:00:00Z"'
+  cr event "$t" decision "retry it?" >/dev/null
+  now="$(date +%s)"
+  write_open_permit "$t" p-c33c "$now"
+  write_open_permit "$t" p-d44d "$now"
+  jq '.blocking = false' "$CHARTROOM_HOME/permits/$t/p-c33c.json" >"$BATS_TEST_TMPDIR/p-c33c.json"
+  mv "$BATS_TEST_TMPDIR/p-c33c.json" "$CHARTROOM_HOME/permits/$t/p-c33c.json"
+  exp=$((now - 30))
+  jq --argjson exp "$exp" '.expires_epoch = $exp' "$CHARTROOM_HOME/permits/$t/p-d44d.json" >"$BATS_TEST_TMPDIR/p-d44d.json"
+  mv "$BATS_TEST_TMPDIR/p-d44d.json" "$CHARTROOM_HOME/permits/$t/p-d44d.json"
+  sid="$(cr status --json | jq -r --arg id "$t" '.[] | select(.id == $id) | .short_id')"
+  todo="$(cr todo --json)"
+  [ "$(jq -r --arg id p-c33c '.items[] | select(.ref == $id) | .label | startswith("allow:")' <<<"$todo")" = true ]
+  [[ "$(jq -r --arg id p-c33c '.items[] | select(.ref == $id) | .label' <<<"$todo")" != *"retry it?"* ]]
+  [[ "$(jq -r --arg s "$sid" '.items[] | select(.ref == $s and .type == "task") | .label' <<<"$todo")" == *"retry it?"* ]]
+  [[ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label' <<<"$todo")" == *"(missed)"* ]]
+  [[ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label' <<<"$todo")" != *"retry it?"* ]]
+  [ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label | startswith("allow:")' <<<"$todo")" = true ]
 }
 
 @test "a posted card and proposed stories resolve to the command that opens them" {

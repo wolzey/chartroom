@@ -277,7 +277,11 @@ PY
        {id: "r-cold", short_id: "r-cold", title: "Cold review", project: "shop", state: "decision",
         live: "working", review_of: "t-decide", created: "2026-01-01T00:00:00Z", last: "decision: allow?",
         last_at: "2026-01-02T01:00:00Z", prs: [], breaking: false},
-       {id: "t-work", short_id: "t-work", title: "Indexing", project: "shop", state: "working", live: "working", prs: []}
+       {id: "t-work", short_id: "t-work", title: "Indexing", project: "shop", state: "working", live: "working", prs: []},
+       {id: "t-ship", short_id: "t-ship", title: "Landed", project: "shop", kind: "ship", state: "review",
+        landed: true, breaking: false, has_open_ask: false, live: "working",
+        created: "2026-01-01T00:00:00Z", last: "done: merged to main, tests green",
+        last_at: "2026-01-02T02:00:00Z", prs: [], files: [], has_report: true}
      ],
      permits: [
        {id: "p-c4c4", task: "t-work", created: "2026-01-02T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 900),
@@ -289,6 +293,7 @@ PY
         rule: "commander:elsewhere", reason: "outside", pattern: "pwd:*", state: "open"}
      ]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
   [ "$(jq -c '[.needs[] | .id] | sort' <<<"$snap")" = '["p-c4c4","t-decide"]' ]
+  [ "$(jq -c '[.fyi[] | select(.id == "t-ship") | [.route, .rule]]' <<<"$snap")" = '[["fyi","A13"]]' ]
   [ "$(jq -c '[.holding[] | .id]' <<<"$snap")" = '["p-2222"]' ]
   [ "$(jq -r '.needs[] | select(.id == "t-decide") | .route' <<<"$snap")" = desk ]
   [ "$(jq -r '.needs[] | select(.id == "p-c4c4") | .route' <<<"$snap")" = desk ]
@@ -360,7 +365,7 @@ assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
 home.read_from = now + 120
 p.step(now + 121)
 assert sorted(sent) == ["acme:p-c4c4", "acme:t-decide", "fleet:login-desk-gh"], sent
-banned = ("fyi-1", "below-1", "fold-1", "p-2222", "r-cold", "t-decide/note")
+banned = ("fyi-1", "below-1", "fold-1", "p-2222", "r-cold", "t-decide/note", "t-ship")
 for tag in sent:
     for b in banned:
         if b in tag:

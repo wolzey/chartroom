@@ -109,8 +109,52 @@ EOF
   [[ "$output" == *"t-decision waits on your decision: it clears when the XO relays your answer (/continue t-decision)"* ]]
   run cr todo done p-a11a
   [ "$status" -ne 0 ]
-  [[ "$output" == *"a permission card clears when it is answered with chartroom permit answer p-a11a once|always|deny, not from the list"* ]]
+  [[ "$output" == *"no such task"* ]]
+  [[ "$output" != *"permit answer"* ]]
   [ "$(cr todo --json | jq -c '[.items[].ref]')" = '["t-decision"]' ]
+}
+
+@test "a snoozed ask leaves the board and todo, and snoozing its short id does not" {
+  task t-stay 600 "decision: keep this"
+  task t-snooze 500 "decision: hide this ask"
+  local snap ref n0 n1 inbox
+  snap="$(cr app snapshot --json)"
+  ref="$(jq -r '.needs[] | select(.task == "t-snooze") | .ref' <<<"$snap")"
+  [[ "$ref" == ev-t-snooze-* ]]
+  n0="$(jq -r .counts.needs <<<"$snap")"
+  run cr snooze t-snooze --for 2d
+  [ "$status" -eq 0 ]
+  [ "$(jq --arg id t-snooze '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  [ "$(jq '[.items[] | select(.ref == "t-snooze")] | length' <<<"$(cr todo --json)")" -eq 1 ]
+  snap="$(cr app snapshot --json)"
+  n1="$(jq -r .counts.needs <<<"$snap")"
+  [ "$n0" = "$n1" ]
+  [ "$(jq -r '.needs[] | select(.task == "t-snooze") | .snoozed_until' <<<"$snap")" = null ]
+  run cr snooze off t-snooze
+  [ "$status" -eq 0 ]
+  inbox="$(cr todo add --project shop "which region?")"
+  [[ "$inbox" =~ ^i-[0-9a-f]{4}$ ]]
+  [ "$(jq --arg id "$inbox" '[.lanes.needs_you[] | select(.short_id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  snap="$(cr app snapshot --json)"
+  n0="$(jq -r .counts.needs <<<"$snap")"
+  run cr snooze "$ref" --for 2d
+  [ "$status" -eq 0 ]
+  run cr snooze "$inbox" --for 2d
+  [ "$status" -eq 0 ]
+  [ "$(jq --arg id t-snooze '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 0 ]
+  [ "$(jq --arg id t-stay '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  [ "$(jq --arg id "$inbox" '[.lanes.needs_you[] | select(.short_id == $id)] | length' <<<"$(cr board --json)")" -eq 0 ]
+  [ "$(jq -c --arg i "$inbox" '[.items[].ref] | map(select(. == "t-snooze" or . == $i))' <<<"$(cr todo --json)")" = '[]' ]
+  [ "$(jq '[.items[] | select(.ref == "t-stay")] | length' <<<"$(cr todo --json)")" -eq 1 ]
+  snap="$(cr app snapshot --json)"
+  [ "$(jq -r --arg r "$ref" '.needs[] | select(.ref == $r) | .snoozed_until' <<<"$snap")" != null ]
+  [ "$(jq -r .counts.needs <<<"$snap")" -lt "$n0" ]
+  [ "$(jq -r .counts.snoozed <<<"$snap")" -ge 1 ]
+  run cr snooze off "$ref"
+  [ "$status" -eq 0 ]
+  [ "$(jq --arg id t-snooze '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$(cr board --json)")" -eq 1 ]
+  [ "$(jq '[.items[] | select(.ref == "t-snooze")] | length' <<<"$(cr todo --json)")" -eq 1 ]
+  [ "$(jq --arg id "$inbox" '[.items[] | select(.ref == $id)] | length' <<<"$(cr todo --json)")" -eq 0 ]
 }
 
 @test "todo follows focus mode's marks: held items counted apart, an artifact as its owner's card" {

@@ -9,6 +9,8 @@
 #   $asked      {task id: when its open ask was written} (lib/todo.sh, todo_asked_json, from
 #               app_last_ask, as the app's snapshot dates a task's ask); optional. A task waiting
 #               on a decision, a blocker or a failure counts from its ask, not from its last event
+#   $snoozes    {ref: until}, snoozes still in force (lib/snooze.sh); optional. An item snoozed
+#               under the same ref Needs me uses is left off the list. Missing: none.
 # Routing is shared with lanes.jq and lib/app/snapshot.jq through lib/route.jq.
 #
 # .todo = {focus, count, held, cold, dropped, items}. An item is one thing the commander owes:
@@ -65,7 +67,9 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | ($ARGS.named.kept // {}) as $kept # (optional: a caller that keeps nothing passes none)
 | ($ARGS.named.drops // {}) as $drops
 | ($ARGS.named.asked // {}) as $asked
-| ($b.focus // null) as $f
+| ($ARGS.named.snoozes // {}) as $snoozes
+| def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
+  ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
 | [$b.lanes.needs_you[] | select(.type == "task")] as $desk_tasks
 | [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
@@ -77,6 +81,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
     // (if $a.owner_type == "task" then first($cards[] | .reviews[]? | select(.id == $a.owner)) else null end)
     // null;
   ([$b.lanes.needs_you[] | select(.type == "task" and (route_task({task_asks: $task_asks})).route == "desk")
+     | select(snooze_hit(if (.state | IN("decision", "blocked", "failed", "awaiting-input")) and ((.ask_id // null) | type) == "string" then .ask_id else .id end) | not)
      | .state as $s
      | if $s == "review" then
          {ref: .short_id, type, kind: "ready", owner: .short_id, project, title, text: .title, why: .reason,
@@ -90,16 +95,19 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
          | if .text == "" then .text = .title else . end
        end]
    + [$b.lanes.needs_you[] | select(.type == "inbox" and (route_inbox).route == "desk")
+     | select(snooze_hit(.short_id) | not)
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end),
         _kept: kept_at_of($kept; [.short_id]; null)}]
    + [$b.lanes.needs_you[] | select(.type == "card" and .answer == null)
+     | select(snooze_hit(.id) | not)
      | {ref: .short_id, type: "card", kind: (if .reason == "round" then "round" else "decide" end),
         owner: (.short_id // null), project, title, text: (.text // .title // ""),
         since: .last_at, held: (.held // false), card_breaking: false, _ask_key: null,
         _kept: kept_at_of($kept; [.short_id]; null)}]
    + [$b.lanes.needs_you[] | select(.type == "initiative")
+     | select(snooze_hit(.id) | not)
      | {ref: .short_id, type: "initiative", kind: "stories", owner: .short_id, project, title,
         text: (.text // .title // ""),
         since: .last_at, held: (.held // false), card_breaking: false, _ask_key: null,
@@ -124,6 +132,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | ([$asks[] | select(.type == "permit") | .artifacts[]?.ref]) as $on_card
 | ([$asks[] | . + {artifacts: (if ._ask_key != null then ($folded[._ask_key] // []) else (.artifacts // []) end)} | del(._ask_key)]
    + [$artifacts[] | select((route_artifact($open_asks)).route == "desk")
+     | select(snooze_hit(.ref) | not)
      | select(.ref as $r | ($on_card | index($r)) == null)
      | . as $a
      | (first($b.lanes.needs_you[] | select(.type == "artifact" and .id == $a.ref)) // null) as $ac
@@ -146,6 +155,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
                  + (if (.decision // "") != "" then " — " + .decision
                     elif (.title // "") != "" and .title != (.call // .text) then " — " + .title
                     else "" end)
+                 + (if .missed then " (missed)" else "" end)
                elif .kind == "ready" then "\(.why // "ready"): \(.text)"
                else (.kind | verb) + .text end)
     | .tickable = ((.type == "inbox" and .ref != null) or .type == "artifact")
