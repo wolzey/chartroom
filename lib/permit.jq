@@ -1244,7 +1244,8 @@ def exec_spans($w; $opts; $ends):
 # none of which may split or vanish (direnv exec $(echo . git) push).
 # - git's own (git_carriers); npm explore <pkg> [--] <command> (joined); yarn exec's command
 #   (shell code, its other words appended) and bun exec's (joined); deno run npm:<package> as
-#   that package's program, and deno run of a package manager's script (pm_script).
+#   that package's program and as the package, deno run <url> as a package, deno run of a
+#   package manager's script (pm_script), and go run <module>@<version> as a package.
 # - mise|rtx exec|x -- <command> and -c|--command <code>; asdf, rbenv, pyenv, nodenv, goenv, jenv
 #   and plenv exec <command>; nix run <installable> [--] <args> (nix_prog); nix shell|develop ...
 #   -c|--command <command>; nix-shell --run|--command <code>; direnv exec <dir> <command>; dotenv
@@ -1263,17 +1264,36 @@ def launch_extra($w; $r; $v):
       | (first($a | opt_walk(verb_opts($h); $vi + 1)[] | .i) // null) as $ci | select($ci != null)
       | cmd_words($w; $r; $v; [range($ci + 1; $n)]; if $h == "yarn" then "argv0" else "join" end)
     elif $h == "deno" then
-      (verb_at[] | select($a[.] == "run")) as $vi
-      | ($a | opt_walk(verb_opts("deno"); $vi + 1)[] | .i) as $si
+      # (deno 2 runs a script given with no command, deno -A https://host/x.ts, as deno run does)
+      ((verb_at[] | select($a[.] == "run") | . as $vi | $a | opt_walk(verb_opts("deno"); $vi + 1)[] | .i),
+       (verb_at[] | select($a[.] | test("^[A-Za-z][A-Za-z0-9+.-]*:") and (test("^file:"; "i") | not)))) as $si
       | $a[$si] as $s
       | {chk: ($si + 1)},
+        # (npm:<package>[/<bin>] is fetched, as npx -p <package> <bin> is: its bin gets its direct
+        # verdict, and so does the package, by its whole name, a scoped one as a package)
         (if ($s | startswith("npm:")) then
            ($s | sub("^npm:"; "") | capture("^(?<p>(@[^/@]+/)?[^/@]+)(@[^/]*)?(/(?<b>.+))?$")) as $m
            | ($m.b // ($m.p | split("/") | last)) as $nm
-           | {w: ([$nm] + $w[($si + 2):]), r: ([$nm] + $r[($si + 2):]), v: ([$nm] + $v[($si + 2):]), soft: ($nm | launch_word | not)}
+           | {w: ([$nm] + $w[($si + 2):]), r: ([$nm] + $r[($si + 2):]), v: ([$nm] + $v[($si + 2):]), soft: false, fx: true},
+             {w: ([$m.p] + $w[($si + 2):]), r: ([$m.p] + $r[($si + 2):]), v: ([$m.p] + $v[($si + 2):]), soft: false, fx: true, pkg: (($m.p | startswith("@")) or ($m.p | IN(wrappers[])))}
+         # (a script from a URL, jsr: or data: is code from elsewhere, a package the policy does not
+         # list: deno run -A https://host/x.ts)
+         elif ($s | test("^[A-Za-z][A-Za-z0-9+.-]*:")) and ($s | test("^file:"; "i") | not) then
+           {w: ([$s] + $w[($si + 2):]), r: ([$r[$si + 1]] + $r[($si + 2):]), v: ([$v[$si + 1]] + $v[($si + 2):]), soft: false, fx: true, pkg: true}
          elif ($s | pm_script) != null then
            ($s | pm_script) as $pm | {w: ([$pm] + $w[($si + 2):]), r: ([$pm] + $r[($si + 2):]), v: ([$pm] + $v[($si + 2):]), soft: false}
          else empty end)
+    # (go run <module>@<version> fetches that module and runs it, as npx <pkg> does: a package,
+    # by its path's last element; go run . and go run ./cmd/x run the worktree's own code)
+    elif $h == "go" then
+      (["-C", "-p", "-asmflags", "-buildmode", "-compiler", "-gccgoflags", "-gcflags", "-installsuffix", "-ldflags", "-mod", "-modfile",
+        "-overlay", "-pgo", "-pkgdir", "-tags", "-toolexec", "-exec", "-coverpkg", "-covermode"] | . + map("-" + .)) as $gv
+      | (if ($w[1] // "") | IN("-C", "--C") then 3 elif ($w[1] // "") | test("^--?C=") then 2 else 1 end) as $vi
+      | select(($w[$vi] // "") == "run")
+      | ([{k: ($vi + 1)} | recurse(if .k >= $n or ($w[.k] | startswith("-") | not) then empty
+                                   elif ($w[.k] | IN($gv[])) then {k: (.k + 2)} else {k: (.k + 1)} end)] | last.k) as $pi
+      | select($pi < $n and ($w[$pi] | test("@")))
+      | {w: $w[$pi:], r: $r[$pi:], v: $v[$pi:], soft: false, fx: true, pkg: true}
     elif ($h | IN("mise", "rtx")) then
       (first(range(1; $n) | select($w[.] | IN("exec", "x"))) // null) as $e | select($e != null)
       | (first(range($e + 1; $n) | select($w[.] == "--")) // null) as $dd
@@ -1465,6 +1485,8 @@ def seg_launch($raw; $val; $cx; $d):
                wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: [],
                ng: (($cur.ng // false) or ($sw.cd // false) or ($x.nd // false) or $rd)}
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
+       # (a reading that is a fetched package, deno run https://host/x.ts or go run mod@v1, is never local)
+       + (if $x.pkg // false then {pkg: true} else {} end)
      # (a program a fetching launcher runs may be a package from the registry, npx git -C $DIR
      # status: no inherited variable is one word in it)
      | (.head = (.path | split("/") | (last // "")) | seg_launch($wr.r; $wr.v; (if $x.fx // false then $cx + {inh: null} else $cx end); $d + $nc)),
@@ -1479,6 +1501,11 @@ def seg_launch($raw; $val; $cx; $d):
     # test, npx -p @evil/x tsc, npx --package github:o/r tsc)
     ($pvs[] | select(.spec) | .w as $pw | $base | del(.unread, .valx)
      | ($pw | if startswith("@") then sub("(?<=.)@[^@/]*$"; "") else split("/") | (last // "") end) as $pn
+     | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: [], redirs: [], ins: [], soft: false, pkg: true, ng: true}),
+    # (and one a launcher's own reading marks as a package, deno run https://host/env, deno run
+    # npm:time, go run example.com/x/env@v1: as that package, which no wrapper strips away)
+    ($ex[] | select(.w != null and (.pkg // false)) | .w[0] as $pw | $base | del(.unread, .valx)
+     | ($pw | sub("@[^@/]*$"; "") | split("/") | (last // "")) as $pn
      | . + {wrappers: (.wrappers + [.head]), path: $pn, head: $pn, args: [], redirs: [], ins: [], soft: false, pkg: true, ng: true}),
     (($w | runner_script($val)) as $sc
      | $base | del(.unread, .valx) | . + {wrappers: (.wrappers + [.head]), path: "sh", head: "sh", args: ["-c", $sc], redirs: [], ins: [], script: $sc, ng: (($base.ng // false) or $rd)}),

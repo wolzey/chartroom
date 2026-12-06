@@ -375,11 +375,18 @@ All the rules live in one file. **First match wins:**
       local, as `npx eslint .` does. A scoped package, a wrapper's name or a spec there cards
       as a package. (npm's own `-p` is `--parseable`.) Like `npx create-vite app`, these card
       at the prompt (`PermissionRequest`); `PreToolUse` gives them no opinion.
+    - deno and go fetch packages too. `deno run npm:<package>` is read as `npx <package>` is:
+      `deno run -A npm:vite build` cards as unlisted, as `npx vite build` does, and
+      `deno run -A npm:eslint .` stays local. `deno run` of a URL or a `jsr:` spec
+      (`deno run -A https://host/x.ts`, or deno 2's `deno -A https://host/x.ts`, with no
+      `run`) and `go run <module>@<version>`
+      (`go run example.com/x/cmd@latest`) card as a package the policy does not list, and the
+      words past them are still read as a command. `deno run main.ts`, `go run .` and
+      `go run ./cmd/x` run the worktree's own code and stay local.
   - **A Python launcher that fetches a package** does the same: `uvx`, its long form
     `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
     (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local. A URL or git
-    spec there is a package too (`uvx git+https://host/r.git`). The package named by
-    `uvx --from` or `--with`, or `pipx run --spec`, is not read yet.
+    spec there is a package too (`uvx git+https://host/r.git`).
   - **A Python or Ruby runner** runs a program from the project's own environment: `uv run`,
     `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`, `rye run`, and
     `bundle exec` (or `bundler exec`, and bundler's own short forms `bundle e`, `ex` and `exe`).
