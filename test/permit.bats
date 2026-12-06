@@ -605,6 +605,15 @@ EOF
   [ "$(why 'F=x/-o; sort $F:t /u/me/.zshrc /tmp/scr/x')" = "a flag the policy cannot read" ]
   [ "$(why 'sort -o =gh /tmp/scr/x')" = "a word zsh reads as a program's path (=cmd)" ]
   [ "$(why 'gh api -iXPUT repos/o/r/pulls/1/merge')" = "gh api write" ]
+  # zsh applies a modifier inside double quotes too
+  [[ "$(verdict permission '[]' Bash "$(jq -cn '{command: "F=x/-o; sort \"$F:t\" /u/me/.zshrc /tmp/scr/x"}')")" == "card commander:elsewhere"* ]]
+  [[ "$(verdict permission '[]' Bash "$(jq -cn '{command: "F=/w/wt/x; echo hi > \"$F:s#/w/wt/x#/u/me/.zshrc#\""}')")" == "card commander:elsewhere"* ]]
+  # a word over the reader's cap (4096 characters) never turns the check off for the others
+  local W; printf -v W '%*s' 5000 ''; W="${W// /a}"
+  for c in "sort -[o] /u/me/.zshrc /tmp/scr/x $W" "sed \"s'|a|b|'#'w /u/me/.zshrc\" /tmp/scr/x $W" "git diff \$(echo --output=/u/me/.zshrc) $W"; do
+    [[ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")" == "card commander:elsewhere"* ]] || { echo "not a card: ${c:0:50}"; false; }
+  done
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "git commit -m \"$W\"" '{command: $c}')")" = "allow local:bash" ]
 }
 
 @test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {

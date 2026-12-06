@@ -2438,7 +2438,9 @@ def ro_writes:
        # an option's value (val_at: git -C "$DIR" status), which a value the policy cannot read
        # as one word already cards (valx)
        | if $h == "git" then [range(0; $r | length) as $i | if ($i | IN($va[])) then false elif $i <= $gk then ($r[$i] | exp_word) else .[$i] end] else . end
-     else [$a[] | test("[$`]")] end)
+     # (without them: any word with a $ or `, and one over word_cap, which seg_words leaves unread,
+     # so a long operand never turns the check off: sort -[o] ~/.zshrc x <5000 characters>)
+     else [$a[] | test("[$`]") or length > word_cap] end)
      # (find's primaries that take the next word as their value, whatever it is (find_vals): a
      # pattern in find . -name "$PAT" is never a primary; but for -fprint, -fprint0 and -fls, whose
      # value is the file they write)
