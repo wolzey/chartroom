@@ -356,7 +356,11 @@ ask_card_json() { # <id>
       got="$(ask_event_at "$task" "$off")" || return 1
       jq -n -c --arg id "$id" --arg task "$task" --arg k "${got%%$'\t'*}" --arg line "${got#*$'\t'}" \
         '{id: $id, kind: "event", task: $task, event_kind: $k, line: $line,
-          text: ($line | sub("^[^ ]+ [a-z-]+: ?"; "")), at: ($line[0:20])}' ;;
+          text: ($line | sub("^[^ ]+ [a-z-]+: ?"; "")
+            | if test("^\\[breaking\\] \\[(class|needs|on|phase):[a-z0-9-]+\\] ")
+              then sub("\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "")
+              else sub("^\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "") end),
+          at: ($line[0:20])}' ;;
     inbox)
       local row; row="$(inbox_items_json | jq -c --arg id "$id" '.waiting[] | select(.short_id == $id)' | head -n 1)"
       [[ -n "$row" ]] || return 1
@@ -797,30 +801,6 @@ ask_stamp_for() { # <json>
   fi
 }
 
-# First 20 characters of the event line at a byte offset: its timestamp, or empty.
-ask_time_at() { # <file> <offset>
-  local line
-  [[ -f "$1" && "$2" =~ ^[0-9]+$ ]] || return 0
-  # head closes the pipe early. pipefail must not turn that into a failed bind.
-  line="$(tail -c +"$(( $2 + 1 ))" "$1" | head -n 1 || true)"
-  printf '%s\n' "${line:0:20}"
-}
-
-# A progress, a wait, a steer, or a new dispatch between two asks means the older one was
-# left behind. A card posted onto it stays there.
-ask_between_moved() { # <file> <from-offset> <to-offset>
-  [[ -f "$1" && "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
-  LC_ALL=C awk -v from="$2" -v to="$3" '
-    {
-      if (pos + 0 > from + 0 && pos + 0 < to + 0 &&
-          ($2 == "progress:" || $2 == "waiting:" || $2 == "steered:" ||
-           ($2 == "note:" && $3 == "dispatched"))) hit = 1
-      pos += length($0) + 1
-    }
-    END { exit (hit ? 0 : 1) }
-  ' "$1"
-}
-
 # Second field of the event line at a byte offset (`done:`), or empty.
 ask_kind_at() { # <file> <offset>
   local line
@@ -847,19 +827,16 @@ ask_progress_before() { # <file> <offset>
 # ask, belongs to this event. A done is the exception: an unlinked worker card whose
 # asked_at is not strictly after the last progress line before that done is not bound.
 # That card is superseded. Only a card posted after that progress line belongs to the
-# done. A worker card that was stamped onto an older ask still open (nothing moved past
-# it) was declared for this event: it moves here, so the ask shows once. Once it sits
-# on the event logged after it, a later ask does not take it. A progress, a steer, or
-# a dispatch between the two asks leaves the card on the older one. A card posted from
+# done. A worker card that already has a link stays on that ask. A later ask does not
+# take it, and a done then retires it when the link is not this done. A card posted from
 # outside the worker is not bound here. One posted while no ask is open stays unlinked.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev f thisoff foroff thistime fortime by kindtok gate take
+  local task="$1" evid="$2" cards card id linked asked prev f thisoff by kindtok gate take
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
   events_path "$task" || return 0
   f="$EVENTS_PATH"
   thisoff="${evid##*-}"
   [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
-  thistime="$(ask_time_at "$f" "$thisoff")"
   kindtok="$(ask_kind_at "$f" "$thisoff")"
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
@@ -868,41 +845,28 @@ ask_bind_open() { # <task> <ev-id>
     by="$(jq -r '.asked_by // empty' <<<"$card")"
     [[ "$by" == worker ]] || continue
     linked="$(jq -r '.for // empty' <<<"$card")"
+    [[ -z "$linked" ]] || continue
     asked="$(jq -r '.asked_at // empty' <<<"$card")"
-    if [[ -z "$linked" ]]; then
-      take=1
-      # Other asks still bind an unlinked worker card. Only a done applies the gate.
-      if [[ "$kindtok" == "done:" ]]; then
-        gate="$(ask_progress_before "$f" "$thisoff")"
-        if [[ -n "$gate" ]] && ! [[ "$asked" > "$gate" ]]; then
-          take=0
-        fi
+    take=1
+    # Other asks still bind an unlinked worker card. Only a done applies the gate.
+    if [[ "$kindtok" == "done:" ]]; then
+      gate="$(ask_progress_before "$f" "$thisoff")"
+      if [[ -n "$gate" ]] && ! [[ "$asked" > "$gate" ]]; then
+        take=0
       fi
-      if [[ "$take" -eq 1 && ( -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ) ]]; then
-        card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
-        ask_card_write "$id" "$card" || return 1
-      fi
-      continue
     fi
-    [[ "$linked" == "$evid" ]] && continue
-    [[ "$linked" == ev-${task}-* ]] || continue
-    foroff="${linked##*-}"
-    [[ "$foroff" =~ ^[0-9]+$ && -n "$asked" && -n "$thistime" ]] || continue
-    (( foroff < thisoff )) || continue
-    fortime="$(ask_time_at "$f" "$foroff")"
-    [[ -n "$fortime" && ( "$asked" > "$fortime" || "$asked" == "$fortime" ) ]] || continue
-    [[ "$asked" < "$thistime" || "$asked" == "$thistime" ]] || continue
-    ask_between_moved "$f" "$foroff" "$thisoff" && continue
-    card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
-    ask_card_write "$id" "$card" || return 1
+    if [[ "$take" -eq 1 && ( -z "$prev" || "$asked" > "$prev" || "$asked" == "$prev" ) ]]; then
+      card="$(jq -c --arg evid "$evid" 'del(.answer) + {for: $evid}' <<<"$card")"
+      ask_card_write "$id" "$card" || return 1
+    fi
   done < <(jq -c '.[]' <<<"$cards")
 }
 
 # Close withdraws every open typed card on the task. Accept records Got it on a read
-# linked to the done before it checks, and still refuses while any other card is open,
-# so the accepted note finds none of those. A steer, a dispatch by itself, a nudge, a
-# comment and a progress line do not withdraw every card. Only an answer settles a
-# card, and it settles only that card.
+# linked to the done only after every accept guard has passed, so the accepted note
+# finds that read already answered. A steer, a dispatch by itself, a nudge, a comment
+# and a progress line do not withdraw every card. Only an answer settles a card, and
+# it settles only that card.
 ask_release_open() { # <task> <reason>
   local cards id
   cards="$(ask_open_typed "$1")" || return 1
@@ -912,10 +876,36 @@ ask_release_open() { # <task> <reason>
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
+# Cards the accept guard should see. Done-linked reads are hidden only when they are
+# the only open cards on the task, so the guard does not refuse the accept that is
+# about to record Got it. Any other open card stays in the list, and so do the reads,
+# so the refusal names the card it already named.
+accept_guard_cards() { # <task> [cards_json]
+  local task="$1" cards="${2:-}" f off evid sid
+  [[ -n "$cards" ]] || cards="$(asks_json)"
+  events_path "$task" || { printf '%s\n' "$cards"; return 0; }
+  f="$EVENTS_PATH"
+  [[ -f "$f" ]] || { printf '%s\n' "$cards"; return 0; }
+  off="$(awk '
+    { if ($2 == "done:") at = pos; pos += length($0) + 1 }
+    END { if (at != "") print at }
+  ' "$f")"
+  [[ "$off" =~ ^[0-9]+$ ]] || { printf '%s\n' "$cards"; return 0; }
+  evid="ev-${task}-${off}"
+  sid="$(jq -r --arg id "$task" '.[$id] // $id' <<<"$(short_ids_json)")"
+  jq -c --arg id "$task" --arg sid "$sid" --arg evid "$evid" '
+    def mine: (.task // "") == $id or ($sid != "" and (.task // "") == $sid);
+    ([.[] | select(mine)]) as $own
+    | if ($own | length) > 0 and ($own | all(.type == "read" and ((.for // "") == $evid)))
+      then map(select((mine and .type == "read" and ((.for // "") == $evid)) | not))
+      else . end' <<<"$cards"
+}
+
 # Accept records Got it on every open read linked to the latest done, and only when no
-# other open card would still block. The record is an answer via commander, not a
+# other open card would still block. The record is an answer via accept, not a
 # withdraw, and it does not steer. A do, choose, approve, open, or a read linked
-# somewhere else leaves those reads open so Accept can refuse.
+# somewhere else leaves those reads open so Accept can refuse. Call this only after
+# every accept guard has passed.
 ask_settle_done_reads() { # <task>
   local task="$1" f off evid cards blocking card id ans words rec settled=0
   events_path "$task" || return 0
@@ -938,7 +928,7 @@ ask_settle_done_reads() { # <task>
       '{answers: [($c.questions // [])[] | {q: .id, choice: "Got it", note: null}]}')" || return 1
     words="$(ask_words "$card" "$ans")" || return 1
     rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg w "$words" --argjson a "$ans" \
-      '{schema: 1, id: $id, at: $at, via: "commander", answers: $a.answers, note: null, words: $w, told: null}')" || return 1
+      '{schema: 1, id: $id, at: $at, via: "accept", answers: $a.answers, note: null, words: $w, told: null}')" || return 1
     ask_answer_put "$id" "$rec" || return 1
     settled=1
   done < <(jq -c --arg evid "$evid" '.[] | select(.type == "read" and ((.for // "") == $evid))' <<<"$cards")
@@ -1050,9 +1040,10 @@ ask_supersede_on_steer() { # <task>
 }
 
 # A done retires a worker's open typed card that is not this done's own ask. The record
-# names the done. It is not an answer. Bind runs first, so a card that moves onto this
-# done stays. The review row does not fold it. A card posted from outside the worker
-# stays. A progress line does not come through here.
+# names the done. It is not an answer. Bind runs first, so an unlinked card that this
+# done takes stays. A card already stamped onto an earlier ask does not move here, so
+# this retires it. The review row does not fold it. A card posted from outside the
+# worker stays. A progress line does not come through here.
 ask_supersede_on_done() { # <task> <ev-id>
   local task="$1" evid="$2" cards card id by linked
   [[ "$evid" == ev-${task}-* ]] || return 0

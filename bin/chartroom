@@ -1900,8 +1900,9 @@ cmd_accept() {
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
-  ask_settle_done_reads "$id" || die "cannot accept $id: the read card could not be settled"
-  if parent_open_ask_reason "$id"; then
+  local guard
+  guard="$(accept_guard_cards "$id")" || die "cannot accept $id: the read card could not be settled"
+  if parent_open_ask_reason "$id" "" "$guard"; then
     die "cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")"
   fi
   if [[ $skip -eq 1 ]]; then
@@ -1909,6 +1910,7 @@ cmd_accept() {
     log_event "$id" note "cold review skipped by explicit accept --skip-review"
   fi
   review_ready "$id" || die "$(review_wait_reason "$id")"
+  ask_settle_done_reads "$id" || die "cannot accept $id: the read card could not be settled"
   log_event "$id" note "accepted"
   second_mate_auto_ack_task "$id" || true
   echo "accepted $id: done (chartroom close $id removes its worktree)"
@@ -1924,7 +1926,7 @@ cmd_accept() {
 # Several ids: each checked (in review), then every store task's "accepted" in one transaction
 # and each file task's appended; the failures said by id (exit 1 when any failed).
 accept_many() {
-  local a id st accepted=() lines="" rc=0 inbox cards shorts
+  local a id st accepted=() lines="" rc=0 inbox cards shorts guard
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
     if permit_answer_not_close "$a"; then
@@ -1935,29 +1937,36 @@ accept_many() {
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
-    ask_settle_done_reads "$id" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
-    cards="$(asks_json)"
-    if parent_open_ask_reason "$id" "$inbox" "$cards" "$shorts"; then
+    guard="$(accept_guard_cards "$id" "$cards")" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+    if parent_open_ask_reason "$id" "$inbox" "$guard" "$shorts"; then
       echo "chartroom: $a: cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")" >&2; rc=1; continue
     fi
     if ! review_ready "$id"; then echo "chartroom: $(review_wait_reason "$id")" >&2; rc=1; continue; fi
-    accepted+=("$id")
-    if is_store_task "$id"; then lines+="$id"$'\t'note$'\t'accepted$'\n'; else log_event "$id" note "accepted"; fi
+    if is_store_task "$id"; then
+      lines+="$id"$'\t'note$'\t'accepted$'\n'
+      accepted+=("$id")
+    else
+      ask_settle_done_reads "$id" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+      log_event "$id" note "accepted"
+      accepted+=("$id")
+    fi
   done
   if [[ -n "$lines" ]]; then
     printf '%s' "$lines" | store_py events-add "${STORE_HOME_ARGS[@]}" || die "the store did not take the accepts: none of the store tasks were accepted"
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
-    # A single accept goes through log_event. A read linked to the done was settled above,
-    # and the guard refused while any other card was open, so the accepted note finds none
-    # of those. The store write above does not run that release, so run it once the lines
-    # are kept.
+    # A single accept goes through log_event, which settles the read first. The store
+    # write above does not. Settle after it succeeds and before the accepted hook,
+    # which would withdraw a read that is still open. A settle that fails here is
+    # warned: the lines are already kept, and the hook may still withdraw that read.
     local sid skind stext
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue
+      ask_settle_done_reads "$sid" || warn "could not settle the read on $sid"
       # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
       ( ask_on_event "$sid" "$skind" "$stext" ) || warn "could not update typed asks on $sid"
     done <<<"$lines"
   fi
+  cards="$(asks_json)"
   for id in "${accepted[@]+"${accepted[@]}"}"; do
     second_mate_auto_ack_task "$id" || true
     echo "accepted $id: done (chartroom close $id removes its worktree)"

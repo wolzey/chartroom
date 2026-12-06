@@ -537,7 +537,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   stays open. A superseded card is recorded, leaves the desk, and no longer blocks Accept.
   A card with no link stays open and can still bind, except an unlinked worker card with a
   progress line before a later done: that done does not bind it and supersedes it. Only a
-  card posted after the last progress line binds to the done. Answering one card does not cancel
+  card posted after the last progress line binds to the done. A card posted onto an open
+  ask stays on that ask. A later ask does not take it. When done arrives, a worker card
+  that stayed on the earlier ask is retired. Answering one card does not cancel
   another. A late answer is delivered as a steer; the worker can ignore it. Every open,
   non-withdrawn card is on the desk once. At most one card folds onto a row, the one linked
   to that row's current ask. Any other open card on that task is its own item, with its own
@@ -551,7 +553,8 @@ others read between steps. `close` only marks it closed; its directory is never 
   own item. Questions on a JSON card that carry a type must share one type, and that type
   becomes the card's type. Mixed types are refused: post one card per type. An answer to an
   ask that was moved past starts `this may be late; the task has moved on`.
-  Accept records Got it on a read linked to that done. A do, choose, or approve linked to
+  Accept records Got it on a read linked to that done, via accept, and only after every
+  accept guard has passed. A refused accept leaves that read open. A do, choose, or approve linked to
   that done still blocks Accept, and the message names the card. Accept all skips those
   rows. Any other open card keeps the task in review until it is answered or withdrawn.
   `chartroom ask withdraw <q-id>` takes one back by name. Closing the task

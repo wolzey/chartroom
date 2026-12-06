@@ -67,11 +67,12 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     output. An older event with no type is still shown, and marked guessed.
   - A typed card stays open until it is answered, withdrawn by name, or its task is closed. Only
     an answer settles a card, and it settles only that card. Answering one card leaves the others.
-  - Accept records Got it on a read card linked to that done. A do, choose, or approve card
-    linked to that done still blocks Accept, and the message names the card. Accept all skips
-    those rows. Close withdraws every open typed card on the task. Accept refuses first, so a
-    card that blocked it is still open when Accept stops. A cold review's card on the desk
-    still blocks Accept.
+  - Accept records Got it on a read card linked to that done, via accept, and only after
+    every accept guard has passed. A refused accept leaves that read open. A do, choose, or
+    approve card linked to that done still blocks Accept, and the message names the card.
+    Accept all skips those rows. Close withdraws every open typed card on the task. Accept
+    refuses first, so a card that blocked it is still open when Accept stops. A cold review's
+    card on the desk still blocks Accept.
   - A worker session cannot answer a card. When relaying the commander's answer to a typed ask,
     the XO uses `chartroom steer <id> --answers <q-id> "<their words>"`: it steers and records
     that card answered via the sender, and only that card.
@@ -85,12 +86,12 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     superseded unless it is linked to that done. A card posted from outside the worker stays open.
   - A worker's card records the ask still open when it was posted. A later progress or waiting
     line counts as moved on. A card posted from outside the worker records the row's current ask,
-    and a progress or waiting line leaves that link in place. A card posted while an older ask is
-    still open moves to the next ask, so that ask shows once. A progress report, a steer, or a
-    new dispatch leaves it on the older ask. Once that card sits on the ask logged after it, a
-    later ask does not take it. A card with no link stays open and can still bind. An unlinked
-    worker card is not bound to a later done when a progress line sits between them: that done
-    supersedes it. Only a card posted after the last progress line binds to the done.
+    and a progress or waiting line leaves that link in place. A card posted onto an open ask
+    stays on that ask. A later ask does not take it. When done arrives, a worker card that
+    stayed on the earlier ask is retired. A card with no link stays open and can still bind.
+    An unlinked worker card is not bound to a later done when a progress line sits between
+    them: that done supersedes it. Only a card posted after the last progress line binds to
+    the done.
   - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
     linked to that row's current ask, except a review row: a card linked to a done stays its
     own item on the desk and in the ticket. The review row stays for Accept and does not

@@ -130,7 +130,8 @@ are stable from 0.1.0.
 - Event flags ride in the same line as before: `decision --class`, `blocked|failed --needs`,
   `waiting --on`, `progress --phase`. A flag counts only as a token right after the kind.
   On a store home, `waiting --on` leaves the flag token out of waiting_on. Flag tokens stay
-  in the event line and are left off status, the board and the desk text.
+  in the event line and are left off status, the board, the desk text, the ask text, the
+  wake words, and a decision title.
 - The snapshot carries each open ask's type, options and whether it returns output. An old
   untyped event is still read, and marked guessed. A declared type beats plan-like wording.
   A blocked or failed line is a do even when it uses plan wording. Plan wording is a guessed
@@ -140,7 +141,9 @@ are stable from 0.1.0.
   says Need:, and has no options, is not.
 - A typed card stays open until it is answered, withdrawn by name (`chartroom ask withdraw`),
   or its task is closed. Only an answer settles a card, and it settles only that card.
-  Accept records Got it on a read linked to that done. A do, choose, or approve linked to
+  Accept records Got it on a read linked to that done, via accept, and only after every
+  accept guard has passed. A refused accept leaves that read open. On a store home the
+  record is written after the store takes the accepts. A do, choose, or approve linked to
   that done still blocks Accept, and the message names the card. Accept all skips those
   rows. Close withdraws the open typed cards. Accept refuses first, so a card that blocked
   it stays open. On a store home, accepting several finished tasks records Got it on each
@@ -157,9 +160,9 @@ are stable from 0.1.0.
   A card posted from outside the worker stays open. The record names the done or the new ask.
 - A worker's card records the ask still open when it was posted. A later progress or waiting
   line counts as moved on. A card posted from outside the worker records the row's current
-  ask, and a progress or waiting line leaves that link in place. A card posted while an
-  older ask is still open moves to the next ask, so that ask shows once. A progress report,
-  a steer, or a new dispatch leaves it on the older ask. A card with no link stays open and
+  ask, and a progress or waiting line leaves that link in place. A card posted onto an open
+  ask stays on that ask. A later ask does not take it. When done arrives, a worker card that
+  stayed on the earlier ask is retired. A card with no link stays open and
   can still bind, except an unlinked worker card with a progress line before a later done:
   that done does not bind it and supersedes it. Only a card posted after the last progress
   line binds to the done. With no ask open, a card posted from outside the worker is its
