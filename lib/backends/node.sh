@@ -422,9 +422,11 @@ node_ingest() { # <events|files|permits|asks|bundle>
       stamp_changed; bell_ring "" watch; jq -cn '{ok: true}' ;;
     asks)
       # A typed card from the device's worker. `for` is this home's offset of the event line
-      # the card was posted for, never the offset the device computed. A card already here
-      # stays (the first one wins). A line that is not here yet is refused so the device retries.
-      local card qid line off for_id bytes
+      # the card was posted for, never the offset the device computed. A line that is not here
+      # yet is refused so the device retries, even when the card is already here. A later push
+      # of the same card updates that link. An empty for_line does not clear one. A new card
+      # is inserted once.
+      local card qid line off for_id bytes posted have
       card="$(jq -c 'if (.card | type) == "object" then .card else empty end' <<<"$in")"
       [[ -n "$card" ]] || fleet_fail 2 "a typed ask card is needed"
       bytes="$(printf '%s' "$card" | wc -c | tr -d ' ')"
@@ -432,10 +434,6 @@ node_ingest() { # <events|files|permits|asks|bundle>
       jq -e --arg id "$id" '(.id | test("^q-[0-9a-f]{4,}$")) and .task == $id and .type != null and (.questions | type) == "array"' >/dev/null <<<"$card" ||
         fleet_fail 2 "a typed ask card for this task is needed"
       qid="$(jq -r .id <<<"$card")"
-      # ask_posted_card owns the file and the store. A card already here stays.
-      if ask_posted_card "$qid" >/dev/null; then
-        jq -cn '{ok: true, kept: false}'; return 0
-      fi
       line="$(jq -r '.for_line // empty' <<<"$in")"
       for_id=""
       if [[ -n "$line" ]]; then
@@ -444,8 +442,20 @@ node_ingest() { # <events|files|permits|asks|bundle>
         [[ -n "$off" ]] || fleet_fail 2 "the ask this card was posted for is not here yet"
         for_id="ev-${id}-${off}"
       fi
-      # for is this home's offset of for_line. A log_off from the device is that machine's
-      # file size, so it is dropped. This home does not bind the card by the clock.
+      # ask_posted_card owns the file and the store. for is this home's offset of for_line.
+      # A log_off from the device is that machine's file size, so a new card drops it.
+      posted="$(ask_posted_card "$qid" || true)"
+      if [[ -n "$posted" ]]; then
+        if [[ -n "$for_id" ]]; then
+          have="$(jq -r '.for // empty' <<<"$posted")"
+          if [[ "$have" != "$for_id" ]]; then
+            posted="$(jq -c --arg f "$for_id" '.for = $f' <<<"$posted")"
+            ask_card_write "$qid" "$posted" || fleet_fail 2 "the card could not be kept"
+          fi
+        fi
+        jq -cn '{ok: true, kept: false}'
+        return 0
+      fi
       card="$(jq -c --arg f "$for_id" 'del(.for, .log_off) | if $f == "" then . else . + {for: $f} end' <<<"$card")"
       ask_card_write "$qid" "$card" || fleet_fail 2 "the card could not be kept"
       jq -cn '{ok: true, kept: true}' ;;

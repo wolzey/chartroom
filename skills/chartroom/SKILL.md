@@ -529,8 +529,9 @@ others read between steps. `close` only marks it closed; its directory is never 
   answer on a task that is already finished is recorded and told to you; it does not steer
   that worker or take the task out of review. `chartroom ask withdraw
   <q-id>` takes one back. A plain steer records no answer: relay with
-  `chartroom steer <id> --answers <q-id>`. A newer ask on the same task withdraws
-  the worker's earlier open cards as superseded by the newer ask.
+  `chartroom steer <id> --answers <q-id>`. A newer ask re-links the worker's card
+  posted after the earlier ask. A card posted before that ask is withdrawn, the worker
+  is warned, and the record is superseded by the newer ask.
   Read `docs/app.md` when the question is how a card is linked, folded or settled.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:

@@ -136,12 +136,14 @@ are stable from 0.1.0.
   untyped event is still read, and marked guessed. A declared type beats plan-like wording.
   A blocked or failed line is a do even when it uses plan wording. Plan wording is a guessed
   approve only on a decision. An explicit class of plan is an approve and not a guess. An
-  explicit human needs flag is not a guess. A report that says Need: is a guessed do on the
+  untyped blocked or failed line stays a do and stays guessed, including an explicit human
+  needs flag. A report that says Need: is a guessed do on the
   review row, and a card linked to that done does not replace the guess. A decision that
   says Need:, and has no options, is not.
 - A typed card stays open until it is answered, withdrawn by name (`chartroom ask withdraw`),
-  or its task is closed. A newer ask on the same task withdraws the worker's earlier open
-  cards as superseded by the newer ask. Only an answer settles a card, and it settles only
+  or its task is closed. A newer ask re-links a worker card posted after the earlier ask.
+  A card posted at or before that ask is withdrawn, the worker is warned, and the record is
+  superseded by the newer ask. Only an answer settles a card, and it settles only
   that card.
   Accept records Got it on a read linked to that done, via accept, and only after every
   accept guard has passed. A refused accept leaves that read open. On a store home the
@@ -153,19 +155,21 @@ are stable from 0.1.0.
 - `chartroom steer <id> --answers <q-id> "<words>"` steers and records that card answered
   via the sender, and only that card. A plain steer records no answer. A progress line
   leaves a card open. A second-mate steer refuses `--answers`.
-- A steer withdraws a worker's typed card linked to a strictly earlier ask. A sibling that
-  shares the answered card's ask stays open. The record says superseded by that steer. The
-  card leaves the desk and no longer blocks Accept.
+- A steer withdraws a worker's typed card linked to a strictly earlier ask, recorded via
+  steer. A sibling that shares the answered card's ask stays open. The record says
+  superseded by that steer. The card leaves the desk and no longer blocks Accept.
 - A dispatch line leaves the open cards in place. When the worker posts a new typed ask
-  after a dispatch, the older open worker card is superseded by the new one. When the same
-  task logs done, a worker's open typed card is superseded unless it is linked to that done.
-  The worker is warned, and that record is superseded by the done, not via xo. A card posted
-  from outside the worker stays open. The record names the done or the new ask.
+  after a dispatch, the older open worker card is superseded by the new one, recorded via
+  dispatch. When the same task logs done, a worker's open typed card is superseded unless
+  it is linked to that done. The worker is warned, and that record is superseded by the
+  done, not via xo. A card posted from outside the worker stays open. The record names the
+  done or the new ask.
 - A worker's card records the ask still open when it was posted, and where the events log
   ended. A card posted after the last ask binds to the next one by that place in the log,
   even when progress or waiting lines sit between. A progress line never drops a card. A
   card posted from outside the worker records the row's current ask, and a progress or
-  waiting line leaves that link in place. A card that already has a link is not moved.
+  waiting line leaves that link in place. Logging an ask does not move a card that already
+  has a link. A newer ask re-links a worker card posted after the earlier ask.
   A card with no recorded place is not bound by the clock. With no ask open, a card posted
   from outside the worker is its own item.
 - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
@@ -177,7 +181,8 @@ are stable from 0.1.0.
   on its own uses decide or approve as its kind. A cold review's card stays off the desk
   when it is linked to that review's current ask, and that hidden card does not block the
   parent's Accept. A worker's typed card with no link yet waits 60 seconds before a push,
-  or until its event links it, and it is pushed once.
+  or until its event links it. When a device card's link changes, the guest pushes it
+  again, and the brain updates that card's link.
 - Answering the last open card on a live row marks that row sent. Answering one while
   another card on the same ask is still open leaves the row on the card that is still open.
   Answering the card on a task in review records that card and leaves the review row up.
@@ -510,10 +515,13 @@ are stable from 0.1.0.
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
   now runs for at most `CHARTROOM_PERMIT_EVAL_SECS` (20 s), and a call it cannot judge fails closed: `permit: unjudged`
   in the task's events, a `commander:unjudged` card held at `PreToolUse`, and a deny at `PermissionRequest`.
-- A typed card stays on the ask it was posted for. Answering it keeps that row sent.
-  A newer ask on the same task withdraws the worker's earlier open cards as superseded by
-  the newer ask. A steer, or done or close, withdraws an open typed card so it cannot
-  replace a later ask.
+- A typed card stays on the ask it was posted for until a newer ask re-links a worker
+  card posted after that ask. A card posted at or before that ask is withdrawn, the worker
+  is warned, and the record is via ask. Answering it keeps that row sent.
+  A steer withdraws a worker card linked to a strictly earlier ask, recorded via steer. A
+  new typed ask after a dispatch supersedes the older worker card, recorded via dispatch.
+  Done withdraws a worker card that is not that done, and warns. Close withdraws an open
+  typed card.
   Approving a typed approve card records the approval. A worker cannot post a typed card, positional
   or JSON, on another task or the inbox, and the card's own `asked_by` is ignored. A word in
   parentheses inside an option stays in that option. An explicit decision class other than plan is

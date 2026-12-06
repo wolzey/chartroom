@@ -137,13 +137,14 @@ def opt_pub: map({label, rec: (.rec == true), note: (.note == true)}) | sort_by(
 # Old events, with no typed ask. Never a text box: type stays null when none of these match.
 # Blocked and failed are a do first, even when the words look like a plan. Plan wording is a
 # guessed approve only on a decision. An explicit [class:plan] is an approve and not a guess.
-# An explicit [needs:human] is not a guess. An explicit class other than plan wins over wording.
+# An untyped blocked or failed line stays a do and stays guessed, including [needs:human].
+# An explicit class other than plan wins over wording.
 def guess_answer($kind; $text):
   (flag_of($text; "class")) as $class
   | (flag_of($text; "needs")) as $needs
   | (choose_options($text)) as $opts
   | if $class == "plan" then answer_obj("approve"; []; false; false; null)
-    elif $kind == "blocked" or $kind == "failed" then answer_obj("do"; []; false; ($needs != "human"); null)
+    elif $kind == "blocked" or $kind == "failed" then answer_obj("do"; []; false; true; null)
     elif $kind == "decision" and $class == null and ($text | plan_ask) then answer_obj("approve"; []; false; ($needs != "human"); null)
     elif ($opts | length) >= 2 then answer_obj("choose"; $opts; false; ($needs != "human"); null)
     elif $kind == "review" and ($text | test("(?i)(^|\\s)Need:")) then answer_obj("do"; []; false; ($needs != "human"); null)

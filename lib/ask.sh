@@ -619,7 +619,7 @@ ask_answer() {
 ask_withdraw() {
   local id="${1:-}" via="xo" rec
   shift || true
-  # The done path passes --via done. Every other caller, including `ask withdraw`, stays xo.
+  # Supersede passes --via done, steer, ask, or dispatch. `ask withdraw` and close stay xo.
   if [[ "${1:-}" == "--via" ]]; then
     via="${2:-}"
     [[ "$via" =~ ^[a-z][a-z0-9-]*$ ]] || die "ask withdraw: --via needs a short word"
@@ -1029,7 +1029,7 @@ ask_supersede_on_steer() { # <task>
     else
       (( foroff < soff )) || continue
     fi
-    ask_withdraw "$id" "superseded by the steer $evid" >/dev/null || return 1
+    ask_withdraw "$id" --via steer "superseded by the steer $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
@@ -1055,12 +1055,15 @@ ask_supersede_on_done() { # <task> <ev-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# A newer ask withdraws the worker's open cards linked to a strictly earlier ask. The
-# record names this ask. It is not an answer. Bind runs first, so a card this ask takes
-# stays. A card with no link stays unlinked. A card posted from outside the worker stays.
-# A progress line does not come through here. Done uses ask_supersede_on_done instead.
+# A newer ask re-links a worker card posted after the ask it is on (its log_off is past
+# that ask's offset) onto this ask. It does not withdraw that card, and it does not warn.
+# A worker card linked to an earlier ask that was posted at or before that ask, or that
+# has no log_off, is withdrawn. The worker is warned, and the record is via ask. It is
+# not an answer. Bind runs first, so a card this ask takes stays. A card with no link
+# stays unlinked. A card posted from outside the worker stays. A progress line does not
+# come through here. Done uses ask_supersede_on_done instead.
 ask_supersede_on_ask() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id by linked foroff thisoff
+  local task="$1" evid="$2" cards card id by linked foroff thisoff loff
   [[ "$evid" == ev-${task}-* ]] || return 0
   thisoff="${evid##*-}"
   [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
@@ -1075,7 +1078,14 @@ ask_supersede_on_ask() { # <task> <ev-id>
     foroff="${linked##*-}"
     [[ "$foroff" =~ ^[0-9]+$ ]] || continue
     (( foroff < thisoff )) || continue
-    ask_withdraw "$id" "superseded by the ask $evid" >/dev/null || return 1
+    loff="$(jq -r '.log_off // empty' <<<"$card")"
+    if [[ "$loff" =~ ^[0-9]+$ ]] && (( loff > foroff )); then
+      card="$(jq -c --arg evid "$evid" '.for = $evid' <<<"$card")"
+      ask_card_write "$id" "$card" || return 1
+      continue
+    fi
+    warn "$id was superseded by the ask $evid"
+    ask_withdraw "$id" --via "ask" "superseded by the ask $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
@@ -1106,13 +1116,14 @@ ask_supersede_after_dispatch() { # <task> <new-id>
     foroff="${linked##*-}"
     [[ "$foroff" =~ ^[0-9]+$ ]] || continue
     (( foroff < doff )) || continue
-    ask_withdraw "$id" "superseded by the ask $newid" >/dev/null || return 1
+    ask_withdraw "$id" --via dispatch "superseded by the ask $newid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds an open card that was posted for it, by log position.
-# A newer ask then withdraws a worker card linked to an earlier ask. A done instead
+# A newer ask re-links a worker card posted after the earlier ask, and withdraws one
+# posted at or before it. A done instead
 # retires a worker's open typed card that is not this done's own ask, and warns. Close
 # withdraws every open typed card. A steer withdraws a worker's typed card linked to a
 # strictly earlier ask, not a sibling on the answered card's ask, and that withdraw is

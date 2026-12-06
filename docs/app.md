@@ -67,7 +67,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     output. An older event with no type is still shown, and marked guessed.
   - Only an answer settles a card, and it settles only that card. Answering one card leaves the
     others. A typed card stays open until it is answered, withdrawn by name, or its task is
-    closed. A newer ask on the same task withdraws the worker's earlier open cards as superseded
+    closed. A newer ask re-links a worker card posted after the earlier ask. A card posted
+    at or before that ask is withdrawn, the worker is warned, and the record is superseded
     by the newer ask.
   - Accept records Got it on a read card linked to that done, via accept, and only after
     every accept guard has passed. A refused accept leaves that read open. A do, choose, or
@@ -80,18 +81,19 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     that card answered via the sender, and only that card.
   - A plain steer (a comment, a nudge, or a second-mate steer) records no answer. A progress line
     leaves a card open. A dispatch line leaves the open cards in place.
-  - A steer withdraws a worker's typed card linked to a strictly earlier ask. A sibling that
+  - A steer withdraws a worker's typed card linked to a strictly earlier ask, recorded via steer. A sibling that
     shares the answered card's ask stays open. The record says superseded by that steer. The card
     leaves the desk and no longer blocks Accept.
   - When the worker posts a new typed ask after a dispatch, the older open worker card is
-    superseded by the new one. When the same task logs done, a worker's open typed card is
+    superseded by the new one, recorded via dispatch. When the same task logs done, a worker's open typed card is
     superseded unless it is linked to that done. The worker is warned, and that record is
     superseded by the done, not via xo. A card posted from outside the worker stays open.
   - A worker's card records the ask still open when it was posted, and where the events log
     ended. A card posted after the last ask binds to the next one by that place in the log,
     even when progress or waiting lines sit between. A progress line never drops a card. A
     card posted from outside the worker records the row's current ask, and a progress or
-    waiting line leaves that link in place. A card that already has a link is not moved.
+    waiting line leaves that link in place. Logging an ask does not move a card that already
+    has a link. A newer ask re-links a worker card posted after the earlier ask.
     A card with no recorded place is not bound by the clock. With no ask open, a card posted
     from outside the worker is its own item.
   - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
@@ -106,7 +108,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     item still blocks Accept. An inbox card is its own item even when it names a task. A listed
     permission card carries the one folded card.
   - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
-    links it, and it is pushed once. A progress report or a waiting line leaves the question and
+    links it. When a device card's link changes, the guest pushes it again, and the brain
+    updates that card's link. A progress report or a waiting line leaves the question and
     the one folded card on the row while the task is still decision, blocked or failed.
   - Answering the last open card on a live row marks that row sent. Answering one while another
     card on the same ask is still open leaves the row on the card that is still open. Answering
@@ -117,7 +120,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     own uses decide or approve as its kind.
   - A blocked or failed line is a do even when the words look like a plan. Plan wording is a
     guessed approve only on a decision. An explicit class of plan is an approve and not a guess.
-    An explicit human needs flag is not a guess. A report that says Need: is a guessed do on
+    An untyped blocked or failed line stays a do and stays guessed, including an explicit
+    human needs flag. A report that says Need: is a guessed do on
     the review row. A card linked to that done is its own item and does not replace that
     guess. A decision that says Need:, and has no options, is not.
   - Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,

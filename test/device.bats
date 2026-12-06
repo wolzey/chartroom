@@ -1130,3 +1130,23 @@ values_nowhere() { ! grep -rqE 'dev-secret-123|live-secret-456' "$1"; }
   [ "$(jq 'length' <<<"$open")" -eq 1 ]
   [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, card}' <<<"$open")" = "$(jq -nc --arg q "$q" '{kind:"blocked", type:"do", card:$q}')" ]
 }
+
+ask_first_one() {
+  local open
+  open="$(cr app snapshot --json | jq -c --arg id "$ID" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ] || return 1
+  [ "$(jq -r '.[0].kind' <<<"$open")" = blocked ] || return 1
+  [ "$(jq -r '.[0].answer.type' <<<"$open")" = do ] || return 1
+  [ "$(jq -r '.[0].answer.guessed' <<<"$open")" = false ] || return 1
+  [[ "$(jq -r '.[0].card' <<<"$open")" == q-* ]] || return 1
+}
+
+@test "pinned: a typed ask posted before its event is one desk item" {
+  export STUB_MODE=ask-first
+  pinned_setup
+  run cr dispatch "$ID"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  until_true 'ev_has " blocked: The lead is out."' 240
+  until_true ask_first_one 240
+}

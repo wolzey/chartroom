@@ -550,7 +550,7 @@ guest_post() { # <route> <json>
 }
 
 guest_push_task() { # <home> <id>
-  local home="$1" id="$2" g sf st att off n lines res name f m pid t qf qid qcard fline byte lno
+  local home="$1" id="$2" g sf st att off n lines res name f m pid t qf qid qcard fline byte lno qfor
   g="$(guest_dir "$home")"; sf="$g/.push/$id.json"; [[ -f "$sf" ]] || return 0
   st="$(cat "$sf")"; att="$(jq -r .attempt <<<"$st")"; off="$(jq -r .off <<<"$st")"
   t="$(jq -cn --arg id "$(device_cfg ID)" --argjson p "$CR_FLEET_PROTOCOL" --arg h "$home" --arg t "$id" --argjson a "$att" \
@@ -574,15 +574,19 @@ guest_push_task() { # <home> <id>
       st="$(jq -c --arg n "$name" --arg m "$m" '.files[$n] = $m' <<<"$st")"
     fi
   done
-  # typed ask cards for this task, after the event lines they were posted for
+  # typed ask cards for this task, after the event lines they were posted for,
+  # and again when that link changes
   for qf in "$g/questions"/q-*.json; do
     [[ -f "$qf" ]] || continue
     qid="${qf##*/}"; qid="${qid%.json}"
     [[ "$qid" =~ ^q-[0-9a-f]{4,}$ ]] || continue
     jq -e --arg t "$id" '.task == $t and .type != null' "$qf" >/dev/null 2>&1 || continue
-    jq -e --arg q "$qid" '(.asks // []) | index($q)' >/dev/null <<<"$st" && continue
+    qfor="$(jq -r '.for // ""' "$qf")"
+    if jq -e --arg q "$qid" --arg f "$qfor" '(.ask_for // {}) | has($q) and .[$q] == $f' >/dev/null <<<"$st"; then
+      continue
+    fi
     fline=""
-    byte="$(jq -r '.for // empty' "$qf")"
+    byte="$qfor"
     if [[ "$byte" == ev-"$id"-* ]]; then
       byte="${byte##*-}"
       if [[ "$byte" =~ ^[0-9]+$ && -f "$(guest_log_file "$g" "$id")" ]]; then
@@ -593,7 +597,7 @@ guest_push_task() { # <home> <id>
     fi
     qcard="$(jq -c 'del(.for)' "$qf")"
     if guest_post asks "$(jq -c --argjson c "$qcard" --arg l "$fline" '. + {card: $c, for_line: $l}' <<<"$t")"; then
-      st="$(jq -c --arg q "$qid" '.asks = ((.asks // []) + [$q])' <<<"$st")"
+      st="$(jq -c --arg q "$qid" --arg f "$qfor" '.asks = (((.asks // []) + [$q]) | unique) | .ask_for = ((.ask_for // {}) + {($q): $f})' <<<"$st")"
     fi
   done
   # permission cards not sent yet (never an answer: answers are the brain's)
