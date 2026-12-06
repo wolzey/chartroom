@@ -669,9 +669,11 @@ permit_desk_json() {
     return 0
   fi
   local one filter
-  # Each file is cat'd into jq. A file that cannot be opened, or that vanishes
-  # between the find and the read, is an empty body. One --rawfile of a path jq
-  # cannot open would fail the whole program, and that must not hide every card.
+  # Each file is copied into jq with its NUL bytes removed. A NUL inside one
+  # file must not become a separator, or every card read after it shifts and
+  # drops. A file that cannot be opened, or that vanishes between the find and
+  # the read, is an empty body. One --rawfile of a path jq cannot open would
+  # fail the whole program, and that must not hide every card.
   filter="$(cat <<'JQ'
 def kind:
   if endswith(".answer.json") then "answer"
@@ -719,7 +721,7 @@ JQ
     {
       for one in "${files[@]}"; do
         printf '%s\0' "$one"
-        cat -- "$one" 2>/dev/null || true
+        tr -d '\000' < "$one" 2>/dev/null || true
         printf '\0'
       done
     } | jq -Rs --argjson now "$now" "$filter"
@@ -765,7 +767,7 @@ cmd_permit() {
     escalate) permit_cmd_escalate "$@" ;;
     audit) permit_cmd_audit "$@" ;;
     grant|revoke|grants) permit_cmd_grant "$sub" "$@" ;;
-    *) die "usage: chartroom permit ls [<task>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>] | escalate <card> [--note <text>] [--by xo|second-mate] | audit [--since <Nd|Nh|YYYY-MM-DD>] [--by commander|app|xo|second-mate|policy] [--ruling <r-id>] [--json] | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
+    *) die "usage: chartroom permit ls [<task or card>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>] | escalate <card> [--note <text>] [--by xo|second-mate] | audit [--since <Nd|Nh|YYYY-MM-DD>] [--by commander|app|xo|second-mate|policy] [--ruling <r-id>] [--json] | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
   esac
 }
 

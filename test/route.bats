@@ -1378,6 +1378,40 @@ write_open_permit() { # <task> <p-id> <epoch-now>
   [ ! -e "$mark" ]
 }
 
+@test "a NUL in an answer read ahead of other cards does not drop them" {
+  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
+  export CHARTROOM_APP_PUSH_HOLD=120
+  local t now root first again ans listed board
+  t="$(TITLE="Read the tree" new_task --backend command --command true)"
+  set_meta "$t" '.dispatched = "2026-01-02T10:00:00Z"'
+  cr event "$t" decision "which tree?" >/dev/null
+  now="$(date +%s)"
+  write_open_permit "$t" p-0001 "$now"
+  write_open_permit "$t" p-0002 "$now"
+  write_open_permit "$t" p-0003 "$now"
+  root="$CHARTROOM_HOME/permits"
+  : >"$root/$t/p-0001.answer.json"
+  : >"$root/$t/p-0002.answer.json"
+  : >"$root/$t/p-0003.answer.json"
+  # The desk walks cards in find order. The NUL goes in the first answer, so it
+  # is read ahead of the other cards. Writing an existing file does not add a
+  # directory entry, and the next find must still name that same card first.
+  first="$(find "$root" -mindepth 2 -maxdepth 2 -name 'p-*.json' \
+    ! -name 'p-*.answer.json' ! -name 'p-*.late.json' ! -name 'p-*.escalated.json' -print | head -n 1)"
+  [ -n "$first" ]
+  ans="${first%.json}.answer.json"
+  printf '\0' >"$ans"
+  again="$(find "$root" -mindepth 2 -maxdepth 2 -name 'p-*.json' \
+    ! -name 'p-*.answer.json' ! -name 'p-*.late.json' ! -name 'p-*.escalated.json' -print | head -n 1)"
+  [ "$again" = "$first" ]
+  [ "$(wc -c <"$ans" | tr -d ' ')" -eq 1 ]
+  [ "$(tr -d '\000' <"$ans" | wc -c | tr -d ' ')" -eq 0 ]
+  listed="$(cr todo --json)"
+  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-0001","p-0002","p-0003"]' ]
+  board="$(cr board --json)"
+  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "permit") | .id] | sort' <<<"$board")" = '["p-0001","p-0002","p-0003"]' ]
+}
+
 # A command run outside this process's ancestors, with the task env unset.
 run_outside_worker() {
   local o="$BATS_TEST_TMPDIR/outw.$RANDOM" i

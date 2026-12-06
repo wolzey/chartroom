@@ -85,6 +85,8 @@ An untagged line under "Waiting on the commander" stays on the board and `chartr
 and off Needs me, until it is tagged. Needs me needs a short id, and a line written by hand
 has none until `chartroom inbox tag`. Tagging that line when the board is read is not done.
 
+A daily FYI digest is not sent. There is no setting and no scheduler.
+
 ## Every question carries its project
 
 `chartroom inbox add --project webapp "which region?"` writes
