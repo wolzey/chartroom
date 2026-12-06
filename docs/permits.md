@@ -233,14 +233,17 @@ All the rules live in one file. **First match wins:**
      input of an MCP tool whose name says it only reads.
    - **money:** Stripe, cloud billing.
    - **outward:**
-     - git: `git push`, `git remote add|set-url`;
-     - GitHub: `gh pr|issue|release|repo|workflow` writes, `gh api` writes;
+     - git: `git push`, `git remote add|set-url|remove|rename` (after `-v` too);
+     - GitHub: `gh pr|issue|release|repo|workflow` writes, `gh api` writes, and a `gh api` call with a
+       word the policy cannot read (`$(...)`, backticks, a variable);
      - publishing: package publish, `docker push`;
      - deploy CLIs;
      - messages: Slack, mail, Jira, Linear;
      - HTTP writes;
      - an MCP tool whose name says send, create, update, delete, ….
-   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree.
+   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree, and a
+     read-only tool's flag or script the policy cannot read, or a flag of one that runs a program
+     (the card says which).
    - **controls:** the worktree's `.claude/`, `.mcp.json`, `.git/config`, `.git/hooks`, and
      `git config`.
 6. **`local:*` → allow**, only for a prompt Claude would show:

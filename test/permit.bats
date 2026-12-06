@@ -222,6 +222,406 @@ home_verdict() { # <command>
     branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
+@test "read-only tools: a file sort, uniq, xxd, tree, yq, git or gh writes through its own words is checked as a redirect's target, and a flag that runs a program or that the words do not show is a card" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# each writes a file its words name, outside the work roots
+card commander:elsewhere|sort -o /u/me/.zshrc /tmp/scr/x
+card commander:elsewhere|uniq /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -r /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|tree -o /u/me/.zshrc /tmp
+card commander:elsewhere|yq -i '.a = 1' /u/me/.config/gh/hosts.yml
+# the same writes inside the worktree, the scratchpad and the task dir, reading from anywhere
+allow local:bash|sort -o out.txt in.txt
+allow local:bash|uniq in.txt out.txt
+allow local:bash|xxd -r in.hex out.bin
+allow local:bash|tree -o out.txt .
+allow local:bash|yq -i '.a = 1' x.yml
+allow local:bash|sort -o /tmp/scr/out.txt /u/me/other/in.txt
+allow local:bash|uniq /u/me/other/in.txt /h/tasks/x/out.txt
+# a control file or the worker's own settings, as for a redirect
+deny guard:controls|sort -o /h/tasks/x/meta.json x
+deny guard:controls|cd /h/tasks/x && sort -o meta.json x
+card commander:controls|sort -o .claude/settings.json x
+# sort: an option glued, in a cluster, long or by a prefix of its name, -T's directory, and a file
+# named by the line's variables
+card commander:elsewhere|sort -o/u/me/.zshrc x
+card commander:elsewhere|sort -uo /u/me/.zshrc x
+card commander:elsewhere|sort --output /u/me/.zshrc x
+card commander:elsewhere|sort --output=/u/me/.zshrc x
+card commander:elsewhere|sort --outp=/u/me/.zshrc x
+card commander:elsewhere|sort -o "/u/me/my dir/x" y
+card commander:elsewhere|sort -T /u/me/Library x
+card commander:elsewhere|sort -y -o /u/me/.zshrc x
+card commander:elsewhere|F=-o; sort $F /u/me/.zshrc x
+card commander:elsewhere|sort -o $f x
+allow local:bash|sort -to /u/me/other/x
+card commander:elsewhere|echo /u/me/.zshrc | xargs -I{} sort -o {} /tmp/scr/x
+# uniq: stdin as the first file, a flag's value, -- and every word past the first file
+card commander:elsewhere|uniq - /u/me/.zshrc
+card commander:elsewhere|uniq -f 2 /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|uniq /tmp/scr/x -c /u/me/.zshrc
+card commander:elsewhere|uniq -- -x /u/me/.zshrc
+card commander:elsewhere|uniq $a $b
+card commander:elsewhere|echo /u/me/.zshrc | xargs uniq /tmp/scr/x
+allow local:bash|uniq -c x
+allow local:bash|sort /u/me/other/x | uniq -c
+# xxd: one option a word (-ac is -a), a value the next word, -- and stdin
+card commander:elsewhere|xxd -r - /u/me/.zshrc
+card commander:elsewhere|xxd -ac /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -c 8 /tmp/scr/x /u/me/.zshrc
+card commander:elsewhere|xxd -- -r /u/me/.zshrc
+card commander:elsewhere|echo /u/me/.zshrc | xargs xxd -r /tmp/scr/x
+allow local:bash|xxd -s -0x10 /u/me/other/bin | head
+# tree: -o in a cluster takes its own word, a long option without = takes the next word (here -L,
+# so -o's file is the one after), and -R writes a page in each directory
+card commander:elsewhere|tree -aoL /u/me/.zshrc 2 /tmp
+card commander:elsewhere|tree --charset -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --timefmt -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --sort -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --charsetX -L -o /u/me/.zshrc .
+card commander:elsewhere|tree --infofile x -o /u/me/.zshrc .
+card commander:elsewhere|tree -R -L 1 -H . /tmp/scr
+allow local:bash|tree -L 2 /u/me/other
+allow local:bash|tree --charset=utf-8 -L 2 /u/me/other
+allow local:bash|tree --filelimit 9 -o out.txt /u/me/other
+allow local:bash|tree --info -o out.txt /u/me/other
+# yq: in place in a cluster or a long option, --split-exp's files, and the files xargs adds
+card commander:elsewhere|yq -Pi '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq --inplace '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq --in-place '.a = 1' /u/me/x.yml
+card commander:elsewhere|yq -s '"part"' x.yml
+card commander:elsewhere|echo x.yml | xargs yq -i '.a = 1'
+allow local:bash|yq '.a' /u/me/x.yml
+allow local:bash|yq --input-format=xml . /u/me/x.xml
+# git: --output, which log, show, diff, blame and the like take
+card commander:elsewhere|git diff --output=/u/me/.zshrc
+card commander:elsewhere|git log -1 --output /u/me/.zshrc
+allow local:bash|git diff --output=x.patch
+card commander:elsewhere|git -C /u/me diff --output=.zshrc
+allow local:bash|git -C sub diff --output=x.patch
+# gh: a download's directory or file
+card commander:elsewhere|gh release download v1 -O /u/me/.zshrc
+card commander:elsewhere|gh release download v1 -O=/u/me/.zshrc
+card commander:elsewhere|gh run download 1 -D /u/me/Library/LaunchAgents
+card commander:elsewhere|gh run download 1 --dir=/u/me/x
+allow local:bash|gh release download v1 -D dist
+# a flag the words do not show: one xargs may add from its input, or one in a word the policy
+# cannot read before it runs ($(...), `...`, a variable or a loop's, a glob that can name an option)
+card commander:elsewhere|printf '%s\n' -o /u/me/.zshrc /tmp/scr/x | xargs sort
+card commander:elsewhere|echo -i .a=1 /u/me/x.yml | xargs yq
+card commander:elsewhere|echo -o /u/me/.zshrc . | xargs tree
+card commander:elsewhere|echo -delete | xargs find /u/me/x
+card commander:elsewhere|echo --output=/u/me/.zshrc | xargs git diff
+card commander:elsewhere|ls | xargs sort
+card commander:elsewhere|sort $(echo -o) /u/me/.zshrc x
+card commander:elsewhere|sort `echo -o` /u/me/.zshrc x
+card commander:elsewhere|for F in -o; do sort $F /u/me/.zshrc /tmp/scr/x; done
+card commander:elsewhere|for F in -o; do sort $=F /u/me/.zshrc /tmp/scr/x; done
+card commander:elsewhere|sort $~F /u/me/.zshrc x
+card commander:elsewhere|for f in *.txt; do sort $f | head; done
+card commander:elsewhere|sort "$o" /u/me/.zshrc x
+card commander:elsewhere|sort * /u/me/.zshrc x
+card commander:elsewhere|sort -* /u/me/.zshrc x
+card commander:elsewhere|uniq $(echo /tmp/scr/x /u/me/.zshrc)
+card commander:elsewhere|uniq -c $f
+card commander:elsewhere|xxd $(echo -r /tmp/scr/x /u/me/.zshrc)
+card commander:elsewhere|tree $(echo -o) /u/me/.zshrc .
+card commander:elsewhere|yq $(echo -i) .a=1 /u/me/x.yml
+card commander:elsewhere|git diff $(echo --output=/u/me/.zshrc)
+card commander:elsewhere|git show $sha
+card commander:elsewhere|git $(echo -c) core.pager=x status
+card commander:elsewhere|git -C $d log
+card commander:elsewhere|find /u/me $(echo -delete)
+card commander:elsewhere|fd x /u/me $X
+card commander:elsewhere|rg $(echo --pre=rm) x /u/me/docs
+card commander:elsewhere|gh run download 1 $(echo -D /u/me/x)
+# the same reads, written plainly, or with a variable in single quotes, or a tool without such a flag
+allow local:bash|ls | xargs wc -l
+allow local:bash|ls | xargs grep foo
+allow local:bash|git show HEAD
+allow local:bash|git status $x
+allow local:bash|gh run view $id
+allow local:bash|cat $f
+allow local:bash|grep -r "$x" /u/me/other
+allow local:bash|find . -name '*.txt'
+allow local:bash|sed -n '$p' x
+allow local:bash|sed -n "/a$/p" x
+allow local:bash|sort "a$" x
+allow local:bash|sort -t$'\t' -k2 x
+# flags that run a program: rg's preprocessor, sort's compressor, git grep's pager, git's own
+# config and environment, fd's exec, ag's pager (a command git grep -O or fd's exact -x or -X is
+# given is read as typed, by main's carrier reading, and its card names that command)
+card commander:elsewhere|rg --pre rm x /u/me/docs
+card commander:elsewhere|rg --pre=rm x
+card commander:elsewhere|rg --pre-glob '*.pdf' x
+card commander:elsewhere|rg --hostname-bin=/tmp/scr/h x
+card commander:elsewhere|sort --compress-program=sh -S 1K /tmp/scr/x
+card commander:elsewhere|sort --compress=sh -S 1K /tmp/scr/x
+card commander:unlisted|git grep -O'touch /u/me/x;true' x
+card commander:elsewhere|git grep -iO x
+card commander:unlisted|git grep --open-files-in-pager=vi x
+card commander:elsewhere|git grep --open x
+card commander:elsewhere|git grep -O x
+card commander:elsewhere|git -c core.pager=x log
+card commander:elsewhere|git -c diff.external=x diff
+card commander:elsewhere|GIT_EXTERNAL_DIFF=x git diff
+allow local:bash|GIT_PAGER=cat git log -1
+card commander:elsewhere|fd . /u/me/x --exec=rm
+card commander:elsewhere|fd -Hx rm . /tmp/scr
+card commander:elsewhere|fd -Hx rm {} .
+card commander:unlisted|fd -X rm
+card commander:outward|fd -x git push --force origin main
+card commander:elsewhere|ag --pager=x foo
+allow local:bash|rg -n foo /u/me/other
+allow local:bash|rg --pretty foo
+allow local:bash|sort -S 1K -u x
+allow local:bash|git grep -n foo
+allow local:bash|git grep -e x -- '*.go'
+allow local:bash|fd -H -e md x /u/me/other
+# sed in place by macOS's -I or a prefix of --in-place; find -fprint0; less and more are no reads
+card commander:unlisted|sed -I '' 's/a/b/' /u/me/.zshrc
+card commander:unlisted|sed --in 's/a/b/' /u/me/.zshrc
+allow local:bash|sed -I '' 's/a/b/' x.txt
+card commander:unlisted|find . -fprint0 /u/me/.zshrc
+card commander:unlisted|less -o /u/me/.zshrc x
+card commander:unlisted|more x
+EOF
+  [ "$bad" -eq 0 ]
+  # The second mate's fence reads the same write lists.
+  for c in "sort -o /u/me/.zshrc x" "uniq x /u/me/.zshrc" "xxd -r x /u/me/.zshrc" "tree -o /u/me/.zshrc ." "yq -i .a=1 /u/me/.zshrc"; do
+    jq -n --arg c "$c" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt", inspect_classes: true,
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" \
+      | jq -e '(.non_ro_paths | index("/u/me/.zshrc")) != null and (.wpaths | index("/u/me/.zshrc")) != null' >/dev/null \
+      || { echo "not in the write lists: $c"; false; }
+  done
+  # An "always" never covers such a write, as it never covers a redirect: by a pattern or by the
+  # words a card's always stored. (A line that writes nowhere else is still covered.)
+  local diff_always='[{"tool":"Bash","pattern":"git diff:*","from":"p-2"}]'
+  local sort_always='[{"tool":"Bash","pattern":"sort:*","from":"p-3"}]'
+  local words_always='[{"tool":"Bash","words":["git","diff"],"exact":false,"rule":"commander:elsewhere","why":"a write outside the worktree","from":"p-4"}]'
+  [ "$(ALWAYS="$diff_always" verdict permission [] Bash '{"command":"git diff --output=/u/me/.zshrc"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$diff_always" verdict permission [] Bash '{"command":"git diff > /u/me/.zshrc"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$diff_always" verdict permission [] Bash '{"command":"git diff --stat"}')" = "allow always:p-2" ]
+  [ "$(ALWAYS="$sort_always" verdict permission [] Bash '{"command":"sort -o /u/me/.zshrc x"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$sort_always" verdict permission [] Bash '{"command":"sort $(echo -o) /u/me/.zshrc x"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$sort_always" verdict permission [] Bash '{"command":"sort x"}')" = "allow always:p-3" ]
+  [ "$(ALWAYS="$words_always" verdict permission [] Bash '{"command":"git diff --output=/u/me/b"}')" = "card commander:elsewhere" ]
+  [ "$(ALWAYS="$words_always" verdict permission [] Bash '{"command":"git diff --stat"}')" = "allow always:p-4" ]
+  # and a card for one offers no always to give
+  jq -n '{event: "permission", tool: "Bash", input: {command: "git diff --output=/u/me/a"}, sig: "s", cwd: "/w/wt",
+    roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+    branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -e '.offer == null' >/dev/null
+}
+
+@test "read-only tools: git remote and reflog subcommands that write, gh api with a word the policy cannot read, and the words it can read" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# git remote's subcommand after -v or --verbose; reflog's subcommands that expire or delete entries
+card commander:outward|git remote -v set-url origin https://example.invalid/b.git
+card commander:outward|git remote -v add other https://example.invalid/o.git
+card commander:outward|git remote -v remove origin
+card commander:outward|git remote --verbose rename origin old
+card commander:unlisted|git remote -v prune origin
+card commander:unlisted|git remote -v set-head origin -a
+allow local:bash|git remote -v
+allow local:bash|git remote -v --verbose
+# (main reads remote only from a first word -v, show or get-url: this stays its card)
+card commander:unlisted|git remote --verbose
+allow local:bash|git remote show origin
+allow local:bash|git remote -v get-url origin
+card commander:unlisted|git reflog expire --expire=now --all
+card commander:unlisted|git reflog delete HEAD@{0}
+card commander:unlisted|git reflog drop main
+allow local:bash|git reflog
+allow local:bash|git reflog -5 main
+allow local:bash|git reflog show main
+allow local:bash|git reflog HEAD@{1}
+allow local:bash|git reflog --verbose expire
+# gh api with a word the policy cannot read: its method may be anything (main reads these words as
+# unread, and its card shows first; this class matches too, and is the card where main's is a write)
+card commander:elsewhere|gh api --method "$(echo DELETE)" repos/o/r/git/refs/heads/main
+card commander:elsewhere|gh api -X "$(printf PUT)" repos/o/r/pulls/54/merge
+card commander:elsewhere|gh api --method=$M repos/o/r/pulls/54/merge
+card commander:elsewhere|gh api "repos/o/r/pulls/$N/merge" -X `echo PUT`
+card commander:outward|gh api repos/o/r/pulls -F "$F"
+allow local:bash|gh api repos/o/r/pulls
+allow local:bash|gh api -X GET repos/o/r/pulls --jq '.[].number'
+# words the policy reads: a first character that is a literal other than -, a variable the line
+# sets to a word, git's substitutions that print a SHA or a full ref name
+allow local:bash|git log --oneline $(git merge-base HEAD main)..HEAD
+allow local:bash|BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD
+allow local:bash|BASE=$(git merge-base HEAD main) && git log $BASE..HEAD
+allow local:bash|git diff $(git merge-base main HEAD)
+allow local:bash|git diff --stat "$(git rev-parse --verify HEAD)"
+allow local:bash|git log origin/$(git rev-parse --abbrev-ref HEAD)..HEAD
+allow local:bash|git log "refs/heads/$b"
+allow local:bash|S=/tmp/scr; sort -o $S/out x
+allow local:bash|D=docs; sed -n 1p $D/*.md
+allow local:bash|N=5; sed -n "${N}p" x
+# and those it cannot: a first character an expansion gives, a short ref name (a branch may be
+# named --output=...), a substitution that may print nothing before an option's value, a function
+# or IFS on the line, a variable a loop, read or declare -n may change, a glob uniq may write
+card commander:elsewhere|git diff "$BASE"...HEAD
+card commander:elsewhere|git diff $BASE
+card commander:elsewhere|git diff $(git rev-parse --abbrev-ref HEAD)
+card commander:elsewhere|sort -t $(git merge-base x y) -o --compress-program=sh y
+card commander:elsewhere|git() { echo -o; }; sort $(git rev-parse HEAD) /u/me/.zshrc x
+card commander:elsewhere|IFS=a; sort -t x $(git rev-parse HEAD) y
+card commander:elsewhere|F=x; for F in -o; do sort $F /u/me/.zshrc y; done
+card commander:elsewhere|F=x; read F; sort $F /u/me/.zshrc y
+card commander:elsewhere|declare -n F=G; G=-o; sort $F /u/me/.zshrc y
+# (a variable is read only when the line surely set it, once, to a word: not empty, not maybe, not in
+# a subshell, a pipe, a background job, an if or a $(...), and not from another variable)
+card commander:elsewhere|E=; sort -T $E -o --compress-program=sh -S 1K /tmp/scr/x
+card commander:elsewhere|F=-o; false && F=x; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; (F=x); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; F=x | true; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; F=ok & sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; if false; then F=x; fi; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; X=$(F=ok); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=-o; false && F=ok; G=$F; sort $G /u/me/.zshrc y
+card commander:elsewhere|F=/u/me/.zshrc; false && F=/tmp/scr/x; sort -o $F y
+card commander:elsewhere|git diff $(git symbolic-ref FOO)
+# (and not when anything else on the line may set it: a builtin that assigns, ${F:=x}, arithmetic,
+# an array, a decoy F=, a trap's text, a name the shell sets itself, or a name zsh ties to another)
+card commander:elsewhere|printf -v F %s -o; F=ok | true; echo F=1; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; echo ${F::=-o}; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; : ${F:=-o}; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; F=-o export F; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; F+=" -o /u/me/.zshrc"; sort $F y
+card commander:elsewhere|F=ok; F[1]=-; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; echo $((F=-1)); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=(-o); sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; declare -n G=F; G=-o; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; trap "F=-o" DEBUG; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; read F <<< -o; sort $F /u/me/.zshrc y
+card commander:elsewhere|F=ok; [[ 1 -eq F ]]; sort $F /u/me/.zshrc y
+card commander:elsewhere|_=ok; echo -o; sort $_ /u/me/.zshrc y
+card commander:elsewhere|cd "/tmp/scr/a -o /u/me/.zshrc"; sort $PWD y
+allow local:bash|BASE=$(git merge-base HEAD main); cd /w/wt && git diff "$BASE"...HEAD
+allow local:bash|git diff $(git symbolic-ref HEAD)
+allow local:bash|BASE=$(git merge-base HEAD main); git diff "$BASE"...HEAD | head
+card commander:elsewhere|S=/u/me; sort -o $S/.zshrc x
+card commander:elsewhere|sort -o "$X" y
+card commander:elsewhere|sort -"$X" /u/me/.zshrc y
+card commander:elsewhere|uniq /u/me/.config/*
+card commander:elsewhere|git pu"$S" origin main
+# (a sed script is read with the line's variables in, and not at all with an escape or a ' near one)
+card commander:elsewhere|F=w/u/me/.zshrc; sed "${F}" x
+card commander:elsewhere|F=w/u/me/.zshrc; sed 's/a/b/;'"$F" x
+card commander:elsewhere|w='p;#'; sed -n "\$w/u/me/.zshrc" x
+# (and the same for a redirect: a loop, read or printf -v sets the variable)
+card commander:elsewhere|F=/w/wt/x; for F in /u/me/.zshrc; do echo hi > $F; done
+card commander:elsewhere|F=/w/wt/x; echo /u/me/.zshrc | read F; echo hi > $F
+card commander:elsewhere|F=/w/wt/x; printf -v F /u/me/.zshrc; echo hi > $F
+allow local:bash|F=/w/wt/x; echo hi > $F
+EOF
+  [ "$bad" -eq 0 ]
+  # A card says what the policy could not read, and the second mate's fence still sees it.
+  why() {
+    jq -n --arg c "$1" '{event: "permission", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt", inspect_classes: true,
+      roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me"},
+      branch: "cap/x", current_branch: "cap/x", grants: [], always: [], pre: null}' | jq -c -f "$REPO_ROOT/lib/permit.jq"
+  }
+  [ "$(why 'git diff "$BASE"...HEAD' | jq -r .why)" = "a flag the policy cannot read" ]
+  [ "$(why 'sort $(echo -o) /u/me/.zshrc x' | jq -r .why)" = "a flag the policy cannot read" ]
+  [ "$(why 'rg --pre cat x' | jq -r .why)" = "a flag that runs a program" ]
+  [ "$(why "sed 's/a/b/w /u/me/x' f" | jq -r .why)" = "a script the policy cannot read" ]
+  [ "$(why 'sort -o /u/me/.zshrc x' | jq -r .why)" = "a write outside the worktree" ]
+  [ "$(why 'gh api repos/o/r/pulls -F "$F"' | jq -r .why)" = "gh api with a word the policy cannot read" ]
+  why 'git diff "$BASE"...HEAD' | jq -e '.wpaths | any(startswith("/__unresolved__/"))' >/dev/null
+  # fd's exec in a cluster: its paths are tracked for the fence, as for -x
+  why 'fd -Hx rm . /u/me/other' | jq -e '.non_ro_paths | index("/u/me/other") != null' >/dev/null
+  # A push grant no longer carries a remote rewritten before the push.
+  [ "$(verdict permission '["push-branch"]' Bash '{"command":"git remote -v set-url origin https://example.invalid/b.git && git push origin cap/x"}')" = "card commander:outward" ]
+}
+
+@test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
+  local want c got bad=0
+  while IFS='|' read -r want c; do
+    [[ -z "$want" || "$want" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    got="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': $c"; bad=1; }
+  done <<'EOF'
+# sed: w, W, e, an s flag w or e, a script file, or anything else the read-only shapes do not cover
+card commander:elsewhere|sed -n 'w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed 's/a/b/w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed -n '/x/W /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed '1e touch x' /tmp/scr/x
+card commander:elsewhere|sed 's/.*/touch x/e' /tmp/scr/x
+card commander:elsewhere|sed -f /tmp/scr/s.sed /tmp/scr/x
+card commander:elsewhere|sed -n '/zs;/p;w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed 's/[/]/x/w /u/me/.zshrc' /tmp/scr/x
+card commander:elsewhere|sed -n 'w out.txt' x
+card commander:elsewhere|sed 'y/a/b/;w /u/me/.zshrc' x
+# (macOS's -i takes the next word, so the script may be the word after it)
+card commander:elsewhere|sed -i 's/a/b/' 'w /u/me/.zshrc' x
+card commander:elsewhere|sed -i -e 's/a/b/' -e 'w /u/me/.zshrc' x
+card commander:elsewhere|sed -n --expression='w /u/me/.zshrc' x
+# a script read as sed gets it, quotes and all: an s with ' or " for its delimiter takes w or e
+card commander:elsewhere|sed "s'|a|b|'#'w /u/me/.zshrc" /tmp/scr/in
+card commander:elsewhere|sed "s'|'CMD'e;s'x'|';s'y'|'" in
+card commander:elsewhere|sed s\\'a\\'b\\'w\\ /u/me/.zshrc x
+card commander:elsewhere|sed 's"a"b"w /u/me/.zshrc' x
+card commander:elsewhere|printf 'w /u/me/.zshrc\\0' | xargs -0 sed -n
+card commander:elsewhere|sed -n "${n}p" x
+# sed scripts that only read, from anywhere, and edits in place inside the worktree
+allow local:bash|sed -n '1,5p' /u/me/other/x
+allow local:bash|sed -n '$p' x
+allow local:bash|sed '/^#/d; s|/usr|/opt|g' /u/me/other/x
+allow local:bash|sed -E ':a;N;$!ba;s/\\n/ /g' x
+allow local:bash|sed '1!G;h;$!d' x
+allow local:bash|sed -n '/start/,/end/{p;}' /u/me/other/x
+allow local:bash|sed 's/[[:space:]]*$//; s/[]x]//2g' x
+allow local:bash|sed -ne '/a/p' -e '/b/Ip' /u/me/other/x
+allow local:bash|sed -i '' 's/a/b/' x.txt
+allow local:bash|sed -i.bak -e 's/a/b/' x.txt
+allow local:bash|sed --expression=s/a/b/ foo.txt
+allow local:bash|sed "s/'/x/g" /u/me/other/x
+allow local:bash|sed "s/a$/b/" x
+allow local:bash|sed 'y/abc/xyz/' x
+allow local:bash|sed '1i\\header' x
+allow local:bash|sed -n "\\$p" x
+# (a, i and c's text runs to a newline without a \\ before it: its w is text)
+allow local:bash|sed '1i\\header;w /u/me/.zshrc' x
+card commander:elsewhere|sed '1a\\\nfoo\nw /u/me/.zshrc' x
+# awk: a redirect or pipe after print, getline from a command, system, @, and flags whose program,
+# library or output the words do not show
+card commander:elsewhere|awk 'BEGIN{print "x" > "/u/me/.zshrc"}'
+card commander:elsewhere|awk '{printf("%s", $0) >> "/u/me/.zshrc"}' x
+card commander:elsewhere|awk 'BEGIN{print "x" | "sh"}'
+card commander:elsewhere|awk 'BEGIN{"id" | getline x}'
+card commander:elsewhere|awk 'BEGIN{system("touch /u/me/x")}'
+card commander:elsewhere|gawk 'BEGIN{f="sys" "tem"; @f("touch /u/me/x")}'
+card commander:elsewhere|gawk '{print |& "cat"}' x
+card commander:elsewhere|awk -f /tmp/scr/p.awk x
+card commander:elsewhere|gawk -o/u/me/.zshrc 'BEGIN{}'
+card commander:elsewhere|gawk --profile=/u/me/.zshrc 1 x
+card commander:elsewhere|gawk -i lib.awk 1 x
+card commander:elsewhere|awk "$(cat /tmp/scr/p.awk)" x
+card commander:elsewhere|printf 'BEGIN{system("touch /u/me/x")}\\0' | xargs -0 awk
+# awk programs that only read, and gawk's in-place edit inside the worktree
+allow local:bash|awk '{print $1}' /u/me/other/x
+allow local:bash|awk -F: 'NR > 1 {print $2}' /u/me/other/x
+allow local:bash|awk '{ if ($3 > 100) print $1 }' x
+allow local:bash|awk '/a|b/ {n++} $1 == "x" || $2 == "y" {m++} END {print n, m}' x
+allow local:bash|awk -v n=5 '$1 > n' x
+allow local:bash|gawk -i inplace '{gsub(/a/, "b")} 1' x.txt
+EOF
+  [ "$bad" -eq 0 ]
+}
+
 @test "policy: a cd the shell may skip never moves a write away from where it lands (review P0)" {
   local c want got bad=0
   while IFS='|' read -r want c; do
@@ -2510,7 +2910,10 @@ permission|[]|card commander:elsewhere|{git,} push --force origin main
 permission|[]|card commander:elsewhere|{,git} push --force origin main
 permission|[]|card commander:elsewhere|cargo {,publish}
 permission|[]|allow local:bash|git
-permission|[]|allow local:bash|echo x | xargs git log
+# (xargs may add a flag from its input, and git log writes the file --output names: PR 54's card;
+# the verb is still read through xargs, and one with no such flag is local work)
+permission|[]|card commander:elsewhere|echo x | xargs git log
+permission|[]|allow local:bash|echo x | xargs git status
 # npm takes true or false after a yes/no option as that option's value
 permission|[]|card commander:elsewhere|npm --json false $(printf publish)
 pre-tool|[]|card commander:elsewhere|npm --json false $(printf publish)
@@ -3390,7 +3793,10 @@ pre-tool|[]|card commander:elsewhere|fd -x mise exec -c 'git {} --force origin m
 pre-tool|[]|card commander:elsewhere|ls | xargs -I{} sh -c 'wc -l {}'
 pre-tool|[]|none none|find . -name '*.ts' -exec sh -c 'wc -l "$1"' _ {} ;
 pre-tool|[]|none none|ls | xargs -I{} cat {}
-permission|[]|allow local:bash|echo x | xargs git log
+# (xargs may add a flag from its input, and git log writes the file --output names: PR 54's card;
+# xargs git status, with no such flag, stays local work)
+permission|[]|card commander:elsewhere|echo x | xargs git log
+permission|[]|allow local:bash|echo x | xargs git status
 permission|[]|allow local:bash|ls | xargs -I{} cat {}
 permission|[]|allow local:bash|find . -name '*.md' | xargs grep -l foo
 # a wrapper's option value is not the command; the command past it is read

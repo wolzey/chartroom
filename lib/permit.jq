@@ -743,6 +743,12 @@ def git_sub:
   | {i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
       if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end)
   | {sub: ($a[.i] // ""), sargs: $a[(.i + 1):]};
+# The index in args of git's subcommand, past -C <path>, -c <k=v> and other global flags (as git_sub).
+def git_sub_at:
+  .args as $a
+  | {i: 0} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
+      if ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end)
+  | .i;
 # The indexes in args of the values verb_at skips before the verb (npm -w <pkg>, git -C <dir>).
 def val_at:
   .args as $a | .head as $h
@@ -925,7 +931,10 @@ def pm_builtins($h):
 # prog_word below.
 def infra_heads: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","pgcli","mycli","usql","litecli","ssh","scp","rsync","sftp","tsh","curl","wget","http","https","xh","httpie","docker","podman","nerdctl","skopeo","crane","buildah","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway","render","supabase","fastlane","sentry-cli","eas","expo","prisma","alembic","flyway","liquibase","atlas","goose","dbmate","sqlx","knex","kamal","cap","caprover","modal","sst","rclone","s3cmd","azcopy","jj","gt","just"];
 # Commands that only read: their paths may be anywhere (a secret's path was carded before this).
-def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","less","more","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
+# Those that can also write a file their words name (sort -o, uniq's second file) have that file
+# checked as a redirect's target is (ro_writes). Not less or more: `-o file`, or the same in $LESS,
+# copies their input to a file.
+def ro_heads: ["ls","cat","head","tail","wc","grep","egrep","fgrep","rg","ag","diff","cmp","comm","stat","file","du","df","tree","od","hexdump","xxd","strings","md5","md5sum","shasum","sha1sum","sha256sum","find","fd","which","type","basename","dirname","realpath","readlink","echo","printf","test","[","[[","]]","jq","yq","sort","uniq","cut","tr","awk","gawk","sed","paste","join","column","fold","nl","rev","tac","lsof","ps","pgrep","whoami","id","hostname","uname","sw_vers","nproc","date","sleep","pwd","true","false",":","export","unset","set","local","read","wait","exit","return","break","continue","shift","for","case","esac","in","done","fi","then","do","seq","bc","expr","uptime","git","gh","chartroom"];
 # Programs the policy knows beyond the read-only and local lists: the shell's own words.
 def known_heads: ["cd","pushd","popd","declare","typeset","readonly","source",".","eval","bash","sh","zsh","dash","ksh"];
 # Commands that change only their own paths, which must be inside the work roots.
@@ -1488,6 +1497,79 @@ def sh_scripts:
     (if any($x.w[]; split("/") | last | IN(shells[])) then range(0; $x.w | length) as $i | select($x.w[$i] == "<<<") | $x.v[$i] else empty end),
     (if $k < ($x.w | length) and $x.w[$k] == "eval" then $x.v[$k + 1:] | join(" ") else empty end);
 def unread_seg: {env: [], sudo: false, xargs: false, wrappers: [], path: "", head: "", args: [], redirs: [], ins: [], unread: true};
+# The read-only commands a flag can make write or run something (sort -o, sed's w, rg --pre). With
+# git and gh, the only commands whose words as written (seg_words) the policy reads (ro_writes,
+# gh_api_hidden): other commands skip them, so a long line of others stays quick (a launcher nested
+# 60 deep re-reads the rest of its line at each level).
+def ro_flag_heads: ["sort", "uniq", "xxd", "tree", "yq", "sed", "awk", "gawk", "find", "fd", "rg", "ag"];
+def word_heads: ro_flag_heads + ["git", "gh"];
+# A command's args as the shell passes them (vargs, its values: what the read-only tools' scripts
+# are read on) and as written, with their quotes (rargs, for what the shell will expand): the
+# group's last words past its redirects, as seg_cmd reads them. Neither when they do not line up.
+def seg_words($g):
+  (reduce range(0; $g.t | length) as $i ({r: [], v: [], skip: false};
+     $g.t[$i] as $t
+     | if .skip then .skip = false
+       elif ($t | test("^[0-9]*(>>?|<+)$")) then .skip = true
+       elif ($t | test("^[0-9]*(>>?[^>]|<[^<])")) then .
+       else .r += [$t] | .v += [$g.v[$i] // $t] end)) as $x
+  | (.args | length) as $n
+  | if ($x.r | length) >= $n and ($x.r[(($x.r | length) - $n):] | map(unq)) == .args
+    then . + {rargs: $x.r[(($x.r | length) - $n):], vargs: $x.v[(($x.v | length) - $n):]} else . end;
+# A word git takes as a revision in a $(git ...) below: no blank, quote, glob, $ or brace list or
+# range ({a,b}, {1..3}), and no -, ~ or = to start it.
+def git_rev_arg: "[A-Za-z0-9_.@:/](?:[A-Za-z0-9_.@^~:+/=-]|\\{[A-Za-z0-9-]*\\})*";
+# $(git merge-base A B), $(git rev-parse [--verify|-q|--short|--symbolic-full-name|--symbolic] X) and
+# $(git symbolic-ref [-q] HEAD): one SHA or a full ref name (refs/...), or what X says, or nothing. None
+# of it is an option, a blank or a glob. (A short ref name is not this: a branch may be named
+# --output=/path, which `git rev-parse --abbrev-ref HEAD` prints. And symbolic-ref only of HEAD,
+# which git never points outside refs/: `git symbolic-ref FOO` may print -o.)
+def git_sha_subs:
+  "\\$\\(git[ \\t]+(?:(?:merge-base(?:[ \\t]+--fork-point)?(?:[ \\t]+" + git_rev_arg + ")?"
+  + "|rev-parse(?:[ \\t]+(?:--verify|-q|--quiet|--short(?:=[0-9]+)?|--symbolic-full-name|--symbolic))*"
+  + ")[ \\t]+" + git_rev_arg + "|symbolic-ref(?:[ \\t]+(?:-q|--quiet))*[ \\t]+HEAD)[ \\t]*\\)";
+# $(git rev-parse --abbrev-ref X) and $(git symbolic-ref --short X): a ref's short name, which has no
+# blank or glob but may start with -.
+def git_name_subs:
+  "\\$\\(git[ \\t]+(?:rev-parse(?:[ \\t]+(?:--verify|-q|--quiet|--abbrev-ref(?:=(?:strict|loose))?))*[ \\t]+--abbrev-ref(?:=(?:strict|loose))?"
+  + "|symbolic-ref(?:[ \\t]+(?:-q|--quiet))*[ \\t]+--short)(?:[ \\t]+(?:-q|--quiet|--verify))*[ \\t]+" + git_rev_arg + "[ \\t]*\\)";
+# A word as written (rargs), as hidden_word reads it: one character for each of its own, where a
+# quoted character is _ (a - stays -), an expansion inside "..." is \u0002, and, with <refs>, a
+# git_sha_subs substitution is R and a git_name_subs one \u0002. A word that is only an unquoted
+# git_sha_subs substitution is \u0003: it may print nothing, and then it is no word at all.
+def word_mark($refs):
+  if $refs and test("\\A" + git_sha_subs + "\\z") then "\u0003"
+  else
+    (if $refs then gsub(git_sha_subs; "R") | gsub(git_name_subs; "\u0002") else . end)
+    | reduce scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\\\\[\\s\\S]|[\\s\\S]") as $q (""; . + (
+        if ($q | startswith("'")) and ($q | length) > 1 then ($q[1:-1] | gsub("[^-]"; "_"))
+        elif ($q | startswith("\\")) and ($q | length) > 1 then ($q[1:] | gsub("[^-]"; "_"))
+        elif ($q | startswith("\"")) and ($q | length) > 1 then ($q[1:-1] | gsub("\\\\[\\s\\S]"; "_") | gsub("\\$(?![\\s/]|\\z)|`"; "\u0002") | gsub("[^-\u0002]"; "_"))
+        else $q end))
+  end;
+# A word (rargs) that may hold anything: an expansion ($x, ${x}, $(...), `...`, zsh's $=x) outside
+# single quotes, any $ there but one before a blank, a / or the end, or a glob that a file's name can
+# make an option (*, ?, [...] at the start of the word or after its leading -). Used where any
+# expansion matters: git's words up to its subcommand, and gh's.
+def exp_word:
+  [scan("'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\\\\[\\s\\S]|[\\s\\S]")] as $p
+  | ($p | map(if startswith("'") or (startswith("\\") and length > 1) then empty elif startswith("\"") and length > 1 then (.[1:-1] | gsub("\\\\[\\s\\S]"; "_")) else . end) | join("")
+     | test("\\$(?![\\s/]|\\z)|`"))
+    or ((($p[0] // "") | IN("*", "?", "[", "-")) and ($p | map(select(test("^['\"\\\\]") | not)) | join("") | test("[*?]|\\[.*\\]")));
+# A word_mark the policy cannot read as an option or not: an unquoted expansion (it may split into
+# more words), a first character an expansion gives, an option whose name an expansion gives
+# (-"$x", --"$x"=1), or a glob that a file's name can make an option. A word whose first character
+# is a literal other than - is no option, and "..." never splits: "refs/$x", docs/*.md, a=$(...)
+# in quotes and $(git merge-base A B)..HEAD are read as they are.
+def hidden_mark:
+  test("\\$(?![\\s/]|\\z)|`")
+  or startswith("\u0002")
+  or (startswith("-") and (split("=")[0] | contains("\u0002")))
+  or ((.[0:1] | IN("*", "?", "[", "-")) and test("[*?]|\\[.*\\]"));
+# gh with a word that may hold anything (exp_word): `gh api --method "$(echo DELETE)" ...` (without
+# its words as written, any word with a $ or `).
+def gh_api_hidden:
+  if .rargs != null and (.rargs | length) == (.args | length) then any(.rargs[]; exp_word) else any(.args[]; test("[$`]")) end;
 # A line that may set a variable some way line_vars does not follow, from its read form and its
 # groups (<gs>): a group, subshell or compound command (if E=x is in a branch, E may be unset), a
 # builtin that assigns a name it is given or computes (read, export, printf -v, getopts, wait -p,
@@ -1537,7 +1619,7 @@ def segments($depth; $all):
   if type == "object" and has("lax") then [.lax | segments($depth; $all)[] | select(.unread != true or .head != "") | del(.unread)]
   elif type == "object" and has("t") then
     . as $g
-    | [.t | seg_cmd($g.v // []; $g.cx // {lv: {}, inh: null})] as $c
+    | [.t | seg_cmd($g.v // []; $g.cx // {lv: {}, inh: null}) | if (.head | IN(word_heads[])) then seg_words($g) else . end] as $c
     | .n as $nest
     | ($all or any(.t[]; sh_feed_word)) as $feeds
     # (a script a command runs in another directory or through a launcher, env -C dir sh -c '...',
@@ -1825,7 +1907,7 @@ def seg_classes:
       (if $h == "git" then (git_sub as $g
         | if $g.sub == "push" then {class: "outward", kind: "git-push", g: $g}
           elif $g.sub == "lfs" and (($g.sargs[0] // "") | IN("push", "lock", "unlock")) then {class: "outward", kind: "git-lfs-\($g.sargs[0])"}
-          elif $g.sub == "remote" and (($g.sargs[0] // "") | test("^(add|set-url|remove|rm|rename)$")) then {class: "outward", kind: "git-remote"}
+          elif $g.sub == "remote" and (([$g.sargs[] | select(startswith("-") | not)][0] // "") | test("^(add|set-url|remove|rm|rename)$")) then {class: "outward", kind: "git-remote"}
           elif ($g.sub | IN("send-email", "request-pull")) then {class: "outward", kind: "git-mail"}
           elif $g.sub == "config" and ($g.sargs | any(test("^--?(get|get-all|get-regexp|list|l|show-origin|show-scope|name-only)$")) | not) and (($g.sargs | map(select(startswith("-") | not)) | length) > 1 or ($g.sargs | any(test("^--(unset|unset-all|add|replace-all|edit|e|remove-section|rename-section)$"))))
             then {class: "controls", kind: "git config"}
@@ -1849,6 +1931,8 @@ def seg_classes:
         elif ($a0 | test("^(secret|variable)$")) then {class: "secrets", kind: "gh \($a0)"}
         elif ($a0 | test("^(gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache)$")) and ($a1 | test("^(create|edit|delete|add|remove|upload|close|item-add|item-edit|item-delete|link|unlink)$")) then {class: "outward", kind: "gh \($a0) \($a1)"}
         elif $a0 == "auth" and (($a1 | test("^(token|login|refresh|setup-git|switch)$")) or ($line | test("--show-token"))) then {class: "secrets", kind: "gh auth"}
+        # (a word the policy cannot read may be the method: --method "$(echo DELETE)")
+        elif $a0 == "api" and ($s | gh_api_hidden) then {class: "outward", kind: "gh api with a word the policy cannot read"}
         elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test("^(-f|-F|--field|--raw-field|--input)$|^--(field|raw-field|input)=")))) then {class: "outward", kind: "gh api write"}
         else empty end else empty end),
       (if $s | pm_publishes then {class: "outward", kind: "\($h) \([$s | verb_at[] | $s.args[.] | select(. != null and test(publish_verbs))] + [$a0] | first)"} else empty end),
@@ -2085,40 +2169,367 @@ def cloud_reads($segs): [$segs[] | select(.head | IN("kubectl", "gcloud")) | sel
 
 def git_readonly:
   git_sub as $g
+  | ([$g.sargs[] | select(startswith("-") | not)][0] // null) as $w1
   # (git told by --config-env to read its config from the environment, a pager or a hook among
   # it, is not only reading: git --config-env core.pager=X log.)
   | (.args | any(test("^--config-env(=|$)")) | not)
-  and (($g.sub | test("^(status|log|diff|show|blame|grep|ls-files|ls-tree|rev-parse|rev-list|describe|cat-file|shortlog|merge-base|for-each-ref|show-ref|reflog|name-rev|count-objects|version|help)$"))
+  and (($g.sub | test("^(status|log|diff|show|blame|grep|ls-files|ls-tree|rev-parse|rev-list|describe|cat-file|shortlog|merge-base|for-each-ref|show-ref|name-rev|count-objects|version|help)$"))
+    # (reflog's show, list or exists, or no subcommand: a flag or a ref first, which is show, as git
+    # reads a subcommand only there; never expire, delete, drop or a word that may be another)
+    or ($g.sub == "reflog" and (($g.sargs[0] // "-") as $r0 | ($r0 | startswith("-")) or ($r0 | IN("show", "exists", "list")) or ($r0 | test("^[a-z-]+$") | not)))
     or (($g.sub | IN("branch", "tag")) and ($g.sargs | map(select(startswith("-") | not)) | length) == 0
         and ($g.sargs | any(test("^-(d|D|m|M|c|C|f)$|^--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description)")) | not))
     or ($g.sub == "stash" and (($g.sargs[0] // "") | IN("list", "show")))
     or ($g.sub == "worktree" and (($g.sargs[0] // "") == "list"))
-    or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url"))));
+    # (remote's -v alone, show or get-url: `git remote -v set-url ...` sets the URL; and, as on main,
+    # only from a first word -v, show or get-url: `git remote --verbose` stays a card)
+    or ($g.sub == "remote" and (($g.sargs[0] // "-v") | IN("-v", "show", "get-url"))
+        and (($g.sargs | all(IN("-v", "--verbose"))) or (($w1 // "") | IN("show", "get-url")))));
 
+# find's actions that change files or run commands (GNU's -fprint0 among them).
+def find_writes: "^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$";
+# sed editing in place: -i (in a cluster too), macOS's -I, and --in-place or any prefix getopt
+# takes for it (--in, --i).
+def sed_in_place: "^-[a-zA-Z]*[iI]|^--i(n(-(p(l(a(c(e)?)?)?)?)?)?)?(=|$)";
 def seg_readonly:
   .head as $h | (ro_heads | index($h)) != null
-  and (.head != "find" or (.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$")) | not))
-  and (.head != "fd" or (.args | any(test("^(-x|-X|--exec|--exec-batch)$")) | not))
-  and (.head != "sed" or (.args | any(test("^-[a-zA-Z]*i|^--in-place")) | not))
+  and (.head != "find" or (.args | any(test(find_writes)) | not))
+  and (.head != "fd" or (.args | any(test("^-[A-Za-z]*[xX]|^--exec")) | not))
+  and (.head != "sed" or (.args | any(test(sed_in_place)) | not))
   and (((.head | IN("awk", "gawk")) | not) or (.args | any(test("inplace|system")) | not))
   and (.head != "git" or git_readonly)
   and (.head != "gh" or (gh_words as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
        | (($a0 | test("^(pr|issue|run|release|repo|workflow|search|status|label|cache|ruleset|project|gist)$")) and ($a1 | test("^(view|list|checks|diff|status|watch|download|ls)$")))
-         or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not))
+         or ($a0 == "api" and ((.args | join(" ")) | test("(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; "i") | not) and (gh_api_hidden | not))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
   and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")));
+
+# A command's words as GNU's getopt reads them, up to `--`: <short> the option letters that take a
+# value (glued, -ofile, or the next word: -o file, last in a cluster: -uo file), <long> the long
+# options that do (--output=file, --output file, or any prefix of the name: --out file).
+# {vals: [[option, value]], ops: [the index of each operand]}.
+def getopt($short; $long):
+  .args as $a
+  | reduce range(0; $a | length) as $i ({skip: false, end: false, vals: [], ops: []};
+      $a[$i] as $w
+      | if .skip then .skip = false
+        elif .end or $w == "-" or ($w | startswith("-") | not) then .ops += [$i]
+        elif $w == "--" then .end = true
+        elif ($w | startswith("--")) then
+          ($w[2:] | split("=")[0]) as $k | ($w | contains("=")) as $eq
+          | (if $eq then ($w | sub("^[^=]*="; "")) else ($a[$i + 1] // "") end) as $v
+          | [$long[] | select(startswith($k))] as $m
+          | if ($m | length) == 0 then . else .vals += [$m[] | ["--" + ., $v]] | .skip = ($eq | not) end
+        else
+          ($w[1:] | split("")) as $cs
+          | (first(range(0; $cs | length) as $j | select(any($short[]; . == $cs[$j])) | $j) // null) as $j
+          | if $j == null then .
+            else ($w[($j + 2):]) as $g
+              | .vals += [["-" + $cs[$j], (if $g != "" then $g else ($a[$i + 1] // "") end)]] | .skip = ($g == "") end
+        end)
+  | {vals, ops};
+
+# sed's scripts: -e's, or else the first word that is no option, as GNU reads the words and as
+# macOS does (no option past the first file; -i and -I take the next word: -i '' 's/a/b/' x; a
+# long option is an error there). null for -f's file, a script the words do not show.
+def sed_scripts:
+  .args as $a
+  | getopt(["e", "f", "l"]; ["expression", "file", "line-length"]) as $g
+  | (reduce range(0; $a | length) as $i ({skip: false, end: false, e: [], op: null};
+       $a[$i] as $w
+       | if .end or .skip then .skip = false
+         elif $w == "--" then .end = true | .op = ($a[$i + 1] // null)
+         elif $w == "-" or ($w | startswith("-") | not) then .end = true | .op = $w
+         elif ($w | startswith("--")) then .end = true | .dead = true
+         else ($w[1:] | split("")) as $cs
+           | (first(range(0; $cs | length) as $j | select($cs[$j] | IN("e", "f", "i", "I")) | $j) // null) as $j
+           | if $j == null then .
+             else ($w[($j + 2):]) as $v
+               | .skip = ($v == "")
+               | if $cs[$j] == "e" then .e += [if $v == "" then ($a[$i + 1] // "") else $v end]
+                 elif $cs[$j] == "f" then .e += [null] else . end end
+         end)) as $b
+  | ($g.vals | map(select(.[0] | IN("-e", "--expression", "-f", "--file")))) as $ge
+  | [($ge[] | if .[0] | IN("-f", "--file") then null else .[1] end),
+     (if ($ge | length) == 0 and ($g.ops | length) > 0 then $a[$g.ops[0]] else empty end),
+     (if $b.dead then empty else $b.e[], (if ($b.e | length) == 0 and $b.op != null then $b.op else empty end) end)];
+# A sed script that only reads: commands from p, d, q, =, n, N, g, G, h, H, x, l, z, F, {}, labels
+# and branches, and s/re/new/ with flags g, p, i, I, m, M or a number, each after an address (a line,
+# $, /re/, first~step, a range, !). Never w, W, e, r, R, a, i, c, y or an s flag w or e, which write,
+# run or read a file. A bracket in a regex holds no delimiter, backslash or nested bracket but
+# [:class:], so GNU's sed and macOS's (which reads [/] as one) end the regex at the same place.
+def sed_reads:
+  ("(?:\\\\[^\\n]|\\[\\^?\\]?(?:\\[:[a-z]+:\\]|[^\\]\\[\\\\\\n/])*\\]|[^\\\\\\[\\n/])*") as $re
+  | ("(?:[0-9]+(?:~[0-9]+)?|\\$|/" + $re + "/[IM]*)") as $a1
+  | ("(?:[0-9]+|\\$|/" + $re + "/[IM]*|[+~][0-9]+)") as $a2
+  | ("s(?<d>[^\\\\\\n\\[\\]A-Za-z0-9 \\t])"
+     + "(?:\\\\[^\\n]|\\[\\^?\\]?(?:\\[:[a-z]+:\\]|(?!\\k<d>)[^\\]\\[\\\\\\n])*\\]|(?!\\k<d>)[^\\\\\\[\\n])*\\k<d>"
+     + "(?:\\\\[\\s\\S]|(?!\\k<d>)[^\\\\\\n])*\\k<d>[gpiImM0-9]*") as $s
+  # y/abc/xyz/, and a, i or c's text, which runs to a newline without a \ before it
+  | ("y(?<e>[^\\\\\\n])(?:\\\\[^\\n]|(?!\\k<e>)[^\\\\\\n])*\\k<e>(?:\\\\[^\\n]|(?!\\k<e>)[^\\\\\\n])*\\k<e>") as $y
+  | ("[aic](?:[^\\\\\\n]|\\\\[\\s\\S])*") as $text
+  | ("(?:#[^\\n]*|\\}|:[ \\t]*[A-Za-z0-9_.]+|(?:" + $a1 + "(?:[ \\t]*,[ \\t]*" + $a2 + ")?)?(?:[ \\t]*!)?[ \\t]*"
+     + "(?:" + $s + "|" + $y + "|" + $text + "|[pPdDnNgGhHxzF=]|[qQl](?:[ \\t]*[0-9]+)?|[btT](?:[ \\t]*[A-Za-z0-9_.]+)?|\\{))") as $cmd
+  # (each command atomic and each separator possessive: no backtracking to try on a long script)
+  | test("\\A[ \\t\\n;]*+(?:(?>" + $cmd + ")[ \\t\\n;]*+)*\\z");
+# An awk program that may write or run something: print or printf to a file (>) or a command (|),
+# a command's output into getline, system(), gawk's coprocess (|&) and indirect calls (@f, which
+# can name system), or a flag whose program, library or output file the words do not show (-f,
+# -E, -i other than inplace, -l, -o, -p, -d, -D and their long names). Read on the text with the
+# shell's quotes gone, so a literal | or > printed after print counts too.
+def awk_writes:
+  .args as $a
+  | any(range(0; $a | length) as $i | $a[$i] as $w
+      | if ($w | test("\\A--.")) then
+          ($w[2:] | split("=")[0]) as $k
+          | $k != "" and any(("file", "exec", "include", "load", "pretty-print", "profile", "dump-variables", "debug"); startswith($k))
+            and ((($k | test("\\Ainc")) and (($w | sub("\\A[^=]*=?"; "") | if . == "" then ($a[$i + 1] // "") else . end) | test("\\Ainplace(\\.awk)?\\z"))) | not)
+        elif ($w | test("\\A-[^-]")) then
+          ($w[1:] | split("")) as $cs
+          | (first(range(0; $cs | length) as $j | select($cs[$j] | IN("b", "c", "C", "g", "h", "I", "k", "M", "n", "N", "O", "P", "r", "s", "S", "t", "V") | not) | $j) // null) as $j
+          | $j != null and ($cs[$j] | IN("F", "v", "e", "L") | not)
+            and ($cs[$j] != "i" or ((($w[($j + 2):]) | if . == "" then ($a[$i + 1] // "") else . end) | test("\\Ainplace(\\.awk)?\\z") | not))
+        else false end)
+  or ($a | join("\n") | test("system|@|\\|&|print[\\s\\S]*?(>|(?<!\\|)\\|(?!\\|))") or (test("getline") and test("(?<!\\|)\\|(?!\\|)")));
+
+# The files a command on the read-only list writes through its own words, each checked as a
+# redirect's target is (in the work roots, never a control file): sort's -o and -T; uniq's or
+# xxd's second file, and every word past their first (macOS reads `uniq in -c` as two files);
+# tree's -o; yq's files when it edits in place; git's --output; gh's download -D and -O.
+# /__unresolved__/(<what>)/<head>, under no root, is a write the words do not show (unres_kind): the file xargs adds to
+# uniq, xxd or yq -i, yq --split-exp's files (named by an expression), tree -R's page in each
+# directory, a sed script or awk program that may write or run something (sed_reads, awk_writes,
+# read on the words' values: `sed "s'a'b'w f"` is an s with ' for its delimiter), and a flag that
+# runs a program: rg --pre, --pre-glob or --hostname-bin, sort --compress-program, git grep -O
+# with no command, git -c, --config-env or --exec-path or a GIT_ variable set on it, fd's -x or -X
+# in a form the carrier reading does not take, ag --pager.
+# Read on the words with the line's variables in place (`F=-o; sort $F ...`).
+def ro_writes_named:
+  .head as $h | .args as $a | ("/__unresolved__/(write)/" + $h) as $unk
+  | ("/__unresolved__/(flag)/" + $h) as $flag | ("/__unresolved__/(script)/" + $h) as $script | ("/__unresolved__/(run)/" + $h) as $run
+  | if $h == "sort" then
+      getopt(["k", "o", "S", "t", "T"]; ["key", "output", "buffer-size", "field-separator", "temporary-directory", "files0-from", "random-source", "compress-program", "batch-size", "parallel"]).vals as $v
+      | [$v[] | select(.[0] | IN("-o", "--output", "-T", "--temporary-directory")) | .[1]]
+        + (if any($v[]; .[0] == "--compress-program") then [$run] else [] end)
+    elif $h == "uniq" then
+      (getopt(["f", "s", "w"]; ["skip-fields", "skip-chars", "check-chars"]).ops[0]) as $f
+      | (if $f == null then [] else $a[($f + 1):] end) + (if .xargs then [$flag] else [] end)
+    elif $h == "xxd" then
+      # xxd reads one option a word, its value the next word (-c 8, -cols 8, --cols 8) or glued (-c8).
+      (first(foreach range(0; $a | length) as $i ({skip: false, end: false, hit: null};
+          if .skip then .skip = false
+          elif .end or $a[$i] == "-" or ($a[$i] | startswith("-") | not) then .hit = $i
+          elif $a[$i] == "--" then .end = true
+          else .skip = ($a[$i] | sub("^--"; "-") | IN("-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name", "-o", "-s", "-seek", "-R")) end;
+          .hit | select(. != null))) // null) as $f
+      | (if $f == null then [] else $a[($f + 1):] end) + (if .xargs then [$flag] else [] end)
+    elif $h == "tree" then
+      # Each letter of a cluster that takes a value takes the next word not yet taken (-oL f 2), and
+      # a long option that takes one, without its =, the next word (--charset -L: -L is the charset;
+      # tree reads the name from the start of the word, so --charsetX is --charset too).
+      reduce range(0; $a | length) as $i ({skip: 0, end: false, out: []};
+        $a[$i] as $w
+        | if .skip > 0 then .skip -= 1
+          elif .end or $w == "-" or ($w | startswith("-") | not) then .
+          elif ($w | startswith("--") and $w != "--") then
+            .skip = (first(("charset", "filelimit", "timefmt", "sort", "compress", "gitfile", "infofile", "hintro", "houtro", "scheme", "authority") as $n
+                       | select($w[2:] | startswith($n)) | if $w[(2 + ($n | length)):(3 + ($n | length))] == "=" then 0 else 1 end) // 0)
+          elif $w == "--" then .end = true
+          else ($w[1:] | split("")) as $cs | [$cs[] | select(IN("P", "I", "L", "o", "H", "T"))] as $vl
+            | .out += [range(0; $vl | length) as $k | select($vl[$k] == "o") | ($a[$i + 1 + $k] // "")]
+              + (if ($cs | index("R")) != null then [$unk] else [] end)
+            | .skip = ($vl | length) end)
+      | .out
+    elif $h == "yq" then
+      (($a | index("--")) // ($a | length)) as $dd
+      | if ($a[:$dd] | any(test("^-[A-Za-z]*s|^--split-exp"))) then [$unk]
+        elif ($a[:$dd] | any(test("^-[A-Za-z]*i|^--(inplace|in-)"))) then
+          [$a[:$dd][] | select(startswith("-") | not)] + $a[($dd + 1):] + (if .xargs then [$flag] else [] end)
+        else [] end
+    elif $h == "sed" or $h == "awk" or $h == "gawk" then
+      (if .vargs != null and (.vargs | length) == ($a | length) then .args = .vargs else . end)
+      | if (if $h == "sed" then (sed_scripts | any(. == null or (sed_reads | not))) else awk_writes end) then [$script] else [] end
+    elif $h == "rg" then
+      if any($a[]; test("^--(pre|pre-glob|hostname-bin)(=|$)")) then [$run] else [] end
+    elif $h == "fd" then
+      # (the command after an exact -x, -X, --exec or --exec-batch, up to a ;, main's carrier
+      # reading takes as typed (exec_spans), so its card names it: fd -x git push is outward. The
+      # mark is for an exec flag it does not read: a bundle, -Hx, or --exec=...)
+      (reduce range(0; $a | length) as $i ({in: false, hit: false};
+         if .in then (if $a[$i] == ";" then .in = false else . end)
+         elif ($a[$i] | IN("-x", "-X", "--exec", "--exec-batch")) then .in = true
+         elif ($a[$i] | test("^-[A-Za-z]*[xX]|^--exec")) then .hit = true
+         else . end)).hit as $hit
+      | if $hit then [$run] else [] end
+    elif $h == "ag" then
+      if any($a[]; test("^--pag(e(r)?)?(=|$)")) then [$run] else [] end
+    elif $h == "git" then
+      # (after git's own -C <dir>, which it runs in, a relative --output is in <dir>)
+      ({i: 0, d: null} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
+          if $a[.i] == "-C" then (($a[.i + 1] // "") as $c | .d = (if $c == "" then .d elif .d == null or ($c | test("\\A[/~]")) then $c else .d + "/" + $c end)) | .i += 2
+          elif ($a[.i] | IN("-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end) | .d) as $cd
+      | [range(0; $a | length) as $i | $a[$i]
+         | if . == "--output" then ($a[$i + 1] // "") elif startswith("--output=") then ltrimstr("--output=") else empty end
+         | if $cd == null or test("\\A[/~]") then . else $cd + "/" + . end]
+        # (git that does more than read has its own checks for these, and its grants)
+        + (if git_readonly
+              and ((.env | any(startswith("GIT_") and (test("^GIT_PAGER=(cat)?$") | not)))
+                   or ($a[:git_sub_at] | any(test("^(-c|--config-env|--exec-path)")))
+                   # (a command given in the word, -O<cmd>, -iO<cmd> or --open-files-in-pager=<cmd>,
+                   # main's carrier reading takes as typed (git_carriers), so its card names it; the
+                   # mark is for a pager it does not read: -O alone, a bundle such as -3O..., or the
+                   # long option with no command)
+                   or (git_sub as $g | $g.sub == "grep"
+                       and ($g.sargs | any(
+                             (test("^-[A-Za-z0-9]*O") and ((test("^-[A-Za-z]*O") and (sub("^-[A-Za-z]*?O"; "") != "")) | not))
+                             or (sub("=.*$"; "") as $k | ($k | length) >= 4 and ("--open-files-in-pager" | startswith($k))
+                                 and ((contains("=") and (sub("^[^=]*="; "") != "")) | not))))))
+           then [$run] else [] end)
+    elif $h == "gh" and ((gh_words[1] // "") == "download") then
+      [range(0; $a | length) as $i | $a[$i]
+       | if test("^--(dir|output)$") then ($a[$i + 1] // "")
+         elif test("^--(dir|output)=") then sub("^--[a-z]+="; "")
+         elif test("^-[A-Za-z]*[DO]") then (sub("^-[A-Za-z]*?[DO]=?"; "") as $g | if $g == "" then ($a[$i + 1] // "") else $g end)
+         else empty end]
+    else [] end;
+# git's subcommands that take --output, and grep's -O (with ro_flag_heads, above, and gh only to
+# download: the read-only commands a flag can make write or run something).
+def git_flag_subs: ["diff", "diff-tree", "diff-index", "diff-files", "log", "show", "whatchanged", "blame", "annotate", "grep", "rev-list", "shortlog", "reflog", "stash", "format-patch", "range-diff"];
+# ... and, for one of those, a write the words do not show: xargs may add the flag from its input
+# (`echo -o ~/.zshrc | xargs sort`, `xargs -I{} sort -o {}`), as may a word the policy cannot read
+# (`sort $(echo -o) ~/.zshrc`; for git, one naming its subcommand, or for git that only reads one
+# before it: git that does more already cards a word it cannot read). Without its
+# quoted text (a command the reader built itself), any word with a $ or ` counts.
+def ro_writes:
+  ro_writes_named as $w | .head as $h | .args as $a
+  | ("/__unresolved__/(flag)/" + $h) as $flag
+  # (only word_heads may hide one: for others the words are not read)
+  | (if ($h | IN(word_heads[]) | not) then []
+     elif .rargs != null and (.rargs | length) == ($a | length) then
+       (.refs == true) as $refs | .rargs as $r | (if $h == "git" then git_sub_at else -1 end) as $gk
+       | (if $h == "git" then val_at else [] end) as $va
+       | ($r | map(word_mark($refs))) as $m
+       | [range(0; $r | length) as $i
+          # (gh's words, and sed's or awk's, whose script is read as text: any expansion)
+          | if ($h | IN("gh", "sed", "awk", "gawk")) then ($r[$i] | exp_word)
+            else ($m[$i] | hidden_mark)
+              # (a word of nothing moves the next into the value of the option before it)
+              or ($h != "git" and $m[$i] == "\u0003" and $i > 0 and ($m[$i - 1] | startswith("-")))
+              # (uniq and xxd write their second file: a glob may name more than one)
+              or (($h | IN("uniq", "xxd")) and ($m[$i] | test("[*?]|\\[.*\\]")))
+            end]
+       # git's words up to its subcommand: any expansion (git $(echo -c) ..., git pu"$x"), but for
+       # an option's value (val_at: git -C "$DIR" status), which a value the policy cannot read
+       # as one word already cards (valx)
+       | if $h == "git" then [range(0; $r | length) as $i | if ($i | IN($va[])) then false elif $i <= $gk then ($r[$i] | exp_word) else .[$i] end] else . end
+     else [$a[] | test("[$`]")] end) as $hw
+  | (if $h == "git" then
+       git_sub_at as $k
+       | (.xargs or any($hw[]; .))
+         and (($hw[$k] // false) or (git_readonly and (any($hw[:$k][]; .) or (git_sub.sub | IN(git_flag_subs[])))))
+     elif $h == "gh" then (.xargs or any($hw[]; .)) and ((gh_words[1] // "") == "download")
+     else (.xargs or any($hw[]; .)) and ($h | IN(ro_flag_heads[])) end) as $hide
+  | $w + (if ($hide or (.xargs and ($w | length) > 0)) and ($w | any(. == $flag) | not) then [$flag] else [] end);
+# What a marker of ro_writes says the policy could not read, as a card says it; null for any other path.
+def unres_kind:
+  (capture("^/__unresolved__/\\((?<t>[a-z]+)\\)/") | {flag: "a flag the policy cannot read", script: "a script the policy cannot read",
+     run: "a flag that runs a program", write: "a write the policy cannot read"}[.t]) // null;
+# A command whose words write only where a redirect may on a line an "always" covers: nowhere, or a
+# device (/dev/null).
+def ro_writes_plain: ro_writes | all(IN(dev_roots[]) or startswith("/dev/fd/"));
 
 def mutating: ["rm","mv","cp","ln","chmod","tee","touch","mkdir","rmdir","patch","sed","perl"];
 
 # $VAR and ${VAR} replaced by the values a line assigned before (S=/tmp/x; cat $S/a), $HOME and
 # $PWD; what is left with a $ in it is not trusted.
-def expand_vars($v): reduce ($v | keys[]) as $k (.; if $v[$k] == null then . else gsub("\\$\\{?" + $k + "\\}?(?![A-Za-z0-9_])"; $v[$k]) end);
+# (${N}p is 5p: a brace ends the name, so the next character may be one a name holds)
+def expand_vars($v): reduce ($v | keys[]) as $k (.; if $v[$k] == null then . else gsub("\\$(?:\\{" + $k + "\\}|" + $k + "(?![A-Za-z0-9_]))"; $v[$k]) end);
 # (A value may hold newlines: `X="a<newline>b"`. A word that is no assignment changes nothing.)
 def assign($v; $kv):
   ([$kv | capture("^(?<k>[A-Za-z_][A-Za-z0-9_]*)=(?<v>[\\s\\S]*)$")] | first) as $a
   | if $a == null then .
-    elif ($a.v | test("`|\\$\\(")) then .[$a.k] = null else .[$a.k] = ($a.v | expand_vars($v)) end;
-
+    # (a git_sha_subs substitution is kept apart, under \u0001<name>, for word_vars alone)
+    elif ($a.v | test("`|\\$\\(")) then .[$a.k] = null | .["\u0001" + $a.k] = (if ($a.v | test("\\A" + git_sha_subs + "\\z")) then $a.v else null end)
+    else .[$a.k] = ($a.v | expand_vars($v)) | .["\u0001" + $a.k] = null end;
+# The names a command may give a value the line does not show (for, select, read, printf -v,
+# mapfile, getopts, let, unset, and declare, typeset or local with a flag: -n makes a name another's)
+# lose what the line assigned them before. A sourced file or eval may set any: all are lost.
+def var_sets:
+  .head as $h | .args as $a
+  | if ($h | IN("for", "select", "read", "mapfile", "readarray", "getopts", "unset", "vared", "zparseopts", "wait")) then [$a[] | select(test("^[A-Za-z_][A-Za-z0-9_]*$"))]
+    elif ($h | IN("declare", "typeset", "local")) then
+      (if ($a | any(test("^[-+]"))) then [$a[] | capture("^(?<n>[A-Za-z_][A-Za-z0-9_]*)(=|$)").n] else [$a[] | select(test("^[A-Za-z_][A-Za-z0-9_]*$"))] end)
+    elif $h == "let" then [$a[] | scan("[A-Za-z_][A-Za-z0-9_]*")]
+    elif ($h | IN("printf", "print")) then [range(0; $a | length) as $i | $a[$i] | if . == "-v" then ($a[$i + 1] // empty) elif test("^-v[A-Za-z_]") then .[2:] else empty end]
+    else [] end;
+def forget($s):
+  if ($s.head | IN(".", "source", "eval")) then map_values(null)
+  else reduce ($s | var_sets[]) as $n (.; .[$n] = null | .["\u0001" + $n] = null) end;
+# The variables of <sure> (sure_names) whose value is a word as written (not empty, and no blank,
+# glob, quote, paren or expansion) or a git_sha_subs substitution: what a word that holds one is.
+def word_vars($sure):
+  . as $v
+  | reduce ($sure[] | select($v[.] != null or ($v["\u0001" + .] // null) != null)) as $k ({};
+      if ($v["\u0001" + $k] // null) != null then .[$k] = $v["\u0001" + $k]
+      elif ($v[$k] | type) == "string" and ($v[$k] | test("\\A[^\\s*?\\[\\]()$`'\"\\\\]+\\z")) then .[$k] = $v[$k]
+      else . end);
+# Heads that never set a variable of the line's shell: the read-only tools but the builtins among
+# them that may (printf -v, read, export, set -A, wait -p, zsh's test and [[ evaluating arithmetic,
+# a loop, and stat, a zsh builtin with -A once zsh/stat is loaded), and cd, which sets only PWD and
+# OLDPWD (shell_names).
+def sure_heads:
+  (ro_heads - ["printf", "export", "unset", "set", "local", "read", "wait", "exit", "return", "break", "continue", "shift", "for", "case", "esac", "in", "done", "fi", "then", "do", "test", "[", "[[", "]]", "stat"])
+  + ["", "cd"];
+# Names the shell sets on its own (`_` after every command, PWD on cd, REPLY on read, ...).
+def shell_names:
+  ["_", "PWD", "OLDPWD", "REPLY", "OPTARG", "OPTIND", "IFS", "SECONDS", "RANDOM", "SRANDOM", "LINENO", "HISTCMD", "COLUMNS", "LINES", "BASH_REMATCH", "MATCH", "MBEGIN", "MEND", "EPOCHSECONDS", "EPOCHREALTIME", "BASHPID", "PPID", "UID", "EUID", "SHLVL", "ERRNO", "TTYIDLE", "STATUS", "ARGV", "PIPESTATUS"];
+# The names whose value the line's tracking is sure of where they are used, for rule (b): ones the
+# line assigns once, in a command of their own at the start of a list (the line's start, or after ;
+# or a newline) that runs in the line's shell (no | or & after it), to a value with no $ but a whole
+# git_sha_subs substitution; and HOME and the like when the line assigns none. "Once" is read from
+# the text: any NAME=, NAME+= or NAME[...]= anywhere (in a quote, a $(...), a trap's text, another
+# letter case for zsh's tied path/PATH) counts. None on a line where something else may set one:
+# - a command other than a read-only tool that sets nothing (sure_heads);
+# - a group, a subshell, a function, a loop, an if or a case, whose bodies may run or not
+#   (`false && F=x`, `(F=x)`, `F=x | true`, `if ...; then F=x; fi` leave F as it was);
+# - ${F:=x}, ${F::=x}, bash's ${ cmd; }, arithmetic ($((F=1)), ((...)), $[...]) and an array or
+#   element assignment (=(...), A[i]=x, whose subscript is arithmetic).
+def sure_names($cmd; $segs):
+  def sets($n): [$cmd | match("(?<![A-Za-z0-9_])" + $n + "(?:\\[[^\\]]*\\])?\\+?="; "gi")] | length;
+  ($cmd | sh_read | sh_groups) as $gs
+  | if ($gs | any(.sep | test("[(){}`]")))
+       or ($gs | any((.t[0] // "") | IN("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "case", "esac", "for", "select", "function", "coproc", "{", "}", "!")))
+       or ($segs | any((.head // null) as $h | ($h | IN(sure_heads[])) | not))
+       or ($cmd | test("\\$\\(\\(|\\(\\(|\\$\\[|\\$\\{[^}]*=|\\$\\{[\\s|]|=\\(|[A-Za-z_][A-Za-z0-9_]*\\[[^\\]]*\\]\\+?="))
+    then []
+    else
+      [range(0; $gs | length) as $j | $gs[$j] as $g | ($gs[$j + 1].sep // "") as $next
+       | select(($g.sep | test("\\A;?\\n*\\z")) and ($next | test("\\A(;|&&|\\|\\|)?\\n*\\z")) and ($g.t | length) > 0
+                and ($g.t | all(test("\\A[A-Za-z_][A-Za-z0-9_]*=") and (capture("\\A[A-Za-z_][A-Za-z0-9_]*=(?<v>[\\s\\S]*)\\z").v | (test("[$`]") | not) or test("\\A" + git_sha_subs + "\\z")))))
+       | $g.t[] | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k] as $gn
+      | ([$gn[] | select(sets(.) == 1)] + [("HOME", "CHARTROOM_HOME", "CR_HOME") | select(sets(.) == 0)])
+      | [.[] | select((ascii_upcase | IN(shell_names[])) | not)] | unique
+    end;
+# A line on which a word's variables (word_vars) and git's ref substitutions (git_sha_subs) read as
+# they look: one that defines no function (a function called later may set any variable, and one
+# named git prints what it likes).
+def line_words_ok: test("(^|[^A-Za-z0-9_$])function[ \\t]|[A-Za-z0-9_.:-][ \\t]*\\([ \\t]*\\)") | not;
+# A command's words with the line's variables in: args by expand_vars; with <ok> (line_words_ok, and
+# no IFS set on the line, which would split them), refs for word_mark, and each word as written
+# (rargs) by word_vars(<sure>), with its value (vargs) to match, but for one with a ' or a \ in it
+# (`S=/tmp/scr; sort -o $S/out x` reads its word as /tmp/scr/out; `N=5; sed -n "${N}p" x` as 5p).
+def seg_vars($vars; $ok; $sure):
+  .args |= map(expand_vars($vars))
+  | ($ok and ($vars | has("IFS") | not)) as $ok
+  | .refs = $ok
+  | if $ok and .rargs != null then
+      ($vars | word_vars($sure)) as $wv | (.vargs != null and (.vargs | length) == (.rargs | length)) as $hv
+      | [range(0; .rargs | length) as $i | .rargs[$i] as $r
+         | if ($r | test("['\\\\]")) or ($r | test("[$`]") | not) then {r: $r, v: (if $hv then .vargs[$i] else null end)}
+           else ($r | expand_vars($wv)) as $n
+             | {r: $n, v: (if $hv | not then null elif $n == $r then .vargs[$i] else ($n | gsub("\""; "")) end)} end] as $x
+      | .rargs = [$x[].r] | (if $hv then .vargs = [$x[].v] else . end)
+    else . end;
 # Which directories each command of a line may run in. For each of the line's first commands:
 # "start" for the first of a list (the line's start, or after ; & or a newline), "and" for one
 # joined to the one before by && alone, "no" past a list's first || or pipe. A cd at "start" or
@@ -2174,11 +2585,15 @@ def init_vars($R):
 # a non-readonly command or redirect actually runs there.
 def bash_local_wr($R; $covered; $wr):
   (.input.command // "") as $cmd
+  | ($cmd | line_words_ok) as $wok
   # (A soft command, what bare pnpm, yarn or bun or a launcher may run (launched), counts only by
   # the classes above the local rule when the policy does not list its program: a script name or
   # an unlisted tool stays local. One it lists (rw_heads: git, rm, curl, ...) meets its rules here
   # as if typed: npx git branch -D main is not local.)
-  | [(._bash.segs // ($cmd | segments))[] | select(((.soft // false) and (.head as $hd | rw_heads | index($hd)) == null) | not)] as $segs
+  | (._bash.segs // ($cmd | segments)) as $all_segs
+  | [$all_segs[] | select(((.soft // false) and (.head as $hd | rw_heads | index($hd)) == null) | not)] as $segs
+  # (a line with no $ has no word that reads a variable: skip reading the line again)
+  | (if ($cmd | test("[$]")) then sure_names($cmd; $all_segs) else [] end) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   # (a package a fetching launcher runs under a wrapper's name, npx time npm test: never local)
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0 and ($segs | all((.pkg // false) | not))
@@ -2189,10 +2604,13 @@ def bash_local_wr($R; $covered; $wr):
       # assignments: VAR=value on its own (not a VAR=value prefix, which its own words do not see),
       # or after export/declare/typeset/local/readonly
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs
-      # its redirects, with the line's variables
+      # its redirects, and the files a read-only command's words write (sort -o), with the line's
+      # variables
       | if (.ok | not) then .
-        elif ($s.redirs | any(expand_vars($vars) as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
+        elif (($s.redirs | map(expand_vars($vars))) + ($s | seg_vars($vars; $wok; $sure) | ro_writes)
+              | any(. as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
         # A command a grant covers runs where the task works, from every directory it may run in:
         # git and gh act on the repository there (push-branch, open-pr, merge-auto, comment-pr), so
@@ -2202,7 +2620,7 @@ def bash_local_wr($R; $covered; $wr):
           (if (($s.head | IN("git", "gh")) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
            elif ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
-          ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $s
+          ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $s
           | if false then .
       elif ($s.head | IN("cd", "pushd")) then
         ($s | cd_target($cmd | test("cdpath"; "i"))) as $d
@@ -2255,7 +2673,8 @@ def bash_local($R): bash_local($R; []);
 # The commander's "always" for a Bash line covers each of its commands by the program and its fixed
 # leading words (`gh run view:*`), not the whole line, so the next run with another id or flag
 # matches. It reads only plain lines: no $(...), backticks, < or >(...), redirects only to
-# /dev/null and the like, no VAR=value, sudo or xargs, and no shell or eval running a script.
+# /dev/null and the like, no VAR=value, sudo or xargs, and no shell or eval running a script; a
+# read-only command's own words write nowhere else either (sort -o, git diff --output: ro_writes).
 # Nor what the word reader could take for one command where the shell sees several: $'...',
 # a quote escaped outside quotes, ${...} other than a plain name, a wrapper given flags (env -S).
 def plain_line($cmd; $segs):
@@ -2264,7 +2683,8 @@ def plain_line($cmd; $segs):
   and ($segs | length) > 0
   and ($segs | all(.unread != true and (.valx // []) == [] and (.env | length) == 0 and (.sudo | not) and (.xargs | not) and .head != ""
                    and (.head | IN(shells[], "eval", "source", ".") | not)
-                   and (.redirs | all(IN(dev_roots[]) or startswith("/dev/fd/")))));
+                   and (.redirs | all(IN(dev_roots[]) or startswith("/dev/fd/")))
+                   and ro_writes_plain));
 # Read-only filters a pipe ends in: their name alone is the pattern (`grep:*`).
 # (Not rg, sort or uniq: `rg --pre`, `sort --compress-program` run a program; `sort -o`, `uniq in out` write.)
 def filters: ["grep", "egrep", "fgrep", "head", "tail", "wc", "cut", "tr", "jq", "column", "cat", "ls", "echo", "printf", "nl", "diff", "true"];
@@ -2497,6 +2917,8 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
 # (cd_steps), failing closed with /__unresolved__/... if one becomes unknown.
 def bash_tracked_writes($segs; $R):
   (.input.command // "") as $cmd
+  | ($cmd | line_words_ok) as $wok
+  | (if ($cmd | test("[$]")) then sure_names($cmd; $segs) else [] end) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   | work_roots($R) as $wr
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
@@ -2508,10 +2930,12 @@ def bash_tracked_writes($segs; $R):
       | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
       | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
-      | ($s | .path |= expand_vars($vars) | .args |= map(expand_vars($vars))) as $sx
-      | [ $s.redirs[] | expand_vars($vars) | . as $rp
-          | if ($rp | test("[$`]")) then "/__unresolved__/" + $rp
+      | ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $sx
+      # its redirects, and the files a read-only command's words write (sort -o)
+      | [ (($s.redirs[] | expand_vars($vars)), ($sx | ro_writes[] | if test("[$`]") then "/__unresolved__/(write)/" + . else . end)) | . as $rp
+          | if ($rp | test("[$`]")) and ($rp | startswith("/__unresolved__/") | not) then "/__unresolved__/" + $rp
             elif ($rp | startswith("/") or startswith("~/") or . == "~") then ($rp | resolve("/"; $R.user_home))
             elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $rp | resolve($c; $R.user_home))
             else "/__unresolved__/" + $rp end ] as $seg_redirs
@@ -2528,10 +2952,10 @@ def bash_tracked_writes($segs; $R):
                else "/__unresolved__/" + $ep end ]
          else [] end) as $seg_epaths
       | (if ($s.head | IN("rm", "mv", "cp", "ln", "chmod", "chown", "tee", "touch", "mkdir", "rmdir", "patch", "truncate", "dd", "install", "rsync", "tar", "unzip"))
-            or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
+            or ($s.head == "sed" and ($s.args | any(test(sed_in_place))))
             or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
-            or ($s.head == "find" and ($s.args | any(test("^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$"))))
-            or ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$"))))
+            or ($s.head == "find" and ($s.args | any(test(find_writes))))
+            or ($s.head == "fd" and ($s.args | any(test("^-[A-Za-z]*[xX]|^--exec"))))
          then
            [($sx | path_args[]), ($sx.args[] | select((startswith("-") or test("[[:space:]/]")) | not))]
            | unique
@@ -2667,7 +3091,9 @@ def decide:
                       | ($cmd | lc | contains(("~" + $rel) | lc)) or ($cmd | lc | contains(("~" + ($R.user_home | split("/") | last) + $rel) | lc)))))
            then [{class: "controls", kind: "chartroom's task store"}] else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any(work_roots($R)) | not)) then [{class: "elsewhere", kind: "a file outside the worktree"}] else [] end)
-        + (if ($redir | any(under_any(work_roots($R) + dev_roots) | not)) then [{class: "elsewhere", kind: "a write outside the worktree"}] else [] end)
+        + ([$redir[] | select(under_any(work_roots($R) + dev_roots) | not)] as $out
+           | [($out | map(select(unres_kind == null)) | if length > 0 then {class: "elsewhere", kind: "a write outside the worktree"} else empty end),
+              ($out | map(unres_kind | select(. != null)) | unique[] | {class: "elsewhere", kind: .})])
         # A value slot read as one word by $PWD, $(pwd) or $HOME (inh_ok): only while that
         # directory's path holds no blank or glob character, which would split it.
         + (if $tool == "Bash" and ((($cmd | test("\\$\\{?PWD|\\$\\(pwd|`pwd")) and (($R.cwd // "") | test("[[:space:]*?\\[]")))
@@ -2708,9 +3134,10 @@ def decide:
       ) as $rest
       | ([$q.always[]? | select(.tool == $tool and .words == null) | select(
           # A prefix or glob pattern covers one plain command only: never a line that chains,
-          # substitutes or redirects another command onto it (`npm test && git push ...`).
+          # substitutes or redirects another command onto it (`npm test && git push ...`), nor one
+          # whose own words write a file (`git diff --output=f`: ro_writes) as a redirect would.
           if $tool == "Bash" then (.pattern as $p
-            | ($cmd | test("[;&|`\n<>]|\\$\\(") | not) as $plain
+            | (($cmd | test("[;&|`\n<>]|\\$\\(") | not) and ($segs | all(ro_writes_plain))) as $plain
             | if ($p | endswith(":*")) then $plain and ($segs | length) == 1 and ($cmd == $p[:-2] or ($cmd | startswith($p[:-2] + " ")))
               elif ($p | contains("*")) then $plain and ($segs | length) == 1 and ($cmd | test("^" + ($p | split("*") | map(esc) | join(".*")) + "$"))
               else $cmd == $p end)
