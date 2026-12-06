@@ -76,15 +76,18 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   card does not cancel another. A late answer is delivered as a steer
   that starts "this may be late; the task has moved on" when that ask is no longer the open one;
   the worker can ignore it. A worker's card records the ask still open when it was posted, and a later progress or waiting line counts as moved on. A card posted from outside the worker records the row's current ask, and a progress or waiting line leaves that link in place. A card posted while an older
-  ask is still open moves to the next ask, so that ask shows once. A progress report, a
+  ask is still open moves to the next ask, so that ask shows once. Only a card the worker
+  posted is bound that way. A card posted from outside the worker while no ask is open stays
+  unlinked and is its own item. A progress report, a
   steer, or a new dispatch leaves it on the older ask. Once that card sits on the ask logged
   after it, a later ask does not take it. Every open, non-withdrawn card is on the desk
   once. A row folds at most one card, the one linked to that row's current ask. Any other
   open card on that task is its own item, and it keeps its own returns and its option order.
-  A card on a task in review is its own item, with its own controls, and the review row stays
-  for Accept. Accept still refuses while that card is open. A steer that moves past a
-  worker's typed card withdraws it. The record says superseded by that steer, with when and
-  which steer. The card leaves the desk and no longer blocks Accept. A dispatch does not
+  A typed card linked to a done ask folds onto the review row, shows once, and is not guessed.
+  The review row stays for Accept. Accept still refuses while a card is open. A steer withdraws a worker's typed card linked to a
+  strictly earlier ask. A sibling that shares the answered card's ask stays open. The record
+  says superseded by that steer, with when and which steer. The card leaves the desk and no
+  longer blocks Accept. A dispatch does not
   withdraw a card; that card stays open as its own item. When the task has no ask row, a
   card posted from outside the worker is its own item. A title-form or JSON card that names
   a task is its own item. A listed permission card carries that one card. A cold review's
@@ -92,14 +95,16 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   its own item even when it names a task. A worker's typed card with no link yet waits 60
   seconds before a push, or until its event links it, and it is pushed once. A progress
   report or a waiting line leaves the question and the one folded card on the row while the
-  task is still decision, blocked or failed. The row keeps its kind. Answering the last open
+  task is still decision, blocked or failed. Answering the last open
   card on a live row marks that row sent. Answering one while another card on the same ask
   is still open leaves the row on the card that is still open. Answering the card on a task
   in review records that card and leaves the review row up until the task is accepted. A
+  folded row takes its group from the declared type. Kind becomes approve when that type is
+  approve. A review row stays kind review, and a blocked row stays kind blocked. A
   blocked or failed line is a do even when the words look
   like a plan. Plan wording is a guessed approve only on a decision. An explicit class of
   plan is an approve and not a guess. An explicit human needs flag is not a guess. A card on its own uses decide
-  or approve as its kind. A report that says Need: is a guessed do. A decision that says
+  or approve as its kind. A report that says Need:, and has no typed card on that ask, is a guessed do. A decision that says
   Need:, and has no options, is not. Only an explicit
   marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
   or a trailing `RECOMMENDED`, one per question at most. An ask with

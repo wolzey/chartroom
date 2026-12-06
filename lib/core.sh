@@ -340,7 +340,8 @@ meta_set_json() { # <id> <key> <json value | "">
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
 # After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
-# (lib/ask.sh). A steer withdraws a worker's typed card it moves past. A dispatch, a nudge,
+# (lib/ask.sh). A steer withdraws a worker's typed card linked to a strictly earlier ask.
+# A sibling on the answered card's ask stays open. A dispatch, a nudge,
 # a comment and a progress line do not. A failure there is warned and the event stands:
 # the hook never writes another event.
 log_event() {

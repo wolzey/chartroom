@@ -113,6 +113,7 @@ def choose_options($text):
           | ($raw | sub("(?i)^\\(?(?:RECOMMENDED|recommended|preferred)\\)?[:,]?\\s+"; "")
                   | sub("(?i)\\s+\\((?:RECOMMENDED|recommended|preferred)\\)\\s*$"; "")
                   | sub("(?i)\\s+(?:RECOMMENDED|recommended|preferred)\\s*$"; "")) as $label
+          | ($label | sub("[;,.]\\s*$"; "") | sub("[.\\s]+$"; "")) as $label
           | {label: $label, rec: ($markrec or $lead or $trail), note: false} ]
         | sort_by(if .rec then 0 else 1 end)
       end
@@ -250,12 +251,14 @@ def fold_questions:
 # and a breaking task stays even when its card is listed.
 | ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
-# A typed card folds onto the ask it was posted for, except on a review row. A review row
-# never folds a card: until the review controls can show it, that card is its own desk item.
+# A typed card folds onto the ask it was posted for, including a review row's current ask.
 # A row folds at most one card, the one linked to its current ask (the oldest still open,
-# or the last when every one is answered). Answering a live row marks it sent. Any other
-# open, non-withdrawn card on that task is its own item, so it keeps its own returns and
-# its option order. An inbox card is its own item even when it names a task. A card linked
+# or the last when every one is answered). On that row the group, and kind where the app
+# keys on it, come from the declared type. A review row stays kind review, so Accept
+# remains, and the folded card is not guessed and is not also its own item. An untyped
+# review row still guesses. Answering a live row marks it sent. Any other open,
+# non-withdrawn card on that task is its own item, so it keeps its own returns and its
+# option order. An inbox card is its own item even when it names a task. A card linked
 # to the current ask of a task whose row is not on the desk stays off with that row. When a
 # listed permission card replaces the task row, it carries that same one card.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
@@ -266,7 +269,7 @@ def fold_questions:
        elif $ask == null then ($t.last_event // "")
        else ($ask.line | askline) end) as $raw
     | (if $ask == null then null else $ask.id end) as $ask_id
-    | (if $t.status == "review" or $ask_id == null then []
+    | (if $ask_id == null then []
        else [$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
          | sort_by([.asked_at // "", .id // ""])
        end) as $linked
@@ -289,9 +292,13 @@ def fold_questions:
          | {kind: $k, group: (if $k == "approve" then "approve" elif $ask.kind == "decision" then "decide" else "unblock" end),
             ref: $ask.id, card: $ask.id, text: $text, summary: ($text | cut(4000)), asked_at: $ask.line[0:20]} end) as $it
     | (if $decl.decl then
-         (if $it.kind == "approve" and $decl.ty != "approve"
+         ((if $it.kind == "approve" and $decl.ty != "approve"
              and (flag_of($raw; "class") == null) and (($raw | strip_flag) | plan_ask)
           then $it | .kind = "decide" | .group = "decide" else $it end)
+          | if .kind == "review" or .kind == "permission" then .
+            else (.group = group_of($decl.ty)
+              | if $decl.ty == "approve" then .kind = "approve" else . end)
+            end)
          + {questions: ($decl.cards | fold_questions),
             answer: (declared_answer($decl.card) | with_answered($decl.card)),
             card: $decl.card.id}

@@ -803,14 +803,15 @@ ask_between_moved() { # <file> <from-offset> <to-offset>
   ' "$1"
 }
 
-# The ask was just logged. An open card with no link, posted since the previous ask,
-# belongs to this event. A card that was stamped onto an older ask still open (nothing
-# moved past it) was declared for this event: it moves here, so the ask shows once. Once
-# it sits on the event logged after it, a later ask does not take it. A progress, a steer,
-# or a dispatch between the two asks leaves the card on the older one. A card posted from
-# outside the worker follows the same rule.
+# The ask was just logged. An open worker card with no link, posted since the previous
+# ask, belongs to this event. A worker card that was stamped onto an older ask still open
+# (nothing moved past it) was declared for this event: it moves here, so the ask shows
+# once. Once it sits on the event logged after it, a later ask does not take it. A
+# progress, a steer, or a dispatch between the two asks leaves the card on the older one.
+# A card posted from outside the worker is not bound here. One posted while no ask is
+# open stays unlinked.
 ask_bind_open() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id linked asked prev f thisoff foroff thistime fortime
+  local task="$1" evid="$2" cards card id linked asked prev f thisoff foroff thistime fortime by
   prev="$(ask_prev_ask_time "$task" "$evid" || true)"
   events_path "$task" || return 0
   f="$EVENTS_PATH"
@@ -821,6 +822,8 @@ ask_bind_open() { # <task> <ev-id>
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
+    by="$(jq -r '.asked_by // empty' <<<"$card")"
+    [[ "$by" == worker ]] || continue
     linked="$(jq -r '.for // empty' <<<"$card")"
     asked="$(jq -r '.asked_at // empty' <<<"$card")"
     if [[ -z "$linked" ]]; then
@@ -888,13 +891,15 @@ ask_record_steer_answer() { # <q-id> <via> <words>
   stamp_changed
 }
 
-# A steer moves past a worker's typed card linked to an earlier ask. Withdraw that card.
-# The record names this steer and when. It is not an answer. ASK_STEER_KEEP names the card
-# `steer --answers` will record after this, so that card stays open for the real answer.
-# A card with no link, and a card posted from outside the worker, stay open. A dispatch
-# does not come through here.
+# A steer withdraws a worker's typed card linked to a strictly earlier ask. It does not
+# withdraw a sibling that shares the answered card's ask. The record names this steer and
+# when. It is not an answer. ASK_STEER_KEEP names the card `steer --answers` will record
+# after this, so that card and every sibling on its ask stay open. A plain steer, with no
+# card kept, withdraws worker cards linked to an ask earlier than the steer. A card with
+# no link, and a card posted from outside the worker, stay open. A dispatch does not come
+# through here.
 ask_supersede_on_steer() { # <task>
-  local task="$1" cards card id by linked foroff soff f evid
+  local task="$1" cards card id by linked foroff soff f evid keepfor="" keepoff="" keepcard=""
   events_path "$task" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
@@ -905,6 +910,17 @@ ask_supersede_on_steer() { # <task>
   [[ "$soff" =~ ^[0-9]+$ ]] || return 0
   evid="ev-${task}-${soff}"
   cards="$(ask_open_typed "$task")" || return 1
+  # The app records the answer before it steers, so the kept card is no longer open.
+  if [[ -n "${ASK_STEER_KEEP:-}" ]]; then
+    keepcard="$(ask_posted_card "$ASK_STEER_KEEP" || true)"
+    if [[ -n "$keepcard" ]]; then
+      keepfor="$(jq -r '.for // empty' <<<"$keepcard")"
+    fi
+    if [[ "$keepfor" == ev-${task}-* ]]; then
+      keepoff="${keepfor##*-}"
+      [[ "$keepoff" =~ ^[0-9]+$ ]] || keepoff=""
+    fi
+  fi
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
     id="$(jq -r .id <<<"$card")"
@@ -915,16 +931,22 @@ ask_supersede_on_steer() { # <task>
     [[ "$linked" == ev-${task}-* ]] || continue
     foroff="${linked##*-}"
     [[ "$foroff" =~ ^[0-9]+$ ]] || continue
-    (( foroff < soff )) || continue
+    if [[ -n "$keepoff" ]]; then
+      [[ "$linked" == "$keepfor" ]] && continue
+      (( foroff < keepoff )) || continue
+    else
+      (( foroff < soff )) || continue
+    fi
     ask_withdraw "$id" "superseded by the steer $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
 }
 
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds an open card that was posted for it. Accept and close
-# withdraw every open typed card. A steer withdraws a worker's typed card it moves past,
-# and that withdraw is not an answer. A dispatch, a nudge, a comment and a progress line
-# do not settle one. The hook writes no event.
+# withdraw every open typed card. A steer withdraws a worker's typed card linked to a
+# strictly earlier ask, not a sibling on the answered card's ask, and that withdraw is
+# not an answer. A dispatch, a nudge, a comment and a progress line do not settle one.
+# The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in

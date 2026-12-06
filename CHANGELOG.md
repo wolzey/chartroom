@@ -142,15 +142,18 @@ are stable from 0.1.0.
   current ask, and a progress or waiting line leaves that link in place. A card posted before
   that ask is logged records the ask when it is logged, and not a later one. A card posted
   while an older ask is still open moves to the next ask, so that ask shows once.
+  Only a card the worker posted is bound that way. A card posted from outside the worker
+  while no ask is open stays unlinked and is its own item.
   A progress report, a steer, or a new dispatch leaves it on the older ask. Once that card
   sits on the ask logged after it, a later ask does not take it. Every open, non-withdrawn
   card is on the desk once. A row folds at most one card, the one linked to that row's
   current ask. Any other open card on that task is its own item, and it keeps its own
-  returns and its option order. A card on a task in review is its own item, with its own
-  controls, and the review row stays for Accept. Accept still refuses while that card is
-  open. A steer that moves past a worker's typed card withdraws it. The record says
-  superseded by that steer, with when and which steer. The card leaves the desk and no
-  longer blocks Accept. A dispatch does not withdraw a card; that card stays open as its
+  returns and its option order. A typed card linked to a done ask folds onto the review
+  row, shows once, and is not guessed. The review row stays for Accept. Accept still
+  refuses while a card is open. A steer
+  withdraws a worker's typed card linked to a strictly earlier ask. A sibling that shares
+  the answered card's ask stays open. The record says superseded by that steer, with when
+  and which steer. The card leaves the desk and no longer blocks Accept. A dispatch does not withdraw a card; that card stays open as its
   own item. A plain steer never records an answer, and a second-mate steer refuses
   `--answers`. A title-form or JSON card that names a task is its own item. A listed
   permission card carries that one card. An inbox card is its own item even when it names
@@ -171,10 +174,12 @@ are stable from 0.1.0.
   home, `waiting --on` leaves the flag token out of waiting_on, and accepting several finished
   tasks closes each one's typed cards. A flag counts only as a token right after the kind.
   A declared type beats plan-like wording. A typed ask from a worker on another machine
-  reaches the desk with that worker's events. The desk row keeps its kind (decide,
-  approve, blocked, review) and the type rides on the answer. A card on its own uses
-  decide or approve as its kind. Answering the card on a task in review records that card
-  and leaves the review row up. A report that says Need: is a guessed do. A
+  reaches the desk with that worker's events. A folded row takes its group from the
+  declared type. Kind becomes approve when that type is approve. A review row stays kind
+  review, and a blocked row stays kind blocked. The type rides on the answer. A card on
+  its own uses decide or approve as its kind. Answering the card on a task in review
+  records that card and leaves the review row up. A report that says Need:, and has no
+  typed card on that ask, is a guessed do. A
   decision that says Need:, and has no options, is not. Approving a typed approve card records the
   approval. A worker cannot post a typed card, positional or JSON, on another task or the inbox:
   a JSON card is refused when any question has a type, and whenever it is an inbox card. The
