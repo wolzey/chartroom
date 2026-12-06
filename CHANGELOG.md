@@ -284,7 +284,7 @@ are stable from 0.1.0.
     `npx -p eslint eslint .` stays local. A spec with a `:` before its first `/` (`npx github:o/r`,
     `npx https://host/x.tgz`, `npx git+https://host/r.git`, `npx -y git+ssh://host/r`, `npx file:../x`), and an
     `owner/repo` word with one `/`, which npm fetches from GitHub, was taken for a path in the worktree; it cards now
-    as a package the policy does not list. deno and go were uneven the same way: `deno run -A npm:<pkg>` read an
+    as a package the policy does not list, and so does such a spec after a listed name's `@` (`npx eslint@o/r .`). deno and go were uneven the same way: `deno run -A npm:<pkg>` read an
     unlisted package as local, and `deno run -A https://host/x.ts` and `go run example.com/x/cmd@latest` were allowed.
     `deno run npm:<pkg>` is now read as `npx <pkg>` is (`deno run -A npm:vite build`, allowed before, cards as
     `npx vite build` does), and a URL or `jsr:` spec for deno (`deno run`, or deno 2's `deno -A <url>` with no `run`),

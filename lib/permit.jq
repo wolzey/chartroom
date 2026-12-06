@@ -1034,7 +1034,11 @@ def hub_own: ["api", "browse", "ci-status", "compare", "create", "delete", "fork
 # first / (github:o/r, https://h/x.tgz, git+https://h/r.git, git+ssh://h/r, file:../x), or an
 # owner/repo word with one /, which npm reads as a GitHub repository (npx o/r fetches
 # github.com/o/r; hosted-git-info's shortcut). npm reads a word with more than one / as a path.
-def pkg_spec: test("^[^/]*:") or test("^[^:@%/\\s.~-][^:@%/\\s]*/[^:@\\s/%]+(#[\\s\\S]*)?$");
+# The spec after a name's @ is read the same way: npx eslint@o/r fetches github.com/o/r as eslint.
+def pkg_spec:
+  def gh_short: test("^[^:@%/\\s.~-][^:@%/\\s]*/[^:@\\s/%]+(#[\\s\\S]*)?$");
+  test("^[^/]*:") or gh_short
+  or ((capture("^(@[^/@]+/)?[^@/]+@(?<s>[\\s\\S]+)$") // null) as $m | $m != null and ($m.s | gh_short));
 # Also pk: where a launcher that fetches a package (npx, bunx, pnpx, uvx, npm exec|x, bun x, pnpm
 # or yarn dlx) finds a wrapper's name (time, env, nohup, nice, command, ...), a scoped package
 # (@scope/pkg) or a URL or git spec (pkg_spec). It fetches and runs that package: npx time npm

@@ -364,8 +364,9 @@ All the rules live in one file. **First match wins:**
     - A URL or git spec is a package too, not a path in the worktree: a word with a `:` before
       its first `/` (`npx github:o/r`, `npx https://host/x.tgz`, `npx git+https://host/r.git`,
       `npx -y git+ssh://host/r`, `npx file:../x`), and an `owner/repo` word with one `/`, which
-      npm reads as a GitHub repository (`npx o/r`). Both card as packages the policy does not
-      list. npm reads a word with more than one `/` as a path, and so does the policy;
+      npm reads as a GitHub repository (`npx o/r`). So does such a spec after a package's name
+      and `@` (`npx eslint@o/r`, `npx eslint@github:o/r`), which npm fetches under that name.
+      All of these card as packages the policy does not list. npm reads a word with more than one `/` as a path, and so does the policy;
       `npx ./tools/x` still runs the worktree's own code.
     - The package `-p` or `--package` names is the one fetched, not only the bin run from it:
       `npx -p <pkg> <bin>`, `npx --package <pkg> <bin>`, `npm exec --package=<pkg> -- <bin>`,
