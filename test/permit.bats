@@ -2359,8 +2359,7 @@ EOF
   #    worker's own verdict at the permission prompt, which this does not change, then the line.
   local -a judge=(
     # a scratchpad script: S=...; cd $S; ...
-    "card commander:elsewhere" $'S=$(mktemp -d /tmp/sm-scratch/run.XXXXXX)\ncd $S\ngit clone -q '"$WT"$' repo\ncd repo\nbats test/permit.bats > ../bats.log 2>&1\ntail -20 ../bats.log'
-    "card commander:elsewhere" 'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
+    "card commander:elsewhere" $'S=$(mktemp -d /tmp/sm-scratch/run.XXXXXX)\ncd $S\ncp -R '"$WT/test $WT/lib"$' .\nbats test/permit.bats > bats.log 2>&1\ntail -20 bats.log'
     "card commander:elsewhere" $'S=/tmp/sm-scratch/t2\nmkdir -p $S\nfor t in permit second-mate; do\n  bats test/$t.bats > $S/$t.log 2>&1 || echo "failed: $t"\ndone\ntail -3 $S/*.log'
     # a heredoc that writes a probe file in the scratchpad (the worker's policy already allows the
     # plain form; the fence refused its card all the same)
@@ -2368,11 +2367,11 @@ EOF
     "allow local:bash" $'cat > /tmp/sm-scratch/probe.txt <<\'EOF\'\nhello from the probe\nEOF'
     # bats runs into the scratchpad
     "card commander:elsewhere" 'bats test/permit.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
-    # gh reads (GETs), their output kept in the scratchpad
+    # gh reads (GETs), their output kept in the scratchpad: gh is off the second mate's safe list,
+    # and a gh read is the one program this rule adds to it
     "card commander:elsewhere" 'gh run view 12345 --log-failed > "$(mktemp /tmp/sm-scratch/run.XXXXXX)"'
     "card commander:unlisted" 'cd "$(git rev-parse --show-toplevel)" && gh api repos/acme/widgets/actions/jobs/999/logs | tail -40'
-    # inline code on the line, editing a worktree file; a fresh temp directory's files
-    "card commander:unlisted" $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
+    # a fresh temp directory's files
     "card commander:elsewhere" $'d="$(mktemp -d)"\nmkdir -p "$d/lib"\nprintf \'def hello: "hi";\\n\' > "$d/lib/route.jq"'
   )
   local i want
@@ -2385,7 +2384,7 @@ EOF
     [ "$status" -eq 0 ] || { echo "second-mate could not judge [$c]: $output"; false; }
     [ "$(jq -r '"\(.by) \(.ruling)"' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate $r_live" ]
   done
-  # A gh read the policy reads whole was already allowed, and so already the second mate's
+  # A gh read the policy reads whole was already allowed: the worker's hook passes it with no card
   [ "$(verdict permission '[]' Bash "$(bash_in 'gh run view 12345 --log-failed | tail -40')")" = "allow local:bash" ]
 
   # 2. Still refused: a push, publish, delete or HTTP write in the line, hidden or not; a write
@@ -2423,6 +2422,20 @@ EOF
     'cd "$X" && echo "alias ls=rm" >> .zshrc'
     'cd "$X" && printf "[alias]\n" >> .gitconfig'
     'echo x >> "$X/.bashrc"'
+    # a program off the second mate's safe list: a git that writes, a script by its path, inline code
+    'S=$(mktemp -d); git clone -q '"$WT"' "$S/repo"'
+    'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
+    $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
+    # the fence's other checks still hold on a confined unread line: a network client, a command
+    # runner, a remote database, a production variable, a protected file in the scratchpad
+    'curl -s https://status.example.com/api > "$(mktemp /tmp/sm-scratch/c.XXXXXX)"'
+    'rsync -a test/ "$(mktemp -d /tmp/sm-scratch/r.XXXXXX)/"'
+    'find . -name "*.bats" -exec cat {} \; > "$(mktemp /tmp/sm-scratch/f.XXXXXX)"'
+    'git rebase --exec "bats test/permit.bats" HEAD~2 > "$(mktemp /tmp/sm-scratch/g.XXXXXX)"'
+    'echo postgres://db.example.com/app > "$(mktemp /tmp/sm-scratch/u.XXXXXX)"'
+    'APP_ENV=production bats test/permit.bats > "$(mktemp /tmp/sm-scratch/b.XXXXXX)"'
+    $'cat > /tmp/sm-scratch/repo/.git/hooks/pre-commit <<\'EOF\'\necho hi\nEOF'
+    'echo "alias ls=rm" >> /tmp/sm-scratch/.zshrc; echo "$(date)"'
   )
   for c in "${refuse[@]}"; do
     cid="$(write_card "$c")"
