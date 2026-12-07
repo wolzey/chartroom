@@ -3099,6 +3099,23 @@ def sm_safe_seg:
   elif (.head | IN(sm_safe_ro_util_heads[])) then true
   elif (.head | IN(sm_safe_dev_heads[])) then (publish_kind == null)
   else false end;
+# A program on that list that runs or loads files: a test runner (bats runs its .bats files, pytest
+# a conftest.py it finds in the cwd), or a linter, formatter or checker, any of which may load a
+# config or plugin file as code (eslint.config.js, .rubocop.yml's require, mypy's plugins); and
+# python -m any of them.
+def sm_runs_files: (.head | IN(sm_safe_dev_heads[])) or ((.head | test("^python[0-9.]*$")) and (.args[0] // "") == "-m");
+# A file the line writes from its own text, which such a program may then run: a heredoc or
+# here-string (<<, which may also hand its text to the runner itself: jest --config "$(cat <<EOF
+# ...)"), a process substitution (<(...), >(...)), the output of any command but the runner into a
+# file (printf '@test x {...}' > t.bats, echo ... >> f; not /dev/null), tee, tar (which may read
+# its archive from the line, with -f - or none), or a copy of the line's own input (/dev/stdin,
+# /dev/fd/N, -).
+def sm_text_file($cmd; $segs):
+  ($cmd | test("<<|[<>]\\("))
+  or any($segs[];
+       ((sm_runs_files | not) and ((.redirs // []) | any(test("^/dev/(null|stdout|stderr|tty)$") | not)))
+       or (.head | IN("tee", "tar"))
+       or ((.args // []) | any(test("^(/dev/(stdin|fd(/.*)?)|/proc/self/fd(/.*)?|-)$"))));
 # Every reason the second mate's fence finds a Bash line unreadable, in this order, as {key, why}:
 # [] when it reads the whole line. (second_mate_unreadable is the first; second_mate_may_judge
 # tells the reasons apart.)
@@ -3213,35 +3230,43 @@ def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // "")
 # included (a heredoc's body, a script it writes, a printf format). The line is read twice: with its
 # quotes and backslashes taken out (p\ush and "pu""sh" are push), and with each backslash escape
 # read as a space (printf '@test x {\nrm -rf ~\n}' writes rm at the start of a line, which the first
-# reading glues to the n). The words:
-#   - push, publish, deploy or delete, and a delete by its program: rm, rmdir, unlink, shred,
-#     truncate, rmtree, rimraf, rmSync, rmdirSync, unlinkSync;
+# reading glues to the n); and both again with each backslash-newline taken out. A program's name
+# matches in any case (macOS's disk runs RM as rm). The words:
+#   - push, publish, unpublish, deploy or delete, and a delete by its program: rm, rmdir, unlink,
+#     shred, truncate, rmtree, rimraf, rmSync, rmdirSync, unlinkSync;
 #   - an HTTP write: a method (POST, PUT, PATCH, DELETE, or -X/--request/--method with one), a long
 #     data or upload flag (--data..., --form, --upload-file, --json, --post-..., --body-...), or with
 #     curl or wget on the line a short one (-d, -F, -T or -K, alone, in a cluster or glued: -sd @f);
-#   - a gh write;
+#   - a gh write, with gh's options before its noun or its verb (gh -R acme/widgets pr merge 5);
 #   - another machine: ssh, scp, sftp, mosh, nc, ncat, netcat, socat, telnet, ftp, rsync, rclone,
 #     and the cluster and cloud tools kubectl, helm, terraform, tofu, pulumi, ansible,
 #     ansible-playbook, aws, az, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
 # (Not a word split or built at run time, "$(printf pu)sh", nor a library call such as
-# shutil.move: no word check reads those.)
+# shutil.move: no word check reads those. Nor any other name for an outward act: a file the line
+# writes from its own text and then runs is sm_text_file's, which refuses the line whole.)
+# (gh's options, each with its value or none, as gh takes them before a noun or a verb: -R x,
+# --repo x, --repo=x, -Rx, --hostname x)
+def sm_gh_opts: "([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*";
 def sm_outward_words:
-  test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
-    or test("(^|[^A-Za-z0-9_-])(rm|rmdir|unlink|shred|truncate|rmtree|rimraf|rmSync|rmdirSync|unlinkSync)([^A-Za-z0-9_.-]|$)")
-    or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|aws|az|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)")
+  test("(^|[^A-Za-z0-9])(push|publish|unpublish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
+    or test("(^|[^A-Za-z0-9_-])(rm|rmdir|unlink|shred|truncate|rmtree|rimraf|rmSync|rmdirSync|unlinkSync)([^A-Za-z0-9_.-]|$)"; "i")
+    or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|aws|az|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)"; "i")
     or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
     or test("(^|[[:space:]])(-X|--request|--method)[[:space:]=]*(post|put|patch|delete)"; "i")
     or test("(^|[[:space:]])--(data|data-[a-z]+|form|form-string|upload-file|json|post-data|post-file|body-data|body-file)([=[:space:]]|$)")
-    or (test("(^|[^A-Za-z0-9_.-])(curl|wget)([^A-Za-z0-9_.-]|$)") and test("(^|[[:space:]])-[A-Za-z]*[dFTK]"))
-    or test("(^|[^A-Za-z0-9])gh[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)")
-    or test("(^|[^A-Za-z0-9])gh[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)");
-# (the line's two readings, for a check f of its words)
+    or (test("(^|[^A-Za-z0-9_.-])(curl|wget)([^A-Za-z0-9_.-]|$)"; "i") and test("(^|[[:space:]])-[A-Za-z]*[dFTK]"))
+    or test("(^|[^A-Za-z0-9])gh" + sm_gh_opts + "[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)" + sm_gh_opts + "[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)"; "i")
+    or test("(^|[^A-Za-z0-9])gh" + sm_gh_opts + "[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)"; "i");
+# (the line's two readings, for a check f of its words; and the same two with each backslash-newline
+# taken out, as a shell running a written file joins the lines: git pu\⏎sh is git push)
 def sm_read_twice(f):
-  (explode | map(select(. != 34 and . != 39 and . != 92)) | implode | f)
-  or (index("\\") != null
-      and (explode | map(select(. != 34 and . != 39)) | implode | split("\\")
-           | .[0] + " " + (.[1:] | map(if test("^[A-Za-z0-9]") then .[1:] else . end) | join(" "))
-           | f));
+  def two:
+    (explode | map(select(. != 34 and . != 39 and . != 92)) | implode | f)
+    or (index("\\") != null
+        and (explode | map(select(. != 34 and . != 39)) | implode | split("\\")
+             | .[0] + " " + (.[1:] | map(if test("^[A-Za-z0-9]") then .[1:] else . end) | join(" "))
+             | f));
+  two or (test("\\\\\n") and (gsub("\\\\\n"; "") | two));
 def sm_outward_text: sm_read_twice(sm_outward_words);
 # A secret or credential named anywhere on the line, read the same two ways: a secret's path as the
 # worker's own check reads one (secret_text: .env, .ssh/, id_rsa, .aws/credentials, .netrc, .npmrc,
@@ -3253,7 +3278,7 @@ def sm_secret_words:
   or test("(^|[^A-Za-z0-9_-])\\.(ssh|aws|azure|gnupg|kube|docker)(/|[^A-Za-z0-9_.-]|$)"; "i")
   or test("(^|[^A-Za-z0-9_-])\\.(netrc|git-credentials|pgpass|npmrc|pypirc)([^A-Za-z0-9_.-]|$)"; "i")
   or test("(^|/)gh/hosts\\.ya?ml"; "i")
-  or test("(^|[^A-Za-z0-9])gh[[:space:]]+auth[[:space:]]+(token|status[^\\n;&|]*[[:space:]](-[A-Za-z]*t|--show-token))([^A-Za-z0-9-]|$)");
+  or test("(^|[^A-Za-z0-9])gh" + sm_gh_opts + "[[:space:]]+auth" + sm_gh_opts + "[[:space:]]+(token|status[^\\n;&|]*[[:space:]](-[A-Za-z]*t|--show-token))([^A-Za-z0-9-]|$)"; "i");
 def sm_secret_text: sm_read_twice(sm_secret_words);
 # A word holding a parameter expansion that is more than a plain name: an operator after the name
 # (${HOME:-/u/me}, ${X:?}, ${X-}, ${X:=y}, ${X:+y}, ${X#y}, ${X,,}, ${X:0}), or a zsh modifier
@@ -3417,13 +3442,17 @@ def sm_unplaced_delete($segs; $tw; $R):
 #   - it is unreadable only by a $(...), `...`, heredoc or odd quoting, or a cd, variable or path
 #     it cannot resolve: never by a shell, source, eval or xargs (their script is not on the line),
 #     a wrapper's flags, git's config, alias or GIT_* overrides, or a variable that changes how
-#     programs run;
+#     programs run; and it runs in the task's own places (a card whose cwd is elsewhere, or a
+#     script or binary from elsewhere, is refused as the fence always refused it, and is never the
+#     part it cannot read);
 #   - its classes are only the "elsewhere" ones that come of that (a command line or value the
 #     policy cannot read, a write outside the worktree), and no command runs behind a wrapper;
 #   - every program is on the second mate's safe list (sm_safe_seg) or is a gh read (seg_readonly,
 #     never a download), and each command passes the local rule (sm_seg_ok): never a program named
 #     by a variable, a script by its path, inline code or one whose verb is substituted; and no tar
 #     option runs a script;
+#   - it does not both write a file from its own text and run a program that runs or loads files
+#     (sm_text_file, sm_runs_files: a test file a heredoc writes and bats runs may hold anything);
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
 #     machine (sm_outward_text) and holds no escaped or decoded text, so none can hide in what the
 #     policy cannot read; and no place on it runs a value as code (sm_runs_data), since a value may
@@ -3461,9 +3490,18 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
        else . as $i | ([$R.cwd] + $c)[] | select(. != null and . != "") as $d | $i | resolve($d; $R.user_home) end] as $ins
   | (($tw.all_paths + $w + $c + $e + $ins) | unique) as $a
   | ($a - $w - $c - $e) as $r
-  | (($ur | length) > 0 or $tw.unresolved_cwd or ($a | any(startswith("/__unresolved__/")))
+  # (a command run outside the task's work roots, or a script or binary there, is no part the policy
+  # cannot read: it never makes a line unread, and it refuses one that is, as the fence always has.
+  # The fence's "runs outside" also covers a cwd the line loses (cd "$S"), which is the unresolved
+  # part this rule exists for; a place it knows is outside is the card's own cwd, and a cd to one is
+  # $bad_cd's)
+  | (([$ur[] | select(.key | IN("outside-script", "outside-cwd") | not)] | length) > 0
+     or $tw.unresolved_cwd or ($a | any(startswith("/__unresolved__/")))
      or ($m | any(.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read"))))) as $unread
-  | ([$ur[] | select(.key | IN("wrapper-flags", "shell", "git-override", "exec-env"))] | first) as $bad_reason
+  | (($R.cwd // "") as $cw | $cw != "" and ($cw | under_any($roots) | not)) as $cwd_out
+  | ([$ur[] | select(.key | IN("wrapper-flags", "shell", "git-override", "exec-env", "outside-script"))]
+     + (if $cwd_out then [{key: "outside-cwd", why: "command runs outside the task's work roots"}] else [] end)
+     | first) as $bad_reason
   | ([$m[] | select((.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read",
                                                                "a file outside the worktree", "a write outside the worktree"))) | not)] | first) as $bad_class
   | ([$segs[] | .wrappers[]?] | first) as $wrapped
@@ -3540,6 +3578,9 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $bad_delete != null then no("deletes or moves what the policy cannot place (\($bad_delete))")
     elif $unplaced_link != null then no("links to or from \($unplaced_link), which the policy cannot place")
     elif ($cmd | sm_secret_text) then no("names a secret or credential (a credentials file, gh auth token), which the part the policy cannot read may carry")
+    elif sm_text_file($cmd; $segs) and ([$segs[] | select(sm_runs_files)] | length) > 0 then
+      ([$segs[] | select(sm_runs_files) | if (.head | test("^python")) then "\(.head) -m \(.args[1] // "")" else .head end] | first) as $runner
+      | no("writes a file from text on the line (a heredoc, here-string, process substitution or a command's output) and runs \($runner), which runs or loads files: what it runs or loads may hold what the policy cannot read")
     else {ok: true, why: "unreadable, but confined to the task's worktree, task folder and scratchpad, with nothing outward or destructive in it"} end;
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
