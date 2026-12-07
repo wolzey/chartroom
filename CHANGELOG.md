@@ -225,7 +225,8 @@ are stable from 0.1.0.
   places.** A Bash card for a heredoc, a `$(...)`, or an unresolved `cd` or variable used to
   fast-escalate to the XO. Now it goes to a judgment run when every program on it is on the second
   mate's safe allowlist (or is a `gh` read) and every path the policy can place is inside the task's
-  worktree, task folder or scratchpad (or is a plain read of a system directory). The card must
+  worktree, task folder or scratchpad (or is a plain read of a system directory). The scratchpad
+  here means any temp directory (`/tmp`, `/var/folders`), which other tasks share. The card must
   also write nothing in chartroom's home outside the task's folder, and name no push, publish,
   deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread, and
   keep no code as data the shell could still run (a quoted or escaped `$(...)`, zsh's `${(e)X}`,

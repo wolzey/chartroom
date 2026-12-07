@@ -109,7 +109,8 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   One kind of unreadable line is answerable all the same: a Bash line the policy cannot fully read
   (a heredoc, `$(...)`, an unresolved `cd` or variable) whose programs are all on the allowlist (or
   are `gh` reads), whose every path the policy can place stays in the task's worktree, task folder
-  or scratchpad, that writes nothing in chartroom's home outside the task's folder, and on which no
+  or scratchpad (here any temp directory, `/tmp` or `/var/folders`, shared with other tasks), that
+  writes nothing in chartroom's home outside the task's folder, and on which no
   push, publish, deploy, delete, HTTP write or remote shell appears anywhere (read or unread). It is
   the second mate's to judge (`second_mate_may_judge` in `lib/permit.jq`; see
   [second-mate.md](second-mate.md)). Network clients, protected write targets, wrappers, command
