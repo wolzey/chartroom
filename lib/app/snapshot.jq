@@ -172,7 +172,10 @@ def folded_cards:
   end;
 def fold_questions:
   [.[] | . as $c | ($c.questions // [])[]
-    | . + {card: $c.id, controls: controls(.type; ((.options // []) | opt_pub))}
+    | . + {card: $c.id,
+         returns: (if $c.returns == "output" then "output" else false end),
+         options: ((.options // []) | opt_pub),
+         controls: controls(.type; ((.options // []) | opt_pub))}
     | if ($c.answer.at // null) == null then .
       else .answered_at = $c.answer.at | .controls = [] end];
 
@@ -272,9 +275,12 @@ def fold_questions:
 # last when every one is answered. On that row the group, and kind where the app keys
 # on it, come from that card's declared type. Questions of different types leave the
 # card's type unset. The row's answer is that card's first question, and each question
-# carries its own controls. An untyped review row still guesses. Answering a live
-# row marks it sent. An open card linked to a different ask is its own item, so it
-# keeps its own returns and its option order. An inbox card is its own item even
+# carries its own controls, whether that card returns output, and its options with the
+# recommended one first. An untyped review row still guesses. When a declared card is
+# linked to that done, the review row does not show a guessed type, and the card stays
+# its own item so Accept stays. Answering a live
+# row marks it sent. An open card linked to a different ask is its own item.
+# An inbox card is its own item even
 # when it names a task. A card linked to the current ask of a task whose row is not on
 # the desk stays off with that row. When a listed permission card replaces the task
 # row, it carries every open card linked to that ask.
@@ -328,6 +334,8 @@ def fold_questions:
          + {questions: ($decl.cards | fold_questions),
             answer: (declared_answer($decl.card) | with_answered($decl.card)),
             card: $decl.card.id}
+       elif $t.status == "review" and ($linked | length) > 0 then
+         $it + {answer: {type: null, options: [], returns: false, guessed: false, why: null, controls: []}}
        else $it + {answer: guess_answer(if $t.status == "review" then "review" else ($ask.kind // $t.state) end; $raw)}
          | if .answer.type == "approve" and .kind == "decide" then .kind = "approve" | .group = "approve" else . end end) as $it
     | {row: ($it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,

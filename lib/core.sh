@@ -342,7 +342,9 @@ meta_set_json() { # <id> <key> <json value | "">
 # After the line is kept, an ask, a done, or a steer updates typed cards (lib/ask.sh).
 # A note does not: accept and close settle the open cards themselves. A newer ask
 # re-links a worker card posted after the earlier ask, and withdraws one posted at or
-# before it, with a warning, recorded via ask. A done
+# before it, with a warning, recorded via ask. That withdraw happens only when this
+# task's own worker wrote the line, or a device forwarded it. A line chartroom writes
+# itself does not supersede. A done
 # re-links a worker card posted after the ask it is on, and withdraws one posted at or
 # before that ask, one with no recorded place, and one with no link. The worker is warned,
 # and that record is superseded by the done, not via xo. A steer withdraws a worker's typed card
@@ -369,9 +371,15 @@ log_event() {
   # A spooled line is not in the log yet. The hook is a subshell: die in it cannot fail this
   # command or drop the line, and it never writes another event.
   if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
+    # The caller is visible here. A subshell would not show permit.sh, second-mate.sh
+    # or the node backend, and those lines must not supersede even inside a worker.
+    local from=""
+    if declare -F ask_event_from_chartroom >/dev/null && ask_event_from_chartroom; then
+      from=chartroom
+    fi
     case "$2" in
       decision|blocked|failed|done|note|steered)
-        ( ask_on_event "$1" "$2" "$text" ) || ask_hook_miss "$1" "$2" "$text" "$off" ;;
+        ( ASK_EVENT_FROM="$from" ask_on_event "$1" "$2" "$text" ) || ask_hook_miss "$1" "$2" "$text" "$off" ;;
     esac
   fi
 }
@@ -410,7 +418,7 @@ log_event_line() { # <id> <line>
   # When the questions folder cannot be written, the line is left for the next read that can.
   if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done|steered):\  ]]; then
     rest="${2:21}"
-    ( ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || ask_hook_miss "$1" "${rest%%: *}" "${rest#*: }" "$off"
+    ( ASK_EVENT_FROM=device ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || ask_hook_miss "$1" "${rest%%: *}" "${rest#*: }" "$off"
   fi
 }
 pid_alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }

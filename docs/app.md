@@ -67,9 +67,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     output. An older event with no type is still shown, and marked guessed.
   - Only an answer settles a card, and it settles only that card. Answering one card leaves the
     others. A typed card stays open until it is answered, withdrawn by name, or its task is
-    closed. A newer ask re-links a worker card posted after the earlier ask. A card posted
-    at or before that ask is withdrawn, the worker is warned, and the record is superseded
-    by the newer ask.
+    closed. A newer decision, blocked or failed line re-links a worker card posted after the
+    earlier ask. A card posted at or before that ask is withdrawn, the worker is warned, and
+    the record is superseded by the newer ask, only when that task's own worker wrote the line
+    or a device forwarded it. A line chartroom writes itself does not supersede, and a line
+    someone else logged does not withdraw.
   - Accept records Got it on a read card linked to that done, via accept, and only after
     every accept guard has passed. A refused accept leaves that read open. A do, choose, or
     approve card linked to that done still blocks Accept, and the message names the card.
@@ -105,7 +107,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     each is one item there too and not also a posted card.
   - Questions on one JSON card may carry different types. Each question keeps its own type.
     When every typed question shares one type, that type is the card's type. A question with
-    no type stays the older free-text card. The snapshot carries each question's controls.
+    no type stays the older free-text card. The snapshot carries each question's controls,
+    whether that card returns output, and its options with the recommended one first.
   - A worker's card stays off the desk when it is linked to a cold review's current ask, and
     that hidden card does not block the parent's Accept. A card posted from outside the worker
     still shows and still blocks Accept. A cold review card that is its own desk item still
@@ -128,8 +131,9 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     guessed approve only on a decision. An explicit class of plan is an approve and not a guess.
     An untyped blocked or failed line stays a do and stays guessed, including an explicit
     human needs flag. A report that says Need: is a guessed do on
-    the review row. A card linked to that done is its own item and does not replace that
-    guess. A decision that says Need:, and has no options, is not.
+    the review row only when no declared card is linked to that done. When one is linked,
+    the review row does not show a guessed type, and the card stays its own item. A decision
+    that says Need:, and has no options, is not.
   - Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
     or a trailing `RECOMMENDED`, one per question at most. An ask with several questions is a
     grilling round, answered on its own page and submitted together. The first answer wins, from

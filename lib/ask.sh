@@ -432,6 +432,18 @@ ask_hook_log_kind() { # <task> <offset>
   esac
 }
 
+# The text of the log line at this byte offset, after "<ts> <kind>: ". Empty when the
+# line is not there. The hook file does not keep the words, so a retry reads them here.
+ask_hook_log_text() { # <task> <offset> <kind>
+  local f line off="$2" kind="$3"
+  events_path_fresh "$1" || return 1
+  f="$EVENTS_PATH"
+  [[ -f "$f" && "$off" =~ ^[0-9]+$ && -n "$kind" ]] || return 1
+  line="$(tail -c +"$((off + 1))" "$f" | head -n 1)"
+  [[ "$line" == *" ${kind}: "* ]] || return 1
+  printf '%s\n' "${line#* ${kind}: }"
+}
+
 # Apply one left event against the offset it recorded. Not ask_on_event: that would
 # read the newest ask, and a later done would take a card that belonged to the earlier
 # line. A write that fails stays, so the next read tries it again. A line that is not
@@ -464,7 +476,12 @@ ask_hook_apply_line() { # <task> <json line>
       if [[ "$kind" == "done" ]]; then
         ask_supersede_on_done "$task" "$evid" || return 1
       else
-        ask_supersede_on_ask "$task" "$evid" || return 1
+        # The watch retries a worker line. A line chartroom wrote is not one of those.
+        local text=""
+        text="$(ask_hook_log_text "$task" "$off" "$kind" || true)"
+        if ! ask_line_is_chartroom "$text"; then
+          ask_supersede_on_ask "$task" "$evid" || return 1
+        fi
       fi
       ;;
     note)
@@ -607,6 +624,15 @@ ask_worker_fence() { # <task or empty> <1 when --inbox>
     die "ask: a worker may post a typed ask only on its own task"
 }
 
+# A flag of the typed-ask form. A word that merely starts with a dash is the ask
+# or an option label, not one of these.
+ask_known_flag() {
+  case "$1" in
+    --option|--recommended|--note|--returns|--why|--attach) return 0 ;;
+  esac
+  return 1
+}
+
 # chartroom ask <task|--inbox> <type> "<the ask>" [flags]
 ask_typed() {
   local target="$1" atype="$2" inbox=0 task="" text="" why="" returns="" by="xo" o
@@ -618,12 +644,17 @@ ask_typed() {
     task_exists "$task" || die "ask: $target is not a task"
   fi
   ask_worker_fence "$task" "$inbox"
-  [[ $# -ge 1 && "$1" != -* && -n "$1" ]] || die "ask: a typed ask needs its text"$'\n'"$(ask_usage)"
+  # The ask's words may start with a dash ("-12 on the gauge"). A real flag in that
+  # position is still a missing ask.
+  [[ $# -ge 1 && -n "$1" ]] || die "ask: a typed ask needs its text"$'\n'"$(ask_usage)"
+  ask_known_flag "$1" && die "ask: a typed ask needs its text"$'\n'"$(ask_usage)"
   text="$1"; shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --option)
-        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "ask: --option needs a label"
+        # A label may start with a dash ("-2 days"). A flag there is still no label.
+        [[ $# -ge 2 && -n "$2" ]] || die "ask: --option needs a label"
+        ask_known_flag "$2" && die "ask: --option needs a label"
         opt_json+=("$(jq -nc --arg l "$2" '{label: $l, rec: false, note: false}')")
         shift 2 ;;
       --recommended)
@@ -876,14 +907,33 @@ ask_answer() {
     [[ -z "$pick" || "$pick" =~ ^[1-9]$ ]] || die "ask answer: --pick takes an option's number (1-9)"
     [[ -z "$pick" ]] || jq -e '.kind != "event" and .kind != "inbox" and (.questions | length) == 1' >/dev/null <<<"$card" ||
       die "ask answer: --pick is for a card with one question; answer this one with --note or an answer file"
-    ans="$(jq -n -c --argjson c "$card" --arg p "$pick" --arg n "$note" '
-      {answers: [{q: 1, choice: (if $p == "" then null else ($c.questions[0].options[($p | tonumber) - 1].label // error("--pick \($p): no such option")) end),
-                  note: (if $n == "" then null else $n end)}]}' 2>&1)" || die "ask answer: ${ans#jq: error*: }"
+    # Posted options first. A do, approve or read has none: --pick numbers that type's controls.
+    local couldnt="Couldn't do it"
+    ans="$(jq -n -c --argjson c "$card" --arg p "$pick" --arg n "$note" --arg couldnt "$couldnt" '
+      def buttons($t):
+        if $t == "do" then ["Done it", $couldnt]
+        elif $t == "approve" then ["Yes", "No"]
+        elif $t == "read" then ["Got it"]
+        else [] end;
+      ($c.questions[0]) as $q
+      | (if (($q.options // []) | length) > 0 then [$q.options[].label] else buttons($q.type // $c.type) end) as $choices
+      | {answers: [{q: 1,
+          choice: (if $p == "" then null else ($choices[($p | tonumber) - 1] // error("--pick \($p): no such option")) end),
+          note: (if $n == "" then null else $n end)}]}' 2>&1)" || die "ask answer: ${ans#jq: error*: }"
   fi
-  # Check it against the card: every question of a posted card answered, choices among its options.
-  local err
-  err="$(jq -n -r --argjson c "$card" --argjson a "$ans" '
+  # Check it against the card: every question of a posted card answered, choices among its
+  # options or, when it has none, that type's own controls.
+  local err couldnt="Couldn't do it"
+  err="$(jq -n -r --argjson c "$card" --argjson a "$ans" --arg couldnt "$couldnt" '
     def has: ((.choice // "") | tostring | length) > 0 or ((.note // "") | tostring | gsub("\\s"; "") | length) > 0;
+    def buttons($t):
+      if $t == "do" then ["Done it", $couldnt]
+      elif $t == "approve" then ["Yes", "No"]
+      elif $t == "read" then ["Got it"]
+      else [] end;
+    def choice_ok($q; $choice):
+      ([$q.options[]? | select(.label == $choice)] | length) > 0
+      or ((buttons($q.type // $c.type) | index($choice)) != null);
     if ($a.action // null) != null and ($a.action | tostring | test("^(approve|changes)$") | not) then "action is approve or changes"
     elif $a.action == "changes" and (($a.note // "") | gsub("\\s"; "") | length) == 0 then "requesting changes needs a note saying what to change"
     elif $a.action != null then empty
@@ -891,7 +941,7 @@ ask_answer() {
     elif $c.kind == "event" or $c.kind == "inbox" then (if ($a.answers | all(has)) then empty else "every question needs a choice or a note" end)
     else
       ([$c.questions[] | .id as $q | select([$a.answers[] | select(.q == $q and has)] | length == 0) | $q]) as $missing
-      | ([$a.answers[] | select(.choice != null) | . as $x | select([$c.questions[] | select(.id == $x.q) | .options[] | select(.label == $x.choice)] | length == 0) | .q]) as $bad
+      | ([$a.answers[] | select(.choice != null) | . as $x | select([$c.questions[] | select(.id == $x.q and choice_ok(.; $x.choice))] | length == 0) | .q]) as $bad
       | if ($missing | length) > 0 then "question(s) \($missing | map(tostring) | join(", ")) not answered (a choice or a note each)"
         elif ($bad | length) > 0 then "question(s) \($bad | map(tostring) | join(", ")): the choice is not one of its options"
         else empty end end' 2>&1)"
@@ -1041,8 +1091,12 @@ decisions_json() { # <task id>...
     ([$cards[] | . as $c | $c.answer as $a
       | {card: $c.id, kind: (if ($c.questions | length) > 1 then "round" else "choice" end), task: $c.task, initiative: ($c.initiative // null),
          title: $c.title, asked_at: $c.asked_at, at: $a.at, via: $a.via, note: ($a.note // null),
-         questions: [$a.answers[]? as $x | ($c.questions[] | select(.id == $x.q)) as $q
-           | {text: $q.text, choice: ($x.choice // null), note: ($x.note // null)}]}]
+         questions: (if (($a.answers // []) | length) > 0 then
+           [$a.answers[]? as $x | ($c.questions[] | select(.id == $x.q)) as $q
+             | {text: $q.text, choice: ($x.choice // null), note: ($x.note // null)}]
+           elif (($a.words // "") | length) > 0 then
+           [{text: (($c.questions[0].text // $c.title) // ""), choice: $a.words, note: ($a.note // null)}]
+           else [] end)}]
      + [$evs[] | . as $c | $ans[$c.id] as $a | select($a != null and ($a.withdrawn | not))
       | ($c.text | sub("\\s+--detail\\s.*$"; "") | sub("\\s*\\bDetails?:.*$"; "")) as $ask
       | {card: $c.id, kind: (if $a.action then "approval" else "decision" end), task: $c.task, initiative: null,
@@ -1469,12 +1523,14 @@ ask_supersede_on_done() { # <task> <ev-id>
 # A newer ask re-links a worker card posted after the ask it is on (its log_off is past
 # that ask's offset) onto this ask. It does not withdraw that card, and it does not warn.
 # A worker card linked to an earlier ask that was posted at or before that ask, or that
-# has no log_off, is withdrawn. The worker is warned, and the record is via ask. It is
-# not an answer. Bind runs first, so a card this ask takes stays. A card with no link
-# stays unlinked. A card posted from outside the worker stays. A progress line does not
-# come through here. Done uses ask_supersede_on_done instead.
-ask_supersede_on_ask() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id by linked foroff thisoff loff
+# has no log_off, is withdrawn when mode is full: this task's own worker wrote the line,
+# or its device forwarded it. mode relink moves the later card and leaves the earlier one
+# open. The worker is warned, and the record is via ask. It is not an answer. Bind runs
+# first, so a card this ask takes stays. A card with no link stays unlinked. A card posted
+# from outside the worker stays. A progress line does not come through here. A line
+# chartroom writes itself does not come through here. Done uses ask_supersede_on_done.
+ask_supersede_on_ask() { # <task> <ev-id> [full|relink]
+  local task="$1" evid="$2" mode="${3:-full}" cards card id by linked foroff thisoff loff
   [[ "$evid" == ev-${task}-* ]] || return 0
   thisoff="${evid##*-}"
   [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
@@ -1495,6 +1551,8 @@ ask_supersede_on_ask() { # <task> <ev-id>
       ask_card_write "$id" "$card" || return 1
       continue
     fi
+    # A line this task's worker did not write does not withdraw the card.
+    [[ "$mode" == full ]] || continue
     warn "$id was superseded by the ask $evid"
     ask_withdraw "$id" --via "ask" "superseded by the ask $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
@@ -1531,18 +1589,45 @@ ask_supersede_after_dispatch() { # <task> <new-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
+# 0 when this line is one chartroom writes itself. Those never supersede a worker's card,
+# including when the permit check runs inside the worker. The words are the line as logged.
+ask_line_is_chartroom() { # <text>
+  local t="${1:-}"
+  [[ "$t" == "[breaking] second-mate failed to deliver "* ]] && return 0
+  [[ "$t" == "[breaking] a worker tried to "* ]] && return 0
+  [[ "$t" == "the dispatch on "*" did not start a worker: "* ]] && return 0
+  [[ "$t" == "not started: "*" (dispatch it again)" ]] && return 0
+  [[ "$t" == *"did not take it: "* && "$t" == *"(dispatch it again)" ]] && return 0
+  return 1
+}
+
+# 0 when the function that logged this line is chartroom's own writer: the permit check,
+# the second mate, or a device dispatch. log_event calls this before the hook subshell,
+# so the caller's file is still on the stack.
+ask_event_from_chartroom() {
+  local src
+  for src in "${BASH_SOURCE[@]}"; do
+    case "$src" in
+      */lib/permit.sh|*/lib/second-mate.sh|*/lib/backends/node.sh) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds an open card that was posted for it, by log position.
-# A newer ask re-links a worker card posted after the earlier ask, and withdraws one
-# posted at or before it. A done re-links the same way onto that done, and withdraws the
-# rest (posted at or before the ask, no recorded place, or no link) with a warning,
-# recorded via done. A note does not settle a card: accept and close do, and the record
-# names that command. A steer withdraws a worker's typed card linked to a strictly
+# A newer ask the task's own worker wrote, or that its device forwarded, re-links a
+# worker card posted after the earlier ask, and withdraws one posted at or before it.
+# Any other decision, blocked or failed line may re-link and does not withdraw. A line
+# chartroom writes itself does neither. A done re-links the same way onto that done, and
+# withdraws the rest (posted at or before the ask, no recorded place, or no link) with a
+# warning, recorded via done. A note does not settle a card: accept and close do, and the
+# record names that command. A steer withdraws a worker's typed card linked to a strictly
 # earlier ask, not a sibling on the answered card's ask, and that withdraw is not an
 # answer. A dispatch by itself, a nudge, a comment and a progress line do not settle
 # one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
-  local id="$1" kind="$2" text="$3" off="" line=""
+  local id="$1" kind="$2" text="$3" off="" line="" mode=relink
   case "$kind" in
     decision|blocked|failed|done)
       events_path_fresh "$id" || return 0
@@ -1551,8 +1636,11 @@ ask_on_event() { # <task> <kind> <text>
       ask_bind_open "$id" "ev-${id}-${off}" || return 1
       if [[ "$kind" == "done" ]]; then
         ask_supersede_on_done "$id" "ev-${id}-${off}"
-      else
-        ask_supersede_on_ask "$id" "ev-${id}-${off}"
+      elif ! ask_line_is_chartroom "$text" && [[ "${ASK_EVENT_FROM:-}" != chartroom ]]; then
+        if [[ "${ASK_EVENT_FROM:-}" == device ]] || { ask_from_worker && [[ "${CHARTROOM_TASK:-}" == "$id" ]]; }; then
+          mode=full
+        fi
+        ask_supersede_on_ask "$id" "ev-${id}-${off}" "$mode"
       fi
       ;;
     note) ;;

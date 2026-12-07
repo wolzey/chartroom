@@ -138,13 +138,16 @@ are stable from 0.1.0.
   approve only on a decision. An explicit class of plan is an approve and not a guess. An
   untyped blocked or failed line stays a do and stays guessed, including an explicit human
   needs flag. A report that says Need: is a guessed do on the
-  review row, and a card linked to that done does not replace the guess. A decision that
+  review row only when no declared card is linked to that done. When one is linked, the
+  review row does not show a guessed type, and the card stays its own item. A decision that
   says Need:, and has no options, is not.
 - A typed card stays open until it is answered, withdrawn by name (`chartroom ask withdraw`),
-  or its task is closed. A newer ask re-links a worker card posted after the earlier ask.
-  A card posted at or before that ask is withdrawn, the worker is warned, and the record is
-  superseded by the newer ask. Only an answer settles a card, and it settles only
-  that card.
+  or its task is closed. A newer decision, blocked or failed line re-links a worker card
+  posted after the earlier ask. A card posted at or before that ask is withdrawn, the worker
+  is warned, and the record is superseded by the newer ask, only when that task's own worker
+  wrote the line or a device forwarded it. A line chartroom writes itself does not supersede,
+  and a line someone else logged does not withdraw. Only an answer settles a card, and it
+  settles only that card.
   Accept records Got it on a read linked to that done, via accept, and only after every
   accept guard has passed. A refused accept leaves that read open. On a store home the
   record is written after the store takes the accepts. A do, choose, or approve linked to
@@ -353,6 +356,7 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A decision, blocked or failed line withdraws a worker's open typed card only when that task's own worker wrote it or a device forwarded it. A line chartroom writes itself does not. A folded question carries whether that card returns output, and its options with the recommended one first. An answer recorded with `steer --answers` shows on the task's Decisions. `ask answer` accepts a type's own controls, and `--pick` numbers them. Ask text and an option label may start with a dash. A review row with a declared card linked to that done does not show a guessed type, and Accept stays on its own item.
 - A note whose text is accepted or closed does not withdraw a typed card. Accept and close settle the cards that are still open, and the record names accept or close. A recommended option, and a note on an option, work on bash 4.0.
 - A card taken in before its event still links when the worker cannot write the questions folder. The failed update waits in the task folder, and the next read that can write applies it, including a later done. A card rewrite that does not land is reported, and a withdraw that cannot be written does not claim the card was already answered. A worker's event does not import another task's spooled card. A plan-gate brief logs the decision "plan ready for approval" with no class token, so that escalation is not prefixed with `[class:plan]`.
 - A device card pushed before its done stays open when a later push binds it to that same done. A withdraw recorded via done is cleared only when the new link is the event that note names. A device card is rebuilt as that task's worker before it is kept: another task, the inbox, another poster, a card that does not normalize, or a secret is refused. One JSON card may carry questions of different types, each with its own controls. A worker may withdraw a card only on its own task.
