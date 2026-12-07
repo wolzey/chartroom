@@ -553,7 +553,9 @@ def strip_wrappers:
   # (past env or sudo, NAME=value is an argument, not the shell's assignment: an unquoted
   # expansion in it splits, and the words past the first are the command, env X=$(echo 1 git
   # push). Its word goes with the option words, so wrap_read checks it as one.)
-  elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*=")) then
+  # (NAME+=value appends, and is the shell's assignment as NAME=value is: A+=1 git push runs git.
+  # Past env, any word with an = in it is one, as env takes it: env 'x y=1' git push runs git.)
+  elif (.w[0] | test("^[A-Za-z_][A-Za-z0-9_]*\\+?=")) or ((.pe // false) and (.w[0] | test("^[^-=][^=]*="))) then
     (if .pe // false then .ow += [(.n // 0)] else . end)
     | .env += [.w[0]] | .w |= .[1:] | .n = ((.n // 0) + 1) | strip_wrappers
   elif (.w[0] | split("/") | last) as $h0 | wrappers | index($h0) then
@@ -1905,7 +1907,42 @@ def gh_repos: [range(0; .args | length) as $i | .args[$i] as $w
   | if ($w | IN("-R", "--repo")) then (.args[$i + 1] // "") elif ($w | startswith("--repo=")) then ($w | ltrimstr("--repo="))
     elif ($w | test("^-R.")) then ($w | ltrimstr("-R")) else empty end];
 def repo_norm: ascii_downcase | sub("^https?://"; "") | sub("^(www\\.)?github\\.com/"; "") | sub("\\.git$"; "") | sub("/+$"; "");
-def seg_classes:
+# The directories no worker writes, which a PATH may put first (PATH=/usr/bin:/bin, env -i
+# PATH=/usr/bin npm test).
+def sys_bin_dirs: ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+# The variables a command sets that change which program or library runs: the loaders' LD_* and
+# DYLD_* (a library loaded into whatever runs: LD_PRELOAD, DYLD_INSERT_LIBRARIES), BASH_ENV (a
+# file every bash script sources first), and PATH, or zsh's path, when its new value may put a
+# directory a worker writes before the ones it had (PATH=dir:$PATH, PATH=dir: a git in dir runs for
+# git). An append keeps them first (PATH=$PATH:dir, "${PATH}:dir", PATH+=:dir), and so does a
+# system directory before them (sys_bin_dirs). Set as the command's prefix (past env too), on
+# their own, by export, declare, typeset, local, readonly, integer or float, or by a builtin that
+# gives a name any value (read, for, printf -v ...). A name an expansion gives (export $(cat f),
+# printf -v "$N", read $N) may be any of them. <cmd>, the line as written: the $PATH kept must be
+# one the shell expands, not '$PATH' or \$PATH, a directory's name.
+def exec_env_names($cmd):
+  .head as $h | .args as $a
+  | [ ((.env // [])[], (if ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then $a[] else empty end)
+       | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)(?<a>\\+?)=(?<v>[\\s\\S]*)\\z")),
+      ((if ($h | IN("for", "select")) then ($a[0] // empty)
+        elif ($h | IN("read", "mapfile", "readarray", "getopts", "vared", "zparseopts")) then ($a[] | select(test("\\A[A-Za-z_][A-Za-z0-9_]*\\z") or (test("[$`]") and (startswith("-") | not))))
+        elif ($h | IN("printf", "print")) then (range(0; $a | length) as $i | $a[$i] | if . == "-v" then ($a[$i + 1] // empty) elif test("^-v.") then .[2:] else empty end)
+        elif ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then ($a[] | select(test("[$`]") and (test("\\A[A-Za-z_][A-Za-z0-9_]*\\+?=") | not)))
+        else empty end) | {k: ., a: "", v: null}) ]
+  | map(select(
+      (.k | test("[$`]") or test("\\A(LD_|DYLD_)") or . == "BASH_ENV")
+      or ((.k | IN("PATH", "path"))
+          and (.v == null
+               or (.a == "+" and .v != "" and (.v | startswith(":") | not))
+               # (an empty entry, PATH= or PATH=:$PATH, is the directory the command runs in)
+               or (.a == "" and ((.v | if . == "" then [""] else split(":") end) as $e
+                   | (first(range(0; $e | length) as $j | select($e[$j] | IN("$PATH", "${PATH}")) | $j) // null) as $i
+                   | any($e[0:($i // ($e | length))][]; IN(sys_bin_dirs[]) | not)
+                     or ($i != null
+                         and (($cmd | test("\\\\\\$\\{?PATH"))
+                              or ([$cmd | scan("\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'")] | any(startswith("'") and test("\\$\\{?PATH")))))))))))
+  | map(if (.k | test("[$`]")) then "a name the line computes" else .k end) | unique;
+def seg_classes($cmd):
   . as $s | (.args | join(" ")) as $line | .head as $h | (.args[0] // "") as $a0 | (.args[1] // "") as $a1
   # the words that name things (a quoted phrase with spaces is text, not a target)
   | ([.args[] | select(test("[[:space:]]") | not)] | join(" ")) as $names
@@ -1916,6 +1953,7 @@ def seg_classes:
       (if .sudo then {class: "elsewhere", kind: "sudo"} else empty end),
       (if .unread then {class: "elsewhere", kind: "a command line the policy cannot read"} else empty end),
       (if (.valx // []) != [] then {class: "elsewhere", kind: "a value the policy cannot read"} else empty end),
+      (exec_env_names($cmd) | if length > 0 then {class: "elsewhere", kind: "a variable that changes what runs (\(join(", ")))"} else empty end),
       (if $h == "git" then (git_sub as $g
         | if $g.sub == "push" then {class: "outward", kind: "git-push", g: $g}
           elif $g.sub == "lfs" and (($g.sargs[0] // "") | IN("push", "lock", "unlock")) then {class: "outward", kind: "git-lfs-\($g.sargs[0])"}
@@ -2498,9 +2536,26 @@ def var_sets:
     elif $h == "let" then [$a[] | scan("[A-Za-z_][A-Za-z0-9_]*")]
     elif ($h | IN("printf", "print")) then [range(0; $a | length) as $i | $a[$i] | if . == "-v" then ($a[$i + 1] // empty) elif test("^-v[A-Za-z_]") then .[2:] else empty end]
     else [] end;
+# A command that may set a name the line does not show, one an expansion gives where a name goes
+# (export $(cat f), declare "$X", printf -v "$N" ..., read $N, for $N in ...): it may be any.
+def sets_hidden:
+  .head as $h | .args as $a
+  | if ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then any($a[]; test("[$`]") and (test("^[A-Za-z_][A-Za-z0-9_]*\\+?=") | not))
+    elif ($h | IN("for", "select")) then (($a[0] // "") | test("[$`]"))
+    elif ($h | IN("printf", "print")) then any(range(0; $a | length) as $i | $a[$i] | if . == "-v" then ($a[$i + 1] // "") elif startswith("-v") then .[2:] else "" end; test("[$`]"))
+    elif ($h | IN("read", "mapfile", "readarray", "getopts", "vared", "zparseopts")) then any($a[]; test("[$`]") and (startswith("-") | not))
+    else false end;
 def forget($s):
-  if ($s.head | IN(".", "source", "eval")) then map_values(null)
+  if ($s.head | IN(".", "source", "eval")) or ($s | sets_hidden) then map_values(null)
   else reduce ($s | var_sets[]) as $n (.; .[$n] = null | .["\u0001" + $n] = null) end;
+# zsh's arrays tied to the variable of the same name in capitals: path=(/x) sets PATH.
+def tied_names: ["PATH", "CDPATH", "FPATH", "MANPATH", "MAILPATH", "MODULE_PATH", "FIGNORE", "PSVAR", "WATCH", "ZSH_EVAL_CONTEXT"];
+# How often a line's text assigns <name>: NAME=, NAME+=, NAME[...]=, ${NAME=...}, ${NAME:=...} and
+# zsh's ${NAME::=...}, anywhere (in quotes, a $(...), a heredoc, a comment), and for a tied name,
+# its zsh array too.
+def assign_count($n):
+  (if ($n | IN(tied_names[])) then "(?:" + $n + "|" + ($n | ascii_downcase) + ")" else $n end) as $p
+  | [match("(?<![A-Za-z0-9_])" + $p + "(?:\\[[^\\]]*\\])?\\+?=|\\$\\{(?:\\([^)]*\\))?" + $p + "(?:\\[[^\\]]*\\])?:{0,2}="; "g")] | length;
 # The variables of <sure> (sure_names) whose value is a word as written (not empty, and no blank,
 # glob, quote, paren or expansion) or a git_sha_subs substitution: what a word that holds one is.
 def word_vars($sure):
@@ -2519,6 +2574,53 @@ def sure_heads:
 # Names the shell sets on its own (`_` after every command, PWD on cd, REPLY on read, ...).
 def shell_names:
   ["_", "PWD", "OLDPWD", "REPLY", "OPTARG", "OPTIND", "IFS", "SECONDS", "RANDOM", "SRANDOM", "LINENO", "HISTCMD", "COLUMNS", "LINES", "BASH_REMATCH", "MATCH", "MBEGIN", "MEND", "EPOCHSECONDS", "EPOCHREALTIME", "BASHPID", "PPID", "UID", "EUID", "SHLVL", "ERRNO", "TTYIDLE", "STATUS", "ARGV", "PIPESTATUS"];
+# The names whose value a line's own assignments tell, for the tracking that resolves its
+# redirects, paths and cd targets (bash_tracked_writes, bash_local_wr): {NAME: true} for each
+# whose every assignment on the line (assign_count) always runs, in the line's own shell, before
+# what follows it. Such an assignment is a command of assignments alone (or export, declare,
+# typeset or readonly with NAME=value words and no flag) at the start of a list on the line's top
+# level (its start, or after ; & or a newline), followed by ; && || a newline or the end. So none
+# of these is:
+# - one that may not run: after && or || (`false && F=x`), in an if, a loop, a case, a { } group or
+#   a function's body;
+# - one that runs in another shell: in (...) or $(...), in a pipe (`F=x | true`; zsh runs a pipe's
+#   last part in the line's shell, bash does not) or in the background (`F=x &`);
+# - one that only a command sees (`F=x cmd`, `F=x sh -c '...'`), or one in text a builtin runs
+#   later or elsewhere (eval's or a trap's, a heredoc);
+# - +=, an array or an element (F=(...), F[1]=x), ${F:=x} or arithmetic ((F=1)).
+# Nor is a name the line makes read-only (readonly F, declare -r F: a later F=x fails and leaves
+# the value), nor one the shell sets itself (shell_names: PWD). HOME, CHARTROOM_HOME, CR_HOME and
+# PWD keep the value the policy starts them with only while the line never assigns them.
+# (<l>: the line read, sh_read)
+def var_trust($l; $cmd):
+  if ($cmd | test("=") | not) then {HOME: true, CHARTROOM_HOME: true, CR_HOME: true, PWD: true}
+  else
+    ($l | sh_groups) as $gs
+    | reduce range(0; $gs | length) as $j ({d: 0, lost: false, n: {}, ro: []};
+        $gs[$j] as $g | (($gs[$j + 1] // {sep: ""}).sep) as $next | (($g.t[0] // "") | unq) as $h
+        # (past a backtick, a function's definition, f() ..., whose body runs when it is called,
+        # or a case, whose patterns end in ): nothing is sure)
+        | (if ($g.sep | test("`|\\(\\)")) or ($h | IN("case", "esac", "function", "coproc")) then .lost = true else . end)
+        | .d += ([$g.sep | scan("[({]")] | length) - ([$g.sep | scan("[)}]")] | length)
+        | (if .d < 0 then .lost = true else . end)
+        | ((.lost | not) and .d == 0
+           and ($g.sep | gsub("[(){}\n]"; "") | test("\\||&&") | not)
+           and ($next | test("\\A(;(?!;)|&&|\\|\\||\\n|\\z)"))) as $ok
+        | (if $ok and ($g.t | length) > 0 and ($g.t | all(test("\\A[A-Za-z_][A-Za-z0-9_]*="))) then [$g.t[] | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k]
+           elif $ok and ($h | IN("export", "declare", "typeset", "readonly")) and ($g.t[1:] | all(unq | test("\\A[A-Za-z_][A-Za-z0-9_]*="))) then [$g.t[1:][] | unq | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)=").k]
+           else [] end) as $ks
+        | reduce $ks[] as $k (.; .n[$k] += 1)
+        | (if $h == "readonly" or (($h | IN("declare", "typeset", "local", "export", "integer", "float")) and any($g.t[1:][]; unq | test("^-[A-Za-z]*r")))
+           then .ro += [$g.t[1:][] | unq | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)(=|\\z)").k] else . end)
+        | (if ($h | IN("if", "while", "until", "for", "select")) then .d += 1 elif ($h | IN("fi", "done")) then .d -= 1 else . end))
+    | . as $st
+    | reduce ((($st.n | keys[]), "HOME", "CHARTROOM_HOME", "CR_HOME", "PWD") | select(IN($st.ro[]) | not)) as $k ({};
+        ($cmd | assign_count($k)) as $c
+        | if ($k | IN(shell_names[])) then (if $c == 0 then .[$k] = true else . end)
+          elif $c == ($st.n[$k] // 0) then .[$k] = true else . end)
+  end;
+# A line's tracked variables with no value for the names var_trust does not trust.
+def untrust($vt): with_entries(if $vt[.key | ltrimstr("\u0001")] == true then . else .value = null end);
 # The names whose value the line's tracking is sure of where they are used, for rule (b): ones the
 # line assigns once, in a command of their own at the start of a list (the line's start, or after ;
 # or a newline) that runs in the line's shell (no | or & after it), to a value with no $ but a whole
@@ -2596,7 +2698,7 @@ def cd_steps_read:
   | .out;
 def cd_steps: sh_read | cd_steps_read;
 # A Bash call's line, read once for the whole decision: its commands and cd steps.
-def bash_read: ((.input.command // "") | sh_read) as $l | {segs: ($l | line_segments), steps: ($l | cd_steps_read)};
+def bash_read: (.input.command // "") as $c | ($c | sh_read) as $l | {segs: ($l | line_segments), steps: ($l | cd_steps_read), trust: var_trust($l; $c)};
 # The most directories a line may name before its directory is unknown: each relative cd after a
 # ; or || runs from every one named before it, so they could double with each cd.
 def cd_most: 16;
@@ -2631,15 +2733,19 @@ def bash_local_wr($R; $covered; $wr):
   # (a line with no $ has no word that reads a variable: skip reading the line again)
   | (if ($cmd | test("[$]")) then sure_names($cmd; $all_segs) else [] end) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
+  | (._bash.trust // var_trust($cmd | sh_read; $cmd)) as $vt
   # (a package a fetching launcher runs under a wrapper's name, npx time npm test: never local)
+  # (nor a command past a prefix that is not NAME=value, A+=1 npm test or env 'x y=1' npm test: the
+  # reader takes it as the assignment it is, to read the command after it, and it stays unlisted)
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0 and ($segs | all((.pkg // false) | not))
-    and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: init_vars($R)};
+    and ($segs | all(.head == "" or ((.env // []) | all(test("\\A[A-Za-z_][A-Za-z0-9_]*=")))))
+    and (reduce range(0; $segs | length) as $i ({cwds: [$R.cwd], seen: [$R.cwd], ok: true, v: (init_vars($R) | untrust($vt))};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen end)
-      | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
+      | .v.PWD = (if $vt.PWD == true and (.cwds | length) == 1 then .cwds[0] else null end)
       # assignments: VAR=value on its own (not a VAR=value prefix, which its own words do not see),
       # or after export/declare/typeset/local/readonly
-      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv) | untrust($vt)))
       | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs
       # its redirects, and the files a read-only command's words write (sort -o), with the line's
@@ -2956,16 +3062,18 @@ def bash_tracked_writes($segs; $R):
   | ($cmd | line_words_ok) as $wok
   | (if ($cmd | test("[$]")) then sure_names($cmd; $segs) else [] end) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
+  | (._bash.trust // var_trust($cmd | sh_read; $cmd)) as $vt
   | work_roots($R) as $wr
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
   | reduce range(0; $segs | length) as $i (
       {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
-       v: init_vars($R), redirs: [], wpaths: [], non_ro_paths: [], all_paths: $init,
-       cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false};
+       v: (init_vars($R) | untrust($vt)), redirs: [], wpaths: [], non_ro_paths: [], all_paths: $init,
+       cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false,
+       made: [], made_trees: [], runs: [], wild: false};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
-      | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
-      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | .v.PWD = (if $vt.PWD == true and (.cwds | length) == 1 then .cwds[0] else null end)
+      | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv) | untrust($vt)))
       | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
       | ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $sx
@@ -3001,6 +3109,53 @@ def bash_tracked_writes($segs; $R):
                 elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
                 else "/__unresolved__/" + $wp end]
          else [] end) as $seg_wpaths
+      # What it writes or makes executable (made: files; made_trees: places under which it may
+      # write any file), and the files it runs (runs): a file the line made and runs is code the
+      # policy never read, as inline code is (python3 -c). Its runs: its program's path, a script a
+      # shell, source or . runs (any operand: bash -o pipefail x.sh), or an interpreter's (its first
+      # operand, or the file it reads on stdin with none: bash < x.sh).
+      | def rp: if test("[$`]") then "/__unresolved__/" + .
+                elif (startswith("/") or startswith("~/") or . == "~") then resolve("/"; $R.user_home)
+                elif $okc and ($cs | length) > 0 then ($cs[] as $c | resolve($c; $R.user_home))
+                else "/__unresolved__/" + . end;
+        [$sx.args[] | select(startswith("-") | not)] as $ops
+      | (if ($s.head | IN("tee", "touch", "chmod", "truncate", "install", "cp", "mv", "ln", "rsync"))
+            or ($s.head == "sed" and ($s.args | any(test(sed_in_place))))
+            or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z0-9]*i"))))
+         then $seg_wpaths else [] end) as $seg_made
+      # (a copy, move or link puts each source at <dest>/<its name> when <dest> is a directory, and
+      # a recursive one, or chmod -R, anything under it; an archive or a patch writes any file under
+      # the directory it is given, -C, -d or --directory, or else the one it runs in)
+      | (if ($s.head | IN("cp", "mv", "ln", "install", "rsync")) and ($ops | length) >= 2 then
+           ($ops[-1]) as $dst
+           | [($ops[:-1][] | $dst + "/" + ([split("/")[] | select(. != "")] | last // "") | rp),
+              (if ($s.args | any(test("^(-[A-Za-z]*[rRa]|--recursive|--archive)"))) then ($dst | rp) else empty end)]
+         elif $s.head == "chmod" and ($s.args | any(test("^(-[A-Za-z]*R|--recursive)"))) then [$ops[] | rp]
+         elif ($s.head == "tar" and (($s.args | any(test("^(--extract|--get|-[A-Za-z]*x)"))) or (($s.args[0] // "") | test("^[A-Za-wyz]*x"))))
+              or ($s.head | IN("unzip", "patch", "bsdtar", "gtar")) then
+           ([range(0; $sx.args | length) as $i | $sx.args[$i]
+             | if IN("-C", "-d", "--directory") then ($sx.args[$i + 1] // empty) elif test("^--directory=") then sub("^--directory="; "") elif test("^-[Cd].") then .[2:] else empty end] | first // ".") as $dir
+           | [$dir | rp]
+         else [] end) as $seg_trees
+      | ($seg_epaths
+         + (if ($s.head | IN(shells[], "source", ".")) then [$ops[] | rp]
+            elif ($s.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$")) then
+              ($ops | if ($s.head | IN("deno", "bun")) and (.[0] // "") == "run" then .[1:] else . end) as $o
+              | if ($o | length) > 0 then [$o[0] | rp] else [($s.ins // [])[] | expand_vars($vars) | rp] end
+            else [] end)
+         + (if ($s.head | IN(shells[], "source", ".")) and ($ops | length) == 0 then [($s.ins // [])[] | expand_vars($vars) | rp] else [] end)) as $seg_runs
+      # (and a file it runs whose name the line does not pin down, which may be one the line made:
+      # a glob, a brace, $X or $(...) the line does not resolve, <(...), or a shell that reads its
+      # script from a pipe, cat x.sh | bash. A shell's -c script is read as commands.)
+      | (def wild_word: test("[*?\\[{$`]|<\\(");
+         (($s.head | IN(shells[], "source", ".")) and ($s.args | any(test("^-[A-Za-z]*c")) | not)
+          and (($ops | any(wild_word)) or (($ops | length) == 0 and (($s.ins // []) | length) == 0)))
+         or (($s.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
+             and (($ops | if ($s.head | IN("deno", "bun")) and (.[0] // "") == "run" then .[1:] else . end) | (.[0] // "") | wild_word))) as $seg_wild
+      | .made += $seg_redirs + $seg_made
+      | .made_trees += $seg_trees
+      | .runs += $seg_runs
+      | .wild = (.wild or $seg_wild)
       | .redirs += $seg_redirs
       | .wpaths += $seg_wpaths
       | .exec_paths += $seg_epaths
@@ -3056,7 +3211,10 @@ def bash_tracked_writes($segs; $R):
      non_ro_paths: ((.redirs + .wpaths + .non_ro_paths) | unique),
      all_paths: ((.redirs + .wpaths + .all_paths + .cd_dirs) | unique),
      cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
-     exec_paths: (.exec_paths | unique), outside_exec, unresolved_cwd};
+     exec_paths: (.exec_paths | unique), outside_exec, unresolved_cwd,
+     runs_made: (.made as $m | .made_trees as $t
+                 | [.runs[] | select(. as $r | any($m[]; ($r | lc) == lc) or any($t[]; . as $d | $r | under_ci($d)))]
+                   + (if .wild and ($m + $t) != [] then ["a file whose name the line does not pin down"] else [] end) | unique)};
 
 # ---------------------------------------------------------------- the decision
 
@@ -3113,7 +3271,7 @@ def decide:
     elif $q.pre != null then {verdict: "allow", rule: "preapproved:\($q.pre)", why: "the commander allowed exactly this call"}
     else
       # 4. commander classes
-      ( [$segs[] | seg_classes[]]
+      ( [$segs[] | seg_classes($cmd)[]]
         + text_classes($text; $utext)
         + (if ($tool | startswith("mcp__")) then ($q | mcp_classes) else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any_ci(control_tree($R)))) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
@@ -3130,6 +3288,9 @@ def decide:
         + ([$redir[] | select(under_any(work_roots($R) + dev_roots) | not)] as $out
            | [($out | map(select(unres_kind == null)) | if length > 0 then {class: "elsewhere", kind: "a write outside the worktree"} else empty end),
               ($out | map(unres_kind | select(. != null)) | unique[] | {class: "elsewhere", kind: .})])
+        # A file the line writes or makes executable and runs (printf ... > x.sh; chmod +x x.sh;
+        # ./x.sh, or bash x.sh): code the policy never read, as inline code is (bash_tracked_writes).
+        + (if ($tw.runs_made // []) != [] then [{class: "elsewhere", kind: "a program the line wrote or made executable"}] else [] end)
         # A value slot read as one word by $PWD, $(pwd) or $HOME (inh_ok): only while that
         # directory's path holds no blank or glob character, which would split it.
         + (if $tool == "Bash" and ((($cmd | test("\\$\\{?PWD|\\$\\(pwd|`pwd")) and (($R.cwd // "") | test("[[:space:]*?\\[]")))

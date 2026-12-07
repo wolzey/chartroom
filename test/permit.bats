@@ -3648,10 +3648,12 @@ permission|[]|allow local:bash|cargo +x
 EOF
   [ "$bad" -eq 0 ]
 
-  # Deeply nested npm exec / pnpm m with unknown flags must hit the depth cap, card outward, and finish well under 2s
-  # (2000 ms, not 1000: each time counts jq starting and compiling lib/permit.jq, about 100 ms here and
-  # twice that on CI's runner, and CI's pool runs these at about 1000 ms on main's code too)
-  local nested32="npm" nested200="npm" nested_pnpm="pnpm" i t0 t1 elapsed got
+  # Deeply nested npm exec / pnpm m with unknown flags card outward or unread, and finish in time.
+  # (A loose guard against a line whose time grows out of hand, 5000 ms as for the long lines below,
+  # best of three: a loaded runner slows one run. With a depth cap taken out these lines still
+  # finish in about the same time, 1.5 s at most against 1.1 s here, so a time cannot catch a lost
+  # cap: "policy: the depth caps hold ..." checks the caps by their verdicts.)
+  local nested32="npm" nested200="npm" nested_pnpm="pnpm" i k t0 t1 best got
   for ((i = 0; i < 32; i++)); do
     nested32+=" exec --u npm"
     nested_pnpm+=" m --u m"
@@ -3660,12 +3662,16 @@ EOF
     nested200+=" exec --u npm"
   done
   for c in "$nested32 test; npm publish" "$nested32 test" "$nested200 test" "$nested_pnpm test"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    elapsed=$((t1 - t0))
-    [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
-    [ "$elapsed" -lt 2000 ] || { echo "nested line took ${elapsed}ms (>= 2000ms)"; return 1; }
+    best=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
+      if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
+      if [ "$best" -lt 5000 ]; then break; fi
+    done
+    [ "$best" -lt 5000 ] || { echo "nested line took ${best}ms at best (>= 5000ms)"; return 1; }
   done
 
   # Long leading-flag chains hit lead_cap, card as unreadable (elsewhere), and stay linear (under 1s on Mac, <5s on CI)
@@ -4364,8 +4370,10 @@ EOF
   rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
   # (each line is timed up to three times and the best counts: a loaded runner slows one run, a
   # slow reader every run)
-  # (2000 ms, not 1000: each time counts jq starting and compiling lib/permit.jq, about 100 ms here and
-  # twice that on CI's runner, and CI's pool runs these at about 1000 ms on main's code too)
+  # (5000 ms: a loose guard against a line whose time grows out of hand. Each time counts jq
+  # starting and compiling lib/permit.jq. With a depth cap taken out these lines still finish
+  # in about the same time, 0.9 s at most against 0.6 s here, so a time cannot catch a lost cap:
+  # "policy: the depth caps hold ..." checks the caps by their verdicts.)
   for c in "$(rep 'npx ' 200)git push --force origin main" "$(rep 'nice -n 5 ' 200)git push --force origin main" \
            "$(rep 'timeout -s KILL 5 ' 100)git push --force origin main" "$(rep 'xargs -n 1 ' 100)git push" \
            "$(rep 'mise exec -- ' 100)git push --force origin main" "$(rep 'uv run ' 200)git push --force origin main" \
@@ -4381,9 +4389,9 @@ EOF
       t1="$(jq -n 'now * 1000 | floor')"
       [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want a card, got '$got' for ${c:0:60}"; return 1; }
       if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
-      if [ "$best" -lt 2000 ]; then break; fi
+      if [ "$best" -lt 5000 ]; then break; fi
     done
-    [ "$best" -lt 2000 ] || { echo "${c:0:60} took ${best}ms at best (>= 2000ms)"; return 1; }
+    [ "$best" -lt 5000 ] || { echo "${c:0:60} took ${best}ms at best (>= 5000ms)"; return 1; }
   done
   # one word over the reader's cap (4096 characters) where it resolves one: unread, at once
   local W; W="$(rep a 50000)"
@@ -4395,9 +4403,9 @@ EOF
       t1="$(jq -n 'now * 1000 | floor')"
       [[ "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:elsewhere, got '$got' for ${c:0:20}"; return 1; }
       if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
-      if [ "$best" -lt 2000 ]; then break; fi
+      if [ "$best" -lt 5000 ]; then break; fi
     done
-    [ "$best" -lt 2000 ] || { echo "${c:0:20} took ${best}ms at best (>= 2000ms)"; return 1; }
+    [ "$best" -lt 5000 ] || { echo "${c:0:20} took ${best}ms at best (>= 5000ms)"; return 1; }
   done
   # a long argument is no such word: a commit message, a heredoc, printf's text
   for c in "git commit -m \"$(rep 'fix the thing ' 500)\"" "$(printf 'cat > notes.md <<%s\n%s\nEOF2' "'EOF2'" "$(rep $'a line of notes\n' 2000)")" \
@@ -4418,6 +4426,219 @@ EOF
     done
     [ "$best" -lt 5000 ] || { echo "${c:0:60} took ${best}ms at best (>= 5000ms)"; return 1; }
   done
+}
+
+# One verdict with its reason, as review_verdict reads it: "<verdict> <rule> [<why>]".
+why_verdict() {
+  jq -n --arg ev "$1" --argjson g "$2" --arg c "$3" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
+    roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
+    branch: "cap/x", current_branch: "cap/x", grants: $g, always: [], pre: null, ruling_rules: []}' \
+    | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule) [\(.why)]"'
+}
+# The rows of a table test: <event>|<grants>|<verdict, rule and reason it starts with>|<command>,
+# the command through printf %b.
+why_rows() {
+  local ev g want c got bad=0
+  while IFS='|' read -r ev g want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    c="$(printf '%b' "$c")"
+    got="$(why_verdict "$ev" "$g" "$c")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want', got '$got': [$ev $g] $c"; bad=1; }
+  done
+  [ "$bad" -eq 0 ]
+}
+
+@test "policy: a redirect, path or cd target reads a variable only through assignments that always run in the line's own shell" {
+  why_rows <<'EOF'
+# the assignment may not run: after && or ||, in an if, a loop or a { } group
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && F=/tmp/scr/x; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && F=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; true || F=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export F=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; if false; then :; F=/tmp/scr/x; fi; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; for i in 1; do F=/tmp/scr/x; done; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; { false && F=/tmp/scr/x; }; echo hi > $F
+# ... or runs in another shell: a subshell, a $(...), a pipe, the background
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; (F=/tmp/scr/x); echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; (F=/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; X=$(F=/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; echo | F=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; F=/tmp/scr/x & echo hi > $F
+# ... or only a command sees it, or a function's body sets it when called (zsh's f() F=x)
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; F=/u/me/.zshrc sh -c 'echo hi > $F'
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; f() F=/tmp/scr/x; f; echo hi > $F
+# ... or the line sets the name some way the tracking does not follow: ${F::=x}, PWD, a name an
+# expansion gives (printf -v $X, read $X, export $(...); these card first as a variable that
+# changes what runs, since the name may be PATH)
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; : ${F::=/u/me/.zshrc}; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|PWD=/u/me; echo hi > $PWD/.zshrc
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr; export F+=/../../u/me/.zshrc; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr; F+=/../../u/me/.zshrc; echo hi > $F
+permission|[]|card commander:elsewhere|X=F; F=/tmp/scr/x; printf -v $X %s /u/me/.zshrc; echo hi > $F
+permission|[]|card commander:elsewhere|X=F; F=/tmp/scr/x; read $X < /tmp/scr/in; echo hi > $F
+permission|[]|card commander:elsewhere|F=/tmp/scr/x; export $(cat vars.txt); echo hi > $F
+# a cd target and a path argument read the same way
+permission|[]|card commander:unlisted|D=/u/me; false && D=/tmp/scr; cd $D && rm -f .zshrc
+permission|[]|card commander:unlisted|F=/u/me/x; false && F=/tmp/scr/x; rm -rf $F
+# ordinary neighbours stay allowed
+permission|[]|allow local:bash|F=/tmp/scr/x; echo hi > $F
+pre-tool|[]|none none|F=/tmp/scr/x; echo hi > $F
+permission|[]|allow local:bash|F=/tmp/scr/x && echo hi > $F
+permission|[]|allow local:bash|export S=/tmp/scr/x; echo hi > $S/a
+permission|[]|allow local:bash|S=/tmp/scr/x T=/tmp/scr/y; echo hi > $S/a && echo > $T
+permission|[]|allow local:bash|S=/tmp/scr; S=$S/x; echo hi > $S
+permission|[]|allow local:bash|S=/tmp/scr/x; mkdir -p $S && echo hi > "$S/a.txt"; cat ${S}/a.txt
+permission|[]|allow local:bash|S=/tmp/scr/x; (cd sub && make); echo hi > $S/a
+permission|[]|allow local:bash|(cd sub && make); S=/tmp/scr/x; echo hi > $S/a
+permission|[]|allow local:bash|if true; then echo; fi; S=/tmp/scr/x; echo hi > $S
+permission|[]|allow local:bash|npm test & S=/tmp/scr/x; echo hi > $S
+permission|[]|allow local:bash|echo hi > $HOME/../../w/wt/x
+permission|[]|allow local:bash|cd sub && echo hi > $PWD/x
+EOF
+}
+
+@test "policy: a variable that changes what runs cards (LD_*, DYLD_*, BASH_ENV, a PATH that puts another directory first); appends and other variables do not" {
+  why_rows <<'EOF'
+# a library loaded into whatever runs
+permission|[]|card commander:elsewhere [a variable that changes what runs (LD_PRELOAD)]|export LD_PRELOAD=/x/evil.so; ls
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (LD_PRELOAD)]|export LD_PRELOAD=/x/evil.so; ls
+permission|[]|card commander:elsewhere [a variable that changes what runs (LD_PRELOAD)]|LD_PRELOAD=/x/evil.so ls
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (LD_PRELOAD)]|LD_PRELOAD+=:/x/evil.so ls
+permission|[]|card commander:elsewhere [a variable that changes what runs (LD_LIBRARY_PATH)]|LD_LIBRARY_PATH=/x; ls
+permission|[]|card commander:elsewhere [a variable that changes what runs (DYLD_INSERT_LIBRARIES)]|DYLD_INSERT_LIBRARIES=/x/e.dylib ls
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (DYLD_INSERT_LIBRARIES)]|export DYLD_INSERT_LIBRARIES=/x/e.dylib && git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (DYLD_INSERT_LIBRARIES)]|env DYLD_INSERT_LIBRARIES=/x/e.dylib git log
+# a file every bash script sources first
+permission|[]|card commander:elsewhere [a variable that changes what runs (BASH_ENV)]|BASH_ENV=/tmp/scr/x.sh scripts/check.sh
+# a PATH that puts a directory a worker writes first, or the one the command runs in (an empty entry)
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/tmp/scr:$PATH git log
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/tmp/scr:$PATH git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="/tmp/scr:$PATH"; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/tmp/scr:$PATH; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/opt/homebrew/bin:$PATH git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/usr/bin/../../tmp/scr:$PATH git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=/tmp/scr git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=:$PATH git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH= git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH+=/x git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (path)]|path=(/tmp/scr $path); git log
+# a $PATH the shell does not expand is a directory's name, '$PATH', first
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH='$PATH':/usr/bin git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=\\$PATH:/usr/bin; git log
+# any value: a builtin that assigns the name, or a name an expansion gives
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|read PATH < f; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (a name the line computes)]|export $(cat vars.txt); ls
+permission|[]|card commander:elsewhere [a variable that changes what runs (a name the line computes)]|printf -v "$N" %s /tmp/scr; git log
+# nested, and with a grant: the grant does not carry it (git push runs the git PATH finds)
+permission|[]|card commander:elsewhere [a variable that changes what runs (LD_PRELOAD)]|bash -c 'export LD_PRELOAD=/x/evil.so; ls'
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=/tmp/scr:$PATH; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (DYLD_INSERT_LIBRARIES)]|DYLD_INSERT_LIBRARIES=/x/e.dylib git push origin cap/x
+# ordinary neighbours stay allowed: appends, system directories first, other variables, unset
+permission|[]|allow local:bash|PATH=$PATH:/tmp/scr git log
+pre-tool|[]|none none|PATH=$PATH:/tmp/scr git log
+permission|[]|allow local:bash|export PATH="$PATH:$HOME/bin"; git log
+permission|[]|allow local:bash|export PATH="${PATH}:$HOME/bin"; git log
+permission|[]|allow local:bash|PATH=${PATH}:node_modules/.bin npm test
+permission|[]|allow local:bash|PATH+=:/tmp/scr; git log
+permission|[]|allow local:bash|PATH=/usr/bin:/bin:$PATH git log
+permission|[]|allow local:bash|env -i PATH=/usr/bin npm test
+permission|[]|allow local:bash|NODE_ENV=test npm test
+pre-tool|[]|none none|NODE_ENV=test npm test
+permission|[]|allow local:bash|export FOO=1; ls
+permission|[]|allow local:bash|unset LD_PRELOAD; ls
+pre-tool|["push-branch"]|allow grant:push-branch|git push origin cap/x
+EOF
+}
+
+@test "policy: a NAME+=value prefix, or past env any word with an =, is an assignment: the command after it is read" {
+  why_rows <<'EOF'
+# the shell appends to A and runs git; env sets "x y" or A.B and runs git
+pre-tool|[]|card commander:outward [git-push]|A+=1 git push --force origin main
+permission|[]|card commander:outward [git-push]|A+=1 git push --force origin main
+pre-tool|[]|card commander:outward [git-push]|env A+=1 git push --force origin main
+pre-tool|[]|card commander:outward [git-push]|env 'x y=1' git push --force origin main
+pre-tool|[]|card commander:outward [git-push]|env A.B=1 git push --force origin main
+pre-tool|[]|card commander:outward|A+=1 npm publish
+pre-tool|["push-branch"]|card commander:outward [git-push]|GIT_SSH_COMMAND+=x git push origin cap/x
+# a local command past such a prefix stays unlisted, as on main; NAME=value prefixes stay allowed
+permission|[]|card commander:unlisted|A+=1 npm test
+pre-tool|[]|none none|A+=1 npm test
+permission|[]|card commander:unlisted|env 'x y=1' npm test
+permission|[]|allow local:bash|A=1 npm test
+permission|[]|allow local:bash|env FOO=1 npm test
+pre-tool|["push-branch"]|allow grant:push-branch|GIT_SSH_COMMAND='ssh -i k' git push origin cap/x
+EOF
+}
+
+@test "policy: running a file the line wrote or made executable cards; a script already in the worktree or task folder runs as before" {
+  why_rows <<'EOF'
+# written, made executable and run, on one line
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'x' > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'x' > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'x' > x.sh && ./x.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|cd /tmp/scr && echo x > run.sh && sh run.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/X.sh; /tmp/scr/x.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|chmod +x scripts/foo.sh && scripts/foo.sh
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|chmod +x /h/tasks/x/run.sh && /h/tasks/x/run.sh
+# run by a shell, source or an interpreter, or read by a shell on stdin
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|cat > /tmp/scr/x.sh <<'EOF2'\necho hi\nEOF2\nbash /tmp/scr/x.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/r.sh; source /tmp/scr/r.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x | tee /tmp/scr/t.sh; . /tmp/scr/t.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo 'import os' > /tmp/scr/a.py; python3 /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > s.sh; bash < s.sh
+# ... or run by a name the line does not pin down: a glob, $(...), <(...), a pipe into a shell
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/x.sh; sh /tmp/scr/*.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|cd /tmp/scr && echo x > a.sh && sh *.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.py; python3 /tmp/scr/*.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/x.sh; sh "$(echo /tmp/scr/x.sh)"
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/x.sh; cat /tmp/scr/x.sh | bash
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/x.sh; source <(cat /tmp/scr/x.sh)
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/x.sh; for f in /tmp/scr/*.sh; do bash $f; done
+# copied, moved or unpacked in, then run
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|cp /x/evil /tmp/scr/e && /tmp/scr/e
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|cp /x/evil /tmp/scr/ && /tmp/scr/evil
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|mv /tmp/scr/a /tmp/scr/b.sh; /tmp/scr/b.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|tar xzf deps.tgz -C /tmp/scr/d && /tmp/scr/d/run
+# a script that already exists runs as before; so does a file the line only reads or writes
+permission|[]|allow local:bash|scripts/privacy-gate.sh
+pre-tool|[]|none none|scripts/privacy-gate.sh
+permission|[]|allow local:bash|/tmp/scr/x.sh
+permission|[]|allow local:bash|/h/tasks/x/run.sh
+permission|[]|allow local:bash|scripts/build.sh > build.log 2>&1; tail -5 build.log
+permission|[]|allow local:bash|python3 gen.py > out.json && python3 check.py out.json
+permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 check.py /tmp/scr/*.json
+permission|[]|allow local:bash|chmod +x scripts/a.sh && scripts/b.sh
+EOF
+}
+
+@test "policy: the depth caps hold: a launcher chain or nested eval past sh_cap is unread, and a level's several readings cost the depth their number" {
+  local rep c n got bad=0
+  rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
+  # seg_launch's cap (sh_cap, 8): a launcher chain 8 deep is read to its end, 9 deep or more is not
+  for c in 'npx ' 'uv run '; do
+    for n in 1 8; do
+      got="$(why_verdict permission '[]' "$(rep "$c" $n)npm test")"
+      [[ "$got" == "allow local:bash"* ]] || { echo "want allow at depth $n of '$c', got '$got'"; bad=1; }
+    done
+    for n in 9 10 66; do
+      got="$(why_verdict pre-tool '[]' "$(rep "$c" $n)npm test")"
+      [ "$got" = "card commander:elsewhere [a command line the policy cannot read]" ] || { echo "want the capped verdict at depth $n of '$c', got '$got'"; bad=1; }
+    done
+  done
+  # segments' cap: eval's script nested 8 deep is read, 9 deep or more is not
+  got="$(why_verdict pre-tool '[]' "$(rep 'eval ' 8)ls")"
+  [ "$got" = "none none []" ] || { echo "want none for eval at depth 8, got '$got'"; bad=1; }
+  for n in 9 66; do
+    got="$(why_verdict pre-tool '[]' "$(rep 'eval ' $n)ls")"
+    [ "$got" = "card commander:elsewhere [a command line the policy cannot read]" ] || { echo "want the capped verdict for eval at depth $n, got '$got'"; bad=1; }
+  done
+  # each level read several ways (--x may take npx as its value or not) costs the depth their
+  # number: two levels are read, three are past the cap (one reading a level would read all three)
+  got="$(why_verdict permission '[]' "$(rep 'npx --x ' 2)npm test")"
+  [[ "$got" == "allow local:bash"* ]] || { echo "want allow for two npx --x levels, got '$got'"; bad=1; }
+  got="$(why_verdict permission '[]' "$(rep 'npx --x ' 3)npm test")"
+  [ "$got" = "card commander:elsewhere [a command line the policy cannot read]" ] || { echo "want the capped verdict for three npx --x levels, got '$got'"; bad=1; }
+  [ "$bad" -eq 0 ]
 }
 
 @test "hooks: a value slot that splits, xargs's verb, a runner's push and a git carrier ask at PreToolUse and are not allowed; everyday launcher forms are" {

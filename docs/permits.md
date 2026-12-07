@@ -241,7 +241,8 @@ All the rules live in one file. **First match wins:**
      - messages: Slack, mail, Jira, Linear;
      - HTTP writes;
      - an MCP tool whose name says send, create, update, delete, ….
-   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree, and a
+   - **elsewhere:** `ssh`/`scp`/`rsync` to a host, `sudo`, a write outside the worktree, a
+     variable that changes what runs, running a program the line wrote or made executable, and a
      read-only tool's flag or script the policy cannot read, or a flag of one that runs a program
      (the card says which). A variable zsh modifies or subscripts (`$F:t`, `$F[2,3]`) is a word the
      policy cannot read, and a write to a word that starts with `=` (zsh's path of a program, `=gh`)
@@ -265,7 +266,56 @@ All the rules live in one file. **First match wins:**
   Inside double quotes it runs, and is read.
 - Heredoc bodies are skipped unless they are fed to a shell.
 - `cd` is followed, and so are the line's own `VAR=value` assignments (`S=/tmp/x; cat $S/a`).
+  An assignment counts only when it always runs, in the line's own shell. It must stand alone
+  or after `export`, `declare`, `typeset` or `readonly`, at the line's top level. It must not
+  come after `&&` or `||`, or sit in a pipe, a subshell, `$(...)`, a `{ }` group, an `if`, loop
+  or `case` body, or the background (`&`). A name is not read at all when the line also
+  assigns it some other way: as a command's prefix (`F=x sh -c '...'`), by `NAME+=`, by
+  `${NAME::=}`, in a function's body, or in a nested script. Nor is a `readonly` name. `HOME`
+  and `PWD` follow the same rule (`PWD=/elsewhere` before `> $PWD/x`). So
+  `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F` and `F=~/.zshrc; (F=/tmp/scr/x); echo hi > $F`
+  card `commander:elsewhere`. A command that may set a name the line does not show
+  (`export $(cat f)`, `printf -v $N`, `read $N`, `for $N in`) makes every name unknown.
 - A word it cannot resolve (`$X`, `$(...)`) is never trusted in a command that writes.
+- **A variable that changes what runs** cards `commander:elsewhere` on both hooks, and no grant
+  covers the line:
+  - the loaders' `LD_*` and `DYLD_*` (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) and `BASH_ENV`;
+  - a name the line computes (`export $(cat vars)`);
+  - a `PATH`, or zsh's `path`, whose new value may put a directory first that a worker writes
+    to (`PATH=/tmp/scr:$PATH git log`), or the directory the command runs in (an empty entry,
+    `PATH=:$PATH`).
+
+  It counts whether set as a command's prefix (past `env` too), on its own, by `export`,
+  `declare`, `typeset`, `local`, `readonly`, `integer` or `float`, or by `read`, `for`,
+  `printf -v` and the like. Some forms stay local:
+  - appends: `PATH=$PATH:dir`, `"${PATH}:dir"`, `PATH+=:dir`;
+  - a value that only puts `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` first:
+    `env -i PATH=/usr/bin npm test`;
+  - other variables: `NODE_ENV=test npm test`.
+
+  A `$PATH` the shell does not expand (`'$PATH'`, `\$PATH`) is a directory's name, not an
+  append. Not covered: `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `ENV` and `IFS`.
+- **A program the line wrote or made executable** cards `commander:elsewhere` on both hooks:
+  `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. Both halves must be on
+  the same line.
+  - The writes counted are a redirect, `tee`, `touch`, `chmod`, `truncate`, `install`, `cp`,
+    `mv`, `ln`, `rsync`, `sed -i` and `perl -i`. A directory counts too when the line copies
+    into it (`cp`, `mv`, `ln`, `install`, `rsync`), changes it with `chmod -R`, or unpacks into
+    it (`tar x`, `unzip`, `patch`).
+  - The runs counted are a file run as the command, by a shell, `source` or `.`, as an
+    interpreter's script (`python3 x.py`), or fed to a shell on stdin (`bash < x.sh`). A
+    script whose name the line does not pin down counts too: a glob, a brace, an unresolved
+    `$X` or `$(...)`, `<(...)`, or a pipe into a shell (`sh /tmp/scr/*.sh`,
+    `cat x.sh | bash`).
+  - Paths are compared without case, as macOS does.
+
+  A script already in the worktree or the task folder runs as before
+  (`scripts/privacy-gate.sh`, `scripts/build.sh > build.log`). Making it executable on the same
+  line does card: `chmod +x scripts/a.sh && scripts/a.sh`. Not covered: what a compiler, a
+  package manager or `git checkout` writes.
+- A command past a prefix that is not `NAME=value` (`A+=1 npm test`, or past `env`,
+  `env 'x y=1' npm test`) is read as the command it is (`A+=1 git push` is a push), and is never
+  local.
 - A word that names what runs is never guessed. The words read are:
   - the command
   - the first word a tool is told after its options (its verb: the `push` of `git push`, the

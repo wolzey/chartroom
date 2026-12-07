@@ -273,6 +273,30 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Holes left open on main in the permission checks now card on both hooks, with or without grants
+  (docs/permits.md, "How Bash is read"):
+  - **A redirect to a variable whose assignment may not run.** A variable is read only through
+    assignments that always run in the line's own shell. On main,
+    `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F`, `(F=/tmp/scr/x)`, an `if` or loop body, a
+    pipe, `$(...)`, `F=x sh -c`, `${F::=x}`, `export F+=...`, `PWD=...` and `printf -v $X` were
+    trusted. Now they card `commander:elsewhere`, and so does a `cd` or path argument read that way.
+  - **A variable that changes what runs** cards `commander:elsewhere`. That covers `LD_*`,
+    `DYLD_*` and `BASH_ENV`, a name the line computes (`export $(cat f)`), and a `PATH` that puts
+    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`, `path=(...)`). It cards
+    under the push grant too. Appends and `/usr/bin`-style system directories first stay local
+    (`PATH=$PATH:dir`, `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`.
+  - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
+    means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
+    as a command, by a shell or `source`, as a script, or on a shell's stdin:
+    `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. So does a script named
+    by a glob or `$(...)`, or piped into a shell, on a line that writes a file
+    (`python3 /tmp/scr/*.py` was allowed on main). An existing worktree or task-folder script
+    runs as before.
+  - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
+    main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
+    command past one stays unlisted, as on main.
+  - The deep-nesting checks now test the depth cap by its verdicts: 8 launcher or `eval` levels
+    are read, 9 are not. The 2000 ms timing checks are now a loose 5000 ms guard.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare
