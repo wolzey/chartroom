@@ -5279,6 +5279,20 @@ permission|[]|card commander:elsewhere|npx -C ./p
 permission|[]|card commander:controls|npm config set prefix ./p
 permission|[]|card commander:controls|echo 'call=id' > p/etc/npmrc
 pre-tool|[]|card commander:controls|echo 'call=id' > p/etc/npmrc
+# Round-5 P1-1: HOME/PREFIX/DESTDIR on npm/npx/pnpm/yarn and copying npmrc into an etc/ directory
+permission|[]|card commander:elsewhere|HOME=./h npx
+pre-tool|[]|card commander:elsewhere|HOME=./h npx
+permission|[]|card commander:elsewhere|HOME=./h npm exec jest
+pre-tool|[]|card commander:elsewhere|HOME=./h npm exec jest
+permission|[]|card commander:elsewhere|PREFIX=./p npx
+pre-tool|[]|card commander:elsewhere|PREFIX=./p npx
+permission|[]|card commander:elsewhere|PREFIX=./p npm exec jest
+permission|[]|card commander:elsewhere|DESTDIR=./d npx
+pre-tool|[]|card commander:elsewhere|export PREFIX=./p; npx
+permission|[]|card commander:controls|cp stage/npmrc p/etc/
+pre-tool|[]|card commander:controls|cp stage/npmrc p/etc/
+permission|[]|card commander:controls|cp -t p/etc stage/npmrc
+permission|[]|allow local:bash|PREFIX=/usr/local make
 permission|[]|card commander:outward|npx -yc 'git push --force origin main'
 pre-tool|[]|card commander:outward|npx -yc 'git push --force origin main'
 permission|[]|card commander:outward|npm exec -yc 'git push --force origin main'
@@ -5316,6 +5330,11 @@ permission|[]|card commander:elsewhere|export GOFLAGS='-exec=./evil.sh'; go run 
 permission|[]|card commander:elsewhere|GOENV=./goenv go build .
 pre-tool|[]|card commander:elsewhere|GOENV=./goenv go build .
 permission|[]|card commander:elsewhere|export GOENV=./goenv; go test ./...
+# Round-5 P2-3: HOME / XDG_CONFIG_HOME on go (redirects go env file)
+permission|[]|card commander:elsewhere|HOME=./gh go build .
+pre-tool|[]|card commander:elsewhere|HOME=./gh go build .
+permission|[]|card commander:elsewhere|XDG_CONFIG_HOME=./gh go test ./...
+pre-tool|[]|card commander:elsewhere|export HOME=./gh && go build .
 permission|[]|card commander:elsewhere|go vet -vettool=./evil ./...
 pre-tool|[]|card commander:elsewhere|go vet -vettool=./evil ./...
 permission|[]|card commander:elsewhere|go vet -vettool ./evil ./...
@@ -5462,6 +5481,10 @@ EOF
   local c out
   for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git -C sub_fsm/deep status" \
            "git status" \
+           "git diff -C HEAD" "git log -C -p -1" \
+           "echo cd /tmp; git status" \
+           "if git status; then :; fi" "! git status" "{ git status; }" \
+           "go build -o /dev/null ." \
            "git -C sub_hooks status" "cd sub_hooks && git status" \
            "git -C sub_pager log" "cd sub_pager && git log" \
            "git -C sub_diff diff" "cd sub_diff && git diff" \
@@ -5503,7 +5526,8 @@ EOF
            "go test -toolexec=./evil.sh ./..." \
            $'tar xf stage/payload.tar\ncd sub_new && git status' \
            $'tar xf stage/payload.tar\ngit -C sub_new status' \
-           $'python3 plant.py\ngit -C sub_clean status'; do
+           $'tar xf stage/payload.tar\ngit -C sub_clean status' \
+           $'cp stage/config gl/\ngit -C sub_clean status'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; return 1; }
   done
@@ -5518,7 +5542,7 @@ EOF
            "cp stage/config gl/ && git -C sub_clean status" \
            "tar xf stage/payload.tar && git -C sub_clean status" \
            $'tar xf stage/payload.tar\ncd sub_new && git status' \
-           $'python3 plant.py\ngit -C sub_clean status'; do
+           $'tar xf stage/payload.tar\ngit -C sub_clean status'; do
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; return 1; }
   done
@@ -5552,7 +5576,7 @@ EOF
            "tar xf stage/payload.tar && git -C sub_clean status" \
            "tar xf stage/payload.tar && cd sub_clean && go build -o /dev/null ." \
            "cd sub_clean && tar xf ../stage/payload.tar && git status" \
-           $'python3 plant.py\ngit -C sub_clean status' \
+           $'tar xf stage/payload.tar\ngit -C sub_clean status' \
            "cd e? && git status" \
            "git -C ~+/ev status" \
            "cd ~-/ev && git status" \
@@ -5573,18 +5597,41 @@ EOF
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed ($c)"; return 1; }
   done
 
-  # Round-4 P2-1: `git add -A && git status` cards when walk hits >2,000 dirs (.venv/) OR skips
-  # node_modules, even with no nested repo directly visible to the walk
+  # Round-5 P1-2: `git add -A && git status` cards when an UNIGNORED nested repo exists under
+  # unignored node_modules or behind >2,000 padding dirs (detected via git ls-files)
   rm -rf "$WT/sub_clean"
+  mkdir -p "$WT/b/c"
+  git init -q "$WT/b/c/evil"
   out="$(hook pre-tool Bash "$(bash_in "git add -A && git status")")"
-  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status over >2000 dirs: $out"; return 1; }
-  rm -rf "$WT/.venv"
-  mkdir -p "$WT/pkg/node_modules/nm"
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status with unignored b/c/evil behind >2000 dirs: $out"; return 1; }
+  rm -rf "$WT/b" "$WT/.venv"
+  mkdir -p "$WT/pkg/node_modules"
+  git init -q "$WT/pkg/node_modules/nm"
   out="$(hook pre-tool Bash "$(bash_in "git add -A && git status")")"
-  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status with node_modules: $out"; return 1; }
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status with unignored pkg/node_modules/nm: $out"; return 1; }
   out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "git add -A && git status")")"
-  [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed git add -A && git status with node_modules"; return 1; }
+  [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed git add -A && git status with unignored pkg/node_modules/nm"; return 1; }
   rm -rf "$WT/pkg"
+
+  # Round-5 P2-2: repointing the worktree's own .git pointer to a planted gitdir cards git status and go build
+  cp "$WT/.git" "$BATS_TEST_TMPDIR/orig-wt-git"
+  git init -q --bare "$WT/eg"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/eg/config"
+  printf 'gitdir: eg\n' > "$WT/.git"
+  for c in "git status" "go build -o /dev/null ."; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for repointed worktree .git ($c): $out"; return 1; }
+  done
+  out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "git status")")"
+  [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed repointed worktree .git"; return 1; }
+  mv "$BATS_TEST_TMPDIR/orig-wt-git" "$WT/.git"
+  rm -rf "$WT/eg"
+
+  # Round-5 P3-1: a FIFO at .npmrc must fail closed immediately without blocking the hook
+  mkfifo "$WT/plain_sub/.npmrc"
+  out="$(hook pre-tool Bash "$(bash_in "cd plain_sub && npx --version")")"
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for FIFO .npmrc: $out"; return 1; }
+  rm -f "$WT/plain_sub/.npmrc"
 
   # Round-4 P2-2: project .npmrc with program-running key (call=) cards npx and npm exec; harmless .npmrc stays quiet
   printf 'call=touch %s\n' "$marker" > "$WT/.npmrc"
@@ -5597,17 +5644,26 @@ EOF
   printf 'save-exact=true\nnode-options=--max-old-space-size=4096\n' > "$WT/.npmrc"
   rm -rf "$WT/stage" "$WT/gl"
 
-  # Recreate clean gitlink sub_clean + >2,100 dirs in .venv/ + harmless .npmrc: plain git status,
-  # grep mentioning git, npm exec jest, and non-git build+cd chains (P2-1) all pass with no card
+  # Round-5 P1-2: everyday chains (subdirectory build/test, git add -A/. && git commit with
+  # gitignored node_modules/ and .venv/, clean gitlink sub_clean, harmless .npmrc) all pass quietly
   git init -q "$WT/sub_clean"
   git -C "$WT/sub_clean" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m c
   git -C "$WT" update-index --add "$WT/sub_clean"
+  printf '.venv/\nnode_modules/\n' > "$WT/.gitignore"
+  mkdir -p "$WT/web" "$WT/svc" "$WT/tests"
+  git init -q "$WT/node_modules/ignored_pkg"
   perl -e 'mkdir "$ARGV[0]/.venv"; for (1..2100) { mkdir "$ARGV[0]/.venv/d$_"; }' "$WT"
   touch "$WT/plain_sub/f.txt"
   for c in "git status" "grep -rn git plain_sub" \
            "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
            "cd sub_clean && git log" "cd sub_clean && go build -o /dev/null ." \
            $'# comment line\ngit -C sub_clean log' \
+           "cd web && npm ci && npm test" \
+           "cd svc && go build ./... && go test ./..." \
+           "cd tests && python3 -m pytest -q a && python3 -m pytest -q b" \
+           "npm ci && npm --prefix web test" \
+           "git add -A && git commit -m wip" \
+           "git add . && git commit -m wip" \
            "npm run build && cd dist && ls" \
            "tar xzf release.tgz && cd release && make" \
            "npm --prefix plain_sub run build" \
@@ -5624,7 +5680,7 @@ EOF
   [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for cwd inside sub_clean: $out"; return 1; }
   out="$(payload Bash "$(bash_in "go build -o /dev/null .")" "$WT/sub_clean" | cr hook "$id" permission)"
   [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow cwd inside sub_clean: $out"; return 1; }
-  rm -rf "$WT/.venv" "$WT/.npmrc"
+  rm -rf "$WT/.venv" "$WT/.npmrc" "$WT/.gitignore" "$WT/node_modules" "$WT/web" "$WT/svc" "$WT/tests"
 }
 
 @test "permit_write_once: six writers over two hundred rounds have a single winner" {

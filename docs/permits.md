@@ -532,17 +532,19 @@ All the rules live in one file. **First match wins:**
     (with any number of leading dashes npm strips, and npm's unique long-option prefixes such as
     `--scr`, `--she`, `--userc`, `--globalc`, `--ed`, `--pref`, and `--node-opt`) card the same way
     before `--` (with `--editor`/`--userconfig`/`--globalconfig` deferring to the outward class on
-    publish commands). Persistent setters for
-    those keys (`npm config set` / `npm set` at any `--location`) and writing `etc/npmrc` card
-    `commander:controls`.
-  - **`go` `-exec`, `-toolexec`, `-vettool`, `GOFLAGS`, and `GOENV`** (both `-flag` and `--flag`,
-    space or `=value`, before `--`, and before the first literal package argument for `go run`, as
-    well as `GOFLAGS` carrying `-exec`/`-toolexec`/`-vettool`, `GOENV` pointing go at an env file,
-    `go env -w GOFLAGS=...` carrying `-exec`/`-toolexec`/`-vettool`, or an unreadable word before
-    `--`) card `commander:elsewhere` (or `commander:controls` for `go env -w`) on both hooks.
-    Ordinary `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flag after the package),
-    `go test ./...`, `go vet ./...`, and plain `$(go list ...)` package-list substitutions (without
-    format flags) stay local.
+    publish commands). Persistent setters for those keys (`npm config set` / `npm set` at any
+    `--location`) and writing `etc/npmrc` (including copying `npmrc` into an `etc/` directory) card
+    `commander:controls`. Setting `HOME`, `PREFIX`, or `DESTDIR` on a line with `npm`, `npx`,
+    `pnpm`, or `yarn` also cards `commander:elsewhere` on both hooks.
+  - **`go` `-exec`, `-toolexec`, `-vettool`, `GOFLAGS`, `GOENV`, and `HOME`/`XDG_CONFIG_HOME`**
+    (both `-flag` and `--flag`, space or `=value`, before `--`, and before the first literal
+    package argument for `go run`, as well as `GOFLAGS` carrying `-exec`/`-toolexec`/`-vettool`,
+    `GOENV`, `HOME`, or `XDG_CONFIG_HOME` pointing go at an env file, `go env -w GOFLAGS=...`
+    carrying `-exec`/`-toolexec`/`-vettool`, or an unreadable word before `--`) card
+    `commander:elsewhere` (or `commander:controls` for `go env -w`) on both hooks. Ordinary
+    `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flag after the package), `go test ./...`,
+    `go vet ./...`, and plain `$(go list ...)` package-list substitutions (without format flags)
+    stay local.
   - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
     `.git` pointer file, or `etc/npmrc` (writes, redirects, or copy/move destinations — including
     destinations resolving through a symlink into `.git` or `etc/npmrc` — not `rm` or moving a
@@ -550,26 +552,34 @@ All the rules live in one file. **First match wins:**
     via symlink resolution); `git init`/`git clone --template`, `git clone --config`/`-c` with any
     non-inert key, `GIT_TEMPLATE_DIR`, and creating a gitlink in the worktree (`git update-index
     --cacheinfo 160000...`, `git update-index --index-info`, `git update-index --add <nested repo>`,
-    `git submodule add`, or `git add`/`git stage` staging a nested repo, including pathspec magic)
+    `git submodule add`, or `git add`/`git stage` staging an untracked, unignored nested repo)
     card `commander:elsewhere`. In addition, `lib/permit.sh` inspects repositories on disk (with
-    raw multi-line commands preserved) without invoking `git`:
+    raw multi-line commands preserved, regular-file `-f` checks, and a fail-closed `alarm`
+    timeout matching `permit_eval_secs`) without running untrusted git configs:
     - When `cwd` or a `cd`/target directory enters a nested or external repo with a non-inert
       config key, active hook, or unsafe gitlink, **any** Bash command cards (not only `git`/`hub`,
       since tools like `go build` run git for VCS stamping).
-    - When `git` or `hub` runs in the worktree, `lib/permit.sh` inspects only gitlinked paths
-      (mode-160000 entries read directly from `.git/index` and `sharedindex.*`, `.gitmodules`, and
-      `.git/modules`), never walking arbitrary worktree directories or failing closed on a
-      directory count.
+    - Whenever any `git`, `hub`, or git-running tool appears anywhere on the line (including
+      `go build`, `git diff -C HEAD`, `if git status; then :; fi`, `! git status`, `{ git status; }`),
+      `lib/permit.sh` verifies the worktree's own `.git` pointer matches the recorded project
+      gitdir and inspects the worktree's gitlinked paths (mode-160000 entries read directly from
+      `.git/index` and `sharedindex.*`, `.gitmodules`, and `.git/modules`), never failing closed on
+      a directory count.
     - When `git`, `hub`, or a git-running tool uses an unresolved directory target (glob, `$`,
       `` ` ``, `~+`, `~-`, or `~user`), it fails closed and cards.
-    - When `git`, `hub`, a git-running tool, or `npm --prefix` targets any directory other than
-      the worktree root after an earlier real command on the same or an earlier line (e.g.
-      `tar xf payload.tar -C lib && git -C lib status`), it fails closed and cards; non-git
-      commands in a newly created directory (`npm run build && cd dist && ls`, `tar xzf
-      release.tgz && cd release && make`) stay local.
-    - When `git add` / `git stage` / `git update-index --add` is followed by another git command
-      on the same line (`git add -A && git status`) and its walk skipped `node_modules` or hit its
-      2,000-directory cap, it fails closed and cards.
+    - When an earlier command that can plant files without running project code (`tar`, `unzip`,
+      `cp`, `mv`, `rsync`, `ln`, `install`, `mkdir`, `tee`, `dd`, `patch`, `touch`, `truncate`,
+      `sed -i`/`perl -i`, `git clone`/`init`/`apply`/`checkout`/`read-tree`, or a file redirect)
+      precedes a `git`, git-runner, or `npm --prefix` targeting any directory other than the
+      worktree root, it fails closed and cards; commands that already run project code (`cd web &&
+      npm ci && npm test`, `cd svc && go build ./... && go test ./...`, `cd tests && python3 -m
+      pytest -q a && python3 -m pytest -q b`, `npm ci && npm --prefix web test`) and non-git
+      commands (`npm run build && cd dist && ls`, `tar xzf release.tgz && cd release && make`)
+      stay local.
+    - When `git add` / `git stage` / `git update-index --add` runs, `lib/permit.sh` checks
+      untracked, unignored nested repos via `git ls-files --others --exclude-standard -z` (with
+      `core.fsmonitor=false`), so `git add -A && git commit` with gitignored `node_modules/` or
+      `.venv/` stays local while unignored nested repos card.
     - When `npm` or `npx` runs, `lib/permit.sh` also inspects project `.npmrc` files (walking up
       to the worktree root) and `$HOME/.npmrc` for the same program-running keys (`call`,
       `script-shell`, `shell`, `git`, `init-module`, `node-gyp`, `editor`, `userconfig`,

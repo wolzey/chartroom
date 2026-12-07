@@ -3493,12 +3493,19 @@ def bash_tracked_writes($segs; $R):
                    elif ($w | test("^-t.")) then .td += [$w | ltrimstr("-t")]
                    elif ($w | startswith("-")) then .
                    else .pos += [$w] end)) as $cm
-            | (if ($cm.td | length) > 0 then $cm.td elif ($cm.pos | length) >= 2 then [$cm.pos[-1]] else $cm.pos end)
-            | [.[] | . as $wp
-               | if ($wp | test("[$`]")) then "/__unresolved__/" + $wp
-                 elif ($wp | startswith("/") or startswith("~/") or . == "~") then ($wp | resolve("/"; $R.user_home))
-                 elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
-                 else "/__unresolved__/" + $wp end])
+            | (if ($cm.td | length) > 0 then $cm.td elif ($cm.pos | length) >= 2 then [$cm.pos[-1]] else $cm.pos end) as $dests
+            | (if ($cm.td | length) > 0 then $cm.pos elif ($cm.pos | length) >= 2 then $cm.pos[:-1] else [] end) as $srcs
+            | [$dests[] | . as $wp
+               | (if ($wp | test("[$`]")) then "/__unresolved__/" + $wp
+                  elif ($wp | startswith("/") or startswith("~/") or . == "~") then ($wp | resolve("/"; $R.user_home))
+                  elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
+                  else "/__unresolved__/" + $wp end) as $rp
+               | $rp,
+                 # Also catch copying/moving a file named `npmrc`, `config`, etc. into a directory
+                 # destination such as `cp stage/npmrc p/etc/` or `cp stage/config sub/.git/`.
+                 (if ($rp | test("(/etc|/\\.git|/\\.git/hooks)$"; "i"))
+                  then ($srcs[] | split("/") | last | select(. != "") | $rp + "/" + .)
+                  else empty end)])
          else [] end) as $seg_gplant
       | .redirs += $seg_redirs
       | .wpaths += $seg_wpaths
@@ -3636,6 +3643,19 @@ def decide:
         + (if $tool == "Bash" and ((($cmd | test("\\$\\{?PWD|\\$\\(pwd|`pwd")) and (($R.cwd // "") | test("[[:space:]*?\\[]")))
                                    or (($cmd | test("\\$\\{?HOME")) and (($R.user_home // "") | test("[[:space:]*?\\[]"))))
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
+        # Round-5 P1-1: HOME, PREFIX or DESTDIR redirects npm/npx/pnpm/yarn's user or global npmrc
+        # ($HOME/.npmrc, $PREFIX/etc/npmrc, $DESTDIR/$PREFIX/etc/npmrc) where `call=` can run code.
+        + (if $tool == "Bash" and ($segs | any(.head | IN("npm", "npx", "pnpm", "yarn")))
+              and ($segs | any(((.env | length) > 0 or (.head | IN(assign_heads[])) or any((.args // [])[]; contains("${")))
+                               and (any(set_words; names_var("HOME|PREFIX|DESTDIR"))
+                                    or any((.env // [])[], (.args // [])[]; contains("${") and test("\\$\\{(HOME|PREFIX|DESTDIR):{0,2}=")))))
+           then [{class: "elsewhere", kind: "HOME, PREFIX or DESTDIR set for npm/npx/pnpm/yarn (may redirect npmrc)"}] else [] end)
+        # Round-5 P2-3: HOME or XDG_CONFIG_HOME redirects go's env file where GOFLAGS=-toolexec can live.
+        + (if $tool == "Bash" and ($segs | any(.head == "go"))
+              and ($segs | any(((.env | length) > 0 or (.head | IN(assign_heads[])) or any((.args // [])[]; contains("${")))
+                               and (any(set_words; names_var("HOME|XDG_CONFIG_HOME"))
+                                    or any((.env // [])[], (.args // [])[]; contains("${") and test("\\$\\{(HOME|XDG_CONFIG_HOME):{0,2}=")))))
+           then [{class: "elsewhere", kind: "HOME or XDG_CONFIG_HOME set for go (may redirect go env file)"}] else [] end)
         # A nested (or external) repository whose git config sets a non-inert key (core.fsmonitor,
         # core.hooksPath, core.pager, diff.external, include.path, ...) or has active hooks, checked
         # on disk by lib/permit.sh without running git. Cards any command when cwd/cd enters such a
