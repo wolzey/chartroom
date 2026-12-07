@@ -1837,23 +1837,28 @@ def npm_env_key_bad:
   | if ($p.k | test("^npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig)$")) then true
     elif ($p.k | test("^npm_config_node[_-]options$")) then (if $p.has then ($p.v | npm_node_opts_bad) else true end)
     else false end;
-def npm_env_cfg:
-  ((.env // []) + (.args // []) + [(.path // "")]) as $all
-  | ($all | any(ascii_downcase | contains("npm_config_")))
-    and ((((.env // [])
-           + (if (.path // "") | ascii_downcase | startswith("npm_config_") then [.path] else [] end)
-           + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
-          | any(npm_env_key_bad))
-         or ($all | any(ascii_downcase | test("\\$\\{npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|node[_-]options):{0,2}="))));
+def npm_env_cfg($line):
+  ((.env | length) > 0
+   or (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select"))
+   or ($line | contains("${"))
+   or ((.path // "") | contains("_")))
+  and (((.env // []) + (.args // []) + [(.path // "")]) as $all
+       | ($all | any(ascii_downcase | contains("npm_config_")))
+         and ((((.env // [])
+                + (if (.path // "") | ascii_downcase | startswith("npm_config_") then [.path] else [] end)
+                + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
+               | any(npm_env_key_bad))
+              or ($all | any(ascii_downcase | test("\\$\\{npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|node[_-]options):{0,2}=")))));
 # npm/npx CLI options before -- (and before the command word for npx) that name a shell, binary,
 # config file, editor or code-loading node-options (npm's nopt expands unique prefixes: --scr..
 # --script-shell, --she..--shell, --node-o..--node-options, --node-g..--node-gyp, --init-m..
 # --init-module, --init.m..--init.module, --userc..--userconfig, --globalc..--globalconfig,
 # --ed..--editor). When the same command is already a publish (npm --editor vi publish, npm
 # --userconfig x publish), --editor/--userconfig/--globalconfig defer to the outward publish class.
-def npm_cli_cfg:
+def npm_cli_cfg($line):
   (.head | IN("npm", "npx"))
-  and ((.args // []) | any(startswith("-") and . != "--"))
+  and ($line | contains("-"))
+  and ($line | test("-(scr|she|git|init|node-|userc|globalc|ed)"))
   and (. as $s | .args as $a | .head as $h
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $dd
        | (if $h == "npx" then
@@ -1895,8 +1900,9 @@ def npm_set_key_bad($val; $has_val):
     elif ($k | test("^(call|script-shell|shell|git|init[-.]module|node-gyp|editor|userconfig|globalconfig)$")) then true
     elif $k == "node-options" then (if $has_val then ($val | npm_node_opts_bad) else true end)
     else false end;
-def npm_config_set_cfg:
+def npm_config_set_cfg($line):
   .head == "npm"
+  and ($line | contains("set"))
   and ((.args // []) | any(. == "set"))
   and (.args as $a
        | (first(range(0; $a | length) | select($a[.] == "set")) // null) as $si
@@ -1933,13 +1939,14 @@ def git_gitlink_cmd:
          or ($g.sub == "submodule" and ((first($g.sargs[] | select(startswith("-") | not)) // "") == "add")));
 # git init / git clone --template (or GIT_TEMPLATE_DIR) copies template config and hooks into a
 # newly created repo, which a later git command in that repo would execute.
-def git_template_cfg:
-  (.head == "git" and (git_sub as $g | ($g.sub | IN("init", "clone")) and ($g.sargs | any(test("^--te(m(p(l(a(t(e)?)?)?)?)?)?(=|$)")))))
-  or (((.env // []) + (.args // [])) as $all
-      | ($all | any(contains("GIT_TEMPLATE_DIR")))
-        and ((((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
-              | any(test("^GIT_TEMPLATE_DIR([+]?=|$)")))
-             or ($all | any(test("\\$\\{GIT_TEMPLATE_DIR:{0,2}=")))));
+def git_template_cfg($line):
+  (.head == "git" and ($line | contains("--te")) and (git_sub as $g | ($g.sub | IN("init", "clone")) and ($g.sargs | any(test("^--te(m(p(l(a(t(e)?)?)?)?)?)?(=|$)")))))
+  or ((((.env | length) > 0) or ($line | contains("GIT_TEMPLATE_DIR")))
+      and (((.env // []) + (.args // [])) as $all
+           | ($all | any(contains("GIT_TEMPLATE_DIR")))
+             and ((((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
+                   | any(test("^GIT_TEMPLATE_DIR([+]?=|$)")))
+                  or ($all | any(test("\\$\\{GIT_TEMPLATE_DIR:{0,2}="))))));
 # go's -exec and -toolexec flags (both -flag and --flag, space or =value, before --), and
 # GOFLAGS carrying -exec or -toolexec (or unreadable / bare export).
 def go_exec_flag:
@@ -1950,13 +1957,14 @@ def go_exec_flag:
        | any(range(0; $end); $a[.] | test("^--?(tool)?exec(=|$)")));
 def go_flags_bad:
   if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?(tool)?exec([[:space:]=]|$)|[$`]")) else true end;
-def go_env_exec:
-  ((.env // []) + (.args // [])) as $all
-  | ($all | any(contains("GOFLAGS")))
-    and ((((.env // [])
-           + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
-          | any(test("^GOFLAGS([+]?=|$)") and go_flags_bad))
-         or ($all | any(test("\\$\\{GOFLAGS:{0,2}="))));
+def go_env_exec($line):
+  (((.env | length) > 0) or ($line | contains("GOFLAGS")))
+  and (((.env // []) + (.args // [])) as $all
+       | ($all | any(contains("GOFLAGS")))
+         and ((((.env // [])
+                + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
+               | any(test("^GOFLAGS([+]?=|$)") and go_flags_bad))
+              or ($all | any(test("\\$\\{GOFLAGS:{0,2}=")))));
 # go env -w GOFLAGS=... carrying -exec/-toolexec (or an expansion) persists into go's env file.
 def go_env_write:
   .head == "go"
@@ -2021,14 +2029,14 @@ def seg_classes:
         else empty end else empty end),
       (if $s | pm_publishes then {class: "outward", kind: "\($h) \([$s | verb_at[] | $s.args[.] | select(. != null and test(publish_verbs))] + [$a0] | first)"} else empty end),
       ($s | (publish_kind // publish_kind_extra) | if . == "__unread__" then {class: "elsewhere", kind: "a command line the policy cannot read"} elif . != null then {class: "outward", kind: .} else empty end),
-      (if $s | npm_env_cfg then {class: "elsewhere", kind: "npm config set by the environment that may run a command"} else empty end),
-      (if $s | npm_cli_cfg then {class: "elsewhere", kind: "npm told a config that may run a command"} else empty end),
-      (if $s | npm_config_set_cfg then {class: "controls", kind: "npm config set that may run a command"} else empty end),
+      (if $s | npm_env_cfg($line) then {class: "elsewhere", kind: "npm config set by the environment that may run a command"} else empty end),
+      (if $s | npm_cli_cfg($line) then {class: "elsewhere", kind: "npm told a config that may run a command"} else empty end),
+      (if $s | npm_config_set_cfg($line) then {class: "controls", kind: "npm config set that may run a command"} else empty end),
       (if $s | export_indirect_name then {class: "elsewhere", kind: "export or declare with an expanded variable name"} else empty end),
-      (if $s | git_template_cfg then {class: "elsewhere", kind: "git template that may plant config or hooks"} else empty end),
+      (if $s | git_template_cfg($line) then {class: "elsewhere", kind: "git template that may plant config or hooks"} else empty end),
       (if $s | git_gitlink_cmd then {class: "elsewhere", kind: "git creating a gitlink or submodule"} else empty end),
       (if $s | go_exec_flag then {class: "elsewhere", kind: "go told a program to execute"} else empty end),
-      (if $s | go_env_exec then {class: "elsewhere", kind: "GOFLAGS told go a program to execute"} else empty end),
+      (if $s | go_env_exec($line) then {class: "elsewhere", kind: "GOFLAGS told go a program to execute"} else empty end),
       (if $s | go_env_write then {class: "controls", kind: "go env -w setting GOFLAGS to execute a program"} else empty end),
       (if ($h | test("^(docker|podman|nerdctl|skopeo|crane|buildah)$")) and (($a0 | test("^(push|login|logout|copy)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
       (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify|supabase|fastlane|sentry-cli|eas|kamal|modal|sst|cap|caprover)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
