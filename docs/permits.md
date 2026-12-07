@@ -453,7 +453,8 @@ All the rules live in one file. **First match wins:**
     (`ls | xargs -I{} sh -c 'wc -l {}'`). Pass the path as an argument instead
     (`find . -exec sh -c 'wc -l "$1"' _ {} \;`), which reads as before. A runner's or launcher's
     own script that holds it (`npx -c`, `mise exec -c`, `nix-shell --run`) is unread too.
-  - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
+  - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`, including any
+    number of leading dashes npm strips such as `---call=`, `-call=`, `--c=` and `-c=`,
     `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
   - **npm config keys that run a command or shell** card `commander:elsewhere` on both hooks:
     `npm_config_call` (any case npm accepts: `npm_config_call`, `NPM_CONFIG_CALL`, prefix, `env`,
@@ -463,9 +464,10 @@ All the rules live in one file. **First match wins:**
     expansion, or no visible value (harmless values like `--max-old-space-size=4096` stay local).
     The CLI flags `--script-shell`, `--shell`, `--git`, `--init-module` / `--init.module`,
     `--node-gyp`, `--userconfig`, `--globalconfig`, `--editor`, and code-loading `--node-options`
-    (including npm's unique long-option prefixes such as `--scr`, `--she`, `--userc`, `--globalc`,
-    `--ed`, and `--node-opt`) card the same way before `--` (with `--editor`/`--userconfig`/
-    `--globalconfig` deferring to the outward class on publish commands). Persistent setters for
+    (with any number of leading dashes npm strips, and npm's unique long-option prefixes such as
+    `--scr`, `--she`, `--userc`, `--globalc`, `--ed`, and `--node-opt`) card the same way before
+    `--` (with `--editor`/`--userconfig`/`--globalconfig` deferring to the outward class on
+    publish commands). Persistent setters for
     those keys (`npm config set` / `npm set` at any `--location`) card `commander:controls`. An
     `export`, `declare`, `typeset` or `readonly` argument whose variable-name part holds an
     expansion (`export $X=...`, `export $(...)=...`) is unreadable and cards `commander:elsewhere`

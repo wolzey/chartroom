@@ -282,8 +282,10 @@ are stable from 0.1.0.
     `node-gyp`, `editor`, `userconfig`, `globalconfig`, and `node-options` with `-r`/`--require`/
     `--import`/`--loader`) now card `commander:elsewhere` on both hooks, as do the matching CLI
     flags (`--script-shell`, `--shell`, `--git`, `--init-module`/`--init.module`, `--node-gyp`,
-    `--userconfig`, `--globalconfig`, `--editor`, and code-loading `--node-options`, including
-    npm's unique prefixes such as `--scr`, `--userc`, `--ed`, `--node-opt`). Persistent setters
+    `--userconfig`, `--globalconfig`, `--editor`, and code-loading `--node-options`, with any
+    number of leading dashes npm strips and npm's unique prefixes such as `--scr`, `--userc`,
+    `--ed`, `--node-opt`). `npx` and `npm exec` also read `--call` / `-c` with any number of
+    leading dashes (`---call=`, `-call=`, `--c=`, `-c=` and space-separated forms). Persistent setters
     (`npm config set` / `npm set` at any location) for those keys card `commander:controls`. An
     `export`, `declare`, `typeset` or `readonly` argument whose variable-name part holds an
     expansion also cards `commander:elsewhere` and drops grants. Harmless values like

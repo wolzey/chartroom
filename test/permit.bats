@@ -4297,14 +4297,39 @@ permission|[]|card commander:elsewhere|npm --script-s=/tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npm --scr=/tmp/evil.sh run test
 pre-tool|[]|card commander:elsewhere|npm --scri=/tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npm --scrip=/tmp/evil.sh run test
+permission|[]|card commander:elsewhere|npm -script-shell=/tmp/evil.sh run test
+permission|[]|card commander:elsewhere|npm ---script-shell=/tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npx --script-shell=/tmp/evil.sh jest
 permission|[]|card commander:elsewhere|npx --userconfig=./rc
+permission|[]|card commander:elsewhere|npx ---userconfig=./rc
 pre-tool|[]|card commander:elsewhere|npm --userc=./rc exec
 permission|[]|card commander:elsewhere|npm --globalconfig=./rc exec
 permission|[]|card commander:elsewhere|npm --editor=/tmp/evil.sh edit pkg
 permission|[]|card commander:elsewhere|npm --ed=/tmp/evil.sh edit pkg
 permission|[]|card commander:outward|npm --userconfig x publish
 permission|[]|card commander:outward|npm --editor vi publish
+# npm 11 strips extra leading dashes on --call and its short alias -c (space and =value)
+permission|[]|card commander:outward|npx ---call='git push --force origin main'
+pre-tool|[]|card commander:outward|npx ---call='git push --force origin main'
+permission|[]|card commander:outward|npx ---call 'git push --force origin main'
+pre-tool|[]|card commander:outward|npx -call='git push --force origin main'
+permission|[]|card commander:outward|npx -call 'git push --force origin main'
+pre-tool|[]|card commander:outward|npx --c='git push --force origin main'
+permission|[]|card commander:outward|npx --c 'git push --force origin main'
+pre-tool|[]|card commander:outward|npx -c='git push --force origin main'
+permission|[]|card commander:outward|npx ---c='git push --force origin main'
+permission|[]|card commander:outward|npm exec ---call='git push --force origin main'
+pre-tool|[]|card commander:outward|npm exec ---call='git push --force origin main'
+permission|[]|card commander:outward|npm exec ---call 'git push --force origin main'
+pre-tool|[]|card commander:outward|npm exec -call='git push --force origin main'
+permission|[]|card commander:outward|npm exec -call 'git push --force origin main'
+pre-tool|[]|card commander:outward|npm exec --c='git push --force origin main'
+permission|[]|card commander:outward|npm exec --c 'git push --force origin main'
+permission|[]|card commander:outward|npm exec -c='git push --force origin main'
+permission|[]|card commander:unlisted|npx ---call='echo hi'
+permission|[]|card commander:unlisted|npm exec --c='echo hi'
+permission|[]|allow local:bash|npx jest -c jest.config.js
+permission|[]|allow local:bash|npm exec -- eslint -c .eslintrc
 # P2-2: persistent npm config setters for program/shell/node-options keys (any location)
 permission|[]|card commander:controls|npm config set call 'git push --force origin main'
 pre-tool|[]|card commander:controls|npm config set call 'git push --force origin main'

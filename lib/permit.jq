@@ -1072,10 +1072,11 @@ def runner_sh:
         | if .stop then .
           elif .sk then .sk = false
           elif $x == "--" then .stop = true
-          # (npm takes a long option by a prefix that names only it: --cal is --call)
-          elif $x == "-c" or ($x | test("^--cal(l)?$")) then .r //= {at: ($j + 1), eq: false, rest: false} | .sk = true
-          elif ($x | test("^--cal(l)?=")) then .r //= {at: $j, eq: true, rest: false}
-          elif ($x | startswith("-")) then .sk = ($x | IN($o.v[]))
+          # (npm's nopt strips any number of leading dashes and expands unique prefixes:
+          # -c, --c, ---c, -cal, -call, --cal, --call, ---call, with space or =value)
+          elif ($x | test("^-+(c|cal(l)?)$")) then .r //= {at: ($j + 1), eq: false, rest: false} | .sk = true
+          elif ($x | test("^-+(c|cal(l)?)=")) then .r //= {at: $j, eq: true, rest: false}
+          elif ($x | startswith("-")) then .sk = (($x | contains("=") | not) and (($x | IN($o.v[])) or (($x | sub("^-+"; "--")) | IN($o.v[]))))
           elif $h == "npm" and ($x | IN("exec", "x")) and (.ex | not) then .ex = true
           elif $h == "npm" and .ex then .
           else .stop = true end)
@@ -1097,7 +1098,7 @@ def runner_sh:
 # That script from [command] + args, given their values <v>.
 def runner_script($v):
   runner_sh as $r
-  | if $r.rest then $v[$r.at:] | join(" ") elif $r.eq then $v[$r.at] | sub("^--cal(l)?="; "") else $v[$r.at] end;
+  | if $r.rest then $v[$r.at:] | join(" ") elif $r.eq then $v[$r.at] | sub("^-+(c|cal(l)?)="; "") else $v[$r.at] end;
 # The package manager a script names when node runs it (node node_modules/npm/bin/npm-cli.js,
 # node .yarn/releases/yarn-4.1.0.cjs): npm, npx, pnpm, pnpx or yarn; or null. The file's own
 # name comes first: npm's package holds npx too (node_modules/npm/bin/npx-cli.js is npx).
@@ -1852,9 +1853,8 @@ def npm_env_cfg:
 # --userconfig x publish), --editor/--userconfig/--globalconfig defer to the outward publish class.
 def npm_cli_cfg:
   (.head | IN("npm", "npx"))
-  and ((.args // []) | any(startswith("--")))
-  and (.args as $a | .head as $h
-       | ((pm_publishes) or ((publish_kind // publish_kind_extra) != null)) as $pub
+  and ((.args // []) | any(startswith("-") and . != "--"))
+  and (. as $s | .args as $a | .head as $h
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $dd
        | (if $h == "npx" then
             (reduce range(0; $dd) as $i ({end: $dd, sk: false, done: false};
@@ -1863,15 +1863,16 @@ def npm_cli_cfg:
                elif ($a[$i] | startswith("-")) then
                  if ($a[$i] | contains("=")) then .
                  elif ($a[$i] | IN("-p", "--package", "-c", "--call", "--git", "--cache", "--registry", "--prefix", "-C", "-w", "--workspace", "--loglevel"))
-                      or ($a[$i] | test("^--(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?|userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)$"))
+                      or ($a[$i] | test("^-+(p|package|c|cal(l)?|git|scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?|userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)$"))
                  then .sk = true else . end
                else .end = $i | .done = true end)).end
           else $dd end) as $end
        | any(range(0; $end) as $i | $a[$i] as $w
-           | if ($w | test("^--(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|git|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)(=|$)")) then true
-             elif ($pub | not) and ($w | test("^--(userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)(=|$)")) then true
-             elif ($w | test("^--node-o(p(t(i(o(n(s)?)?)?)?)?)?=")) then ($w | sub("^[^=]*="; "") | npm_node_opts_bad)
-             elif ($w | test("^--node-o(p(t(i(o(n(s)?)?)?)?)?)?$")) then (($a[$i + 1] // "") | . == "" or npm_node_opts_bad)
+           | if ($w | test("^-+(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|git|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)(=|$)")) then true
+             elif ($w | test("^-+(userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)(=|$)"))
+                  and (($s | pm_publishes) | not) and (($s | (publish_kind // publish_kind_extra)) == null) then true
+             elif ($w | test("^-+node-o(p(t(i(o(n(s)?)?)?)?)?)?=")) then ($w | sub("^[^=]*="; "") | npm_node_opts_bad)
+             elif ($w | test("^-+node-o(p(t(i(o(n(s)?)?)?)?)?)?$")) then (($a[$i + 1] // "") | . == "" or npm_node_opts_bad)
              else false end));
 # An export, declare, typeset or readonly argument whose variable-name part holds an expansion
 # (export $X='...', export "$X=...", export $(echo npm_config_call)=...): could set any env var.

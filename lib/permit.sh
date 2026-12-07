@@ -512,7 +512,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       my @toks = tokenize($text);
       my $cur = $cwd;
       my $git_base = $cur;
-      my $cmd_idx = 0;
+      my $had_real_cmd = 0;
       my $seg_head = "";
       my $in_git = 0;
       my $in_git_add = 0;
@@ -523,7 +523,9 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         my $raw = $toks[$i];
         if ($raw =~ /^(?:&&|\|\||[;|&()\n])$/) {
           $git_base = $cur;
-          $cmd_idx++;
+          # Only an actual command (not a bare variable assignment like `W=/w/wt;`) can create a
+          # directory or repo before a later git/cd command runs on the same line.
+          $had_real_cmd = 1 if $seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:)$/;
           $seg_head = "";
           $in_git = 0;
           $in_git_add = 0;
@@ -559,7 +561,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               else {
                 my $r = norm_rel($git_base, $ap);
                 push @add_targets, $r;
-                push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+                push @missing_cands, $r if $had_real_cmd && !-e $r;
               }
             }
           } elsif (!$git_sub_seen) {
@@ -599,7 +601,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               my $r = norm_rel($cur, $d);
               my $r0 = norm_rel($cwd, $d);
               push @cands, $r, $r0;
-              push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+              push @missing_cands, $r if $had_real_cmd && !-e $r;
               $cur = (-d $r) ? $r : $cwd; $git_base = $cur; $vars{PWD} = $cur;
             }
           }
@@ -613,7 +615,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
-            push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+            push @missing_cands, $r if $had_real_cmd && !-e $r;
             $git_base = $r;
           }
           next;
@@ -626,7 +628,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
-            push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+            push @missing_cands, $r if $had_real_cmd && !-e $r;
             $git_base = $r;
           }
           next;
@@ -638,7 +640,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
-            push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+            push @missing_cands, $r if $had_real_cmd && !-e $r;
           }
           next;
         }
@@ -649,7 +651,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
-            push @missing_cands, $r if $cmd_idx > 0 && !-e $r;
+            push @missing_cands, $r if $had_real_cmd && !-e $r;
           }
           next;
         }
