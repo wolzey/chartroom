@@ -3043,7 +3043,8 @@ unread_card() {
     "(an arithmetic)" "D='\$'; X=\"a[\${D}(rm -rf ~)]\"; echo \$((X)) > /tmp/sm-scratch/n.txt"
     "(a [[ ]] arithmetic comparison or -v test)" "y=\$(date +'a[\$(rm -rf ~)]'); [[ \$y -eq 0 ]] && echo ok > /tmp/sm-scratch/n.txt"
     "(an indirect \${!X} expansion)" 'y=$(cat /tmp/sm-scratch/p); echo ${!y} > /tmp/sm-scratch/n.txt'
-    "(a variable name taken from a value, or a special one)" 'n=$(cat /tmp/sm-scratch/p); read "$n" < /tmp/sm-scratch/q; echo > "$(mktemp)"'
+    "a variable named by an expansion" 'n=$(cat /tmp/sm-scratch/p); read "$n" < /tmp/sm-scratch/q; echo > "$(mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'n=$(cat /tmp/sm-scratch/p); unset "$n"; echo > "$(mktemp)"'
     "(a variable name taken from a value, or a special one)" 'read -r PATH < /tmp/sm-scratch/p; bats test/permit.bats > "$(mktemp)"'
     "(an array subscript that holds a name)" 'i=$(cat /tmp/sm-scratch/p); echo "${a[$i]}" > "$(mktemp)"'
     "(an integer or nameref declaration)" 'declare -i n; n=$(cat /tmp/sm-scratch/p); echo > "$(mktemp)"'
