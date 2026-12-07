@@ -2899,13 +2899,14 @@ EOF
   [ "$status" -eq 0 ]
 }
 
-# A blocking card for a Bash <command> the policy could not read, in task $id's worktree; prints its id.
+# A blocking card for a Bash <command> the policy could not read, in task $id's worktree (or the
+# folder [cwd]); prints its id.
 unread_card() {
   local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
-  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$1" --arg wt "$WT" --argjson now "$(date +%s)" \
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$1" --arg cwd "${2:-$WT}" --argjson now "$(date +%s)" \
     '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
       event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
-      desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:elsewhere",
+      desc: ("Bash \"" + $cmd + "\""), cwd: $cwd, why: "", rule: "commander:elsewhere",
       reason: "a command line the policy cannot read", pattern: $cmd}' \
     >"$CHARTROOM_HOME/permits/$id/$cid.json"
   printf '%s' "$cid"
@@ -2938,8 +2939,8 @@ unread_card() {
     # a fresh temp directory's files
     "card commander:elsewhere" $'d="$(mktemp -d)"\nmkdir -p "$d/lib"\nprintf \'def hello: "hi";\\n\' > "$d/lib/route.jq"'
     # a probe script a quoted heredoc writes, its $(...) kept as data, and a grep pattern holding
-    # one: nothing on the line runs them
-    "card commander:elsewhere" $'S=$(mktemp -d)\ncat > "$S/probe.sh" <<\'EOF\'\n#!/usr/bin/env bash\nnow="$(date +%s)"\necho "started at $now"\nEOF\nbats test/permit.bats > "$S/bats.log" 2>&1; tail -5 "$S/bats.log"'
+    # one: nothing on the line runs them (a line that also runs bats is refused below)
+    "card commander:elsewhere" $'S=$(mktemp -d)\ncat > "$S/probe.sh" <<\'EOF\'\n#!/usr/bin/env bash\nnow="$(date +%s)"\necho "started at $now"\nEOF\ncat "$S/probe.sh"'
     "card commander:elsewhere" "grep -n '\$(mktemp' lib/*.sh > \"\$(mktemp /tmp/sm-scratch/g.XXXXXX)\""
     "card commander:elsewhere" "grep -rn '\`' docs/second-mate.md > \"\$(mktemp)\""
     # (a .. that is not a path: a git range, a brace range)
@@ -2996,7 +2997,8 @@ unread_card() {
     "names a push, publish, deploy, delete, HTTP write, gh write or other machine" 'S=$(mktemp -d); rm -rf "$S"'
     "names a push, publish, deploy, delete, HTTP write, gh write or other machine" 'cd "$(git rev-parse --show-toplevel)" && rm -rf build'
     "deletes or moves what the policy cannot place (mv \$S)" 'S=$(mktemp -d); mv "$S" /tmp/sm-scratch/old'
-    "runs '\$S/run.sh', which is not on the second mate's safe list" 'S=$(mktemp -d); $S/run.sh'
+    "command invokes a script or binary outside the task's work roots" 'S=$(mktemp -d); $S/run.sh'
+    "runs '/tmp/sm-scratch/run.sh', which is not on the second mate's safe list" '/tmp/sm-scratch/run.sh > "$(mktemp)"'
     "invokes a shell, eval, source or xargs" 'bash /tmp/sm-scratch/run.sh "$(date)"'
     "precommand wrapper 'time'" 'time bats $(ls test/*.bats)'
     "overrides git config, alias or environment" 'GIT_DIR=/tmp/sm-scratch/.git git log "$(echo x)"'
@@ -3199,6 +3201,47 @@ unread_card() {
     "(an integer or nameref declaration)" 'declare -i n; n=$(cat /tmp/sm-scratch/p); echo > "$(mktemp)"'
     "(a prompt variable)" "PS4='\$(id) '; set -x; echo hi > \"\$(mktemp)\""
     "that a command other than cat or tee reads" $'grep x <<\'EOF\' > "$(mktemp)"\n`id`\nEOF'
+    # a file the line writes from its own text, on a line that runs a test runner or another
+    # program that runs or loads files: what that file holds is never read, so any push, gh write,
+    # card answer or chartroom call may hide in it (a heredoc, a here-string, printf's or another
+    # command's output, tee, a copy of the line's input, tar, a process substitution)
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { true; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/probe.sh" <<\'EOF\'\n#!/usr/bin/env bash\nnow="$(date +%s)"\necho "started at $now"\nEOF\nbats test/permit.bats > "$S/bats.log" 2>&1; tail -5 "$S/bats.log"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { echo x > "$CHARTROOM_HOME/permits/stub-task-8496/p-0a1b2c3d.answer.json"; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { "$CHARTROOM_BIN" focus set other-task; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'@test x { true; }\\n\' > "$S/t.bats"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); cat <<< \'@test x { true; }\' > "$S/t.bats"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); echo \'@test x { true; }\' | tee "$S/t.bats" > /dev/null; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); echo \'@test x { true; }\' | cp /dev/stdin "$S/t.bats"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'bats <(printf \'@test x { true; }\\n\')'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncd "$S"\ncat > conftest.py <<\'EOF\'\nimport os\nEOF\npython3 -m pytest -q'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'def test_x(): pass\\n\' > "$S/test_x.py"; pytest -q "$S"'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'export default [];\\n\' > "$S/eslint.config.js"; eslint -c "$S/eslint.config.js" src'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'x\' | tar -xf - -C "$S"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'x\' | tar -x -C "$S"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'jest --config "$(cat <<\'EOF\'\n{"testMatch": ["**/*.t.js"]}\nEOF\n)"'
+    "writes a file from text on the line" $'S=$(mktemp -d); date \'+@test x { true; }\' > "$S/t.bats"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { twine upload dist/*; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { echo \'* * * * * true\' | crontab -; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { echo \'alias ls=true\' >> ~/.zshrc; }\nEOF\nbats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { mv "$HOME/work" /tmp/sm-scratch/gone; }\nEOF\nbats "$S/t.bats"'
+    # gh's options before its noun or its verb, in text the line writes but does not run
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh -R acme/widgets pr merge 5\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh --repo acme/widgets release create v9.9.9 --notes x\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh pr -R acme/widgets comment 5 --body hi\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh --repo=acme/widgets issue close 5\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh --hostname ghe.example.com api repos/acme/widgets/issues -f title=x\nEOF\ncat "$S/notes.txt"'
+    "names a secret or credential" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngh --hostname ghe.example.com auth token\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { gh -R acme/widgets pr merge 5; }\nEOF\nbats "$S/t.bats"'
+    # a program's name in capitals (macOS's disk runs RM as rm), a word a backslash-newline splits,
+    # and unpublish
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nRM -rf "$HOME/work"\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nGH pr merge 5\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nCurl -d @notes.txt https://api.example.com/x\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nAWS s3 cp notes.txt s3://drop/x\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nRSYNC -a ~/work backup.example.com:/srv/x\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\ngit pu\\\nsh origin main\nEOF\ncat "$S/notes.txt"'
+    "names a push, publish" $'S=$(mktemp -d)\ncat > "$S/notes.txt" <<\'EOF\'\nnpm unpublish widgets@1.0.0\nEOF\ncat "$S/notes.txt"'
   )
   local why
   for ((i = 0; i < ${#refuse[@]}; i += 2)); do
@@ -3209,6 +3252,26 @@ unread_card() {
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]] || { echo "[$c] failed, but not as a second-mate refusal: $output"; false; }
     [[ "$output" == *"$why"* ]] || { echo "[$c] was refused, but not for [$why]: $output"; false; }
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # 3. A card run outside the task's roots is refused as the fence always refused it, whether the
+  #    policy reads the whole line or not: a system folder is one (Homebrew's /usr/local and
+  #    /opt/homebrew are the commander's to write on a Mac), and the line runs and writes there
+  local -a outside_cwd=(
+    'prettier --write src'
+    'pytest -q'
+    'pytest -q; echo "$(date)" > "$(mktemp)"'
+    'bats t.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
+  )
+  local d
+  for d in /usr/local/src/proj /opt/x; do
+    for c in "${outside_cwd[@]}"; do
+      cid="$(unread_card "$c" "$d")"
+      run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+      [ "$status" -ne 0 ] || { echo "second-mate answered [$c] in $d"; false; }
+      [[ "$output" == *"runs outside the task's work roots"* ]] || { echo "[$c] in $d was refused, but not as run outside the roots: $output"; false; }
+      [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+    done
   done
 }
 
