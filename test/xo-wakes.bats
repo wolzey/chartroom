@@ -783,18 +783,19 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
 }
 
 @test "a closed task's records of what was said leave the cursor" {
-  local id es; id="$(quiet_task)"
+  # (one task's state wake and another's escalation: either given for one task forgets the other's)
+  local a b es; a="$(quiet_task)"; b="$(quiet_task)"
   run cr watch --once --timeout 1
-  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$a")"
   run cr watch --once --timeout 3
   [ "$(count "agent: out-of-usage")" -eq 1 ]
   fake_second_mate; heartbeat 0
-  es="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  es="$(escalate --task "$b" --reason stuck --summary "the build machine has not been heard from for 12 min")"
   run cr watch --once --timeout 3
   [ "$(count "[second-mate $es]")" -eq 1 ]
-  grep -q "^@said:$id"$'\t' "$CHARTROOM_HOME/.watch-cursor"
-  grep -q "^@said:es:$id:stuck"$'\t' "$CHARTROOM_HOME/.watch-cursor"
-  cr close "$id" >/dev/null
+  grep -q "^@said:$a"$'\t' "$CHARTROOM_HOME/.watch-cursor"
+  grep -q "^@said:es:$b:stuck"$'\t' "$CHARTROOM_HOME/.watch-cursor"
+  cr close "$a" >/dev/null; cr close "$b" >/dev/null
   run cr watch --once --timeout 2
   [ "$(grep -c '^@said:' "$CHARTROOM_HOME/.watch-cursor")" -eq 0 ]
 }
