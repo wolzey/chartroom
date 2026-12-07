@@ -1710,11 +1710,12 @@ def seg_cmd($vals; $cx):
     + ([$parts.rw[] | select(unq | test("\\A(PATH|path)\\+?="))] | if . != [] then {pathw: .} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
     # (an element of an array set past export, local, typeset, declare, readonly or builtin, whatever
-    # the array, in any spelling, "path[1]"=x or path\[1\]=x: zsh's export path[1]=/tmp/scr puts
+    # the array and its subscript (any word NAME[...: path[x=1]=x too), in any spelling, "path[1]"=x
+    # or path\[1\]=x: zsh's export path[1]=/tmp/scr puts
     # /tmp/scr first in PATH, and typeset -gx path[1]= and export PATH[1,0]=/tmp/scr: too, as bash's
     # declare -x PATH[0]=/tmp/scr does. The policy does not read it: unread)
     + (if (($wr.w[0] // "") | split("/") | last | IN("export", "local", "typeset", "declare", "readonly", "builtin"))
-          and ($wr.w[1:] | any(test("\\A[A-Za-z_][A-Za-z0-9_]*\\[[^=]*\\]\\+?=")))
+          and ($wr.w[1:] | any(test("\\A[A-Za-z_][A-Za-z0-9_]*\\[")))
        then {unread: true} else {} end)
   # (one command read as more than seg_max commands, the many readings of a pathological chain,
   # keeps the first and is unread: it cards whatever the rest would add, and costs no more)
@@ -3534,8 +3535,8 @@ def make_short($o):
 # launched); the module python3 -m runs (from the directory it runs in, which comes first: -m evil
 # runs evil.py, a package's __main__.py or __init__.py, and -m pytest a pytest.py there too); and the
 # test files a test runner is given (pytest x.py, npx jest x.test.js, python3 -m pytest x.py). A
-# directory or a glob it is given, and the files it finds itself (conftest.py, a config file), are
-# not read.
+# directory it is given holds any file the line wrote under it (runs_made: pytest . > out.txt); a
+# glob it is given, and the files it finds itself (conftest.py, a config file), are not read.
 def runner_files:
   .head as $h | .args as $a
   | def under($d): map(if $d != "" and (startswith("/") or IN("-", "/dev/stdin", "/dev/fd/0") | not) then $d + "/" + . else . end);
@@ -3574,17 +3575,18 @@ def runner_files:
 # The runners whose files runner_files reads: fed by xargs or find -exec, the file may be any.
 def runner_heads: ["make", "gmake", "bmake", "npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx", "uv", "pytest", "py.test", "jest", "vitest", "mocha", "ava", "bats", "rspec", "phpunit", "tap", "jasmine"];
 # An interpreter that may read its program from stdin, from a pipe when no file is fed in (cat
-# /tmp/scr/a.py | python3; cat a.js | node -r ./lib.js, whose ./lib.js is -r's): no word that is
-# surely its script (<sc>, script_scan), no stdin file, and no option that gives it code
+# /tmp/scr/a.py | python3; cat a.js | node -r ./lib.js, whose ./lib.js is -r's): no script word
+# (<sc>, script_scan), or none that is surely its script on a line where something may feed its
+# stdin (<infeed>: node --no-warnings x.js > log stays local), no stdin file, and no option that gives it code
 # or a module, or asks a question, instead: python's (script_scan's ask); node -e, -p, -c, --test,
 # --version; ruby -e and perl -e or -E, alone or past flags that take no value (-ne, -lane); php
 # -r, -v; lua -e, -v; Rscript and osascript -e. An option that takes a value glued is no such one
 # (perl -Mstrict, ruby -rdate, python3 -Wmodule), nor php -a, which reads its code from stdin.
 # deno and swift with no word at all. (A heredoc or a <<< string may hold what the line wrote,
 # python3 <<< "$(cat a.py)": no file is fed in.)
-def stdin_prog($sc):
+def stdin_prog($sc; $infeed):
   .head as $h | .args as $a
-  | ($sc.def | not) and ((.ins // []) | length) == 0
+  | (($sc.out | length) == 0 or (($sc.def | not) and $infeed)) and ((.ins // []) | length) == 0
     and (if ($h | test("^python")) then ($sc.ask | not)
          elif ($h | IN("node", "nodejs", "tsx", "ts-node")) then ($a | any(test("\\A-(e|p|pe|ep|c|v|h)\\z|\\A--(eval|print|test|version|help|check)(=|\\z)")) | not)
          elif $h == "ruby" then ($a | any(test("\\A-[acdlnpswy]*e\\z|\\A-[vh]\\z|\\A--(version|help)\\z")) | not)
@@ -3621,6 +3623,9 @@ def bash_tracked_writes($segs; $R):
   | work_roots($R) as $wr
   # (one_word_subs read as one word only on a line that leaves IFS and git's repository alone)
   | ($cmd | test("IFS|GIT_|--git-dir|--work-tree|core\\.worktree") | not) as $oneok
+  # (whether anything on the line may feed a command's stdin: a pipe, a < redirect, a heredoc or
+  # <<< string, >(...) or a coprocess; with none, stdin is the line's own)
+  | ($cmd | test("[|<]|>\\(|coproc")) as $infeed
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
   | reduce range(0; $segs | length) as $i (
       {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
@@ -3695,8 +3700,10 @@ def bash_tracked_writes($segs; $R):
              | if IN("-C", "-d", "--directory") then ($sx.args[$i + 1] // empty) elif test("^--directory=") then sub("^--directory="; "") elif test("^-[Cd].") then .[2:] else empty end] | first // ".") as $dir
            | [$dir | rp]
          else [] end) as $seg_trees
-      # (/dev/stdin, /dev/fd/0 or - as the script is the file the command reads on stdin)
-      | def run_word: if IN("/dev/stdin", "/dev/fd/0", "-") then (($s.ins // [])[] | expand_vars($vars) | rp) else rp end;
+      # (/dev/stdin, /dev/fd/0 or - as the script is the file the command reads on stdin, by its
+      # path resolved: /dev/./stdin too)
+      | def run_word: (if . == "-" then "/dev/stdin" else rp end) as $r
+          | if ($r | ascii_downcase | IN("/dev/stdin", "/dev/fd/0")) then (($s.ins // [])[] | expand_vars($vars) | rp) else $r end;
         # (a value the line resolves with a blank in it is split by bash: each part may be the
         # script, X='/tmp/scr/a.py x'; python3 $X)
         # (a word with an expansion left in it is wild_pat's, which pins nothing past a blank)
@@ -3726,11 +3733,20 @@ def bash_tracked_writes($segs; $R):
                elif ($x.p | startswith("/") or startswith("~/") or . == "~") then [{p: ($x.p | resolve("/"; $R.user_home)), t: $x.t}]
                elif $okc and ($cs | length) > 0 then [$cs[] as $c | {p: (if $x.p == "" then $c + "/" else $x.p | resolve($c; $R.user_home) end), t: $x.t}]
                else [{p: "", t: $x.t}] end
+             # (one that may be a file descriptor's path, /dev/fd/$N, ${D}stdin or $X3: one that may
+             # start under /dev or /proc and end as such a path ends, in a digit or as /dev/stdin
+             # does, may be any file)
+             | map((.p | ascii_downcase) as $q | (.t | ascii_downcase) as $e
+                   | if ($q == "" or ($q | startswith("/dev/") or startswith("/proc/")) or ("/dev/" | startswith($q)) or ("/proc/" | startswith($q)))
+                        and ($e == "" or ($e | test("[0-9]\\z")) or ("/dev/stdin" | endswith($e)))
+                     then {p: "", t: ""} else . end)
            end;
         # (a script on a file descriptor other than stdin's, /dev/fd/3 3< a.py or exec 3< a.py, and
         # stdin's when no file is fed in, cat a.py | python3 /dev/stdin, may be any file)
-        def fdw: select(test("\\A(/dev/fd/[0-9]+|/proc/self/fd/[0-9]+|/dev/stdin|-)\\z")
-                        and ((IN("/dev/stdin", "/dev/fd/0", "-") and (($s.ins // []) | length) > 0) | not))
+        # (each by its path resolved, /dev/./fd/3 and /dev/fd//3 too)
+        def fdw: (if . == "-" then "/dev/stdin" else rp end | ascii_downcase) as $r
+                 | select(($r | test("\\A/dev/(fd/[0-9]+|stdin)\\z|\\A/proc/[^/]+/fd/[0-9]+\\z"))
+                          and ((($r | IN("/dev/stdin", "/dev/fd/0")) and (($s.ins // []) | length) > 0) | not))
                  | {p: "", t: ""};
          [ (if ($s.head | IN(shells[], "source", ".")) and ($s.args | any(test("^-[A-Za-z]*c")) | not) then
               (if ($ops | length) > 0 then ($ops[] | wsp | (wpats[], fdw))
@@ -3744,7 +3760,7 @@ def bash_tracked_writes($segs; $R):
            # (an interpreter, shell or runner fed by xargs or find -exec runs what it is fed, and
            # one that reads its program from a pipe runs what comes down it: either may be any file)
            (if $s.xargs and (($s.head | test(interp_re)) or ($s.head | IN(shells[], runner_heads[]))) then {p: "", t: ""} else empty end),
-           (if ($s.head | test(interp_re)) and ($s | stdin_prog($sc)) then {p: "", t: ""} else empty end) ]) as $seg_wild
+           (if ($s.head | test(interp_re)) and ($s | stdin_prog($sc; $infeed)) then {p: "", t: ""} else empty end) ]) as $seg_wild
       # (what it makes: not /dev/null and the like, which no line runs as a program)
       | .made += [($seg_redirs + $seg_made)[] | select((IN(dev_roots[]) or startswith("/dev/fd/")) | not)]
       | .made_trees += $seg_trees

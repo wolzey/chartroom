@@ -4897,10 +4897,7 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 -m json.tool /tmp/scr/log
 permission|[]|allow local:bash|echo x > /tmp/scr/out; python3 -m pytest tests/
 permission|[]|allow local:bash|npm test > /tmp/scr/log; node --max-old-space-size=4096 scripts/build.js
-# (review 4: past a glued option, -Ilib, the next word may be that cluster's value, so stdin may
-# hold the program, and a pipe may feed it any file the line wrote: it cards)
-permission|[]|card commander:elsewhere [a program the line wrote or made executable]|npm test > /tmp/scr/log; ruby -Ilib scripts/x.rb
-permission|[]|allow local:bash|npm test > /tmp/scr/log; ruby scripts/x.rb
+permission|[]|allow local:bash|npm test > /tmp/scr/log; ruby -Ilib scripts/x.rb
 permission|[]|allow local:bash|npm test > /tmp/scr/log; make -sC sub
 permission|[]|allow local:bash|npm test > /tmp/scr/log; go run ./cmd/app
 permission|[]|allow local:bash|go build ./... > /tmp/scr/log; go test ./...
@@ -5080,6 +5077,9 @@ pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy can
 pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|typeset -gx path[1]=/tmp/scr; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|noglob export path[1]=/tmp/scr; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|declare -x PATH[0]=/tmp/scr; git push origin cap/x
+# ... whatever its subscript holds, an = too, and with no value
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export path[x=1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]; git push origin cap/x
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|export PATH[1]=/tmp/scr:/x; git log
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; npm test
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|local path[1]=/tmp/scr; git log
@@ -5117,6 +5117,12 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.php; cat /tmp/scr/a.php | php -a
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/stdin <<< "$(cat /tmp/scr/a.py)"
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; exec < /tmp/scr/a.py; python3 -u
+# ... where something on the line may feed stdin: with no pipe, < or >(...), an option before
+# the script leaves it the script, and with one it may not be (a disclosed false positive)
+permission|[]|allow local:bash|node --no-warnings scripts/build.js > build.log
+permission|[]|allow local:bash|ruby -w scripts/x.rb > /tmp/scr/out
+permission|[]|allow local:bash|perl -w scripts/x.pl > /tmp/scr/out
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|node --no-warnings scripts/build.js 2>&1 | tee build.log
 # ... while a question, a runner that finds its own files, and xargs feeding another tool keep
 # their verdicts
 permission|[]|allow local:bash|python3 --version > /tmp/scr/v
@@ -5139,10 +5145,24 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|allow local:bash|python3 scripts/x.py > out/result.txt
 permission|[]|allow local:bash|uv run pytest -q > /tmp/scr/log
 permission|[]|allow local:bash|uv run python scripts/x.py > /tmp/scr/log
+# ... and a directory a runner or compiler is given holds what the line wrote under it
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|pytest . > out.txt
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|node . > out.log
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|go run . > out.txt
+permission|[]|allow local:bash|go test ./... > /tmp/scr/log
 # P3-1: a script on a file descriptor other than stdin's may be any file the line wrote
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd/3 3< /tmp/scr/a.py
 pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd/3 3< /tmp/scr/a.py
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; exec 3< /tmp/scr/a.py; python3 /dev/fd/3
+# ... by its path resolved, and a name that may be a descriptor's path, /dev/fd/$N or ${X}3
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/./fd/3 3< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd//3 3< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/./stdin < /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 /dev/./stdin
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd/$N 3< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 ${X}3 3< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 ${D}stdin
+permission|[]|allow local:bash|python3 /dev/stdin < data.py > /tmp/scr/out
 EOF
 }
 

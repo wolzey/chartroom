@@ -357,10 +357,11 @@ are stable from 0.1.0.
     the shell does not expand (`"$"PATH`, `$\PATH`, `$'\x24PATH'`), and zsh's modifiers
     (`$PATH:tools` is `binools`; `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` first). `export
     PATH=$PATH:gs#/#/tmp/scr:/#; git push origin <task branch>` was allowed by the push grant, and so
-    was zsh's `export path[1]=/tmp/scr; git push origin <task branch>`: an array element set past
-    `export`, `local`, `typeset`, `declare`, `readonly` or `builtin`, in any spelling
-    (`"path[1]"=x`, `path\[1\]=x`, past `noglob`; bash's `declare -x PATH[0]=x`), is now a command
-    line the policy cannot read, under any grant.
+    was zsh's `export path[1]=/tmp/scr; git push origin <task branch>`: an array element named past
+    `export`, `local`, `typeset`, `declare`, `readonly` or `builtin` (any word `NAME[...`, whatever
+    its subscript, `path[x=1]=x` too), in any spelling (`"path[1]"=x`, `path\[1\]=x`, past
+    `noglob`; bash's `declare -x PATH[0]=x`), is now a command line the policy cannot read, under
+    any grant.
     `NODE_ENV=test npm test` stays local.
   - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
     means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
@@ -387,13 +388,15 @@ are stable from 0.1.0.
     stdin (`make -f - < mk`) or in `MAKEFILES`, the `package.json` of `npm -w dir`, the
     `node_modules/.bin` program `npx`, `npm exec`, `pnpm exec` or `bunx` runs, and `uv run a.py`'s
     script (or `uv run --script a`'s, or `uv run d`'s). A directory run that holds a file the line
-    wrote counts (`python3 d` runs `d/__main__.py`, `node d` its `index.js`). And the script may be
-    any file the line wrote when `xargs` or `find -exec` feeds it (`echo /tmp/scr/a.py | xargs
-    python3`), when an interpreter may read its program from stdin with no file fed in by `<`
-    (`cat /tmp/scr/a.py | python3 -u`, `perl -Mstrict`, `ruby -rdate`, `python3 -Wmodule`:
-    an option's value is not surely the script), or when it is on a file descriptor (`python3
-    /dev/fd/3 3< /tmp/scr/a.py`). Each was allowed on main. Past a glued option the next word may
-    be its value, so `ruby -Ilib x.rb` on a line that writes a file cards now.
+    wrote counts (`python3 d` runs `d/__main__.py`, `node d` its `index.js`; `pytest . > out.txt`
+    and `go run . > out.txt` card now). And the script may be any file the line wrote when `xargs`
+    or `find -exec` feeds it (`echo /tmp/scr/a.py | xargs python3`), when an interpreter may read
+    its program from stdin with no file fed in by `<` (`cat /tmp/scr/a.py | python3 -u`, and on a
+    line where a pipe, a `<` or `>(...)` may feed it, `perl -Mstrict`, `ruby -rdate`, `python3
+    -Wmodule`: an option's value is not surely the script), or when it is on a file descriptor,
+    by its path resolved (`python3 /dev/fd/3 3< /tmp/scr/a.py`, `/dev/./fd/3`, `/dev/fd/$N`).
+    Each was allowed on main. Past an option the policy does not size, the script may be its value:
+    `node --no-warnings x.js 2>&1 | tee build.log` cards now.
   - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
     main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
     command past one stays unlisted, as on main, and so does one on its own (`HISTFILE+=x; ls`).

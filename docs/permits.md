@@ -335,8 +335,9 @@ All the rules live in one file. **First match wins:**
   `path=(...)`, `path+=(...)` and `set -A path`, a `$PATH` the shell does not expand (`'$PATH'`,
   `\$PATH`, `"$"PATH`, `$\PATH`, `$'\x24PATH'`, a directory's name), and zsh's modifiers
   (`$PATH:tools` is `binools`, `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` before every entry,
-  `$PATH[1]` is `/`). An element of an array set past `export`, `local`, `typeset`, `declare`,
-  `readonly` or `builtin`, whatever the array, is a command line the policy cannot read
+  `$PATH[1]` is `/`). An element of an array named past `export`, `local`, `typeset`, `declare`,
+  `readonly` or `builtin` (any word `NAME[...`), whatever the array or its subscript, with a value
+  or none, is a command line the policy cannot read
   (`commander:elsewhere`, and no grant covers it), in any spelling (`"path[1]"=x`,
   `path\[1\]=x`, past `noglob`): zsh's `export path[1]=/tmp/scr`, `typeset -gx path[1]=...` and
   `export PATH[1,0]=/tmp/scr:` put `/tmp/scr` first, as bash's `declare -x PATH[0]=/tmp/scr`
@@ -390,11 +391,14 @@ All the rules live in one file. **First match wins:**
       (`echo /tmp/scr/a.py | xargs python3`), of an interpreter that may read its program from
       stdin with no file fed in by `<` (`cat /tmp/scr/a.py | python3`, `python3 -` or
       `/dev/stdin`, a heredoc or a `<<<` string, `exec < a.py`), and a script on another file
-      descriptor (`python3 /dev/fd/3 3< a.py`). An interpreter may read its program from stdin
-      when no word is surely its script: an option's glued value is not one (`perl -Mstrict`,
-      `ruby -rdate`, `python3 -Wmodule`), nor a word an option may take (`node -r ./lib.js`), and
-      past a glued option the next word may be its value (`ruby -Ilib x.rb` on a line that writes
-      a file cards). Code given on the line or a question is not such a program: python's `-c`,
+      descriptor (`python3 /dev/fd/3 3< a.py`), each by its path resolved (`/dev/./fd/3`,
+      `/dev/fd//3`), or a name that may be one's path (`/dev/fd/$N`, `${X}3`). An interpreter may
+      read its program from stdin when it has no script word, and, on a line where something may
+      feed its stdin (a pipe, a `<`, `>(...)` or a coprocess), when no word is surely its script:
+      an option's glued value is not one (`perl -Mstrict`, `ruby -rdate`, `python3 -Wmodule`), nor
+      a word an option may take (`node -r ./lib.js`), nor one past an option the policy does not
+      size (`node --no-warnings x.js 2>&1 | tee build.log` cards; with no pipe, `node
+      --no-warnings x.js > build.log` stays local). Code given on the line or a question is not such a program: python's `-c`,
       `-m`, `-V` (its options are known, `-Bc` too), and `node -e`, `-p`, `--test`, `ruby -e`,
       `perl -e` or `-ne`, `php -r`, `lua -e`, `osascript -e`, each spelled alone or past flags
       that take no value (`php -a` reads its code from stdin).
@@ -410,12 +414,15 @@ All the rules live in one file. **First match wins:**
   line does card: `chmod +x scripts/a.sh && scripts/a.sh`. Not covered:
   - what a compiler, a package manager or `git checkout` writes;
   - a file a program writes by its own script (`awk`'s `print >`, `sed`'s `w`);
-  - a file a runner finds by itself: a test runner's directory or glob operand, `conftest.py`, a
+  - a file a runner finds by itself (a test runner's glob operand, or one it finds in no
+    directory it is given: `pytest . > out.txt` and `go run . > out.txt` card, as a directory
+    run that holds what the line wrote), `conftest.py`, a
     config file (`jest.config.js`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`), a file a makefile
     `include`s, the `node_modules/.bin` program a package script runs (`npm run lint` running
     `eslint`) or one in a parent directory's `node_modules`, and the packages `npm --workspaces`,
     `pnpm --filter` or `yarn workspace` pick;
-  - a package a compiler builds from its directory (`go run .`, `go test ./...`), and a module a
+  - a package a compiler builds from a directory it is not given as a word (`go test ./...`),
+    and a module a
     script imports from beside it (`python3 x.py` importing a `json.py` the line wrote);
   - `yarn <bin>`, which runs a `node_modules/.bin` program as `npx` does;
   - another name for the same file through a symlink the line made (other than `/tmp`).
