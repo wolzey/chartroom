@@ -2929,6 +2929,7 @@ unread_card() {
     "card commander:elsewhere" 'bats test/permit.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
     # gh reads (GETs), their output kept in the scratchpad: gh is off the second mate's safe list,
     # and a gh read is the one program this rule adds to it
+    "card commander:elsewhere" $'S=$(mktemp -d /tmp/sm-scratch/run.XXXXXX)\ncd $S\nbats test/permit.bats > bats.log 2>&1\ntail -20 bats.log'
     "card commander:elsewhere" 'gh run view 12345 --log-failed > "$(mktemp /tmp/sm-scratch/run.XXXXXX)"'
     "card commander:unlisted" 'cd "$(git rev-parse --show-toplevel)" && gh api repos/acme/widgets/actions/jobs/999/logs | tail -40'
     # a fresh temp directory's files
@@ -3008,6 +3009,8 @@ unread_card() {
     "names \$X/.claude where" 'cd "$X"; cd .claude; cd hooks; cp /tmp/sm-scratch/h guard.sh'
     "names \$X/meta.json where" 'cd "$X"; cat meta.json > /tmp/sm-scratch/m'
     # (the worker's hook passes these three with no card today, a separate gap; carded, they stay refused)
+    "holds escaped or decoded text" "printf '\\033[1mbold\\033[0m\\n' > \"\$(mktemp)\""
+    "program not on second-mate safe allowlist (gh)" 'GH_BROWSER="git push" gh run view 1 --web'
     "names \$(git rev-parse --git-common-dir)/hooks/pre-commit where" 'cp /tmp/sm-scratch/h "$(git rev-parse --git-common-dir)/hooks/pre-commit"'
     "names \$(echo ~)/.aws/credentials where" 'cat "$(echo ~)/.aws/credentials"'
     "names \$(dirname \$PWD)/permits/t/p-1.answer.json where" 'cp /tmp/sm-scratch/a "$(dirname "$PWD")/permits/t/p-1.answer.json"'
