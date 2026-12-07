@@ -1963,8 +1963,8 @@ wake() {
   # A state the XO was already told of, with nothing new since, is not news (wake_repeat); any
   # other wake for the task is news, after which the same state is given again.
   if [[ "$WATCH_ROLE" != second-mate ]]; then
-    if wake_state_text "$2"; then wake_repeat "$1" "$1" "$2" && return 0
-    else wake_forget "$1"; fi
+    if wake_state_text "$2"; then wake_repeat "$1" "$1" "$2" && return 0; wake_forget_task "$1" "$1"
+    else wake_forget_task "$1"; fi
   fi
   local p held="" off_pfx=""
   p="$(project_label "$1")"
@@ -2016,7 +2016,7 @@ watch_rescan_logged() { # <id>
 # Repeated state wakes reach the XO once. A state wake (a stall, a lost or gone worker, a machine
 # not heard from, a prompt up, a usage-limit stop, a failed revive, a waiting window run out) or a
 # second-mate escalation of a state, whose text matches the last one the XO was given for the same
-# subject (digits aside: durations, ages and times move), with no other wake for the task and
+# subject (ISO times, durations and ages aside: they move), with no other wake for the task and
 # nothing new in its log since, is not given again. New is any line but the state lines
 # themselves: a report, a steer, a dispatch, a card, a prompt cleared or taken, an exit, a note of
 # anything else. A turn ending and an agent's error are events, each its own, never held back.
@@ -2072,7 +2072,16 @@ wake_repeat() { # <subject> <task or ""> <text>: 0 when this cursor already gave
   SAID[$1]="$sum"$'\t'"$news"
   return 1
 }
-wake_forget() { unset "SAID[$1]"; } # <subject>: the XO was given something else for it since
+# <task> [<subject>]: the XO was given another wake for the task (a stream wake, or an escalation
+# of any reason), so every record of it but <subject>'s, the one just given, is forgotten: the task's
+# own and each of its escalations' (es:<task>:<reason>).
+wake_forget_task() {
+  local k
+  for k in "${!SAID[@]}"; do
+    [[ "$k" != "${2:-}" && ( "$k" == "$1" || "$k" == "es:$1:"* ) ]] && unset "SAID[$k]"
+  done
+  return 0
+}
 
 # An escalation that is only an agent's error, for a task that has since been resumed or finished:
 # closed, in review or done, its agent working again, or a report, a dispatch or a revive in its log
@@ -2143,6 +2152,9 @@ escalation_lines() { # [fresh]
       elif wake_repeat "es:$task:$reason" "$task" "$summary"; then
         escalation_supersede "$id" "$task" "$reason" "$summary"; continue
       fi
+      wake_forget_task "$task" "es:$task:$reason"
+    elif [[ -n "$task" ]]; then
+      wake_forget_task "$task"
     fi
     ESC_OUT+="$line"$'\n'
   done
@@ -2456,7 +2468,7 @@ watch_sm_rescan_permits() {
 # brings no [second-mate back]; and `since=<epoch>`, when this cursor first found the service gone
 # with no heartbeat to date that by.
 # A service gone or stale keeps the stream filtered (the state stays up) until it has been so for
-# CHARTROOM_SECOND_MATE_DOWN_SECONDS, the machine's sleep not counted (second_mate_woke_at): one
+# CHARTROOM_SECOND_MATE_DOWN_SECONDS, the machine's sleep not counted (second_mate_last_sleep): one
 # back within that picks up from its committed cursor, and the XO never hears of it. A daemon
 # alive in another mode is not gone, and drops the filter at once.
 watch_sm_check() {
@@ -2485,15 +2497,18 @@ watch_sm_check() {
   fi
   if [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 ) ]] && (( CR_SECOND_MATE_DOWN > 0 )) &&
     ! second_mate_daemon_alive && ! { [[ -z "$sm_prev" ]] && second_mate_xo_already_down; }; then
-    local now_s since w
+    local now_s since sl wk slept=0
     printf -v now_s '%(%s)T' -1
     since="$(second_mate_heartbeat_epoch)"
     if [[ -z "$since" ]]; then
       [[ "${WATCH_SM_SINCE:-0}" -gt 0 ]] || WATCH_SM_SINCE=$now_s
       since=$WATCH_SM_SINCE
     fi
-    w="$(second_mate_woke_at)"; (( w > since )) && since=$w
-    if (( now_s - since < CR_SECOND_MATE_DOWN )); then
+    # (only the time the machine was asleep is not counted: the last sleep's length, when it began
+    # after the service was last heard from; a wake alone restarts nothing)
+    read -r sl wk <<<"$(second_mate_last_sleep)"
+    (( sl >= since && wk > sl && wk <= now_s )) && slept=$((wk - sl))
+    if (( now_s - since - slept < CR_SECOND_MATE_DOWN )); then
       WATCH_FILTERED=1; WATCH_PROBES=0; WATCH_SM_STATE="up"
       return 0
     fi
@@ -2639,12 +2654,14 @@ cmd_watch() {
     WATCH_FOCUS="$(focus_json)"
     EMITTED_PERMITS=()
     SM_FALLBACK_SCAN=0
-    # A round that came far later than its wait asked: the machine slept (or its clock jumped). A
-    # heartbeat that went stale in that gap is the sleep's, not the second mate's (watch_sm_check).
+    # A round that came far later than its wait asked: the machine slept (or its clock jumped), from
+    # about when the wait would have ended until now. That much of a heartbeat's age is the sleep's,
+    # not the second mate's (watch_sm_check). (A round slow for its own work counts too, but only
+    # its overrun, never a fresh grace.)
     if [[ "$WATCH_ROLE" == first-mate ]]; then
       clock_ms
       if (( WATCH_TOP > 0 && NOW_MS - WATCH_TOP > WATCH_ASKED + CR_SECOND_MATE_STALE * 1000 )); then
-        printf '%s\n' "$((NOW_MS / 1000))" >"$(second_mate_woke_file)"
+        printf '%s %s\n' "$(( (WATCH_TOP + WATCH_ASKED) / 1000 ))" "$((NOW_MS / 1000))" >"$(second_mate_woke_file)"
       fi
       WATCH_TOP=$NOW_MS
     fi

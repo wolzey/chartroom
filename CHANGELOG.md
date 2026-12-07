@@ -251,8 +251,10 @@ are stable from 0.1.0.
     committed cursor, so a restart wakes no one. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
     filter at once.
-  - A heartbeat gap the machine's sleep explains is not a down: the gap is dated from the
-    machine's last wake (macOS `kern.waketime`, or a clock jump the watch saw across its own wait).
+  - The time the machine slept is not counted toward a down: the last sleep's length (macOS
+    `kern.sleeptime` to `kern.waketime`, or a clock jump the watch saw across its own wait), when it
+    began after the service was last heard from. A wake alone restarts nothing, so a Mac that
+    dark-wakes every minute after a second or two asleep still gives one down for a dead service.
   - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
     this, and the grace's start, on its own `@sm` line, so a client home's XO is told what it saw.
   - The fall-back stream no longer replays what a full-stream XO read in an earlier outage with no
@@ -272,7 +274,9 @@ are stable from 0.1.0.
     state the second mate logged from a probe (`note: probe:`) matches its note, and probe lines and
     the second mate's own nudges (with a Claude worker's echo of a delivered one) and card answers
     are not news; a held-back escalation is skipped, never acked, and takes the place of the open
-    ones it repeats, which are acked, so one stays open per state. Worker reports, turn ends, hc's own error wake, cards, escalations of a
+    ones it repeats, which are acked, so one stays open per state, and `second-mate ack` of the
+    one the XO was shown acks it too. Another wake for the task, an escalation of any reason
+    included, makes a state news again. Worker reports, turn ends, hc's own error wake, cards, escalations of a
     card, decision, review or verified done, breaking lines, the commander's words and relays are
     never held back; an agent's error the second mate escalates is `blocked`, and held back like
     any other. The record is kept in the watch's cursor (`@said:` lines), so it commits with it:

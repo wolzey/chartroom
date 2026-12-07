@@ -41,7 +41,13 @@ heartbeat() { # <age seconds> [mode]
       version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$CHARTROOM_HOME/second-mate/heartbeat.json"
 }
 # The machine last woke from sleep <seconds> ago, as macOS's kern.waketime says it.
-woke() { echo "{ sec = $(( $(date +%s) - $1 )), usec = 0 } Mon Dec  7 00:00:00 2026" >"$FAKE_NODE_DIR/sysctl/kern.waketime"; }
+# The machine last woke <ago> seconds ago, after sleeping <slept> (none by default), as macOS's
+# kern.waketime and kern.sleeptime say.
+woke() { # <ago> [slept]
+  local w=$(( $(date +%s) - $1 ))
+  echo "{ sec = $w, usec = 0 } Mon Dec  7 00:00:00 2026" >"$FAKE_NODE_DIR/sysctl/kern.waketime"
+  echo "{ sec = $(( w - ${2:-0} )), usec = 0 } Mon Dec  7 00:00:00 2026" >"$FAKE_NODE_DIR/sysctl/kern.sleeptime"
+}
 # A dispatched task that probes nothing (its wakes come from its log alone).
 quiet_task() {
   local id; id="$(new_task --backend subagent)"
@@ -74,7 +80,7 @@ sm_is() { # <state> [note...]
   [ "$status" -eq 124 ]
   sm_is up
   # The machine slept 3 minutes and just woke: the heartbeat is 3 minutes old.
-  heartbeat 180; woke 2
+  heartbeat 180; woke 2 177
   cr event "$id" decision "routine formatting choice?" >/dev/null
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
@@ -92,7 +98,7 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  heartbeat $((3 * 3600)); woke 3
+  heartbeat $((3 * 3600)); woke 3 $((3 * 3600 - 5))
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate down]")" -eq 0 ]
@@ -104,6 +110,8 @@ sm_is() { # <state> [note...]
 }
 
 @test "without a kernel wake time, a watch whose own wait jumped past the heartbeat's staleness reads it as a sleep" {
+  # (a grace shorter than the gap, so only the sleep the watch measured keeps the down away)
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
@@ -111,10 +119,10 @@ sm_is() { # <state> [note...]
   "$CHARTROOM" watch --once --timeout 16 >"$out" 2>&1 3>&- &
   w=$!
   sleep 3 # (a few rounds in, so the next round has one before it to measure from)
-  # The machine sleeps (the watch stops), and the heartbeat ages past anything stale meanwhile.
+  # The machine sleeps 10 s (the watch stops); the service last beat just before.
   kill -STOP "$w"
-  heartbeat 600
-  sleep 8
+  heartbeat 3
+  sleep 10
   kill -CONT "$w"
   sleep 2
   heartbeat 0
@@ -122,6 +130,33 @@ sm_is() { # <state> [note...]
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
   [ -s "$CHARTROOM_HOME/.watch-woke-at" ]
+}
+
+@test "frequent short sleeps count only their seconds: a service gone past the threshold still gives exactly one down" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  sm_is up
+  # A Mac that dark-wakes every 48 s after a sleep of 1 to 3 s (on a USB-C event, say): its wake
+  # time is never 48 s old. The service has been gone 6 minutes, past the 5-minute threshold.
+  echo "48 3" >"$FAKE_NODE_DIR/sysctl/wake-every"
+  heartbeat 360
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  sm_is down
+  # Wakes every 4 s, the service going quiet while the watch runs: one down once it has been gone the
+  # threshold less the last sleep's seconds, across several wakes, and no other.
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=12
+  heartbeat 0
+  run cr watch --once --timeout 2
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  echo "4 3" >"$FAKE_NODE_DIR/sysctl/wake-every"
+  run cr watch --once --timeout 30
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  run cr watch --once --timeout 6
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate down]")" -eq 0 ]
 }
 
 @test "a 6-minute outage gives one down and one back; the threshold is configurable; a daemon in another mode drops the filter at once" {
@@ -516,6 +551,48 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
   exec {w}>&-
   status=0; wait "$gpid" || status=$?
   output="$(cat "$out")"
+}
+
+@test "another escalation for the task makes a held-back state news again" {
+  fake_second_mate; heartbeat 0
+  local id e1 e2 e3; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  e1="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  # Another wake for the task, with nothing in its log: a decision the second mate escalated.
+  e2="$(escalate --task "$id" --reason decision --summary "ship the importer tonight or wait for the DBA?")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e2]")" -eq 1 ]
+  # So the same state as before is news again.
+  e3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $e3]")" -eq 1 ]
+}
+
+@test "acking the escalation the XO was shown acks its held-back repeat too, so a new session is not given it" {
+  fake_second_mate; heartbeat 0
+  local id e1 e2 e3; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  e1="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  e2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(open_es "$id" stuck)" = "[\"$e2\"]" ]
+  # (another state of the task's, not the same words: left open)
+  e3="$(escalate --task "$id" --reason stuck --summary "the test machine has not been heard from for 3 min")"
+  run as_commander second-mate ack "$e1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"acked $e2"* ]]
+  [ "$(open_es "$id" stuck)" = "[\"$e3\"]" ]
+  # A new XO session (a fresh cursor) is not given the state it acked.
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 2
+  [ "$(count "$e2")" -eq 0 ]
+  [ "$(count "[second-mate $e3]")" -eq 1 ]
 }
 
 @test "a state wake from a gate round never acked is given again; once acked, the repeat is held back" {

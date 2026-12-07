@@ -182,15 +182,22 @@ second_mate_heartbeat_epoch() {
   return 0
 }
 
-# When this machine last woke from sleep, as epoch seconds (0: not known): the kernel's wake time
-# (macOS kern.waketime) or a clock jump a watch saw across its own wait (bin/chartroom cmd_watch).
-second_mate_woke_at() {
-  local w=0 k f
-  k="$(sysctl -n kern.waketime 2>/dev/null || true)"
-  [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
-  f="$(second_mate_woke_file)"
-  if [[ -s "$f" ]]; then k="$(head -c 32 "$f" 2>/dev/null || true)"; k="${k//[!0-9]/}"; [[ -n "$k" ]] && (( 10#$k > w )) && w=$((10#$k)); fi
-  printf '%s' "$w"
+# This machine's last sleep, as "<fell asleep> <woke>" epoch seconds ("0 0": none known): the
+# kernel's (macOS kern.sleeptime and kern.waketime), or a clock jump a watch saw across its own
+# wait (bin/chartroom cmd_watch: $CR_HOME/.watch-woke-at holds the same two), whichever woke last.
+# A wake with no sleep time before it has no length: a dark wake every minute or so (a Mac on a
+# USB-C event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
+second_mate_last_sleep() {
+  local s=0 w=0 k a b
+  k="$(sysctl -n kern.waketime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
+  k="$(sysctl -n kern.sleeptime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && s="${BASH_REMATCH[1]}"
+  (( s > 0 && s <= w )) || s=$w
+  k="$(second_mate_woke_file)"
+  if [[ -s "$k" ]] && read -r a b _ <"$k" && [[ "$a" =~ ^[0-9]{1,12}$ && "$b" =~ ^[0-9]{1,12}$ ]] &&
+    (( 10#$b > w && 10#$a <= 10#$b )); then
+    s=$((10#$a)) w=$((10#$b))
+  fi
+  printf '%s %s' "$s" "$w"
 }
 
 # ---------------------------------------------------------------- escalations (es-xxxx)
@@ -341,7 +348,30 @@ second_mate_ack() { # <es-id>...
         rows="$(jq -c --arg id "$q" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
         echo "acked $q" ;;
     esac
+    second_mate_ack_repeats "$q"
   done
+}
+
+# The repeats of a state escalation the XO acked: the watch holds back an escalation of the same
+# state (bin/chartroom escalation_lines: the same task and reason, stuck or blocked, and the same
+# words but for times and durations) and keeps it open in place of the one it was shown, so the
+# XO never sees its id. Acking the one it was shown acks those after it too. Uses $rows, and keeps it.
+second_mate_ack_repeats() { # <es-id>
+  local t r s norm oid osum
+  declare -F wake_norm >/dev/null || return 0
+  IFS=$'\t' read -r t r s < <(jq -r --arg id "$1" '.[] | select(.id == $id)
+    | [(.task // ""), .reason, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows") || return 0
+  [[ -n "$t" && "$r" =~ ^(stuck|blocked)$ ]] || return 0
+  norm="$(wake_norm "$s")"
+  while IFS=$'\t' read -r oid osum; do
+    [[ -n "$oid" && "$(wake_norm "$osum")" == "$norm" ]] || continue
+    mailbox_put "$CR_HOME" "$(jq -cn --arg id "$oid" --arg at "$(now)" '{schema: 1, kind: "ack", id: $id, at: $at}')" && stamp_changed
+    rows="$(jq -c --arg id "$oid" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
+    echo "acked $oid (the same state as $1, held back)"
+  done < <(jq -r --arg id "$1" --arg t "$t" --arg r "$r" '
+    (map(.id) | index($id)) as $i
+    | .[$i + 1:][] | select((.acked | not) and .task == $t and .reason == $r)
+    | [.id, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows")
 }
 
 second_mate_auto_ack_ref() { # <ref> (e.g., p-xxxx)
