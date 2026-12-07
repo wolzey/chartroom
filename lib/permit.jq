@@ -2176,7 +2176,8 @@ def sys_bin_dirs: ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 # other character is itself, a quoted or escaped $ too, and a $'...' or $"..." string, whose text
 # the shell rewrites, is \u0004 and its text.
 def path_shadow:
-  def pexp: "\\$\\{PATH\\}|\\$PATH(?![A-Za-z0-9_\\[]|:[aAcefFghlpPqQrstuwWx&])";
+  # (the letters zsh 5.9 reads as a modifier past an unbraced $PATH:)
+  def pexp: "\\$\\{PATH\\}|\\$PATH(?![A-Za-z0-9_\\[]|:[aAcehlPqQrstu&])";
   [scan(pexp + "|\\$'(?:[^'\\\\]|\\\\[\\s\\S])*'|\\$\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\\\\[\\s\\S]|[^\\\\'\"$]+|[\\s\\S]")
    | if test("\\A(?:" + pexp + ")\\z") then "\u0003"
      elif startswith("$'") or startswith("$\"") then "\u0004" + .
@@ -3426,7 +3427,8 @@ def script_words:
             else ($x[1:] | capture("^(?<p>[^cmWX]*)(?<o>[cmWX]?)(?<r>[\\s\\S]*)$")) as $c
               | if $c.o == "" then . elif ($c.o | IN("c", "m")) then .end = true else .skip = ($c.r == "") end
             end
-          elif $h == "deno" and ($x | test("^(-A|--allow-[a-z-]+|--deny-[a-z-]+|-q|--quiet|--check|--no-check|--watch|--reload|-r)$")) then .pf = false
+          # (deno's permission flags and the like name what it may touch or watch, not code it runs)
+          elif $h == "deno" and ($x | test("^(-A|--allow-[a-z-]+|--deny-[a-z-]+|-q|--quiet|--check|--no-check|--watch|--reload|-r)(=[\\s\\S]*)?$")) then .pf = false
           elif ($x | contains("=")) then .out += [$x | sub("\\A[^=]*="; "")] | .pf = false
           else (if ($x | test("\\A-[A-Za-z].")) then .out += [$x[2:]] else . end) | .pf = true end
         elif .pf then .out += [$x] | .pf = false

@@ -4852,6 +4852,9 @@ permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:tools; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$PATH:tools"; git push origin cap/x
 permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH[1]:/usr/bin git log
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:hack; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=${PATH:t}:/usr/bin; git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH=$PATH:work/bin; git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|export PATH="$PATH:/usr/local/bin"; git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|export PATH=${PATH}:tools; git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|PATH=$PATH:/opt/homebrew/bin; git push origin cap/x
@@ -4869,6 +4872,8 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.js; node --require=/tmp/scr/e.js scripts/build.js
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.mjs; node --import=/tmp/scr/e.mjs scripts/build.js
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.rb; ruby -r/tmp/scr/e.rb scripts/x.rb
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/map.json; deno run --import-map=/tmp/scr/map.json main.ts
+permission|[]|allow local:bash|echo x > /tmp/scr/data.json; deno run --allow-read=/tmp/scr/data.json main.ts
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/mk; make -sf /tmp/scr/mk
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/Makefile; make -sC /tmp/scr
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/Makefile; make -sC/tmp/scr
