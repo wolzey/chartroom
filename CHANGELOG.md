@@ -269,6 +269,16 @@ are stable from 0.1.0.
     worktrees and chartroom's home; a delete or unlink of what it cannot place through `ln -f`, `cp -f` or
     `tar --remove-files`/`--recursive-unlink`/`-U`; a link to a place it cannot place; and a `tar`
     option that runs a script.
+  - Also still escalating: a write target or `cd` operand holding a parameter operator or a zsh
+    modifier (`"${HOME:-/u/me}/bin/git"`, `"${CHARTROOM_HOME:?}/focus.json"`, `"${f%.txt}.bak"`,
+    `$HOME:a`), whose value or default the policy cannot place; a browser, pager or editor variable
+    set anywhere on the line (`BROWSER=/tmp/b.sh gh run view 1 --web` runs `b.sh`); `aws` and `az`
+    with the other machines; and a secret named anywhere on the line, read or unread (the worker's
+    secret paths, `.aws`, `.azure`, `.gnupg`, `.kube`, `.docker`, gh's `hosts.yml`,
+    `gh auth token`). The record names cover every name chartroom writes under its home or
+    `permits/` (`focus.json`, `rulings.ndjson`, `.live-ruling-rules.json`, a card's `p-<id>.json`
+    and its `.answer.json`, `.late.json` or `.escalated.json`, ...), and a test derives them from
+    the source and from a live home.
   - It fails closed: an error inside the predicate only refuses the widening, and the fence
     refuses a Bash verdict that carries no classes (the policy's fallback for an error it caught).
     When the predicate leaves an unread line to the fence, the fence's refusal adds why

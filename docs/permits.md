@@ -114,8 +114,15 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   appears anywhere (read or unread, a printf format's `\n` read as a break): push, publish, deploy or delete, a deleting program (`rm`,
   `rmdir`, `unlink`, `shred`, `truncate`, `rmtree`, ...), an HTTP write (a method, a long data flag,
   or curl's and wget's `-d`, `-F`, `-T`, `-K`), a gh write, or another machine (`ssh`, `nc`,
-  `socat`, `rsync`, `kubectl`, `terraform`, ...; the full list is in second-mate.md). Nothing it
-  names where the policy cannot place it may hold a chartroom record, a worker's controls, a
+  `socat`, `rsync`, `kubectl`, `terraform`, `aws`, `az`, ...; the full list is in second-mate.md),
+  and no secret (a secret's path as the worker's check reads one, a credentials directory such as
+  `.aws` or `.gnupg`, gh's `hosts.yml`, `gh auth token`). Nothing on it sets a browser, pager or
+  editor that a program runs (`BROWSER`, `GH_BROWSER`, `PAGER`, `EDITOR`, ...), and no write target
+  or `cd` operand holds a parameter operator or zsh modifier (`"${HOME:-/u/me}/bin/git"`,
+  `"${X:?}/x"`, `"${f%.txt}.bak"`, `$HOME:a`), which leaves the place to the shell. Nothing it
+  names where the policy cannot place it may hold a chartroom record (every name chartroom writes
+  under its home or `permits/`, such as `focus.json`, `rulings.ndjson` or a card's
+  `p-<id>.answer.json`; a test derives them from the source), a worker's controls, a
   protected file or git's own files (read through substitutions, a lost `cd` chain and the line's own
   variable values) or climb (`..`, `$(dirname ...)`, `${X%/*}`, a rewritten `$PWD`, zsh's `:h`), nothing deletes or
   unlinks what it cannot place (`mv`, `ln -f`, `cp -f`, `tar --remove-files`/`-U`), and no place on
