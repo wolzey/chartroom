@@ -736,6 +736,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
     my $has_dir_op = 0;
     my $unresolved = 0;
     my $fail_unresolved_dir = 0;
+    my $scan_wt_nested_for_var = 0;
     my $had_subst_write = 0;
     my %vars = (HOME => $home, PWD => $cwd);
 
@@ -747,6 +748,16 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       return 1 if $d =~ /[\$`*?\[\{]/;
       return 1 if $d =~ m{^~(?:\+|-|[^/])};
       return 0;
+    }
+
+    # A double-quoted bare env variable like `"$DIR"` or `"${DIR}"` (pinned local in
+    # `git -C "$DIR" status` when the worktree has no unsafe nested repos).
+    sub quoted_bare_var {
+      my ($raw) = @_;
+      return undef unless defined $raw;
+      return $1 if $raw =~ /^"\$([A-Za-z_][A-Za-z0-9_]*)"$/;
+      return $1 if $raw =~ /^"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"$/;
+      return undef;
     }
 
     # Round-4 P2-2: inspect a project or user .npmrc file for program-running npm config keys
@@ -1118,11 +1129,24 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         }
         if ($w eq "-C" && $i + 1 < @toks) {
           $has_dir_op = 1;
-          my $d = expand_v(unq($toks[++$i]));
+          my $raw_arg = $toks[++$i];
+          my $d = expand_v(unq($raw_arg));
           if (is_unresolved_dir_tok($d)) {
             $unresolved = 1;
-            $seg_unresolved_dir = 1;
-            push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
+            my $qbv = quoted_bare_var($raw_arg);
+            if (defined($qbv) && !$in_npm) {
+              if (defined $ENV{$qbv} && $ENV{$qbv} ne "") {
+                my $r = norm_rel($git_base, $ENV{$qbv});
+                push @cands, $r, norm_rel($cur, $ENV{$qbv});
+                push @seg_git_dirs, $r;
+                $git_base = $r;
+              } else {
+                $scan_wt_nested_for_var = 1;
+              }
+            } else {
+              $seg_unresolved_dir = 1;
+              push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
+            }
           } else {
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
@@ -1197,6 +1221,31 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
     if ($fail_unresolved_dir) {
       print "unresolved directory target for git or git-running tool";
       exit 0;
+    }
+
+    # For a quoted bare env var like `git -C "$DIR" status` (pinned local in a clean worktree),
+    # inspect any nested repo under the worktree so an unsafe repo like `ev` cannot hide behind it.
+    if ($scan_wt_nested_for_var && defined($wt_real)) {
+      my @wq = ($wt_real);
+      my $wcnt = 0;
+      while (@wq) {
+        my $dir = shift @wq;
+        last if ++$wcnt > 2000;
+        opendir my $dh, $dir or next;
+        while (my $e = readdir($dh)) {
+          next if $e eq "." || $e eq ".." || $e eq ".git" || $e eq "node_modules";
+          my $sub = "$dir/$e";
+          next unless -d $sub && !-l $sub;
+          my $cgd = gitdir_of_root($sub);
+          if (defined $cgd && (!defined($wt_gd) || $cgd ne $wt_gd)) {
+            my $r = check_gitdir($cgd, $sub);
+            if (defined $r) { closedir $dh; print $r; exit 0; }
+          } else {
+            push @wq, $sub;
+          }
+        }
+        closedir $dh;
+      }
     }
 
     unshift @cands, $cwd;
