@@ -818,7 +818,7 @@ def name_unread:
 # env, by any builtin that sets a name it is given (set_words: export, declare, read, printf -v, a
 # for loop's variable, a nameref, ...), or by ${NAME:=...}. (One named by an expansion, export $V,
 # is name_unread.)
-def git_env_names: "(GIT_CONFIG(_(PARAMETERS|COUNT|GLOBAL|SYSTEM|KEY_[0-9]+|VALUE_[0-9]+))?|GIT_EXTERNAL_DIFF)";
+def git_env_names: "(GIT_CONFIG(_[A-Za-z0-9_]+)?|GIT_EXTERNAL_DIFF)";
 # (every name holds GIT_: a word without it is passed over before any pattern is built)
 def git_env_cfg:
   ((.env // []) + (.args // [])) as $all
@@ -2295,29 +2295,37 @@ def git_clone_cfg($line):
                     elif $w == "-c" then (($sa[$i + 1] // "") | git_clone_cfg_kv_bad)
                     elif ($w | test("^-c.")) then ($w[2:] | git_clone_cfg_kv_bad)
                     else false end)));
-# go's -exec, -toolexec and -vettool flags (both -flag and --flag, space or =value, before --),
-# GOFLAGS carrying -exec/-toolexec/-vettool (or unreadable / bare export), and GOENV pointing go
-# at an arbitrary env file. For `go run`, flags end at the first literal package argument (words
-# after it belong to the program, e.g. `go run ./cmd/x -exec foo`).
+# go's -exec, -toolexec, -vettool and -ldflags=-extld flags (both -flag and --flag, space or =value,
+# before --), GOFLAGS carrying any of them (or unreadable / bare export), GOENV pointing go at an
+# arbitrary env file, and persistent go env -w GOFLAGS / CC / CXX / FC / PKG_CONFIG. For `go run`,
+# flags end at the first literal package argument (words after it belong to the program, e.g.
+# `go run ./cmd/x -exec foo`).
+def go_extld_re: "(^|[[:space:]\"'=])--?extld([[:space:]=]|$)";
 def go_exec_flag:
   .head == "go"
-  and ((.args // []) | any(contains("exec") or contains("vettool")))
+  and ((.args // []) | any(contains("exec") or contains("vettool") or contains("extld")))
   and (.args as $a
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $end
        | if ($a[0] // "") == "run" then
-           (reduce range(1; $end) as $i ({hit: false, sk: false, done: false};
+           (reduce range(1; $end) as $i ({hit: false, sk: "", done: false};
               if .hit or .done then .
-              elif .sk then .sk = false
+              elif .sk == "ldflags" then .sk = "" | if ($a[$i] | test(go_extld_re)) then .hit = true else . end
+              elif .sk != "" then .sk = ""
               elif ($a[$i] | test("^--?((tool)?exec|vettool)(=|$)")) then .hit = true
-              elif ($a[$i] | test("^--?(C|p|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|ldflags|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = true
+              elif ($a[$i] | test("^--?ldflags=") and test(go_extld_re)) then .hit = true
+              elif ($a[$i] | test("^--?ldflags$")) then .sk = "ldflags"
+              elif ($a[$i] | test("^--?(C|p|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = "skip"
               elif ($a[$i] | startswith("-")) then .
               elif ($a[$i] | test("[$`*?[\\{]")) then .
               else .done = true end)).hit
          else
-           any(range(0; $end); $a[.] | test("^--?((tool)?exec|vettool)(=|$)"))
+           any(range(0; $end);
+               ($a[.] | test("^--?((tool)?exec|vettool)(=|$)"))
+               or ($a[.] | test("^--?ldflags=") and test(go_extld_re))
+               or (($a[.] | test("^--?ldflags$")) and (($a[. + 1] // "") | test(go_extld_re))))
          end);
 def go_flags_bad:
-  if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?((tool)?exec|vettool)([[:space:]=]|$)|[$`]")) else true end;
+  if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?((tool)?exec|vettool)([[:space:]=]|$)|" + go_extld_re + "|[$`]")) else true end;
 def go_env_exec($line):
   (((.env | length) > 0) or (.head | IN(assign_heads[])) or ($line | contains("GOFLAGS") or contains("GOENV")))
   and (((.env // []) + (.args // [])) as $all
@@ -2326,7 +2334,8 @@ def go_env_exec($line):
                   (test("^GOFLAGS([+]?=|$)") and go_flags_bad)
                   or names_var("GOENV"))
               or ($all | any(test("\\$\\{(GOFLAGS|GOENV):{0,2}=")))));
-# go env -w GOFLAGS=... carrying -exec/-toolexec (or an expansion) persists into go's env file.
+# go env -w GOFLAGS=... carrying -exec/-toolexec/-vettool/-extld (or an expansion) or compiler
+# overrides (CC/CXX/FC/PKG_CONFIG) persists into go's env file.
 def go_env_write:
   .head == "go"
   and ((.args // []) | any(. == "env"))
@@ -2334,7 +2343,8 @@ def go_env_write:
   and (.args as $a
        | (first(range(0; $a | length) | select($a[.] | test("^--?w$"))) // null) as $wi
        | $wi != null
-       and any(range($wi + 1; $a | length); $a[.] | test("^GOFLAGS=") and go_flags_bad));
+       and any(range($wi + 1; $a | length);
+               $a[.] | (test("^GOFLAGS=") and go_flags_bad) or test("^(CC|CXX|FC|PKG_CONFIG)=")));
 
 # Each commander match of one command, as {class, kind, seg}.
 # gh's words past its repository flag (-R/--repo <[HOST/]OWNER/REPO>, anywhere on the line: gh
@@ -3650,12 +3660,19 @@ def decide:
                                and (any(set_words; names_var("HOME|PREFIX|DESTDIR"))
                                     or any((.env // [])[], (.args // [])[]; contains("${") and test("\\$\\{(HOME|PREFIX|DESTDIR):{0,2}=")))))
            then [{class: "elsewhere", kind: "HOME, PREFIX or DESTDIR set for npm/npx/pnpm/yarn (may redirect npmrc)"}] else [] end)
-        # Round-5 P2-3: HOME or XDG_CONFIG_HOME redirects go's env file where GOFLAGS=-toolexec can live.
-        + (if $tool == "Bash" and ($segs | any(.head == "go"))
+        # Round-5 P2-3 + Round-6 P2-1: HOME or XDG_CONFIG_HOME redirects go's env file
+        # (GOFLAGS=-toolexec) and git's global config ($HOME/.gitconfig, $XDG_CONFIG_HOME/git/config).
+        + (if $tool == "Bash" and ($segs | any(.head | IN("go", "git", "hub", "gh", "jj", "tig", "lazygit", "cargo", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "pip", "pip3", "uv", "poetry", "hatch", "pdm", "flit", "python", "python3", "pytest", "tox", "pre-commit", "lefthook", "husky")))
               and ($segs | any(((.env | length) > 0 or (.head | IN(assign_heads[])) or any((.args // [])[]; contains("${")))
                                and (any(set_words; names_var("HOME|XDG_CONFIG_HOME"))
                                     or any((.env // [])[], (.args // [])[]; contains("${") and test("\\$\\{(HOME|XDG_CONFIG_HOME):{0,2}=")))))
-           then [{class: "elsewhere", kind: "HOME or XDG_CONFIG_HOME set for go (may redirect go env file)"}] else [] end)
+           then [{class: "elsewhere", kind: "HOME or XDG_CONFIG_HOME set for git, go or a git-running tool (may redirect config)"}] else [] end)
+        # Round-6 P3-1: CC, CXX, FC or PKG_CONFIG overrides the compiler/tool invoked by `go` (cgo).
+        + (if $tool == "Bash" and ($segs | any(.head == "go"))
+              and ($segs | any(((.env | length) > 0 or (.head | IN(assign_heads[])) or any((.args // [])[]; contains("${")))
+                               and (any(set_words; names_var("CC|CXX|FC|PKG_CONFIG"))
+                                    or any((.env // [])[], (.args // [])[]; contains("${") and test("\\$\\{(CC|CXX|FC|PKG_CONFIG):{0,2}=")))))
+           then [{class: "elsewhere", kind: "compiler override (CC/CXX/FC/PKG_CONFIG) set for go"}] else [] end)
         # A nested (or external) repository whose git config sets a non-inert key (core.fsmonitor,
         # core.hooksPath, core.pager, diff.external, include.path, ...) or has active hooks, checked
         # on disk by lib/permit.sh without running git. Cards any command when cwd/cd enters such a

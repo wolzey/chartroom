@@ -781,28 +781,32 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
     my $has_dir_op = 0;
     my $unresolved = 0;
     my $fail_unresolved_dir = 0;
-    my $scan_wt_nested_for_var = 0;
     my $had_subst_write = 0;
     my %vars = (HOME => $home, PWD => $cwd);
+    my %tainted_vars;
+    my %var_assigned;
+    my $all_vars_tainted = 0;
 
-    # Round-4 P1-1: a directory target with a glob, expansion, or ~+ / ~- / ~user tilde form
-    # cannot be statically resolved to an on-disk path.
+    sub taint_var {
+      my ($k) = @_;
+      return unless defined($k) && $k =~ /^[A-Za-z_][A-Za-z0-9_]*$/;
+      delete $vars{$k};
+      $tainted_vars{$k} = 1;
+    }
+
+    sub taint_all_vars {
+      %vars = ();
+      $all_vars_tainted = 1;
+    }
+
+    # Round-4 P1-1 + Round-6 P1-2: a directory target with a glob, expansion, or ~+ / ~- / ~user
+    # tilde form cannot be statically resolved to an on-disk path.
     sub is_unresolved_dir_tok {
       my ($d) = @_;
       return 1 if !defined($d) || $d eq "";
       return 1 if $d =~ /[\$`*?\[\{]/;
       return 1 if $d =~ m{^~(?:\+|-|[^/])};
       return 0;
-    }
-
-    # A double-quoted bare env variable like `"$DIR"` or `"${DIR}"` (pinned local in
-    # `git -C "$DIR" status` when the worktree has no unsafe nested repos).
-    sub quoted_bare_var {
-      my ($raw) = @_;
-      return undef unless defined $raw;
-      return $1 if $raw =~ /^"\$([A-Za-z_][A-Za-z0-9_]*)"$/;
-      return $1 if $raw =~ /^"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"$/;
-      return undef;
     }
 
     # Round-4 P2-2: inspect a project or user .npmrc file for program-running npm config keys
@@ -977,6 +981,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
       my @seg_args;
       my @seg_git_dirs;
       my $seg_has_redir = 0;
+      my $seg_decl_special = 0;
       my $in_git = 0;
       my $git_sub = "";
       my $in_npm = 0;
@@ -991,11 +996,83 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
       # Commands that can execute git or read git config in their cwd (P2-1: pure tools like
       # `ls` or `make` in a newly created directory like `npm run build && cd dist && ls` do not).
       my $git_runner_re = qr/^(?:git|hub|gh|jj|tig|lazygit|go|npm|npx|pnpm|pnpx|yarn|bun|bunx|cargo|pip|pip3|uv|poetry|hatch|pdm|flit|python|python3|pytest|tox|pre-commit|lefthook|husky)$/;
-      my $wrapper_head_re = qr/^(?:env|command|exec|nohup|nice|time|timeout|gtimeout|sudo|doas|setsid|caffeinate|stdbuf|xargs|npx|npm|pnpm|pnpx|yarn|bun|bunx|uv|mise|rtx|nix|direnv|dotenv|dotenvx|corepack)$/;
-      my $shell_kw_re = qr/^(?:if|then|elif|else|do|while|until|!|\{|\}|time)$/;
+      my $wrapper_head_re = qr/^(?:env|command|builtin|exec|nohup|nice|time|timeout|gtimeout|sudo|doas|setsid|caffeinate|stdbuf|xargs|npx|npm|pnpm|pnpx|yarn|bun|bunx|uv|mise|rtx|nix|direnv|dotenv|dotenvx|corepack)$/;
+      my $shell_kw_re = qr/^(?:if|then|elif|else|do|while|until|!|\{|\}|time|noglob|nocorrect)$/;
 
       my $flush_seg = sub {
         collect_seg_writes($seg_head, $seg_cwd, \@seg_args);
+        # Round-6 P1-2: taint variables written by non-literal binders (`for`, `select`, `read`,
+        # `printf -v`, `print -v`, `mapfile`, `readarray`, `unset`, `declare`/`typeset`/`local`,
+        # `wait -p`, `eval`, `source`, `.`, `let`, `getopts`) so `%vars` (including HOME and PWD)
+        # can never shadow a runtime value.
+        if ($seg_head eq "for" || $seg_head eq "select") {
+          for my $a (@seg_args) {
+            last if $a eq "in";
+            if ($a =~ /[\$`]/) { taint_all_vars(); last; }
+            taint_var($1) if $a =~ /^([A-Za-z_][A-Za-z0-9_]*)$/;
+          }
+        } elsif ($seg_head eq "read") {
+          my $saw_name = 0;
+          for my $a (@seg_args) {
+            if ($a =~ /[\$`]/) { taint_all_vars(); last; }
+            next if $a =~ /^-/;
+            if ($a =~ /^([A-Za-z_][A-Za-z0-9_]*)(?:\[|$)/) {
+              taint_var($1);
+              $saw_name = 1;
+            }
+          }
+          taint_var("REPLY") unless $saw_name;
+        } elsif ($seg_head eq "printf" || $seg_head eq "print") {
+          for (my $k = 0; $k < @seg_args; $k++) {
+            my $a = $seg_args[$k];
+            last if $a eq "--" || $a !~ /^-/;
+            my $t;
+            if ($a =~ /^-[A-Za-z]*v$/) { $t = ($k + 1 < @seg_args) ? $seg_args[++$k] : ""; }
+            elsif ($a =~ /^-[A-Za-z]*v(.+)$/) { $t = $1; }
+            next unless defined $t;
+            if ($t =~ /[\$`]/) { taint_all_vars(); last; }
+            taint_var($1) if $t =~ /^([A-Za-z_][A-Za-z0-9_]*)/;
+          }
+        } elsif ($seg_head eq "mapfile" || $seg_head eq "readarray") {
+          my $saw_name = 0;
+          for my $a (@seg_args) {
+            if ($a =~ /[\$`]/) { taint_all_vars(); last; }
+            next if $a =~ /^-/;
+            if ($a =~ /^([A-Za-z_][A-Za-z0-9_]*)$/) {
+              taint_var($1);
+              $saw_name = 1;
+            }
+          }
+          taint_var("MAPFILE") unless $saw_name;
+        } elsif ($seg_head eq "unset") {
+          for my $a (@seg_args) {
+            if ($a =~ /[\$`]/) { taint_all_vars(); last; }
+            next if $a =~ /^-/;
+            taint_var($1) if $a =~ /^([A-Za-z_][A-Za-z0-9_]*)(?:\[|$)/;
+          }
+        } elsif ($seg_head =~ /^(?:export|declare|typeset|local|readonly)$/) {
+          for my $a (@seg_args) {
+            next if $a =~ /^-/;
+            my ($lhs) = split /=/, $a, 2;
+            if (defined($lhs) && $lhs =~ /[\$`]/) { taint_all_vars(); last; }
+            if ($a !~ /=/ && $seg_head =~ /^(?:declare|typeset|local)$/ && $a =~ /^([A-Za-z_][A-Za-z0-9_]*)$/) {
+              taint_var($1);
+            }
+          }
+        } elsif ($seg_head eq "wait") {
+          for (my $k = 0; $k < @seg_args; $k++) {
+            my $a = $seg_args[$k];
+            last if $a eq "--" || $a !~ /^-/;
+            my $t;
+            if ($a =~ /^-[A-Za-z]*p$/) { $t = ($k + 1 < @seg_args) ? $seg_args[++$k] : ""; }
+            elsif ($a =~ /^-[A-Za-z]*p(.+)$/) { $t = $1; }
+            next unless defined $t;
+            if ($t =~ /[\$`]/) { taint_all_vars(); last; }
+            taint_var($1) if $t =~ /^([A-Za-z_][A-Za-z0-9_]*)/;
+          }
+        } elsif ($seg_head =~ /^(?:eval|source|\.|let|getopts)$/) {
+          taint_all_vars();
+        }
         # Round-5 P1-2: only earlier commands that can plant files without running project code
         # (tar, unzip, cp, mv, rsync, ln, install, mkdir, tee, dd, patch, touch, truncate,
         # sed/perl -i, git clone/init/apply/checkout/read-tree/..., or file redirects) mark
@@ -1053,6 +1130,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
         @seg_args = ();
         @seg_git_dirs = ();
         $seg_has_redir = 0;
+        $seg_decl_special = 0;
         $seg_unresolved_dir = 0;
         $in_git = 0;
         $git_sub = "";
@@ -1084,18 +1162,54 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
           next;
         }
         my $w = unq($raw);
+        # Round-6 P1-2: parameter-expansion assignment `${NAME:=...}` or `${NAME=...}` mutates NAME.
+        if ($raw !~ /^'\''[^'\'']*'\''$/) {
+          if ($raw =~ /\$\{(?:![A-Za-z_][A-Za-z0-9_]*|\([^)]*P[^)]*\)[A-Za-z_][A-Za-z0-9_]*):?=/) {
+            taint_all_vars();
+          } else {
+            while ($raw =~ /\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g) {
+              taint_var($1);
+            }
+          }
+        }
         # Round-5 P2-1: shell control prefixes (`if`, `!`, `{`, `then`, ...) precede a command
         # without becoming its head, so `if git status; then :; fi`, `! git status`, `{ git status; }`
         # recognize `git` cleanly.
         if ($seg_head eq "" && $w =~ $shell_kw_re) {
           next;
         }
-        if ($seg_head eq "" && $w !~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+        # Round-6 P1-1: unwrap transparent `builtin` / `command` prefixes (in any repeat, with `-p`
+        # or `--`) so `builtin cd fsm`, `command cd fsm`, `command builtin cd fsm`, `builtin read d`,
+        # `builtin printf -v d ...` expose the real command as `$seg_head`.
+        if ($seg_head eq "" && ($w eq "builtin" || $w eq "command")) {
+          my $is_cmd_builtin = ($w eq "command") ? 1 : 0;
+          my $j = $i + 1;
+          my $is_query = 0;
+          while ($j < @toks && $toks[$j] !~ /^(?:&&|\|\||[;|&()\n])$/) {
+            my $fw = unq($toks[$j]);
+            if ($fw eq "--") { $j++; last; }
+            if ($is_cmd_builtin && $fw =~ /^-[pvV]+$/) {
+              $is_query = 1 if $fw =~ /[vV]/;
+              $j++;
+              next;
+            }
+            last;
+          }
+          if (!$is_query) {
+            $i = $j - 1;
+            next;
+          }
+        }
+        if ($seg_head eq "" && $w !~ /^[A-Za-z_][A-Za-z0-9_]*[+]?=/) {
           $seg_head = $w;
           $seg_head =~ s|^.*/||;
           $seg_cwd = $cur;
         } elsif ($seg_head ne "") {
           push @seg_args, $w;
+          if ($seg_head =~ /^(?:declare|typeset|local)$/ && $w =~ /^-[A-Za-z]+$/) {
+            if ($w =~ /n/) { taint_all_vars(); $seg_decl_special = 1; }
+            elsif ($w =~ /[aAilu]/) { $seg_decl_special = 1; }
+          }
         }
         my $base_w = $w;
         $base_w =~ s|^.*/||;
@@ -1168,56 +1282,73 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
           my $sp = expand_v($w);
           push @cands, norm_rel($cur, $sp) unless is_unresolved_dir_tok($sp);
         }
-        if ($w =~ /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s && $1 ne "GIT_DIR" && $1 ne "GIT_WORK_TREE") {
-          my ($k, $v) = ($1, expand_v($2));
-          $vars{$k} = $v unless $v =~ /[\$`]/;
+        if (($seg_head eq "" || $seg_head =~ /^(?:export|declare|typeset|local|readonly|env)$/)
+            && $w =~ /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/s && $1 ne "GIT_DIR" && $1 ne "GIT_WORK_TREE") {
+          my ($k, $op, $raw_v) = ($1, $2, $3);
+          my $v = expand_v($raw_v);
+          if ($all_vars_tainted || $seg_decl_special || $op eq "+=" || $k eq "HOME" || $k eq "PWD"
+              || $v =~ /[\$`]/ || $tainted_vars{$k} || ($var_assigned{$k} && (!exists($vars{$k}) || $vars{$k} ne $v))) {
+            taint_var($k);
+          } else {
+            $vars{$k} = $v;
+            $var_assigned{$k} = 1;
+          }
           next;
         }
-        # Round-5 P2-1: `cd`/`pushd` only at command position (never `echo cd /tmp; git status`).
+        # Round-5 P2-1 + Round-6 P1-1: `cd`/`pushd`/`popd` at command position (including after
+        # unwrapped `builtin`/`command`, never `echo cd /tmp; git status`).
+        if ($w eq "popd" && $seg_head eq "popd") {
+          $has_dir_op = 1;
+          $unresolved = 1;
+          $cur_unresolved = 1;
+          taint_var("PWD");
+          next;
+        }
         if (($w eq "cd" || $w eq "pushd") && $seg_head eq $w) {
           $has_dir_op = 1;
           my $j = $i + 1;
           while ($j < @toks && unq($toks[$j]) =~ /^-(?:[LPep@]+|-)$/) { $j++; }
           if ($j < @toks && $toks[$j] !~ /^(?:&&|\|\||[;|&()\n])$/) {
             my $d = expand_v(unq($toks[$j]));
-            if (is_unresolved_dir_tok($d)) {
+            if ($d eq "-" || is_unresolved_dir_tok($d)) {
               $unresolved = 1;
               $cur_unresolved = 1;
+              taint_var("PWD");
             } else {
               my $r = norm_rel($cur, $d);
               my $r0 = norm_rel($cwd, $d);
               push @cands, $r, $r0;
               $cur = $r;
               $git_base = $cur;
-              $vars{PWD} = $cur;
+              $vars{PWD} = $cur unless $all_vars_tainted || $tainted_vars{PWD};
               $cur_dirty = 1 if $had_planter_cmd;
               $cur_unresolved = 0 if $d =~ m{^(?:/|~(?:/|$))};
+            }
+          } elsif ($w eq "cd") {
+            if ($all_vars_tainted || $tainted_vars{HOME} || !exists($vars{HOME}) || is_unresolved_dir_tok($vars{HOME})) {
+              $unresolved = 1;
+              $cur_unresolved = 1;
+              taint_var("PWD");
+            } else {
+              $cur = $vars{HOME};
+              $git_base = $cur;
+              push @cands, $cur;
+              $vars{PWD} = $cur unless $all_vars_tainted || $tainted_vars{PWD};
             }
           }
           next;
         }
-        # Round-5 P2-1: `-C` on git/hub is only a directory flag BEFORE the subcommand
-        # (never `git diff -C HEAD` or `git log -C -p -1`).
+        # Round-5 P2-1 + Round-6 P1-2: `-C` on git/hub is only a directory flag BEFORE the subcommand
+        # (never `git diff -C HEAD` or `git log -C -p -1`). An unresolved directory variable always
+        # fails closed (never looked up in `%ENV` and never trusted to a partial walk).
         if ($w eq "-C" && $i + 1 < @toks && !($in_git && $git_sub_seen)) {
           $has_dir_op = 1;
           my $raw_arg = $toks[++$i];
           my $d = expand_v(unq($raw_arg));
           if (is_unresolved_dir_tok($d)) {
             $unresolved = 1;
-            my $qbv = quoted_bare_var($raw_arg);
-            if (defined($qbv) && !$in_npm) {
-              if (defined $ENV{$qbv} && $ENV{$qbv} ne "") {
-                my $r = norm_rel($git_base, $ENV{$qbv});
-                push @cands, $r, norm_rel($cur, $ENV{$qbv});
-                push @seg_git_dirs, $r;
-                $git_base = $r;
-              } else {
-                $scan_wt_nested_for_var = 1;
-              }
-            } else {
-              $seg_unresolved_dir = 1;
-              push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
-            }
+            $seg_unresolved_dir = 1;
+            push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
           } else {
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
@@ -1287,36 +1418,11 @@ permit_nested_git_config() { # <wt> <cwd> <cmd> [project]
 
     scan_cmd($cmd, 0);
 
-    # Round-4 P1-1: fail closed when a git/hub/git-running tool uses an unresolved directory target
-    # (glob, $, `, ~+, ~-, ~user).
+    # Round-4 P1-1 + Round-6 P1-2: fail closed when a git/hub/git-running tool uses an unresolved
+    # directory target (glob, $, `, ~+, ~-, ~user, or any variable not resolved to a literal on the line).
     if ($fail_unresolved_dir) {
       print "unresolved directory target for git or git-running tool";
       exit 0;
-    }
-
-    # For a quoted bare env var like `git -C "$DIR" status` (pinned local in a clean worktree),
-    # inspect any nested repo under the worktree so an unsafe repo like `ev` cannot hide behind it.
-    if ($scan_wt_nested_for_var && defined($wt_real)) {
-      my @wq = ($wt_real);
-      my $wcnt = 0;
-      while (@wq) {
-        my $dir = shift @wq;
-        last if ++$wcnt > 2000;
-        opendir my $dh, $dir or next;
-        while (my $e = readdir($dh)) {
-          next if $e eq "." || $e eq ".." || $e eq ".git" || $e eq "node_modules";
-          my $sub = "$dir/$e";
-          next unless -d $sub && !-l $sub;
-          my $cgd = gitdir_of_root($sub);
-          if (defined $cgd && (!defined($wt_gd) || $cgd ne $wt_gd)) {
-            my $r = check_gitdir($cgd, $sub);
-            if (defined $r) { closedir $dh; print $r; exit 0; }
-          } else {
-            push @wq, $sub;
-          }
-        }
-        closedir $dh;
-      }
     }
 
     unshift @cands, $cwd;

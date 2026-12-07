@@ -292,13 +292,16 @@ are stable from 0.1.0.
     `npm set` at any location) and writes to `etc/npmrc` (including copying `npmrc` into an `etc/`
     directory) card `commander:controls`. Harmless values like
     `--node-options=--max-old-space-size=4096` and ordinary `npm exec jest` stay local.
-  - **`go` `-exec`, `-toolexec`, `-vettool`, `GOENV`, and `HOME`/`XDG_CONFIG_HOME`.** `go run`,
-    `go test`, `go build`, and `go vet` with `-exec`, `-toolexec`, or `-vettool` (single or double
-    dash, space or `=value`, before the package argument in `go run`, before or after packages in
-    `go test`, via `GOFLAGS`, `GOENV`, `HOME`, `XDG_CONFIG_HOME`, persistent `go env -w
-    GOFLAGS=...`, or hidden behind a substitution/variable) now card on both hooks. Ordinary
-    `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flags after the package), `go test ./...`,
-    `go vet ./...`, and plain `$(go list ...)` substitutions stay local.
+  - **`go` `-exec`, `-toolexec`, `-vettool`, `-ldflags=-extld`, `GOENV`, `CC`/`CXX`/`FC`/`PKG_CONFIG`,
+    and `HOME`/`XDG_CONFIG_HOME`.** `go run`, `go test`, `go build`, and `go vet` with `-exec`,
+    `-toolexec`, `-vettool`, or `-ldflags=-extld` (single or double dash, space or `=value`, before
+    the package argument in `go run`, before or after packages in `go test`, via `GOFLAGS`,
+    `GOENV`, `CC`, `CXX`, `FC`, `PKG_CONFIG`, `HOME`, `XDG_CONFIG_HOME`, persistent `go env -w
+    GOFLAGS=...` / `CC=...` / `CXX=...` / `FC=...` / `PKG_CONFIG=...`, or hidden behind a
+    substitution/variable) now card on both hooks. Ordinary `go run ./cmd/x`, `go run ./cmd/x -exec
+    foo` (program flags after the package), `go build -ldflags="-s -w" ./...`, `CGO_ENABLED=0 go
+    build ./...`, `go test ./...`, `go vet ./...`, and plain `$(go list ...)` substitutions stay
+    local.
   - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
     `.git` pointer file, or `etc/npmrc` (writes, redirects, or copy/move destinations — including
     destinations resolving through symlinks into `.git` or `etc/npmrc` — not `rm` or moving a
@@ -313,7 +316,11 @@ are stable from 0.1.0.
     `hub`, or git-running tool appears on the line, the worktree's own `.git` pointer is verified
     against the recorded project gitdir and gitlinked paths (mode-160000 entries in `.git/index`
     and `sharedindex.*`, `.gitmodules`, and `.git/modules`) are inspected with no directory-count
-    cap; unresolved directory targets (glob, `$`, `` ` ``, `~+`, `~-`, `~user`) fail closed; any
+    cap; `builtin`/`command` prefixes around `cd`/`pushd` (in any repeat) are unwrapped; setting
+    `HOME`, `XDG_CONFIG_HOME`, or any `GIT_CONFIG_*` on a line with `git`, `hub`, or a git-running
+    tool cards `commander:elsewhere`; unresolved directory targets (glob, `$`, `` ` ``, `~+`, `~-`,
+    `~user`, or any variable not resolved to a literal on the line — never looked up in the hook's
+    environment or trusted to a partial walk) fail closed; any
     non-root `git`, git-runner, or `npm --prefix` target after an earlier file-planting command
     (`tar`, `unzip`, `cp`, `mv`, `rsync`, `ln`, `install`, `mkdir`, `git clone`/`apply`/`checkout`/
     `read-tree`, or redirects) fails closed while everyday project-code chains (`cd web && npm ci

@@ -2748,7 +2748,7 @@ pre-tool|["merge-auto"]|card commander:outward|export GH_HOST=evil.example && gh
 pre-tool|["push-branch"]|card commander:outward|export GIT_DIR=/u/me/other/.git && git push origin cap/x
 pre-tool|["push-branch"]|card commander:outward|GIT_WORK_TREE=/u/me/other; export GIT_WORK_TREE; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere|export GIT_CONFIG_GLOBAL=/tmp/scr/c && git push origin cap/x
-pre-tool|["push-branch"]|card commander:outward|export HOME=/tmp/scr/h && git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere|export HOME=/tmp/scr/h && git push origin cap/x
 pre-tool|["merge-auto"]|card commander:outward|export GH_TOKEN=x && gh pr merge --squash --auto
 # ... while the task's own repo, however written, keeps its grant, and so do a pager or an editor
 pre-tool|["push-branch"]|allow grant:push-branch|GIT_PAGER=cat git log -1 && git push origin cap/x
@@ -3258,9 +3258,10 @@ EOF
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
   done
-  # ordinary work through a launcher is still allowed
+  # ordinary work through a launcher is still allowed (unresolved `git -C "$DIR" status` now fails
+  # closed in the hook's nested-repo check; literal `W=/w/wt; git -C $W status` stays allowed)
   for c in "pnpm exec jest --watch" "npx prettier --check ." "pnpm build" "yarn build" "bun run dev" \
-           "git -C \"\$DIR\" status" "W=/w/wt; git -C \$W status" "make -C \"\$(git rev-parse --show-toplevel)\" test"; do
+           "W=/w/wt; git -C \$W status" "make -C \"\$(git rev-parse --show-toplevel)\" test"; do
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done
@@ -5330,11 +5331,39 @@ permission|[]|card commander:elsewhere|export GOFLAGS='-exec=./evil.sh'; go run 
 permission|[]|card commander:elsewhere|GOENV=./goenv go build .
 pre-tool|[]|card commander:elsewhere|GOENV=./goenv go build .
 permission|[]|card commander:elsewhere|export GOENV=./goenv; go test ./...
-# Round-5 P2-3: HOME / XDG_CONFIG_HOME on go (redirects go env file)
+# Round-5 P2-3 + Round-6 P2-1: HOME / XDG_CONFIG_HOME on go, git, hub, and git-running tools, plus GIT_CONFIG_*
 permission|[]|card commander:elsewhere|HOME=./gh go build .
 pre-tool|[]|card commander:elsewhere|HOME=./gh go build .
 permission|[]|card commander:elsewhere|XDG_CONFIG_HOME=./gh go test ./...
 pre-tool|[]|card commander:elsewhere|export HOME=./gh && go build .
+permission|[]|card commander:elsewhere|HOME=./h git status
+pre-tool|[]|card commander:elsewhere|HOME=./h git status
+permission|[]|card commander:elsewhere|XDG_CONFIG_HOME=./h git status
+pre-tool|[]|card commander:elsewhere|XDG_CONFIG_HOME=./h git status
+permission|[]|card commander:elsewhere|export HOME=./h && git status
+pre-tool|[]|card commander:elsewhere|for HOME in fsm; do git status; done
+permission|[]|card commander:elsewhere|HOME=./h hub status
+pre-tool|[]|card commander:elsewhere|XDG_CONFIG_HOME=./h cargo build
+pre-tool|[]|card commander:elsewhere|GIT_CONFIG_NOSYSTEM=1 git log
+# Round-6 P3-1: CC/CXX/FC/PKG_CONFIG and -ldflags=-extld compiler overrides on go
+permission|[]|card commander:elsewhere|CC='sh -c x' go build ./...
+pre-tool|[]|card commander:elsewhere|CC='sh -c x' go build ./...
+permission|[]|card commander:elsewhere|CXX='sh -c x' go test ./...
+pre-tool|[]|card commander:elsewhere|FC='sh -c x' go build ./...
+permission|[]|card commander:elsewhere|PKG_CONFIG='sh -c x' go build ./...
+pre-tool|[]|card commander:elsewhere|export CC='sh -c x' && go run ./cmd/x
+permission|[]|card commander:elsewhere|go build -ldflags="-extld=sh" ./...
+pre-tool|[]|card commander:elsewhere|go build -ldflags="-extld=sh" ./...
+permission|[]|card commander:elsewhere|go build -ldflags "-extld=sh" ./...
+pre-tool|[]|card commander:elsewhere|go run -ldflags="-extld=sh" ./cmd/x
+permission|[]|card commander:elsewhere|GOFLAGS="-ldflags=-extld=sh" go build ./...
+permission|[]|card commander:controls|go env -w CC='sh -c x'
+pre-tool|[]|card commander:controls|go env -w CC='sh -c x'
+permission|[]|card commander:controls|go env -w CXX='sh -c x'
+permission|[]|card commander:controls|go env -w PKG_CONFIG='sh -c x'
+permission|[]|allow local:bash|go build -ldflags="-s -w" ./...
+permission|[]|allow local:bash|CGO_ENABLED=0 go build ./...
+permission|[]|allow local:bash|make CC=gcc all
 permission|[]|card commander:elsewhere|go vet -vettool=./evil ./...
 pre-tool|[]|card commander:elsewhere|go vet -vettool=./evil ./...
 permission|[]|card commander:elsewhere|go vet -vettool ./evil ./...
@@ -5489,6 +5518,22 @@ EOF
            "git -C sub_pager log" "cd sub_pager && git log" \
            "git -C sub_diff diff" "cd sub_diff && git diff" \
            "W=sub_fsm; git -C \$W status" \
+           "builtin cd sub_fsm && git status" \
+           "command cd sub_fsm && git status" \
+           "command builtin cd sub_fsm && git status" \
+           "builtin command cd sub_fsm && git status" \
+           "command -p -- builtin -- cd sub_fsm && git status" \
+           "builtin pushd sub_fsm && git status" \
+           "command pushd sub_fsm && git status" \
+           'for HOME in sub_fsm; do git -C "$HOME" status; done' \
+           'for PWD in sub_fsm; do git -C "$PWD" status; done' \
+           'for TMPDIR in sub_fsm; do git -C "$TMPDIR" status; done' \
+           'printf -v PWD "%s" sub_fsm; git -C "$PWD" status' \
+           'd=sub_fsm; false && d=sub_clean; git -C "$d" status' \
+           'declare -n r=d; d=sub_clean; r=sub_fsm; git -C "$d" status' \
+           "HOME=./h git status" \
+           "XDG_CONFIG_HOME=./h git status" \
+           "CC='sh -c x' go build -o /dev/null ." \
            'cd sub_fsm && g\it status' "cd sub_fsm && gi''t status" \
            'c\d sub_fsm && git status' "c''d sub_fsm && git status" \
            'git -"C" sub_fsm status' 'git -\C sub_fsm status' \
@@ -5536,8 +5581,16 @@ EOF
     out="$(payload Bash "$(bash_in "$c")" "$WT/sub_fsm" | cr hook "$id" pre-tool)"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for cwd inside sub_fsm ($c): $out"; return 1; }
   done
-  # PermissionRequest does not allow unsafe nested repo, symlink plant, newline plant, or non-git tool in sub_fsm
+  # PermissionRequest does not allow unsafe nested repo, symlink plant, newline plant, non-git tool
+  # in sub_fsm, builtin/command cd (P1-1), unresolved directory vars (P1-2), HOME/XDG git (P2-1), or CC go (P3-1)
   for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git status" \
+           "builtin cd sub_fsm && git status" "command cd sub_fsm && git status" \
+           "command builtin cd sub_fsm && git status" \
+           'for HOME in sub_fsm; do git -C "$HOME" status; done' \
+           'for PWD in sub_fsm; do git -C "$PWD" status; done' \
+           'for TMPDIR in sub_fsm; do git -C "$TMPDIR" status; done' \
+           "HOME=./h git status" "XDG_CONFIG_HOME=./h git status" \
+           "CC='sh -c x' go build -o /dev/null ." \
            "cd sub_fsm && go build -o /dev/null ." \
            "cp stage/config gl/ && git -C sub_clean status" \
            "tar xf stage/payload.tar && git -C sub_clean status" \
@@ -5596,6 +5649,23 @@ EOF
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed ($c)"; return 1; }
   done
+
+  # Round-6 P1-2: unresolved git target variables (including under node_modules, loops, read,
+  # and bare "$DIR" / "${d}") always fail closed without consulting %ENV or a partial walk
+  mkdir -p "$WT/node_modules"
+  git init -q "$WT/node_modules/ev"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/node_modules/ev/.git/config"
+  for c in 'for d in node_modules/ev; do git -C "$d" status; done' \
+           'read d <<< node_modules/ev; git -C "$d" status' \
+           'git -C "${d}" status' \
+           'git -C "$DIR" status' \
+           'for d in node_modules/*; do git -C "$d" status; done'; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for unresolved var ($c): $out"; return 1; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed unresolved var ($c)"; return 1; }
+  done
+  rm -rf "$WT/node_modules"
 
   # Round-5 P1-2: `git add -A && git status` cards when an UNIGNORED nested repo exists under
   # unignored node_modules or behind >2,000 padding dirs (detected via git ls-files)
@@ -5656,6 +5726,9 @@ EOF
   touch "$WT/plain_sub/f.txt"
   for c in "git status" "grep -rn git plain_sub" \
            "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
+           'git -C "$PWD" status' 'W=sub_clean; git -C "$W" status' \
+           "builtin cd plain_sub && git status" "command cd plain_sub && git status" \
+           'go build -ldflags="-s -w" -o /dev/null .' "CGO_ENABLED=0 go build -o /dev/null ." \
            "cd sub_clean && git log" "cd sub_clean && go build -o /dev/null ." \
            $'# comment line\ngit -C sub_clean log' \
            "cd web && npm ci && npm test" \

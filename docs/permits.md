@@ -628,9 +628,10 @@ All the rules live in one file. **First match wins:**
   `declare "${P}NAME=..."`, `read "$N"`, `printf -v "$N"`, bash's `${!N:=...}` and zsh's
   `${(P)N::=...}`. A line with one of these, or a loop over `GIT_DIR`, gets no grant either.
   While `lib/permit.sh` inspects nested repositories' `.git/config`, hooks, gitlinks, and
-  project/prefix `.npmrc` files on disk before allowing a call, other files that git or a shell
-  finds by itself remain unread: `HOME` or `XDG_CONFIG_HOME` pointed at the worktree, or a file
-  `source`d under `set -a`.
+  project/prefix `.npmrc` files on disk before allowing a call (and `lib/permit.jq` cards `HOME`,
+  `XDG_CONFIG_HOME`, or `GIT_CONFIG_*` set on a line with `git`, `go`, or a git-running tool),
+  other files that a shell finds by itself — such as a file `source`d under `set -a` — remain
+  unread.
 - **What `local:bash` does allow: running the worktree's own code.** That covers `node x.js`,
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
