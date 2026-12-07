@@ -308,13 +308,17 @@ watch_mailbox() { # <file> <cursor key>
   chunk="$(head -c "$((off + upto))" "$f" | tail -c +"$((off + 1))" | LC_ALL=C tr -d '\000')"
   # (acks from both halves of the mailbox: one written after the switch may ack a file's record)
   acks="$(mailbox_lines | LC_ALL=C tr -d '\000' | jq -R -s -c '[split("\n")[] | fromjson? | select(type == "object" and .kind == "ack") | .id] | map({key: tostring, value: true}) | from_entries')" || exit 1
+  # (each as "<es-id>\t<task>\t<reason>\t<at>\t<summary>\t<line>", "-" for none, so escalation_lines
+  # in bin/chartroom can hold back a stale or repeated escalation)
   out="$(jq -n -r --arg new "$chunk" --arg re "$CR_RELAY_ID_RE" --arg cm "$CR_TELL_ID_RE" --arg es "$CR_ESCALATION_ID_RE" \
     --argjson acked "$acks" --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def recs: split("\n")[] | fromjson? | select(type == "object");
     def one: gsub("[[:cntrl:]]+"; " ");
+    def f: if type == "string" and . != "" then one | gsub("\t"; " ") else "-" end;
     $new | recs
     | select((.id | type) == "string" and ($acked[.id] | not))
-    | if .kind == "relay" and (.id | test($re)) and (.from | type) == "string" and (.text | type) == "string" then
+    | (if .kind == "escalation" then [(.id | f), (.task | f), (.reason // "decision" | tostring | f), (.at | f), (.summary | f)] else ["-", "-", "-", "-", "-"] end | join("\t")) as $head
+    | $head + "\t" + (if .kind == "relay" and (.id | test($re)) and (.from | type) == "string" and (.text | type) == "string" then
         "[relay \(.id)] [from \(.from | one)]"
         + (if (.project | type) == "string" then " [\(.project | one)]" else "" end)
         + (if (.re | type) == "string" then " [re \(.re | one)]" else "" end)
@@ -336,8 +340,9 @@ watch_mailbox() { # <file> <cursor key>
         + " (\((.reason // "decision") | tostring | one)) "
         + (.summary | one)
         + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)
-      else empty end')"
+      else empty end)')"
   OFF[$key]=$((off + upto))
+  if [[ -n "$out" ]]; then escalation_lines <<<"$out"; out="$ESC_OUT"; fi # (in this shell: it records SAID)
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
   return 0
 }

@@ -13,9 +13,10 @@
 #   - Writes escalations (`es-xxxx`) to the home's mailbox so the First Mate wakes immediately
 #     (including client homes over brain_watch1 and SQLite store homes).
 #   - Heartbeats every CHARTROOM_SECOND_MATE_HEARTBEAT (15 s) to second-mate/heartbeat.json; if
-#     it stops or goes stale (>45 s), the XO's watch detects [second-mate down], rewinds its
-#     cursor to .watch-cursor.second-mate.committed, rescans open permits, and falls back to the
-#     full stream with zero silent drops.
+#     it stays stopped or stale (>45 s) for CHARTROOM_SECOND_MATE_DOWN_SECONDS (300), sleep not
+#     counted, the XO's watch wakes with [second-mate down], rewinds its cursor to
+#     .watch-cursor.second-mate.committed, rescans open permits, and falls back to the full stream
+#     with zero silent drops.
 
 second_mate_dir() { printf '%s/second-mate' "$CR_HOME"; }
 second_mate_heartbeat_file() { printf '%s/heartbeat.json' "$(second_mate_dir)"; }
@@ -27,6 +28,9 @@ second_mate_logfile() { printf '%s/service.log' "$(second_mate_dir)"; }
 second_mate_cursor_file() { printf '%s/.watch-cursor.second-mate' "$CR_HOME"; }
 second_mate_committed_file() { printf '%s/.watch-cursor.second-mate.committed' "$CR_HOME"; }
 second_mate_sm_state_file() { printf '%s/.watch-sm-state' "$CR_HOME"; }
+# When this machine last woke from sleep, as a first-mate watch saw it across its own wait
+# (bin/chartroom cmd_watch): a fact of the machine, the same for every cursor of the home.
+second_mate_woke_file() { printf '%s/.watch-woke-at' "$CR_HOME"; }
 second_mate_state_file() { printf '%s/second-mate-state.json' "$(tdir "$1")"; }
 second_mate_memory_file() { printf '%s/second-mate.md' "$(tdir "$1")"; }
 
@@ -70,14 +74,100 @@ second_mate_running_pid() {
   return 1
 }
 
+# Atomically take over a stale symlink lock (or legacy stale mkdir lock) without a check-then-rm
+# race: serializes stale-lock recovery under a kernel flock on second-mate/.reap.lock, re-verifies
+# the recorded owner is dead (any failed kill 0, covering ESRCH and EPERM for PID reuse by another
+# user), and replaces the dead symlink in place with rename(2) so the lock path never disappears
+# during takeover. Returns 0 when <me> now owns <lock>.
+second_mate_takeover_stale_lock() { # <lock-path> <me>
+  local lock="$1" me="$2" reap_file
+  mkdir -p "$(second_mate_dir)"
+  reap_file="$(second_mate_dir)/.reap.lock"
+  perl -MFcntl=:flock -e '
+    use strict;
+    my ($lock, $me, $reap) = @ARGV;
+    open my $rfh, ">>", $reap or exit 1;
+    flock($rfh, LOCK_EX) or exit 1;
+    my $is_dead = sub {
+      my ($p) = @_;
+      return 0 unless defined $p && $p =~ /^[0-9]+$/;
+      return kill(0, $p) ? 0 : 1;
+    };
+    if (-l $lock) {
+      my $cur = readlink($lock);
+      exit 1 unless $is_dead->($cur);
+      my $tmp = "$lock.takeover.$$." . int(rand(1000000));
+      symlink($me, $tmp) or exit 1;
+      if (rename($tmp, $lock)) {
+        exit 0;
+      }
+      unlink($tmp);
+      exit 1;
+    }
+    if (-d $lock && !-l $lock) {
+      my $cur = "";
+      if (open my $pfh, "<", "$lock/pid") {
+        $cur = <$pfh> // "";
+        chomp $cur;
+        close $pfh;
+      }
+      exit 1 unless $is_dead->($cur);
+      my $dead = "$lock.dead.$$." . int(rand(1000000));
+      rename($lock, $dead) or exit 1;
+      if (opendir my $dh, $dead) {
+        while (my $e = readdir $dh) {
+          next if $e eq "." || $e eq "..";
+          unlink("$dead/$e");
+        }
+        closedir $dh;
+      }
+      rmdir($dead);
+      exit(symlink($me, $lock) ? 0 : 1);
+    }
+    exit 1;
+  ' "$lock" "$me" "$reap_file"
+}
+
+second_mate_symlink_lock_acquire() { # <lock-path> <me> [tries; default 200] [sleep_s; default 0.02]
+  local lock="$1" me="$2" tries="${3:-200}" wait_s="${4:-0.02}" i owner
+  mkdir -p "$(dirname "$lock")"
+  for (( i = 0; i < tries; i++ )); do
+    if [[ ! -d "$lock" || -L "$lock" ]] && ln -s "$me" "$lock" 2>/dev/null && [[ -L "$lock" ]]; then
+      return 0
+    fi
+    if [[ -L "$lock" ]]; then
+      owner="$(readlink "$lock" 2>/dev/null || true)"
+      if [[ "$owner" =~ ^[0-9]+$ ]] && ! pid_alive "$owner"; then
+        if second_mate_takeover_stale_lock "$lock" "$me"; then
+          return 0
+        fi
+      fi
+    elif [[ -d "$lock" ]]; then
+      owner="$(cat "$lock/pid" 2>/dev/null || true)"
+      if [[ "$owner" =~ ^[0-9]+$ ]] && ! pid_alive "$owner"; then
+        if second_mate_takeover_stale_lock "$lock" "$me"; then
+          return 0
+        fi
+      fi
+    fi
+    sleep "$wait_s"
+  done
+  return 1
+}
+
+second_mate_symlink_lock_release() { # <lock-path> <me>
+  [[ "$(readlink "$1" 2>/dev/null || true)" == "$2" ]] && rm -f "$1" 2>/dev/null || true
+}
+
 # Acquire the per-home exclusive daemon lock (mkdir + pid file) for the daemon's lifetime.
 # Sets SM_RUN_LOCK_OWNED=1 on success; sets SM_LOCK_OWNER to the owning PID on failure.
 SM_RUN_LOCK_OWNED=0 SM_LOCK_OWNER=""
 second_mate_acquire_run_lock() {
-  local lock i owner
+  local lock i owner reap_file take_rc
   SM_LOCK_OWNER=""
   lock="$(second_mate_run_lock_dir)"
   mkdir -p "$(second_mate_dir)"
+  reap_file="$(second_mate_dir)/.reap.lock"
   for i in $(seq 1 10); do
     if mkdir "$lock" 2>/dev/null; then
       printf '%s\n' "$$" >"$lock/pid"
@@ -94,7 +184,69 @@ second_mate_acquire_run_lock() {
       return 1
     fi
     if [[ -n "$owner" ]] || (( i >= 5 )); then
-      rm -rf "$lock" 2>/dev/null || true
+      take_rc=0
+      perl -MFcntl=:flock -MErrno=ESRCH -e '
+        use strict;
+        my ($lock, $me, $reap, $allow_empty) = @ARGV;
+        open my $rfh, ">>", $reap or exit 1;
+        flock($rfh, LOCK_EX) or exit 1;
+        exit 1 unless -d $lock;
+        my $cur = "";
+        if (open my $pfh, "<", "$lock/pid") {
+          $cur = <$pfh> // "";
+          chomp $cur;
+          close $pfh;
+        }
+        if ($cur ne "") {
+          if ($cur =~ /^[0-9]+$/ && (kill(0, $cur) || $! != ESRCH)) { exit 2; }
+        } else {
+          exit 1 unless $allow_empty;
+        }
+        my $dead = "$lock.dead.$$." . int(rand(1000000));
+        rename($lock, $dead) or exit 1;
+        unlink("$dead/pid");
+        rmdir($dead);
+        if (mkdir($lock)) {
+          if (open my $nfh, ">", "$lock/pid") {
+            print $nfh "$me\n";
+            close $nfh;
+            exit 0;
+          }
+          rmdir($lock);
+        }
+        exit 1;
+      ' "$lock" "$$" "$reap_file" "$( (( i >= 5 )) && echo 1 || echo 0 )" || take_rc=$?
+      if (( take_rc == 0 )); then
+        SM_RUN_LOCK_OWNED=1
+        return 0
+      elif (( take_rc == 2 )); then
+        # Alive PID that is not a second-mate daemon (e.g., recycled PID): compare-and-swap under flock.
+        owner="$(cat "$lock/pid" 2>/dev/null || true)"
+        if [[ -n "$owner" ]] && ! second_mate_pid_is_daemon "$owner"; then
+          if perl -MFcntl=:flock -e '
+            use strict;
+            my ($lock, $me, $reap, $expect) = @ARGV;
+            open my $rfh, ">>", $reap or exit 1;
+            flock($rfh, LOCK_EX) or exit 1;
+            exit 1 unless -d $lock;
+            my $cur = "";
+            if (open my $pfh, "<", "$lock/pid") { $cur = <$pfh> // ""; chomp $cur; close $pfh; }
+            exit 1 unless $cur eq $expect;
+            my $dead = "$lock.dead.$$." . int(rand(1000000));
+            rename($lock, $dead) or exit 1;
+            unlink("$dead/pid");
+            rmdir($dead);
+            if (mkdir($lock)) {
+              if (open my $nfh, ">", "$lock/pid") { print $nfh "$me\n"; close $nfh; exit 0; }
+              rmdir($lock);
+            }
+            exit 1;
+          ' "$lock" "$$" "$reap_file" "$owner"; then
+            SM_RUN_LOCK_OWNED=1
+            return 0
+          fi
+        fi
+      fi
       continue
     fi
     sleep 0.1
@@ -170,6 +322,66 @@ second_mate_heartbeat_age() {
   else printf '%dh%dm' $((age / 3600)) $((age % 3600 / 60)); fi
 }
 
+second_mate_heartbeat_epoch() {
+  local f e; f="$(second_mate_heartbeat_file)"
+  [[ -s "$f" ]] || return 0
+  e="$(jq -r '.epoch // empty' "$f" 2>/dev/null || true)"
+  [[ "$e" =~ ^[0-9]+$ ]] && printf '%s' "$e"
+  return 0
+}
+
+# The machine's known sleeps: $CR_HOME/.watch-woke-at holds a "<fell asleep> <woke>" line (epoch
+# seconds) for each sleep a watch learned of: the kernel's last (macOS kern.sleeptime and
+# kern.waketime) each time a watch read it, and each clock jump a watch saw across its own wait
+# (bin/chartroom cmd_watch). The kernel keeps only its last sleep, and a Mac that dark-wakes
+# every minute or so replaces a long sleep with one of a second or two within seconds: the record
+# keeps both. (Bounded: the newest 100, once past 200.)
+second_mate_note_sleep() { # <fell asleep> <woke>
+  local f n
+  [[ "$1" =~ ^[0-9]{1,12}$ && "$2" =~ ^[0-9]{1,12}$ ]] || return 0
+  (( 10#$2 > 10#$1 )) || return 0
+  f="$(second_mate_woke_file)"
+  if [[ -f "$f" ]] && grep -qxF -- "$((10#$1)) $((10#$2))" "$f" 2>/dev/null; then return 0; fi
+  printf '%s %s\n' "$((10#$1))" "$((10#$2))" >>"$f" 2>/dev/null || return 0
+  n="$(wc -l <"$f" 2>/dev/null || echo 0)"
+  if (( n > 200 )); then
+    if tail -n 100 "$f" >"$f.$$" 2>/dev/null; then mv -f -- "$f.$$" "$f" 2>/dev/null || rm -f -- "$f.$$"; fi
+  fi
+  return 0
+}
+# How long the machine slept from <since> to <now> (epoch seconds), by what is known of it: the
+# part of every known sleep (the record, and <more>: "<fell asleep> <woke>" lines the caller
+# measured itself) that falls between the two, overlaps counted once. (A clock jump's start is an
+# estimate, so one may begin a little before the heartbeat it follows: its part after counts.) A
+# wake with no sleep time before it has no length: a dark wake every minute or so (a Mac on a
+# USB-C event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
+second_mate_slept() { # <since> <now> [more]
+  local s=0 w=0 k f
+  k="$(sysctl -n kern.waketime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
+  k="$(sysctl -n kern.sleeptime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && s="${BASH_REMATCH[1]}"
+  if (( s > 0 && w > s )); then second_mate_note_sleep "$s" "$w"; fi
+  f="$(second_mate_woke_file)"
+  [[ -f "$f" ]] || f=/dev/null
+  { cat -- "$f" 2>/dev/null || true; printf '%s\n' "${3:-}"; } | awk -v since="$1" -v now="$2" '
+    NF >= 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      x = $1 + 0; y = $2 + 0
+      if (x < since + 0) x = since + 0
+      if (y > now + 0) y = now + 0
+      if (y <= x) next
+      n++; a[n] = x; b[n] = y
+      for (i = n; i > 1 && a[i - 1] > a[i]; i--) { t = a[i]; a[i] = a[i - 1]; a[i - 1] = t; t = b[i]; b[i] = b[i - 1]; b[i - 1] = t }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (i > 1 && a[i] <= e) { if (b[i] > e) e = b[i]; continue }
+        if (i > 1) sum += e - st
+        st = a[i]; e = b[i]
+      }
+      if (n) sum += e - st
+      print sum + 0
+    }' 2>/dev/null || printf 0
+}
+
 # ---------------------------------------------------------------- escalations (es-xxxx)
 
 escalations_json() { # [--all]
@@ -178,13 +390,13 @@ escalations_json() { # [--all]
   lines="$(mailbox_lines)" || exit 1
   jq -R -s -c --argjson all "$all" --arg re "$CR_ESCALATION_ID_RE" <<<"$lines" '
     [split("\n")[] | fromjson? | select(type == "object" and (.id | type) == "string")] as $recs
-    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: (.at // "")}) | from_entries) as $acks
+    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: {at: (.at // ""), by: (.by // null)}}) | from_entries) as $acks
     | [$recs[] | select(.kind == "escalation" and (.id | test($re)) and (.summary | type) == "string")
        | {id, at: (.at // null), task: (.task // null), project: (.project // null),
           reason: (.reason // "decision"), ref: (.ref // null), breaking: (.breaking == true),
           summary: (.summary | gsub("(?![\\n\\t])[[:cntrl:]]"; "")),
           recommended: (.recommended // null),
-          acked: ($acks[.id] != null), acked_at: ($acks[.id] // null)}
+          acked: ($acks[.id] != null), acked_at: ($acks[.id].at // null), acked_by: ($acks[.id].by // null)}
        | select($all or (.acked | not))]
     | sort_by(.at // "")'
 }
@@ -195,18 +407,23 @@ watch_unread_escalations() {
   local rows out
   rows="$(escalations_json)"
   [[ "$(jq length <<<"$rows")" -gt 0 ]] || return 0
+  # (as watch_mailbox gives them to escalation_lines, bin/chartroom: a stale one is acked, and
+  # the same one twice is given once)
   out="$(jq -r --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def one: gsub("[[:cntrl:]]+"; " ");
+    def f: if type == "string" and . != "" then one | gsub("\t"; " ") else "-" end;
     .[]
     | (($focus != null) and (.breaking != true)
         and ({project: (.project // ""), id: (.task // ""), text: (.summary // "")} | focus_item($focus) | not)) as $held
-    | "[second-mate \(.id)]"
+    | ([(.id | f), (.task | f), (.reason | tostring | f), (.at | f), (.summary | f)] | join("\t")) + "\t"
+    + "[second-mate \(.id)]"
       + (if (.project | type) == "string" and .project != "" then " [\(.project | one)]" else "" end)
       + (if (.task | type) == "string" and .task != "" then " [\(.task | one)]" else "" end)
       + (if $held then " [held]" else "" end)
       + " (\((.reason // "decision") | tostring | one)) "
       + (.summary | one)
       + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)' <<<"$rows")"
+  if [[ -n "$out" ]]; then escalation_lines fresh <<<"$out"; out="$ESC_OUT"; fi # (in this shell: it records SAID)
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
 }
 
@@ -313,7 +530,30 @@ second_mate_ack() { # <es-id>...
         rows="$(jq -c --arg id "$q" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
         echo "acked $q" ;;
     esac
+    second_mate_ack_repeats "$q"
   done
+}
+
+# The repeats of a state escalation the XO acked: the watch holds back an escalation of the same
+# state (bin/chartroom escalation_lines: the same task and reason, stuck or blocked, and the same
+# words but for times and durations) and keeps it open in place of the one it was shown, so the
+# XO never sees its id. Acking the one it was shown acks those after it too. Uses $rows, and keeps it.
+second_mate_ack_repeats() { # <es-id>
+  local t r s norm oid osum
+  declare -F wake_norm >/dev/null || return 0
+  IFS=$'\t' read -r t r s < <(jq -r --arg id "$1" '.[] | select(.id == $id)
+    | [(.task // ""), .reason, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows") || return 0
+  [[ -n "$t" && "$r" =~ ^(stuck|blocked)$ ]] || return 0
+  norm="$(wake_norm "$s")"
+  while IFS=$'\t' read -r oid osum; do
+    [[ -n "$oid" && "$(wake_norm "$osum")" == "$norm" ]] || continue
+    mailbox_put "$CR_HOME" "$(jq -cn --arg id "$oid" --arg at "$(now)" '{schema: 1, kind: "ack", id: $id, at: $at}')" && stamp_changed
+    rows="$(jq -c --arg id "$oid" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
+    echo "acked $oid (the same state as $1, held back)"
+  done < <(jq -r --arg id "$1" --arg t "$t" --arg r "$r" '
+    (map(.id) | index($id)) as $i
+    | .[$i + 1:][] | select((.acked | not) and .task == $t and .reason == $r)
+    | [.id, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows")
 }
 
 second_mate_auto_ack_ref() { # <ref> (e.g., p-xxxx)
@@ -446,67 +686,41 @@ second_mate_state_get() { # <id>
 }
 
 second_mate_state_bump() { # <id> <stall_nudges|done_bounces|review_reworks>
-  local id="$1" key="$2" f lock i owner me="${BASHPID:-$$}" cur tmp log_sz=0
+  local id="$1" key="$2" f lock me="${BASHPID:-$$}" cur tmp log_sz=0
   f="$(second_mate_state_file "$id")"
   lock="$(tdir "$id")/.sm-state.lock"
   mkdir -p "$(tdir "$id")"
-  for i in $(seq 1 200); do
-    if ln -s "$me" "$lock" 2>/dev/null; then
-      cur="$(second_mate_state_get "$id")"
-      if [[ "$key" == stall_nudges ]] && task_exists "$id"; then
-        events_path_fresh "$id"
-        [[ -f "$EVENTS_PATH" ]] && log_sz=$(($(wc -c <"$EVENTS_PATH")))
-      fi
-      tmp="$(mktemp "$f.tmp.XXXXXX")"
-      jq -c --arg k "$key" --arg at "$(now)" --argjson sz "$log_sz" '
-        .[$k] = ((.[$k] // 0) + 1)
-        | (if $k == "stall_nudges" then .stall_log_bytes = $sz else . end)
-        | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      [[ "$(readlink "$lock" 2>/dev/null || true)" == "$me" ]] && rm -f "$lock" 2>/dev/null || true
-      return 0
-    fi
-    owner="$(readlink "$lock" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
-      sleep 0.05
-      if [[ "$(readlink "$lock" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then
-        rm -f "$lock" 2>/dev/null || true
-        continue
-      fi
-    fi
-    sleep 0.02
-  done
-  return 1
+  second_mate_symlink_lock_acquire "$lock" "$me" 200 0.02 || return 1
+  cur="$(second_mate_state_get "$id")"
+  if [[ "$key" == stall_nudges ]] && task_exists "$id"; then
+    events_path_fresh "$id"
+    [[ -f "$EVENTS_PATH" ]] && log_sz=$(($(wc -c <"$EVENTS_PATH")))
+  fi
+  tmp="$(mktemp "$f.tmp.XXXXXX")"
+  jq -c --arg k "$key" --arg at "$(now)" --argjson sz "$log_sz" '
+    .[$k] = ((.[$k] // 0) + 1)
+    | (if $k == "stall_nudges" then .stall_log_bytes = $sz else . end)
+    | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  second_mate_symlink_lock_release "$lock" "$me"
+  return 0
 }
 
 second_mate_state_reset() { # <id> <stall_nudges|done_bounces|review_reworks>
-  local id="$1" key="$2" f lock i owner me="${BASHPID:-$$}" cur tmp
+  local id="$1" key="$2" f lock me="${BASHPID:-$$}" cur tmp
   f="$(second_mate_state_file "$id")"
   [[ -s "$f" ]] || return 0
   lock="$(tdir "$id")/.sm-state.lock"
-  for i in $(seq 1 200); do
-    if ln -s "$me" "$lock" 2>/dev/null; then
-      if [[ -s "$f" ]]; then
-        cur="$(second_mate_state_get "$id")"
-        tmp="$(mktemp "$f.tmp.XXXXXX")"
-        jq -c --arg k "$key" --arg at "$(now)" '
-          .[$k] = 0
-          | (if $k == "stall_nudges" then .stall_log_bytes = 0 else . end)
-          | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      fi
-      [[ "$(readlink "$lock" 2>/dev/null || true)" == "$me" ]] && rm -f "$lock" 2>/dev/null || true
-      return 0
-    fi
-    owner="$(readlink "$lock" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
-      sleep 0.05
-      if [[ "$(readlink "$lock" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then
-        rm -f "$lock" 2>/dev/null || true
-        continue
-      fi
-    fi
-    sleep 0.02
-  done
-  return 1
+  second_mate_symlink_lock_acquire "$lock" "$me" 200 0.02 || return 1
+  if [[ -s "$f" ]]; then
+    cur="$(second_mate_state_get "$id")"
+    tmp="$(mktemp "$f.tmp.XXXXXX")"
+    jq -c --arg k "$key" --arg at "$(now)" '
+      .[$k] = 0
+      | (if $k == "stall_nudges" then .stall_log_bytes = 0 else . end)
+      | .updated = $at' <<<"$cur" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  fi
+  second_mate_symlink_lock_release "$lock" "$me"
+  return 0
 }
 
 # ---------------------------------------------------------------- authority fence & tool sandbox
@@ -731,17 +945,59 @@ second_mate_hook_cmd() {
       path="$(jq -r '.tool_input.file_path // .tool_input.path // ""' <<<"$payload" 2>/dev/null || true)"
       [[ -n "$path" ]] || sm_hook_deny "second-mate sandbox: $tool requires an explicit path inside the task dir or worktree"
       [[ "$path" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in path"
+      sm_secret_path() {
+        local s="${1,,}"
+        [[ "$s" =~ (^|/)(\.env([./]|$)|\.envrc(/|$)|[^/]*\.env(/|$)|\.npmrc(/|$)|\.netrc(/|$)|\.pypirc(/|$)|id_rsa([./]|$)|id_ed25519([./]|$)|credentials\.[^/]+$|[^/]*\.(pem|p12|pfx|key)$) ]] && return 0
+        [[ "$s" =~ (^|/)\.(ssh|aws|gnupg|kube)(/|$) ]] && return 0
+        return 1
+      }
+      sm_secret_glob() {
+        local g="${1,,}" seg ext
+        sm_secret_path "$g" && return 0
+        [[ "$g" == "**" || "$g" == *"/**" ]] && return 0
+        local -a segs=()
+        IFS=/ read -r -a segs <<<"$g"
+        for seg in "${segs[@]}"; do
+          [[ -z "$seg" || "$seg" == "**" ]] && continue
+          [[ "$seg" == .* || "$seg" == \?* || "$seg" == \[* || "$seg" == \{* ]] && return 0
+          [[ "$seg" == *",."* || "$seg" == *"{."* ]] && return 0
+          [[ "$seg" =~ (npmrc|netrc|pypirc|cred|secret|id_rsa|id_ed25519|^id_) ]] && return 0
+          if [[ "$seg" == *[\*\?\[\]\{\}]* ]]; then
+            [[ "$seg" == *env* ]] && return 0
+            [[ "$seg" == *.* ]] || return 0
+            ext="${seg##*.}"
+            [[ "$ext" =~ ^[a-z0-9_+-]+$ ]] || return 0
+            [[ "$ext" =~ ^(env|envrc|pem|p12|pfx|key)$ ]] && return 0
+          fi
+        done
+        return 1
+      }
       if [[ "$tool" == Glob ]]; then
         pattern="$(jq -r '.tool_input.pattern // ""' <<<"$payload" 2>/dev/null || true)"
         [[ "$pattern" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in Glob pattern"
+        [[ "$pattern" != /* && "$pattern" != "~"* ]] || sm_hook_deny "second-mate sandbox: absolute or home-relative Glob pattern is not allowed"
+        if sm_secret_glob "$pattern"; then
+          sm_hook_deny "second-mate sandbox: globbing secret/env files is denied"
+        fi
+      elif [[ "$tool" == Grep ]]; then
+        local gglob gtype
+        gglob="$(jq -r '.tool_input.glob // ""' <<<"$payload" 2>/dev/null || true)"
+        [[ "$gglob" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in Grep glob"
+        [[ "$gglob" != /* && "$gglob" != "~"* ]] || sm_hook_deny "second-mate sandbox: absolute or home-relative Grep glob is not allowed"
+        if [[ -n "$gglob" ]] && sm_secret_glob "$gglob"; then
+          sm_hook_deny "second-mate sandbox: grepping secret/env files is denied"
+        fi
+        gtype="$(jq -r '.tool_input.type // ""' <<<"$payload" 2>/dev/null || true)"
+        if [[ "${gtype,,}" =~ ^(env|dotenv|pem|key|secret|secrets)$ ]]; then
+          sm_hook_deny "second-mate sandbox: grepping secret/env file type '$gtype' is denied"
+        fi
       fi
       local rpath="$path"
       if [[ -e "$path" ]]; then rpath="$(realpath_f "$path" 2>/dev/null || printf '%s' "$path")"; fi
       if [[ "$rpath" == "$permits" || "$rpath" == "$permits"/* ]]; then
         sm_hook_deny "second-mate sandbox: direct reads of permits/ are denied (use chartroom permit show)"
       fi
-      local base_name="${rpath##*/}"
-      if [[ "$base_name" == .env || "$base_name" == .env.* ]]; then
+      if sm_secret_path "$path" || sm_secret_path "$rpath"; then
         sm_hook_deny "second-mate sandbox: reading secret/env files is denied"
       fi
       local ok=0 root rroot
@@ -777,10 +1033,18 @@ second_mate_hook_cmd() {
         bin_ok=1; after=""
       elif [[ "$rest" == "$CR_BIN "* ]]; then
         bin_ok=1; after="${rest#"$CR_BIN "}"
-      elif [[ "$rest" == "chartroom" ]]; then
-        bin_ok=1; after=""
-      elif [[ "$rest" == "chartroom "* ]]; then
-        bin_ok=1; after="${rest#"chartroom "}"
+      elif [[ "$rest" == "chartroom" || "$rest" == "chartroom "* ]]; then
+        local path_cr="" r_path_cr="" r_cr_bin=""
+        path_cr="$(type -P chartroom 2>/dev/null || true)"
+        if [[ -n "$path_cr" ]]; then
+          r_path_cr="$(realpath_f "$path_cr" 2>/dev/null || printf '%s' "$path_cr")"
+          r_cr_bin="$(realpath_f "$CR_BIN" 2>/dev/null || printf '%s' "$CR_BIN")"
+          if [[ "$r_path_cr" != "$r_cr_bin" ]]; then
+            sm_hook_deny "second-mate sandbox: 'chartroom' on PATH ($r_path_cr) does not match this service binary ($r_cr_bin); invoke '$CR_BIN' directly"
+          fi
+        fi
+        bin_ok=1
+        if [[ "$rest" == "chartroom" ]]; then after=""; else after="${rest#"chartroom "}"; fi
       fi
       if (( bin_ok != 1 )); then
         sm_hook_deny "second-mate sandbox: Bash must invoke '$CR_BIN' (or 'chartroom') directly with exact single-space prefix"
@@ -902,7 +1166,7 @@ second_mate_initial_offset() { # <task-id> -> prints 0 or migrated_log_bytes
 # Ensure <task-id> has an entry in .committed before a wake is handled so any crash mid-judgment
 # (for a task created after the daemon started) rewinds to 0 / migrated_log_bytes on fallback or restart.
 second_mate_ensure_committed_entry() { # <task-id>
-  local id="$1" f lock i owner init_off tmp
+  local id="$1" f lock me="${BASHPID:-$$}" init_off tmp
   f="$(second_mate_committed_file)"
   lock="$(second_mate_dir)/.committed.lock"
   mkdir -p "$(second_mate_dir)"
@@ -910,25 +1174,14 @@ second_mate_ensure_committed_entry() { # <task-id>
     return 0
   fi
   init_off="$(second_mate_initial_offset "$id")"
-  for i in $(seq 1 100); do
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "${BASHPID:-$$}" >"$lock/pid"
-      if ! [[ -f "$f" ]] || ! awk -F'\t' -v id="$id" '$1 == id { found = 1; exit } END { exit (found ? 0 : 1) }' "$f"; then
-        tmp="$(mktemp "$f.tmp.XXXXXX")"
-        if [[ -f "$f" ]]; then cp -- "$f" "$tmp"; else : >"$tmp"; fi
-        printf '%s\t%s\n' "$id" "$init_off" >>"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      fi
-      rm -rf "$lock"
-      return 0
-    fi
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
-      sleep 0.05
-      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
-    fi
-    sleep 0.05
-  done
-  return 1
+  second_mate_symlink_lock_acquire "$lock" "$me" 100 0.05 || return 1
+  if ! [[ -f "$f" ]] || ! awk -F'\t' -v id="$id" '$1 == id { found = 1; exit } END { exit (found ? 0 : 1) }' "$f"; then
+    tmp="$(mktemp "$f.tmp.XXXXXX")"
+    if [[ -f "$f" ]]; then cp -- "$f" "$tmp"; else : >"$tmp"; fi
+    printf '%s\t%s\n' "$id" "$init_off" >>"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  fi
+  second_mate_symlink_lock_release "$lock" "$me"
+  return 0
 }
 
 # List all XO watch cursor files in this home (.watch-cursor and .watch-cursor.client-*),
@@ -974,6 +1227,17 @@ second_mate_record_xo_floor() { # <cursor-file>
     { if (!($1 in max) || ($2 + 0) > max[$1]) max[$1] = $2 + 0 }
     END { for (id in max) printf "%s\t%d\n", id, max[id] }
   ' "${inputs[@]}" >"$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
+}
+
+# A client XO's gate round (lib/brain.sh gate_watch1), once committed (the client acked it, or it
+# printed nothing): its cursor counts for the floor as the home's own does, since the watch records
+# none for a .gate.* copy, which may never be acked. Only a round that committed a down or an off:
+# what a filtered stream passed over while the second mate was up is the second mate's to handle.
+second_mate_record_gate_floor() { # <committed cursor-file>
+  local sm
+  [[ -f "$1" ]] || return 0
+  sm="$(awk -F'\t' '$1 == "@sm" { s = $2 } END { print s }' "$1" 2>/dev/null)"
+  case "$sm" in down|off) second_mate_record_xo_floor "$1" ;; esac
 }
 
 # True when a persisted full-stream XO cursor has already taken over since the daemon last started
@@ -1191,50 +1455,32 @@ second_mate_seed_from_xo_cursors() {
 }
 
 second_mate_commit_offset() { # <task-id> <byte-offset>
-  local id="$1" off="$2" f lock i owner tmp
+  local id="$1" off="$2" f lock me="${BASHPID:-$$}" tmp
   [[ "$off" =~ ^[0-9]+$ ]] || return 0
   f="$(second_mate_committed_file)"
   lock="$(second_mate_dir)/.committed.lock"
   mkdir -p "$(second_mate_dir)"
-  for i in $(seq 1 100); do
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "${BASHPID:-$$}" >"$lock/pid"
-      tmp="$(mktemp "$f.tmp.XXXXXX")"
-      if [[ -f "$f" ]]; then
-        awk -F'\t' -v id="$id" -v off="$off" '
-          $1 == id { cur = ($2 + 0); print id "\t" (off + 0 > cur ? off : cur); seen = 1; next }
-          { print }
-          END { if (!seen) print id "\t" off }' "$f" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      else
-        printf '%s\t%s\n' "$id" "$off" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
-      fi
-      rm -rf "$lock"
-      return 0
-    fi
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
-      sleep 0.05
-      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
-    fi
-    sleep 0.05
-  done
-  return 1
+  second_mate_symlink_lock_acquire "$lock" "$me" 100 0.05 || return 1
+  tmp="$(mktemp "$f.tmp.XXXXXX")"
+  if [[ -f "$f" ]]; then
+    awk -F'\t' -v id="$id" -v off="$off" '
+      $1 == id { cur = ($2 + 0); print id "\t" (off + 0 > cur ? off : cur); seen = 1; next }
+      { print }
+      END { if (!seen) print id "\t" off }' "$f" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  else
+    printf '%s\t%s\n' "$id" "$off" >"$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+  fi
+  second_mate_symlink_lock_release "$lock" "$me"
+  return 0
 }
 
 second_mate_task_lock() { # <id> [seconds; default 120]
-  local l n p
+  local l n
   l="$(tdir "$1")/.sm-lock"; n=$(( ${2:-120} * 4 ))
-  while ! ln -s "$BASHPID" "$l" 2>/dev/null; do
-    p="$(readlink "$l" 2>/dev/null || true)"
-    if [[ "$p" =~ ^[0-9]+$ ]] && ! pid_alive "$p" && ! ps -p "$p" >/dev/null 2>&1; then rm -f "$l"; continue; fi
-    (( n-- > 0 )) || return 1
-    sleep 0.25
-  done
-  return 0
+  second_mate_symlink_lock_acquire "$l" "${BASHPID:-$$}" "$n" 0.25
 }
 second_mate_task_unlock() {
-  local l; l="$(tdir "$1")/.sm-lock"
-  [[ "$(readlink "$l" 2>/dev/null || true)" == "$BASHPID" ]] && rm -f "$l"
+  second_mate_symlink_lock_release "$(tdir "$1")/.sm-lock" "${BASHPID:-$$}"
   return 0
 }
 
@@ -1311,25 +1557,16 @@ second_mate_audit_rotate_locked() { # <audit-file> (caller holds .audit.lock)
 }
 
 second_mate_audit_append() { # <json-object>
-  local d f lock i owner
+  local d f lock me="${BASHPID:-$$}"
   d="$(second_mate_dir)"; f="$(second_mate_audit_file)"; lock="$d/.audit.lock"
   mkdir -p "$d"
-  for i in $(seq 1 100); do
-    if mkdir "$lock" 2>/dev/null; then
-      printf '%s\n' "${BASHPID:-$$}" >"$lock/pid"
-      printf '%s\n' "$1" >>"$f"
-      second_mate_audit_rotate_locked "$f"
-      rm -rf "$lock"
-      stamp_changed
-      return 0
-    fi
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! pid_alive "$owner"; then
-      sleep 0.05
-      if [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && ! pid_alive "$owner"; then rm -rf "$lock"; continue; fi
-    fi
-    sleep 0.05
-  done
+  if second_mate_symlink_lock_acquire "$lock" "$me" 100 0.05; then
+    printf '%s\n' "$1" >>"$f"
+    second_mate_audit_rotate_locked "$f"
+    second_mate_symlink_lock_release "$lock" "$me"
+    stamp_changed
+    return 0
+  fi
   printf '%s\n' "$1" >>"$f" || true
 }
 
@@ -1702,7 +1939,8 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
   if [[ -n "${CHARTROOM_SECOND_MATE_CMD:-}" ]]; then
     (
       cd "$CR_HOME" || exit 1
-      export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
+      PATH="$(dirname "$CR_BIN"):$PATH"
+      export PATH CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
         CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
         CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
         CHARTROOM_SECOND_MATE_MODEL="$model" \
@@ -1728,7 +1966,8 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       mkdir -p "$sm_workdir"
       (
         cd "$sm_workdir" || exit 1
-        export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
+        PATH="$(dirname "$CR_BIN"):$PATH"
+        export PATH CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
           CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
           CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
           CHARTROOM_SECOND_MATE_MODEL="$model" \
@@ -2508,8 +2747,8 @@ second_mate_run_cmd() {
   [[ "$coalesce" =~ ^[0-9]+$ ]] || coalesce=2
   watch_stale_secs="$(cfg SECOND_MATE_WATCH_STALE_SECONDS '' '')"
   if [[ ! "$watch_stale_secs" =~ ^[0-9]+$ || "$watch_stale_secs" -lt 2 ]]; then
-    watch_stale_secs="$CR_SECOND_MATE_STALE"
-    (( watch_stale_secs >= 10 )) || watch_stale_secs=10
+    watch_stale_secs=$(( CR_SECOND_MATE_STALE * 3 ))
+    (( watch_stale_secs >= 180 )) || watch_stale_secs=180
   fi
 
   local cursor committed had_committed=0
@@ -2813,8 +3052,8 @@ second_mate_write_plist() {
   log="$(second_mate_logfile)"
   mkdir -p "$(dirname "$f")" "$(second_mate_dir)"
   lp="$(login_path 2>/dev/null || true)"
-  path_val="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
-  [[ -n "$lp" ]] && path_val="$lp:$path_val"
+  path_val="$(dirname "$CR_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
+  [[ -n "$lp" ]] && path_val="$(dirname "$CR_BIN"):$lp:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
   for k in SHELL XDG_CONFIG_HOME XDG_STATE_HOME CHARTROOM_CONFIG LANG; do
     [[ -n "${!k:-}" ]] && env+="<key>$k</key><string>$(xml_esc "${!k}")</string>"
   done
@@ -2829,6 +3068,7 @@ second_mate_write_plist() {
   <key>EnvironmentVariables</key><dict><key>CHARTROOM_HOME</key><string>$(xml_esc "$CR_HOME")</string><key>PATH</key><string>$(xml_esc "$path_val")</string><key>HOME</key><string>$(xml_esc "$HOME")</string>$env</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>AbandonProcessGroup</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>$(xml_esc "$log")</string>
   <key>StandardErrorPath</key><string>$(xml_esc "$log")</string>
@@ -2852,7 +3092,7 @@ second_mate_write_systemd_unit() {
   log="$(second_mate_logfile)"
   mkdir -p "$(dirname "$f")" "$(second_mate_dir)"
   lp="$(login_path 2>/dev/null || true)"
-  path_val="${lp:+$lp:}/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
+  path_val="$(dirname "$CR_BIN"):${lp:+$lp:}/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
   cat >"$f.tmp" <<UNIT
 [Unit]
 Description=Chartroom Second Mate ($(second_mate_home_name_req))
@@ -2865,6 +3105,7 @@ Environment="CHARTROOM_HOME=$(second_mate_systemd_esc "$CR_HOME")"
 Environment="PATH=$(second_mate_systemd_esc "$path_val")"
 Restart=on-failure
 RestartSec=10
+KillMode=process
 StandardOutput=append:$log
 StandardError=append:$log
 

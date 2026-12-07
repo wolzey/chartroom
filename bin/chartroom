@@ -57,6 +57,7 @@ fi
 CR_BASH_FROM="${_CHARTROOM_REEXEC:-}" # what this run was re-run from, for doctor
 unset _CHARTROOM_REEXEC               # workers' own chartroom calls must be free to re-run
 set -euo pipefail
+unset CR_PERMIT_TELL_INTERNAL; CR_PERMIT_TELL_INTERNAL=0
 
 _self="${BASH_SOURCE[0]}"
 if readlink -f / >/dev/null 2>&1; then _self="$(readlink -f "$_self")"
@@ -504,6 +505,16 @@ brief_report_steps() { # <id>
    The description you give each Bash command is the first line of a permission card when one
    needs the commander: say what it does for them in plain words ("Read who can approve deploys"),
    not how.
+   Batch your shell work so it asks once: put multi-step shell work in one script file in your
+   scratchpad (your agent's scratch directory; else a directory of your own under /tmp) and run it
+   with the same fixed command line every time, the directory written out in full, for example
+     S=/tmp/scratch-$id; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt
+   Change the script between runs, never the line: an "always" answer on that line then covers
+   every later run, and no card waits on the commander. Prefer the Read, Grep and Glob tools over
+   Bash for reading code.
+   Never put anything outward-facing, destructive or needing a grant in the script: git push,
+   gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad.
+   Run each such command on its own command line, so its card shows the commander what it does.
 3. Before \`done\` or \`failed\`, write $d/report.md containing: outcome; what changed
    (files, commits) or what you found; validation you actually ran with real results (never claim
    a check you did not run); risks and open questions.
@@ -1544,7 +1555,7 @@ cmd_steer() {
   [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   local id="$1" inbox="" by="xo" if_unchanged=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
-  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 ]]; then
+  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
     if [[ "${1:-}" == --inbox ]]; then inbox=--inbox; shift; fi
   else
     while [[ $# -gt 0 ]]; do
@@ -1565,24 +1576,26 @@ cmd_steer() {
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
-    if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
-      die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
-    fi
-    local exp_off="" parent_t=""
-    if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
-      if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
-        parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+    if [[ "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
+      if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
+        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
       fi
-      if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
-        exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
-      elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
-        exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
+      local exp_off="" parent_t=""
+      if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+        if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
+          parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+        fi
+        if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+          exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
+        elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
+          exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
+        fi
+      elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
+        exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
       fi
-    elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
-      exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
-    fi
-    if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
-      die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
+      if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
+        die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
+      fi
     fi
   fi
   [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
@@ -1616,7 +1629,7 @@ cmd_steer() {
         if [[ "$by" == second-mate ]]; then
           new_ev="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (steered: \[second-mate\] |permit: (allowed|denied) p-[0-9a-f]{4,16} (once |always for this task )?(\(late, after it [a-z]+\) )?by second-mate \(via second-mate)' <<<"$new_ev" || true)"
         fi
-        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) ' <<<"$new_ev"; then
+        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) p-[0-9a-f]{4,16}( |:)' <<<"$new_ev"; then
           log_event "$id" note "aborted stale steer (by $by): task changed since byte $if_unchanged"
           warn "aborted stale steer on $id: task received new events or steers since byte $if_unchanged"
           task_unlock "$id"; trap - EXIT; exit 78
@@ -1641,7 +1654,7 @@ cmd_steer() {
   ) || rc=$?
   STEER_LOG_PREFIX=""
   task_unlock "$id"; trap - EXIT
-  if [[ $rc -eq 0 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
+  if [[ $rc -eq 0 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action steer "$id" "" "$msg" "$id"
   fi
   return "$rc"
@@ -1902,7 +1915,7 @@ accept_many() {
 #                                        no --timeout, started again after each batch.)
 # A prompt nothing reports, and a worker gone quiet, come from the look each task gets
 # (lib/stuck.sh): `agent: awaiting-input: ...` and `stalled: ...`.
-declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=()
+declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=() SM_REPLAYED=() SAID=()
 CURSOR_FILE="$CR_HOME/.watch-cursor"
 WATCH_IVL_MS=3000 WATCH_SLOW_MS=60000 # cmd_watch's two intervals, from the settings
 WATCH_ROLE=full WATCH_FILTERED=0
@@ -1950,6 +1963,12 @@ WAKE_END_OFF="" # exact end byte offset of the current log-backed wake line (set
 wake() {
   # A removed task (lib/marks.sh) wakes no one: its events are still kept.
   task_removed "$1" && return 0
+  # A state the XO was already told of, with nothing new since, is not news (wake_repeat); any
+  # other wake for the task is news, after which the same state is given again.
+  if [[ "$WATCH_ROLE" != second-mate ]]; then
+    if wake_state_text "$2"; then wake_repeat "$1" "$1" "$2" && return 0; wake_forget_task "$1" "$1"
+    else wake_forget_task "$1"; fi
+  fi
   local p held="" off_pfx=""
   p="$(project_label "$1")"
   if [[ "$WATCH_FOCUS" != null && "$2" != *": [breaking] "* ]] && ! focus_has_task "$WATCH_FOCUS" "$1"; then held="[held] "; fi
@@ -1997,6 +2016,173 @@ watch_rescan_logged() { # <id>
   fi
 }
 
+# Repeated state wakes reach the XO once. A state wake (a stall, a lost or gone worker, a machine
+# not heard from, a prompt up, a usage-limit stop, a failed revive, a waiting window run out) or a
+# second-mate escalation of a state, whose text matches the last one the XO was given for the same
+# subject (ISO times, durations and ages aside: they move), with no other wake for the task and
+# nothing new in its log since, is not given again. New is any line but the state lines
+# themselves: a report, a steer, a dispatch, a card, a prompt cleared or taken, an exit, a note of
+# anything else. A turn ending and an agent's error are events, each its own, never held back.
+# The record (SAID: subject -> the text's checksum and the task's count of new lines then) is kept
+# with the cursor, as its @said:<subject> lines, so it commits when the cursor does: a round whose
+# cursor is never committed (a client home's gate round whose link dropped before the ack,
+# lib/brain.sh) leaves no record, and the next round gives the same wakes again. Each cursor has
+# its own. A held-back escalation is skipped, never acked. The second mate's own watch keeps none.
+# (the second mate logs what it was given from a probe as `note: probe: <text>`, which the fall-back
+# replays: the same state as the note or stream wake the XO had, and no news of itself)
+WAKE_STATE_RE='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* )?((note|agent): )?(probe: )?(stalled: |lost: |gone: |revive failed: |waiting overdue: |awaiting-input|out-of-usage)'
+wake_state_text() { [[ "$1" =~ $WAKE_STATE_RE ]]; } # <wake text>
+# The second mate's own routine lines (its nudges and its card answers, as the steer guard in
+# cmd_steer leaves them out too) are no news either: a nudge between two alike alerts changes nothing.
+# That includes the nudge's echo: a Claude worker's hook logs `agent: prompt-received` for every
+# prompt it takes, a delivered nudge (and its retypes) too, until the turn that took it ends.
+wake_news() { # <task>: how many lines of its log are news (not a state line or a probe's; a prompt cleared or taken is news)
+  events_path "$1"; [[ -f "$EVENTS_PATH" ]] || { echo 0; return 0; }
+  awk '$2 == "agent:" && $3 ~ /^(turn-ended|awaiting-input|out-of-usage)/ { if ($3 == "turn-ended") nudge = 0; next }
+    $2 == "note:" && $3 == "probe:" { next }
+    $2 == "steered:" && $3 == "[second-mate]" { nudge = 1; next }
+    $2 == "agent:" && $3 ~ /^prompt-received/ && nudge { next }
+    $2 == "permit:" && $0 ~ / by second-mate \(via second-mate/ { next }
+    $2 == "note:" && $0 ~ / note: aborted stale steer \(by second-mate\)/ { next }
+    $2 == "note:" && $0 ~ / note: (stalled|lost|gone|revive failed|waiting overdue): / { next }
+    { n++; nudge = 0 } END { print n + 0 }' "$EVENTS_PATH"
+}
+# A wake's text as compared between repeats: without its time, its note or probe label, and the
+# parts that move while a state lasts (ISO times, durations and ages: "for 12 min", "6m40s ago").
+# A prompt (awaiting-input) and a usage stop (out-of-usage, with its reset hour) are compared as
+# they are, and so is anything else in a text.
+wake_norm() { # <text>
+  local t="$1" item re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* (.*)$'
+  [[ "$t" =~ $re ]] && t="${BASH_REMATCH[1]}"
+  t="${t#note: }"; t="${t#agent: }"; t="${t#probe: }"
+  case "$t" in awaiting-input*|out-of-usage*) printf '%s' "$t"; return 0 ;; esac # (a prompt, a reset hour)
+  # (the second mate's escalation of one: `Auto-escalated (<kind>): <why> — <the wake as it came>`;
+  # the prompt is compared, not the why)
+  if [[ "$t" == "Auto-escalated ("*"): "*" — "* ]]; then
+    item="${t#* — }"
+    [[ "$item" =~ $re ]] && item="${BASH_REMATCH[1]}"
+    item="${item#note: }"; item="${item#agent: }"; item="${item#probe: }"
+    case "$item" in awaiting-input*|out-of-usage*) printf '%s' "$item"; return 0 ;; esac
+  fi
+  # (a duration only as a word of its own: "3d" in "build 3d4e5f" or "12h" in "web-12h9x" is part of
+  # a name, and stays; twice, as each match takes the character after it, which the next needs)
+  printf '%s' "$t" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/T/g;
+    s/(^|[^A-Za-z0-9._-])([0-9]+(\.[0-9]+)? ?(seconds|second|secs|sec|minutes|minute|mins|min|hours|hour|hrs|hr|days|day|[smhd]))+([^A-Za-z0-9_-]|$)/\1N\5/g
+    s/(^|[^A-Za-z0-9._-])([0-9]+(\.[0-9]+)? ?(seconds|second|secs|sec|minutes|minute|mins|min|hours|hour|hrs|hr|days|day|[smhd]))+([^A-Za-z0-9_-]|$)/\1N\5/g'
+}
+wake_repeat() { # <subject> <task or ""> <text>: 0 when this cursor already gave it; else 1, remembered (SAID)
+  local sum news=""
+  sum="$(wake_norm "$3" | cksum | awk '{print $1}')"
+  [[ -z "$2" ]] || news="$(wake_news "$2")"
+  [[ "${SAID[$1]:-}" != "$sum"$'\t'"$news" ]] || return 0
+  SAID[$1]="$sum"$'\t'"$news"
+  return 1
+}
+# <task> [<subject>]: the XO was given another wake for the task (a stream wake, or an escalation
+# of any reason), so every record of it but <subject>'s, the one just given, is forgotten: the task's
+# own and each of its escalations' (es:<task>:<reason>).
+wake_forget_task() {
+  local k
+  for k in "${!SAID[@]}"; do
+    [[ "$k" != "${2:-}" && ( "$k" == "$1" || "$k" == "es:$1:"* ) ]] && unset "SAID[$k]"
+  done
+  return 0
+}
+
+# An escalation that is only an agent's error, for a task that has since been resumed or finished:
+# closed, in review or done, its agent working again, or a report, a dispatch or a revive in its log
+# since then, or a steer the agent took (a prompt received after it: a steer is logged before it is
+# typed, and one refused at a dialog or never confirmed resumed nothing). Only the second mate's
+# fail-safe escalation of hc's error wake alone is that (reason blocked, its single item the
+# error, as the wake came: plain, or as the log line of the probe that saw it, `<time> note:
+# probe: hc: ...`); one that carries anything else, a worker's decision or question in the same
+# batch, is never acked here.
+ESC_ERROR_ONLY_RE='^Auto-escalated \(failed\): [^[]* — ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z? note: probe: )?hc: agent reported an error; read its screen( \(chartroom peek [A-Za-z0-9_.-]+\))?$'
+# Since the error itself when the summary carries its time (its probe's log line: the escalation
+# comes 90 s or more after it), strictly after that second, which is the error's own; else since
+# the escalation. Before the escalation, a steer of the second mate's own is its handling of the
+# error, which it gave up on, not a resume.
+ESC_ERROR_AT_RE=' — ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) note: probe: hc: agent reported an error;'
+escalation_stale() { # <task> <escalated at> <reason> <summary>
+  local from="$2" strict=0
+  [[ -n "$1" && "$3" == blocked && "$4" =~ $ESC_ERROR_ONLY_RE ]] || return 1
+  if [[ "$4" =~ $ESC_ERROR_AT_RE && ( -z "$2" || ! "${BASH_REMATCH[1]}" > "$2" ) ]]; then from="${BASH_REMATCH[1]}" strict=1; fi
+  task_exists "$1" || return 1
+  case "$(state_of "$1")" in closed|review|done) return 0 ;; esac
+  [[ "$(live_of "$1" 2>/dev/null)" != working ]] || return 0
+  events_path "$1"; [[ -f "$EVENTS_PATH" && -n "$from" ]] || return 1
+  awk -v from="$from" -v strict="$strict" -v at="$2" '$1 < from || (strict && $1 == from) { next }
+    $2 ~ /^(progress|decision|blocked|done|failed|waiting):$/ || ($2 == "note:" && $3 ~ /^(dispatched|revived)/) { f = 1 }
+    $2 == "steered:" && !($3 == "[second-mate]" && $1 < at) { s = 1 }
+    s && $2 == "agent:" && $3 ~ /^prompt-received/ { f = 1 }
+    END { exit !f }' "$EVENTS_PATH"
+}
+
+# Escalation lines as the watch prints them, from records "<id>\t<task>\t<reason>\t<at>\t<summary>\t<line>"
+# on stdin, into ESC_OUT (run in the watch's own shell, not a $(...), so SAID keeps what it
+# records). One that is stale (escalation_stale) is acked, not given: that is a fact of the home,
+# the same for every cursor. One that repeats what this cursor gave (wake_repeat; fresh: within
+# this batch only, as a fresh watch gives a new session every open one) is skipped and stays open:
+# never acked, as the round may never commit. Other lines pass through as they are.
+ESC_OUT=""
+# A held-back repeat takes the place of the open escalations it repeats (the same task, reason and
+# words, wake_norm, listed before it): those are acked ("by": "supersede"), so one stays open per
+# state and the count does not climb with each repeat. The repeat itself stays open, never acked,
+# so a round that is never committed still leaves the state for the next one to give. But when
+# none it repeats is open and the last of them was acked by the XO (or an accept, a close, a card
+# answer: any ack but the watch's own), the XO had the state and handled it: the repeat is acked
+# too ("by": "repeat"), so it is not left open with an id the XO never saw. Another state of the
+# task's listed before it is left as it is: never a reason for the watch to fail.
+escalation_supersede() { # <es-id> <task> <reason> <summary>
+  local norm rows oid oacked oby osum open=0 last=""
+  norm="$(wake_norm "$4")"
+  rows="$(escalations_json --all 2>/dev/null)" || return 0
+  # (each "<id>\x1f<acked: 1 or 0>\x1f<by>\x1f<summary>" raw, its control characters made spaces as
+  # the watch's rows make them (lib/relay.sh watch_mailbox), so a backslash compares as it is)
+  while IFS=$'\x1f' read -r oid oacked oby osum; do
+    if [[ -z "$oid" || "$(wake_norm "$osum")" != "$norm" ]]; then continue; fi
+    if [[ "$oacked" == 0 ]]; then watch_ack_escalation "$oid" supersede; open=1; last=""
+    else last="${oby:-xo}"; fi
+  done < <(jq -r --arg id "$1" --arg t "$2" --arg r "$3" '
+    (map(.id) | index($id)) as $i
+    | if $i == null then empty else .[:$i][] end
+    | select(.task == $t and .reason == $r)
+    | .id + "\u001f" + (if .acked then "1" else "0" end) + "\u001f" + (.acked_by // "" | tostring | gsub("[[:cntrl:]]+"; ""))
+      + "\u001f" + (.summary | gsub("[[:cntrl:]]+"; " "))' <<<"$rows" 2>/dev/null)
+  if [[ $open -eq 0 && -n "$last" && "$last" != supersede && "$last" != stale ]]; then watch_ack_escalation "$1" repeat; fi
+  return 0
+}
+escalation_lines() { # [fresh]
+  local id task reason at summary line
+  local -A batch=()
+  ESC_OUT=""
+  while IFS=$'\t' read -r id task reason at summary line; do
+    if [[ "$id" == - ]]; then ESC_OUT+="$line"$'\n'; continue; fi
+    [[ "$task" != - ]] || task=""; [[ "$at" != - ]] || at=""
+    if escalation_stale "$task" "$at" "$reason" "$summary"; then watch_ack_escalation "$id" stale; continue; fi
+    # (a state only: a card, a decision, a review or a verified done is always given)
+    if [[ -n "$task" && "$reason" =~ ^(stuck|blocked)$ ]]; then
+      if [[ "${1:-}" == fresh ]]; then
+        local k; k="$task"$'\t'"$reason"$'\t'"$(wake_norm "$summary")"
+        if [[ -n "${batch[$k]+x}" ]]; then escalation_supersede "$id" "$task" "$reason" "$summary"; continue; fi
+        batch[$k]=1; wake_repeat "es:$task:$reason" "$task" "$summary" || true
+      elif wake_repeat "es:$task:$reason" "$task" "$summary"; then
+        escalation_supersede "$id" "$task" "$reason" "$summary"; continue
+      fi
+      wake_forget_task "$task" "es:$task:$reason"
+    elif [[ -n "$task" ]]; then
+      wake_forget_task "$task"
+    fi
+    ESC_OUT+="$line"$'\n'
+  done
+  ESC_OUT="${ESC_OUT%$'\n'}"
+}
+watch_ack_escalation() { # <es-id> [by: supersede, repeat or stale, the watch's own acks]
+  mailbox_put "$CR_HOME" "$(jq -cn --arg id "$1" --arg at "$(now)" --arg by "${2:-}" \
+    '{schema: 1, kind: "ack", id: $id, at: $at} + (if $by == "" then {} else {by: $by} end)')" >/dev/null 2>&1 && stamp_changed
+  return 0
+}
+
 # The XO's own context (the session that runs this watch: CLAUDE_CODE_SESSION_ID, its transcript under
 # ~/.claude/projects): once its last turn held more than CHARTROOM_XO_HANDOFF_TOKENS (200000), one wake
 # a session, to hand off (the chartroom skill, "Context handoff"). Nothing for a worker, or with no transcript.
@@ -2029,6 +2215,20 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
           if [[ "$line" == *" permit: refused: a worker tried "* ]]; then wake "$id" "$line"; fi ;;
       esac
       continue
+    fi
+    # A fall-back replay (watch_sm_rewind) of what the filtered stream already read: what that
+    # stream printed, a card answered or run out since, and one the second mate handed the XO as
+    # its escalation, were delivered or settled.
+    if [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 && -n "${SM_REPLAYED[$id]+x}" ]] && (( pos <= SM_REPLAYED[$id] )); then
+      case "$kind" in
+        decision|blocked|failed) [[ "$line" == *": [breaking] "* ]] && continue ;;
+        permit)
+          [[ "$line" == *" permit: refused: a worker tried "* ]] && continue
+          if [[ "$line" =~ permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then
+            local cp="${BASH_REMATCH[1]}"
+            if ! watch_card_open "$id" "$cp" || second_mate_card_handed "$cp"; then EMITTED_PERMITS[$cp]=1; continue; fi
+          fi ;;
+      esac
     fi
     # Second mate stream: never handles --breaking or guard:self-answer (those go directly to XO).
     if [[ "$WATCH_ROLE" == second-mate ]]; then
@@ -2174,10 +2374,12 @@ watch_hc_stream() {
 
 # Rewind XO's task offsets to min(OFF[id], floor[id]) on second-mate fallback so
 # any event the second mate consumed before crashing mid-judgment is replayed to the XO.
-# When called with `fresh` (a brand-new / streaming / recreated cursor with no prior `@sm` state
-# while another persisted XO cursor already took over the outage), floor[id] is
-# max(.committed[id], persisted full-stream XO cursors, xo-consumed floor) so already-delivered
-# outage wakes are never replayed.
+# Every rewind floors at what a full-stream XO consumed since the service last started
+# (second-mate/xo-consumed.tsv, folded into .committed at the next start): with no start between
+# two outages (a stale heartbeat that resumed), the second must not replay what the XO had in the
+# first. When called with `fresh` (a brand-new / streaming / recreated cursor with no prior `@sm`
+# state while another persisted XO cursor already took over the outage), floor[id] also takes the
+# persisted full-stream XO cursors, so already-delivered outage wakes are never replayed.
 watch_sm_rewind() { # [fresh]
   local mode="${1:-}" cf id sm_off m xc xc_sm a ffloor
   local -A committed=() xo_floor=()
@@ -2188,14 +2390,14 @@ watch_sm_rewind() { # [fresh]
       committed[$id]="$sm_off"
     done <"$cf"
   fi
+  ffloor="$(second_mate_xo_floor_file)"
+  if [[ -f "$ffloor" ]]; then
+    while IFS=$'\t' read -r id a _; do
+      [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+      if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
+    done <"$ffloor"
+  fi
   if [[ "$mode" == fresh ]]; then
-    ffloor="$(second_mate_xo_floor_file)"
-    if [[ -f "$ffloor" ]]; then
-      while IFS=$'\t' read -r id a _; do
-        [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
-        if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
-      done <"$ffloor"
-    fi
     while IFS= read -r xc; do
       [[ -n "$xc" && -f "$xc" ]] || continue
       xc_sm=""
@@ -2210,6 +2412,7 @@ watch_sm_rewind() { # [fresh]
       fi
     done < <(second_mate_xo_cursor_files)
   fi
+  SM_REPLAYED=()
   task_meta_files
   for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
     id="${m%/meta.json}"; id="${id##*/}"
@@ -2225,10 +2428,11 @@ watch_sm_rewind() { # [fresh]
         [[ "$mj" =~ \"migrated_log_bytes\":[[:space:]]*\"([0-9]+)\" ]] && sm_off="${BASH_REMATCH[1]}"
       fi
     fi
-    if [[ "$mode" == fresh && -n "${xo_floor[$id]+x}" ]] && (( xo_floor[$id] > sm_off )); then
+    if [[ -n "${xo_floor[$id]+x}" ]] && (( xo_floor[$id] > sm_off )); then
       sm_off="${xo_floor[$id]}"
     fi
     if [[ -z "${OFF[$id]+x}" ]] || (( OFF[$id] > sm_off )); then
+      [[ -z "${OFF[$id]+x}" ]] || SM_REPLAYED[$id]="${OFF[$id]}"
       OFF[$id]="$sm_off"
     fi
   done
@@ -2251,6 +2455,11 @@ watch_sm_rewind() { # [fresh]
   fi
 }
 
+# A permission card still waiting on an answer: no answer recorded and its clock not run out.
+watch_card_open() { # <task> <p-id>
+  permit_rows "$1" 0 2>/dev/null | jq -e --arg p "$2" 'select(.id == $p)' >/dev/null 2>&1
+}
+
 # Emit any currently open, unescalated blocking permission card that was not already emitted
 # by the rewound event scan (closes any gap during up -> down fallback).
 watch_sm_rescan_permits() {
@@ -2262,6 +2471,8 @@ watch_sm_rescan_permits() {
     [[ -n "$pid" && -n "$tid" ]] || continue
     [[ -z "${EMITTED_PERMITS[$pid]+x}" ]] || continue
     is_closed "$tid" && continue
+    # (one the second mate handed over already reached the XO as its escalation)
+    second_mate_card_handed "$pid" && continue
     EMITTED_PERMITS[$pid]=1
     wake "$tid" "${created:-$(now)} permit: asks $pid: $desc ($rule, $reason); open card recovered on second-mate fallback"
   done < <(permit_rows "" 0 2>/dev/null | jq -c 'select(.blocking == true and .escalated == null)' 2>/dev/null || true)
@@ -2270,49 +2481,123 @@ watch_sm_rescan_permits() {
 # Evaluate second-mate liveness for WATCH_ROLE=first-mate, and handle mode flip out of `on`
 # (role=full when the cursor previously held `@sm\tup`): rewind once to .committed and rescan
 # open permits before transitioning to `@sm\toff` so lagging wakes are never silently dropped.
-# Tracks state per cursor via WATCH_SM_STATE (`@sm\t<up|down|off>`).
+# Tracks state per cursor via WATCH_SM_STATE (`@sm\t<up|down|off>`), with two notes of its own on
+# the same line (watch_sm_line): `quiet`, a down this cursor's XO was never told of, so its end
+# brings no [second-mate back]; and `since=<epoch>`, when this cursor first found the service gone
+# with no heartbeat to date that by.
+# A service gone or stale keeps the stream filtered (the state stays up) until it has been so for
+# CHARTROOM_SECOND_MATE_DOWN_SECONDS, the machine's sleep not counted (second_mate_slept): one
+# back within that picks up from its committed cursor, and the XO never hears of it. A daemon
+# alive in another mode is not gone, and drops the filter at once.
 watch_sm_check() {
   if [[ "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ]]; then
     if [[ "${WATCH_SM_STATE:-}" == up ]]; then
-      WATCH_SM_STATE="off"
+      WATCH_SM_STATE="off"; WATCH_SM_QUIET=0; WATCH_SM_SINCE=0
       watch_sm_rewind
       SM_FALLBACK_SCAN=1
     fi
     return 0
   fi
   [[ "$WATCH_ROLE" == first-mate ]] || return 0
-  local sm_prev="${WATCH_SM_STATE:-}" sm_now="down"
+  local sm_prev="${WATCH_SM_STATE:-}" sm_now="down" on_record=0 other_mode=0
   second_mate_alive && sm_now="up"
+  # (a daemon that beats but is not up beats in another mode, which drops the filter at once; unless
+  # it beat between the two reads, as a first beat after a sleep can: asked again of the file as it
+  # is now, that is up, never another mode)
+  if [[ "$sm_now" == down ]] && second_mate_daemon_alive; then
+    if [[ "$CR_SECOND_MATE" == on && "$(second_mate_heartbeat_mode)" == on ]]; then sm_now="up"; else other_mode=1; fi
+  fi
+  [[ -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ]] && on_record=1
   if [[ "$sm_now" == up ]]; then
     WATCH_FILTERED=1
     WATCH_PROBES=0
-    WATCH_SM_STATE="up"
-    if [[ "$sm_prev" == down ]]; then
+    WATCH_SM_STATE="up"; WATCH_SM_SINCE=0; WATCH_SM_BEAT=0
+    WATCH_SM_DOWN_SINCE=""
+    if [[ "$sm_prev" == down && "${WATCH_SM_QUIET:-0}" -ne 1 ]]; then
       printf '[second-mate back] service running (pid %s); watch returned to filtered stream\n' "$(second_mate_heartbeat_pid)"
       WOKE=1
     fi
-  else
-    WATCH_FILTERED=0
-    WATCH_PROBES=1
-    WATCH_SM_STATE="down"
-    if [[ "$sm_prev" == up ]]; then
-      printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
-      WOKE=1
-      watch_sm_rewind
-      SM_FALLBACK_SCAN=1
-    elif [[ -z "$sm_prev" && ( -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ) ]]; then
-      if second_mate_xo_already_down; then
-        # Another persisted XO cursor already took over this outage: rewind only past bytes no
-        # full-stream XO has consumed yet, without repeating [second-mate down] or replaying wakes.
-        watch_sm_rewind fresh
-      else
-        printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
-        WOKE=1
-        watch_sm_rewind
-        SM_FALLBACK_SCAN=1
+    WATCH_SM_QUIET=0
+    return 0
+  fi
+  local now_s taken=0 hold=0
+  printf -v now_s '%(%s)T' -1
+  # (a cursor that first looks while another persisted XO cursor already took the outage over)
+  if [[ -z "$sm_prev" && $on_record -eq 1 ]] && second_mate_xo_already_down; then taken=1; fi
+  # watch --once holds a down for CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS from when this cursor first
+  # saw the service not up (@sm_down), so a brief flap or restart wakes no one. It is on top of the
+  # grace below, counted from the last heartbeat, sleep not counted: a down needs both past.
+  if [[ "${WATCH_ONCE:-0}" == 1 ]] && (( CR_SECOND_MATE_DOWN_HOLD > 0 )) &&
+    [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 && $taken -eq 0 ) ]]; then
+    hold=1
+    [[ -n "${WATCH_SM_DOWN_SINCE:-}" ]] || WATCH_SM_DOWN_SINCE=$now_s
+  fi
+  if [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 ) ]] && (( CR_SECOND_MATE_DOWN > 0 )) &&
+    (( other_mode == 0 && taken == 0 )); then
+    local since slept
+    since="$(second_mate_heartbeat_epoch)"
+    if [[ -n "$since" ]]; then
+      WATCH_SM_BEAT=$since
+    else
+      # (no heartbeat left: from the last one this watch read, if a stale one was there and is gone,
+      # as after a clean stop of a wedged service; else from when the cursor first found it gone)
+      [[ "${WATCH_SM_SINCE:-0}" -gt 0 ]] || WATCH_SM_SINCE=${WATCH_SM_BEAT:-0}
+      [[ "${WATCH_SM_SINCE:-0}" -gt 0 ]] || WATCH_SM_SINCE=$now_s
+      since=$WATCH_SM_SINCE
+    fi
+    # (a sleep since this round began, before this check: this round's own jump, counted at once)
+    if (( ${WATCH_TOP:-0} > 0 )); then
+      local now_ms="${EPOCHREALTIME:-}"; now_ms="${now_ms//[!0-9]/}"
+      if [[ ${#now_ms} -gt 3 ]]; then now_ms=$((10#${now_ms:0:${#now_ms}-3})); else now_ms=$((now_s * 1000)); fi
+      if (( now_ms - WATCH_TOP > CR_SECOND_MATE_STALE * 1000 )); then
+        WATCH_JUMPS+=$'\n'"$((WATCH_TOP / 1000)) $((now_ms / 1000))"
+        second_mate_note_sleep "$((WATCH_TOP / 1000))" "$((now_ms / 1000))"
       fi
     fi
+    # (only the time the machine was asleep is not counted: the part of every known sleep since the
+    # service was last heard from, this watch's own clock jumps included; a wake alone restarts nothing)
+    slept="$(second_mate_slept "$since" "$now_s" "${WATCH_JUMPS:-}")"
+    [[ "$slept" =~ ^[0-9]+$ ]] || slept=0
+    if (( now_s - since - slept < CR_SECOND_MATE_DOWN )); then
+      WATCH_FILTERED=1; WATCH_PROBES=0; WATCH_SM_STATE="up"
+      return 0
+    fi
   fi
+  if (( hold == 1 && now_s - WATCH_SM_DOWN_SINCE < CR_SECOND_MATE_DOWN_HOLD )); then
+    WATCH_FILTERED=1; WATCH_PROBES=0; WATCH_SM_STATE="${sm_prev:-up}"
+    return 0
+  fi
+  WATCH_FILTERED=0
+  WATCH_PROBES=1
+  WATCH_SM_STATE="down"; WATCH_SM_SINCE=0; WATCH_SM_BEAT=0
+  WATCH_SM_DOWN_SINCE=""
+  # (a down is the XO's to hear of only where it is printed below: any other way into it, from off,
+  # from nothing on record or behind another cursor's takeover, is quiet and brings no back)
+  [[ "$sm_prev" == down ]] || WATCH_SM_QUIET=1
+  if [[ "$sm_prev" == up ]]; then
+    printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
+    WOKE=1; WATCH_SM_QUIET=0
+    watch_sm_rewind
+    SM_FALLBACK_SCAN=1
+  elif [[ -z "$sm_prev" && $on_record -eq 1 ]]; then
+    if (( taken == 1 )); then
+      # Another persisted XO cursor already took over this outage: rewind only past bytes no
+      # full-stream XO has consumed yet, without repeating [second-mate down] or replaying wakes.
+      watch_sm_rewind fresh
+    else
+      printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
+      WOKE=1; WATCH_SM_QUIET=0
+      watch_sm_rewind
+      SM_FALLBACK_SCAN=1
+    fi
+  fi
+}
+# The cursor's @sm line, into SM_LINE (no subshell: it runs every round): the state, then
+# `quiet` and `since=<epoch>` when set (watch_sm_check).
+watch_sm_line() {
+  SM_LINE="@sm"$'\t'"$WATCH_SM_STATE"
+  [[ "$WATCH_SM_STATE" != down || "${WATCH_SM_QUIET:-0}" -ne 1 ]] || SM_LINE+=$'\t'"quiet"
+  [[ "$WATCH_SM_STATE" != up || "${WATCH_SM_SINCE:-0}" -le 0 ]] || SM_LINE+=$'\t'"since=$WATCH_SM_SINCE"
 }
 
 cmd_watch() {
@@ -2351,17 +2636,25 @@ cmd_watch() {
   watch_ms CHARTROOM_STALL_MINUTES "$CR_STALL_MINUTES" STALL_SECS; STALL_SECS=$((STALL_SECS * 60 / 1000))
   watch_ms CHARTROOM_STALL_BUSY_MAX_MINUTES "$CR_STALL_BUSY_MAX" STALL_BUSY_SECS; STALL_BUSY_SECS=$((STALL_BUSY_SECS * 60 / 1000))
   shopt -s nullglob
-  local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now; clock_ms; start=$NOW_MS
+  local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now said_t; clock_ms; start=$NOW_MS
   mkdir -p "$CR_HOME/tasks"
-  WATCH_SM_STATE=""
+  WATCH_SM_STATE="" WATCH_SM_QUIET=0 WATCH_SM_SINCE=0 SM_LINE=""
+  WATCH_SM_DOWN_SINCE=""
+  WATCH_ONCE="$once"
   if [[ $once -eq 1 && -z "$cursor" ]]; then cursor="$CURSOR_FILE"; [[ -f "$CURSOR_FILE" ]] || new_cursor=1; ensure_cursor; fi
   if [[ -n "$cursor" && -f "$cursor" ]]; then
     fresh=0
     while IFS=$'\t' read -r id a b; do
       case "$id" in
         "") ;;
-        @sm) WATCH_SM_STATE="$a" ;;
+        @sm) # (its notes: watch_sm_line)
+          WATCH_SM_STATE="$a"
+          for a in ${b//$'\t'/ }; do
+            case "$a" in quiet) WATCH_SM_QUIET=1 ;; since=*) [[ ! "${a#since=}" =~ ^[0-9]+$ ]] || WATCH_SM_SINCE="${a#since=}" ;; esac
+          done ;;
+        @sm_down) [[ "$a" =~ ^[0-9]+$ ]] && WATCH_SM_DOWN_SINCE="$a" ;;
         @state:*) SEEN_ST[${id#@state:}]="$a"; SEEN_TURN[${id#@state:}]="$b" ;;
+        @said:*) SAID[${id#@said:}]="$a"$'\t'"$b" ;; # (wake_repeat)
         *) OFF[$id]="$a" ;;
       esac
     done <"$cursor"
@@ -2411,6 +2704,7 @@ cmd_watch() {
   # mailbox.
   local full=1 next=0 due wait r covered=0 verify=0 vnext=0 hc_open=${#hc_ids[@]} cur last_cur=$'\x01' SM_FALLBACK_SCAN=0 sm_last_tick_ms=0 sm_tick_ivl_ms=5000
   (( WATCH_IVL_MS < sm_tick_ivl_ms )) && sm_tick_ivl_ms=$WATCH_IVL_MS
+  local WATCH_TOP=0 WATCH_ASKED=0 WATCH_JUMPS="" WATCH_SM_BEAT=0 jump_from # (when the last round began, how long the wait before this one asked for, the clock jumps this run saw, the last heartbeat it read)
   vnext=$((start + WATCH_SLOW_MS)) # the snapshot is fresh: the first check comes a slow interval on
   while true; do
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
@@ -2418,6 +2712,20 @@ cmd_watch() {
     WATCH_FOCUS="$(focus_json)"
     EMITTED_PERMITS=()
     SM_FALLBACK_SCAN=0
+    # A round that came far later than its wait asked (the first, than the run's start): the machine
+    # slept (or its clock jumped), from about when the wait would have ended until now. That much of
+    # a heartbeat's age is the sleep's, not the second mate's: watch_sm_check counts it at once
+    # (WATCH_JUMPS) and it is noted for every watch (second_mate_note_sleep). (A round slow for its
+    # own work counts too, but only its overrun, never a fresh grace.)
+    if [[ "$WATCH_ROLE" == first-mate ]]; then
+      clock_ms
+      jump_from=$((WATCH_TOP + WATCH_ASKED)); (( WATCH_TOP > 0 )) || jump_from=$start
+      if (( NOW_MS - jump_from > CR_SECOND_MATE_STALE * 1000 )); then
+        WATCH_JUMPS="$(tail -n 19 <<<"$WATCH_JUMPS")"$'\n'"$((jump_from / 1000)) $((NOW_MS / 1000))"
+        second_mate_note_sleep "$((jump_from / 1000))" "$((NOW_MS / 1000))"
+      fi
+      WATCH_TOP=$NOW_MS
+    fi
     watch_sm_check
     if [[ $SM_FALLBACK_SCAN -eq 1 ]]; then full=1; fi
     if [[ "$WATCH_PROBES" -eq 1 ]]; then
@@ -2469,6 +2777,13 @@ cmd_watch() {
             # Its own cadence (lib/stuck.sh): a prompt nothing reports, a brief behind a dialog, a stall, a usage-limit stop.
             watch_look "$id" "$r" || true
             watch_rescan_logged "$id"
+          fi
+        fi
+        if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]]; then
+          clock_ms
+          if (( sm_last_tick_ms == 0 || NOW_MS - sm_last_tick_ms >= sm_tick_ivl_ms )); then
+            printf '[@tick:%s]\n' "$((NOW_MS / 1000))"
+            sm_last_tick_ms=$NOW_MS
           fi
         fi
       done
@@ -2537,10 +2852,19 @@ cmd_watch() {
         [[ -n "${HST[$id]}" ]] || continue
         cur+="@state:$id"$'\t'"${HST[$id]}"$'\t'"${HC_TURNS[$id]:-}"$'\n'
       done
+      for id in "${!SAID[@]}"; do
+        # (a closed task's records go with it: kept, they would only grow every cursor)
+        said_t="${id#es:}"; said_t="${said_t%%:*}"
+        if is_closed "$said_t"; then unset "SAID[$id]"; continue; fi
+        cur+="@said:$id"$'\t'"${SAID[$id]}"$'\n'
+      done
       if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_STATE" ]]; then
-        cur+="@sm"$'\t'"$WATCH_SM_STATE"$'\n'
+        watch_sm_line; cur+="$SM_LINE"$'\n'
       elif [[ "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ]]; then
         cur+="@sm"$'\t'"off"$'\n'
+      fi
+      if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_DOWN_SINCE" ]]; then
+        cur+="@sm_down"$'\t'"$WATCH_SM_DOWN_SINCE"$'\n'
       fi
       # (a temp file of its own: two watches of one cursor must not take each other's)
       if [[ "$cur" != "$last_cur" ]]; then
@@ -2568,6 +2892,11 @@ cmd_watch() {
     # Wait for a ring until the next round is due: the full one, or the light one.
     due=$next; (( due <= NOW_MS + WATCH_IVL_MS )) || due=$((NOW_MS + WATCH_IVL_MS))
     if [[ "$WATCH_ROLE" == first-mate ]] && (( due > NOW_MS + 30000 )); then due=$((NOW_MS + 30000)); fi
+    if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_DOWN_SINCE" ]]; then
+      local hold_due=$(( (WATCH_SM_DOWN_SINCE + CR_SECOND_MATE_DOWN_HOLD) * 1000 ))
+      (( hold_due < NOW_MS + 1000 )) && hold_due=$((NOW_MS + 1000))
+      (( due > hold_due )) && due=$hold_due
+    fi
     if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]] && (( due > NOW_MS + 10000 )); then due=$((NOW_MS + 10000)); fi
     wait=$((due - NOW_MS))
     if [[ $once -eq 1 ]] && (( timeout > 0 && start + timeout * 1000 - NOW_MS < wait )); then wait=$((start + timeout * 1000 - NOW_MS)); fi
@@ -2575,6 +2904,8 @@ cmd_watch() {
       printf -v a '%d.%03d' $((wait / 1000)) $((wait % 1000))
       bell_wait "$a" || true
     fi
+    (( wait > 0 )) || wait=0
+    WATCH_ASKED=$wait
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
     if [[ -n "${CHARTROOM_SECOND_MATE_PARENT_PID:-}" ]] && ! pid_alive "$CHARTROOM_SECOND_MATE_PARENT_PID"; then exit 0; fi
     clock_ms; full=0; (( NOW_MS < next )) || full=1

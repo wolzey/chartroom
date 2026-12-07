@@ -766,7 +766,9 @@ gate_watch1() { # <header>
   mkfifo "$calldir/w"
   trap '' PIPE
   # shellcheck disable=SC2064 # the paths, now
-  trap "[[ -n \"\${wpid:-}\" ]] && gate_kill_watch \"\$wpid\"; [[ -n \"\${mpid:-}\" ]] && kill \"\$mpid\" 2>/dev/null; rm -rf '$calldir' '$tmp'" EXIT
+  # (the stdin reader has gone by then when the client closed first: a kill that finds nothing must
+  # not end the trap, under set -e, before the copy and the call's files are removed)
+  trap "[[ -n \"\${wpid:-}\" ]] && gate_kill_watch \"\$wpid\"; [[ -z \"\${mpid:-}\" ]] || kill \"\$mpid\" 2>/dev/null || true; rm -rf '$calldir' '$tmp'" EXIT
   printf '%sCRB hello %s %s\n' "$BRAIN_RS" "$BRAIN_PROTOCOL" "$CR_VERSION" || exit "$BRAIN_EX_UNREACHABLE"
   # (in a process group of its own, so its hc event stream and every other helper end with it:
   # signalling the watch's children first orphaned the stream's pipeline, seen on the brain)
@@ -791,8 +793,11 @@ gate_watch1() { # <header>
   printf '%sCRB end %d\n' "$BRAIN_RS" "$wrc" || exit "$BRAIN_EX_UNREACHABLE"
   if [[ $wrc -eq 0 ]]; then
     for i in $(seq 1 300); do [[ -f "$calldir/ack" || -f "$calldir/eof" ]] && break; sleep 0.1; done
-    if [[ -f "$calldir/ack" ]]; then mv -- "$tmp" "$cur"; printf '%sCRB committed\n' "$BRAIN_RS" || true; fi
-  elif [[ $wrc -eq 124 ]]; then mv -- "$tmp" "$cur"
+    if [[ -f "$calldir/ack" ]]; then
+      mv -- "$tmp" "$cur"; second_mate_record_gate_floor "$cur" || true
+      printf '%sCRB committed\n' "$BRAIN_RS" || true
+    fi
+  elif [[ $wrc -eq 124 ]]; then mv -- "$tmp" "$cur"; second_mate_record_gate_floor "$cur" || true
   fi
   exit "$wrc"
 }

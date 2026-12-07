@@ -273,20 +273,61 @@ load_config() {
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
   cfg_set CR_SECOND_MATE_HEARTBEAT SECOND_MATE_HEARTBEAT '' 15
   cfg_set CR_SECOND_MATE_STALE SECOND_MATE_STALE_SECONDS '' 45
+  # How long the second mate must stay down or stale, sleep not counted, before the XO's watch
+  # falls back to the full stream and wakes with [second-mate down]. 0: at once.
+  cfg_set CR_SECOND_MATE_DOWN SECOND_MATE_DOWN_SECONDS '' 300
   cfg_set CR_SECOND_MATE_TIMEOUT SECOND_MATE_TIMEOUT '' 90
   cfg_set CR_SECOND_MATE_MAX_CONCURRENT SECOND_MATE_MAX_CONCURRENT '' 3
   cfg_set CR_SECOND_MATE_MAX_RETRIES SECOND_MATE_MAX_RETRIES '' 2
+  cfg_set CR_SECOND_MATE_DOWN_HOLD SECOND_MATE_DOWN_HOLD_SECONDS '' 120
   [[ "$CR_SECOND_MATE_HEARTBEAT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_HEARTBEAT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_HEARTBEAT must be whole seconds >= 1"
-  [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ && "$CR_SECOND_MATE_STALE" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ ]] && (( 10#$CR_SECOND_MATE_STALE >= 1 )) || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_DOWN" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_DOWN_SECONDS must be whole seconds >= 0"
+  # (in base 10 from here on: the watch uses them bare in arithmetic, where 0300 would be octal)
+  CR_SECOND_MATE_STALE=$((10#$CR_SECOND_MATE_STALE)) CR_SECOND_MATE_DOWN=$((10#$CR_SECOND_MATE_DOWN))
   (( 10#$CR_SECOND_MATE_HEARTBEAT < 10#$CR_SECOND_MATE_STALE )) || die "CHARTROOM_SECOND_MATE_HEARTBEAT ($CR_SECOND_MATE_HEARTBEAT) must be less than CHARTROOM_SECOND_MATE_STALE_SECONDS ($CR_SECOND_MATE_STALE)"
   [[ "$CR_SECOND_MATE_TIMEOUT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_TIMEOUT" -ge 5 ]] || die "CHARTROOM_SECOND_MATE_TIMEOUT must be whole seconds >= 5"
   [[ "$CR_SECOND_MATE_MAX_CONCURRENT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_MAX_CONCURRENT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_MAX_CONCURRENT must be a whole number >= 1"
   [[ "$CR_SECOND_MATE_MAX_RETRIES" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_MAX_RETRIES must be a whole number >= 0"
+  [[ "$CR_SECOND_MATE_DOWN_HOLD" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS must be whole seconds >= 0"
+  CR_SECOND_MATE_DOWN_HOLD=$((10#$CR_SECOND_MATE_DOWN_HOLD)) # (base 10, as the grace above)
 }
 
 # Stop a process and its children.
 kill_tree() { # <pid>
   pkill -TERM -P "$1" 2>/dev/null || true; kill -TERM "$1" 2>/dev/null || true
+}
+
+# Start <cmd...> in its own session/process group (setsid + double-fork) so neither kill_tree
+# (pkill -P) nor process-group kills (kill -TERM -$pgid) on the caller can kill it.
+# When <pidfile> is non-empty, writes the detached process's PID there before returning.
+spawn_detached() { # <pidfile-or-empty> <cmd...>
+  local pidfile="$1"; shift
+  perl -MPOSIX=setsid -e '
+    use strict;
+    my $pf = shift @ARGV;
+    my $p1 = fork();
+    die "fork1: $!" unless defined $p1;
+    if ($p1 > 0) {
+      waitpid($p1, 0);
+      exit(($? >> 8) || ($? & 127 ? 1 : 0));
+    }
+    setsid();
+    $SIG{HUP} = "IGNORE";
+    my $p2 = fork();
+    die "fork2: $!" unless defined $p2;
+    if ($p2 > 0) {
+      if ($pf ne "") {
+        open my $fh, ">", $pf or POSIX::_exit(1);
+        print $fh "$p2\n";
+        close $fh;
+      }
+      POSIX::_exit(0);
+    }
+    setpgrp(0, 0);
+    open STDIN, "<", "/dev/null";
+    exec { $ARGV[0] } @ARGV or POSIX::_exit(127);
+  ' "$pidfile" "$@"
 }
 
 # ---------------------------------------------------------------- task records
