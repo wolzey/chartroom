@@ -3041,6 +3041,11 @@ unread_card() {
     "names .changed where" 'pushd -1; echo x > .changed; echo "$(date)"'
     "names .xo-handoff-woke where" 'cd "$X"; echo "$(date)" > .xo-handoff-woke'
     "names .radar/x.json where" 'cd "$X"; echo "$(date)" > .radar/x.json'
+    # cd -, pushd +N and a bare pushd go back along the directory stack, which the line cannot
+    # place: a relative cd after one is a chain, as after cd "$X"
+    "names permits where" 'cd -; cd permits; echo "$(date)" > p-1.answer.json'
+    "names permits where" 'pushd +1; cd permits; echo "$(date)" > p-1.answer.json'
+    "names permits where" 'pushd; cd permits; echo "$(date)" > p-1.answer.json'
     # more values for one variable than the check reads: it refuses rather than read only some
     "the second mate check failed" 'for t in a01 a02 a03 a04 a05 a06 a07 a08 a09 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 permits; do cp /tmp/sm-scratch/a "$X/$t/p.json"; done'
     # a delete, an HTTP write or another machine in a heredoc's body, even one a test runner runs
