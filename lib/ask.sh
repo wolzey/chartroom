@@ -344,11 +344,15 @@ ask_import_spool() { # <task>
   return 0
 }
 
-# Every task spool. ASK_IMPORTING stops a card kept here from reading the spools again
-# while it retires older cards. A process that cannot write the questions folder leaves
-# the offset where it is and does not die.
+# Every task spool, then any hook a worker left because it could not write the questions
+# folder. ASK_IMPORTING stops a card kept here from reading the spools again while it
+# retires older cards. A worker does not import: importing another task's card can
+# withdraw it, and a worker may withdraw only on its own task. The watch still imports.
+# A process that cannot write the questions folder leaves the offset where it is and
+# does not die.
 ask_import_spools() {
   [[ "${ASK_IMPORTING:-}" == 1 ]] && return 0
+  if ask_from_worker; then return 0; fi
   ASK_IMPORTING=1
   local f id
   for f in "$CR_HOME"/tasks/*/asks.spool; do
@@ -357,7 +361,169 @@ ask_import_spools() {
     id="${id##*/}"
     ask_import_spool "$id" || true
   done
+  for f in "$CR_HOME"/tasks/*/asks.hook; do
+    [[ -f "$f" ]] || continue
+    id="${f%/asks.hook}"
+    id="${id##*/}"
+    ask_import_hook "$id" || true
+  done
   ASK_IMPORTING=0
+  return 0
+}
+
+# The hook failed. The event stays. When the questions folder cannot be written, the
+# event is left in the task folder for the next read that can write.
+ask_hook_miss() { # <task> <kind> <text> <offset or empty>
+  warn "could not update typed asks on $1"
+  ask_hook_leave "$1" "$2" "$3" "${4:-}" || true
+}
+
+# One JSON object per line: the event the hook could not apply. A worker that updated
+# the cards never writes this file. Nothing to leave (no task folder) is 1.
+ask_hook_leave() { # <task> <kind> <text> <offset or empty>
+  local task="$1" kind="$2" text="$3" off="${4:-}" d line="" qd
+  qd="$(ask_dir)"
+  # A writable questions folder means this failure is not the sandbox. Do not leave a
+  # retry that would run again on every later read.
+  if [[ -d "$qd" && -w "$qd" ]]; then return 0; fi
+  if [[ ! -e "$qd" && -w "$CR_HOME" ]]; then return 0; fi
+  d="$CR_HOME/tasks/$task"
+  [[ -n "$task" && -d "$d" && -w "$d" ]] || return 1
+  case "$kind" in
+    decision|blocked|failed|done)
+      if [[ ! "$off" =~ ^[0-9]+$ ]]; then
+        events_path_fresh "$task" || return 1
+        IFS=$'\t' read -r off _ < <(app_last_ask "$task") || return 1
+      fi
+      [[ "$off" =~ ^[0-9]+$ ]] || return 1
+      line="$(jq -nc --arg k "$kind" --argjson o "$off" '{kind:$k, off:$o}')" || return 1
+      ;;
+    note)
+      case "$text" in
+        accepted|closed|closed\ \(* ) ;;
+        *) return 0 ;;
+      esac
+      line="$(jq -nc --arg t "$text" '{kind:"note", text:$t}')" || return 1
+      ;;
+    steered)
+      line="$(jq -nc '{kind:"steered"}')" || return 1
+      ;;
+    *) return 0 ;;
+  esac
+  printf '%s\n' "$line" >>"$d/asks.hook" || return 1
+}
+
+# The kind of the log line at this byte offset. 1 when the offset is not a line of
+# that shape. The hook file sits in the task folder, so a worker can append it; a
+# replay applies only an offset the log actually holds.
+ask_hook_log_kind() { # <task> <offset>
+  local f line off="$2"
+  events_path_fresh "$1" || return 1
+  f="$EVENTS_PATH"
+  [[ -f "$f" && "$off" =~ ^[0-9]+$ ]] || return 1
+  line="$(tail -c +"$((off + 1))" "$f" | head -n 1)"
+  if (( off > 0 )); then
+    [[ "$(head -c "$off" "$f" | tail -c 1 | od -An -tu1 | tr -d ' ')" == 10 ]] || return 1
+  fi
+  case "$line" in
+    ????-??-??T??:??:??Z\ decision:\ *) printf '%s\n' "decision" ;;
+    ????-??-??T??:??:??Z\ blocked:\ *) printf '%s\n' "blocked" ;;
+    ????-??-??T??:??:??Z\ failed:\ *) printf '%s\n' "failed" ;;
+    ????-??-??T??:??:??Z\ done:\ *) printf '%s\n' "done" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Apply one left event against the offset it recorded. Not ask_on_event: that would
+# read the newest ask, and a later done would take a card that belonged to the earlier
+# line. A write that fails stays, so the next read tries it again. A line that is not
+# the event it names is skipped. A line past the end of the log stays, so a render
+# that has not caught up is tried again.
+ask_hook_apply_line() { # <task> <json line>
+  local task="$1" line="$2" kind off text evid got end
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$line" || return 0
+  kind="$(jq -r '.kind // empty' <<<"$line" 2>/dev/null || true)"
+  case "$kind" in
+    decision|blocked|failed|done)
+      off="$(jq -r '.off // empty' <<<"$line")"
+      [[ "$off" =~ ^[0-9]+$ ]] || return 0
+      if ! got="$(ask_hook_log_kind "$task" "$off")"; then
+        events_path "$task" || return 1
+        [[ -f "${EVENTS_PATH:-}" ]] || return 1
+        end="$(ask_log_end "$EVENTS_PATH")"
+        if [[ "$end" =~ ^[0-9]+$ ]] && (( off < end )); then
+          warn "ask hook: skipped a $kind at $off on $task; that log line is not a $kind"
+          return 0
+        fi
+        return 1
+      fi
+      [[ "$got" == "$kind" ]] || {
+        warn "ask hook: skipped a $kind at $off on $task; the log line is a $got"
+        return 0
+      }
+      evid="ev-${task}-${off}"
+      ask_bind_open "$task" "$evid" || return 1
+      if [[ "$kind" == "done" ]]; then
+        ask_supersede_on_done "$task" "$evid" || return 1
+      else
+        ask_supersede_on_ask "$task" "$evid" || return 1
+      fi
+      ;;
+    note)
+      text="$(jq -r '.text // empty' <<<"$line")"
+      case "$text" in
+        accepted|closed|closed\ \(* ) ;;
+        *) return 0 ;;
+      esac
+      events_path_fresh "$task" || return 1
+      [[ -f "${EVENTS_PATH:-}" ]] || return 1
+      if ! grep -F -q " note: $text" "$EVENTS_PATH"; then
+        warn "ask hook: skipped a note on $task; the log has no such line"
+        return 0
+      fi
+      ask_release_open "$task" "settled" || return 1
+      ;;
+    steered)
+      events_path_fresh "$task" || return 1
+      [[ -f "${EVENTS_PATH:-}" ]] || return 1
+      if ! grep -F -q ' steered: ' "$EVENTS_PATH"; then
+        warn "ask hook: skipped a steer on $task; the log has no such line"
+        return 0
+      fi
+      ask_supersede_on_steer "$task" || return 1
+      ;;
+  esac
+  return 0
+}
+
+# Take whole lines from tasks/<id>/asks.hook. The offset is a byte count. A partial
+# last line stays. A line whose card write fails stays too. Applied in a subshell so a
+# die does not stop the read that is catching up.
+ask_import_hook() { # <task>
+  local task="$1" f offf off=0 size chunk line blen advanced=0
+  f="$CR_HOME/tasks/$task/asks.hook"
+  [[ -f "$f" ]] || return 0
+  offf="$f.off"
+  if [[ -f "$offf" ]]; then off="$(tr -cd '0-9' <"$offf" || true)"; fi
+  [[ "$off" =~ ^[0-9]+$ ]] || off=0
+  size="$(wc -c <"$f" | tr -d ' ' || true)"
+  [[ "$size" =~ ^[0-9]+$ ]] || return 0
+  if (( size <= off )); then return 0; fi
+  chunk="$(tail -c +"$((off + 1))" "$f" 2>/dev/null || true; printf x)"
+  chunk="${chunk%x}"
+  [[ "$chunk" == *$'\n'* ]] || return 0
+  if [[ "$chunk" != *$'\n' ]]; then chunk="${chunk%$'\n'*}"$'\n'; fi
+  while IFS= read -r line; do
+    if [[ -z "$line" ]]; then
+      advanced=$((advanced + 1))
+      continue
+    fi
+    blen="$(printf '%s\n' "$line" | wc -c | tr -d ' ' || true)"
+    [[ "$blen" =~ ^[0-9]+$ ]] || blen=0
+    if ! ( ask_hook_apply_line "$task" "$line" ); then break; fi
+    advanced=$((advanced + blen))
+  done < <(printf '%s' "$chunk")
+  if (( advanced > 0 )); then printf '%s\n' "$((off + advanced))" >"$offf" || true; fi
   return 0
 }
 
@@ -852,7 +1018,12 @@ ask_withdraw() {
     fi
   fi
   rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg via "$via" --arg r "$*" '{schema: 1, id: $id, at: $at, via: $via, withdrawn: true, note: (if $r == "" then null else $r end), answers: []}')"
-  ask_answer_put "$id" "$rec" || die "ask withdraw: $id was already answered"
+  if ! ask_answer_put "$id" "$rec"; then
+    if [[ -n "$(ask_answer_get "$id" 2>/dev/null || true)" ]]; then
+      die "ask withdraw: $id was already answered"
+    fi
+    die "ask withdraw: could not write $id"
+  fi
   stamp_changed
   echo "withdrew $id"
 }
@@ -947,16 +1118,22 @@ ask_open_typed() { # <task>
   asks_json --all | jq -c --arg t "$1" '[.[] | select(.task == $t and (.type != null or any(.questions[]?; .type != null)) and .answer == null)]'
 }
 
-# Rewrite a posted card in place. Never logs an event.
+# Rewrite a posted card in place. Never logs an event. 0 when the rewrite is kept,
+# 1 when it is not. Callers check with ||, which turns set -e off, so a failed write
+# has to return on its own. The store put exits on failure; this one returns, so a
+# caller can say the card was not kept.
 ask_card_write() { # <id> <json>
-  local id="$1" card="$2" d
+  local id="$1" card="$2" rc=0 err
   if [[ "$(ask_place "$id")" == db ]]; then
-    store_doc_put card "$id" "$card" upsert
+    store_home_ensure || return 1
+    err="$(store_py doc-put "${STORE_HOME_ARGS[@]}" --kind card --id "$id" --json "$card" --mode upsert 2>&1 >/dev/null)" || rc=$?
+    if (( rc != 0 )); then
+      [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+      return 1
+    fi
+    store_stamp || true
   else
-    d="$(ask_dir)"
-    mkdir -p "$d"
-    printf '%s\n' "$card" >"$d/$id.json.tmp"
-    mv "$d/$id.json.tmp" "$d/$id.json"
+    ask_file_keep "$(ask_dir)" "$id" "$card" || return 1
   fi
   stamp_changed
 }

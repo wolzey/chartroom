@@ -1092,7 +1092,8 @@ JSON
   [ -n "$aska" ] && [ -n "$eva" ] && [ "$aska" -lt "$eva" ]
   pid="$(new_task --plan-gate --backend command --command true)"
   pb="$CHARTROOM_HOME/tasks/$pid/brief.md"
-  grep -q "event $pid decision --class plan \"plan ready for approval\"" "$pb"
+  grep -q "event $pid decision \"plan ready for approval\"" "$pb"
+  ! grep -q "event $pid decision --class plan" "$pb"
 }
 
 @test "a steer does not close a typed card, and answering one does not cancel another" {
@@ -2686,4 +2687,89 @@ PY
   [ "$(jq -r '.asks | index("q-0ee8")' "$g/.push/bin-east.json")" = null ]
   grep -qx 'q-0ee8' "$logf"
   grep -qx "$new" "$logf"
+}
+
+@test "a card taken in before the event links when the worker cannot write questions, and a done withdraws it" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  mkdir -p "$CHARTROOM_HOME/questions"
+  chmod 555 "$CHARTROOM_HOME/questions"
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" ask "$id" do "Plug the lead back in"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tasks/$id/asks.spool"* ]]
+  qid="$(jq -r .id "$CHARTROOM_HOME/tasks/$id/asks.spool")"
+  [[ "$qid" == q-* ]]
+  chmod 755 "$CHARTROOM_HOME/questions"
+  cr ask list >/dev/null
+  [ "$(cr ask show "$qid" --json | jq -r '.for // "none"')" = none ]
+
+  chmod 555 "$CHARTROOM_HOME/questions"
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" event "$id" blocked --needs human "The lead is out."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not update typed asks on $id"* ]]
+  [ -s "$CHARTROOM_HOME/tasks/$id/asks.hook" ]
+  [ "$(cr ask show "$qid" --json | jq -r '.for // "none"')" = none ]
+  chmod 755 "$CHARTROOM_HOME/questions"
+  cr ask list >/dev/null
+  forid="$(cr ask show "$qid" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
+  open="$(cr app snapshot --json | jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -r --arg q "$qid" '.[0].card' <<<"$open")" = "$qid" ]
+  [ "$(jq -r '.[0].answer.guessed' <<<"$open")" = false ]
+  [ "$(jq -c '.[0].answer.controls' <<<"$open")" = '["Done it","Couldn'"'"'t do it"]' ]
+
+  chmod 555 "$CHARTROOM_HOME/questions"
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" event "$id" done "The lead is back in."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not update typed asks on $id"* ]]
+  [[ "$output" == *"could not write $qid"* ]]
+  [[ "$output" != *"was already answered"* ]]
+  [ "$(cr ask show "$qid" --json | jq -r '.answer')" = null ]
+  chmod 755 "$CHARTROOM_HOME/questions"
+  cr ask list >/dev/null
+  [ "$(cr ask show "$qid" --json | jq -r .for)" = "$forid" ]
+  [ "$(cr ask show "$qid" --json | jq -r '.answer.via')" = done ]
+  [ "$(cr ask show "$qid" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$qid" --json | jq -c '.answer.answers')" = '[]' ]
+  note="$(cr ask show "$qid" --json | jq -r '.answer.note')"
+  [[ "$note" == "superseded by the done ev-$id-"* ]]
+  cr ask list >/dev/null
+  [ "$(cr ask show "$qid" --json | jq -r '.answer.note')" = "$note" ]
+  s="$(cr app snapshot --json)"
+  [ "$(jq 'length' <<<"$(card_hits "$s" "$qid")")" -eq 0 ]
+  printf '# Report\n\nPlugged.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  run cr accept "$id"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$qid"* ]]
+  [[ "$output" != *"still needs an answer"* ]]
+}
+
+@test "a worker event does not import another task's spooled card" {
+  a="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  b="$(TITLE="The other bin" new_task --backend command --command true)"
+  dispatch_mark "$a"
+  dispatch_mark "$b"
+  cr event "$b" blocked --needs human "The lead is out."
+  qold="$(env CHARTROOM_TASK="$b" "$CHARTROOM" ask "$b" do "Shipped the bins.")"
+  [[ "$(cr ask show "$qold" --json | jq -r .for)" == ev-"$b"-* ]]
+  cr event "$b" note "dispatched via command"
+  [ "$(cr ask show "$qold" --json | jq -r '.answer')" = null ]
+  jq -nc --arg id "$b" \
+    '{id:"q-0b44", task:$id, asked_by:"worker", asked_at:"2026-01-04T00:00:00Z", type:"do", title:"Plug the lead back in", questions:[{text:"Plug the lead back in", type:"do"}]}' \
+    >"$CHARTROOM_HOME/tasks/$b/asks.spool"
+  qa="$(env CHARTROOM_TASK="$a" "$CHARTROOM" ask "$a" do "Plug the lead back in")"
+  run env CHARTROOM_TASK="$a" "$CHARTROOM" event "$a" blocked --needs human "The lead is out."
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"only on its own task"* ]]
+  [[ "$output" != *"could not update typed asks"* ]]
+  [[ "$(cr ask show "$qa" --json | jq -r .for)" == ev-"$a"-* ]]
+  [ "$(cr ask show "$qold" --json | jq -r '.answer')" = null ]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b44.json" ]
+  cr ask list >/dev/null
+  [ "$(cr ask show "$qold" --json | jq -r '.answer.via')" = dispatch ]
+  [ "$(cr ask show "$qold" --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show "$qold" --json | jq -r '.answer.note')" = "superseded by the ask q-0b44" ]
+  [ "$(cr ask show q-0b44 --json | jq -r '.questions[0].text')" = "Plug the lead back in" ]
+  [ "$(cr ask show "$qa" --json | jq -r '.answer')" = null ]
 }

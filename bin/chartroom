@@ -534,7 +534,7 @@ write_brief() {
   if [[ "$(meta "$id" plan_gate)" == 1 ]]; then
     plan="
 - Plan gate: before changing any project file, investigate, then write \`$d/plan.md\` (approach, files to touch,
-  risks, test strategy, open questions). Record \`event $id decision --class plan \"plan ready for approval\"\` and STOP.
+  risks, test strategy, open questions). Record \`event $id decision \"plan ready for approval\"\` and STOP.
   Build only after the XO relays approval; fold any requested changes into plan.md first."
   fi
   if [[ "$kind" == ship ]]; then
@@ -1964,7 +1964,7 @@ accept_many() {
       [[ -n "$sid" ]] || continue
       ask_settle_done_reads "$sid" || warn "could not settle the read on $sid"
       # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
-      ( ask_on_event "$sid" "$skind" "$stext" ) || warn "could not update typed asks on $sid"
+      ( ask_on_event "$sid" "$skind" "$stext" ) || ask_hook_miss "$sid" "$skind" "$stext" ""
     done <<<"$lines"
   fi
   cards="$(asks_json)"

@@ -347,12 +347,21 @@ meta_set_json() { # <id> <key> <json value | "">
 # and that record is superseded by the done, not via xo. A steer withdraws a worker's typed card
 # linked to a strictly earlier ask, recorded via steer. A sibling on the answered card's ask stays open. A
 # dispatch by itself, a nudge, a comment and a progress line do not. A failure there is
-# warned and the event stands: the hook never writes another event.
+# warned and the event stands: the hook never writes another event. When the questions
+# folder cannot be written, the event is left in the task folder and the next read that
+# can write applies it.
 log_event() {
-  local text="${3//$'\n'/ }"
+  local text="${3//$'\n'/ }" off="" f
   STORE_EVENT_KEPT=1
   if is_store_task "$1"; then store_event "$1" "$2" "$text"
-  else printf '%s %s: %s\n' "$(now)" "$2" "$text" >>"$(tdir "$1")/events.log"; fi
+  else
+    # The offset of the line about to be appended, counted the same way ask offsets are.
+    # Recorded here so a later done is not what a failed hook retries.
+    f="$(tdir "$1")/events.log"
+    if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
+    else off=0; fi
+    printf '%s %s: %s\n' "$(now)" "$2" "$text" >>"$f"
+  fi
   stamp_changed; bell_ring "" watch
   if [[ "$2" == "done" ]]; then review_mark "$1"; fi
   # A spooled line is not in the log yet. The hook is a subshell: die in it cannot fail this
@@ -360,7 +369,7 @@ log_event() {
   if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
     case "$2" in
       decision|blocked|failed|done|note|steered)
-        ( ask_on_event "$1" "$2" "$text" ) || warn "could not update typed asks on $1" ;;
+        ( ask_on_event "$1" "$2" "$text" ) || ask_hook_miss "$1" "$2" "$text" "$off" ;;
     esac
   fi
 }
@@ -383,16 +392,22 @@ second_mate_clear_env() {
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
 # task's device: lib/backends/node.sh). A store task takes its kind and text (the store stamps it).
 log_event_line() { # <id> <line>
-  local rest=""
+  local rest="" off="" f
   if is_store_task "$1"; then rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
-  else printf '%s\n' "$2" >>"$(tdir "$1")/events.log"; fi
+  else
+    f="$(tdir "$1")/events.log"
+    if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
+    else off=0; fi
+    printf '%s\n' "$2" >>"$f"
+  fi
   stamp_changed; bell_ring "" watch
   # Remote pushes must return before the node can answer the review diff request.
   # The watch consumes this done event and creates the review outside the push handler.
   # A forwarded ask binds a typed card the same way a local one does. The hook writes no event.
+  # When the questions folder cannot be written, the line is left for the next read that can.
   if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done|steered):\  ]]; then
     rest="${2:21}"
-    ( ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || warn "could not update typed asks on $1"
+    ( ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || ask_hook_miss "$1" "${rest%%: *}" "${rest#*: }" "$off"
   fi
 }
 pid_alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }
