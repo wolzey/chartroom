@@ -3035,8 +3035,14 @@ unread_card() {
     "climbs from a place the policy cannot follow (\$(dirname \$PWD)/stub-task-8496)" 'cd "$(dirname "$PWD")/stub-task-8496"; echo "$(date)" >> README.md'
     "climbs from a place the policy cannot follow (\$(dirname \$PWD)/stub-task-8496/README.md)" 'D=$(dirname "$PWD"); echo x >> "$D/stub-task-8496/README.md"'
     "climbs from a place the policy cannot follow (\$X/../..)" 'U=../..; cd "$X/$U"; echo x > notes.md'
-    "climbs from a place the policy cannot follow (\$(cd .. && pwd)/stub-task-8496/README.md)" 'echo x >> "$(cd .. && pwd)/stub-task-8496/README.md"'
-    "climbs from a place the policy cannot follow (\$(realpath ..)/x)" 'echo x > "$(realpath ..)/x"'
+    # (from the worktree itself the policy may follow a substitution's .. to the home's worktrees
+    # directory, and then the home check refuses it first, "touches ... in chartroom's home": it
+    # does where the home's path has no symlink in it, as in CI. After a lost cd only the climb
+    # check can.)
+    "chartroom's home" 'echo x >> "$(cd .. && pwd)/stub-task-8496/README.md"'
+    "climbs from a place the policy cannot follow (\$(cd .. && pwd)/stub-task-8496/README.md)" 'cd "$X"; echo x >> "$(cd .. && pwd)/stub-task-8496/README.md"'
+    "chartroom's home" 'echo x > "$(realpath ..)/x"'
+    "climbs from a place the policy cannot follow (\$(realpath ..)/x)" 'cd "$X"; echo x > "$(realpath ..)/x"'
     "climbs from a place the policy cannot follow (../x)" 'cd -; cat ../x > "$(mktemp)"'
     "climbs from a place the policy cannot follow (../notes.md)" 'popd; echo x > ../notes.md; echo "$(date)"'
     "climbs from a place the policy cannot follow (\${PWD%/*}/stub-task-8496/README.md)" 'echo x > "${PWD%/*}/stub-task-8496/README.md"'
