@@ -244,8 +244,9 @@ are stable from 0.1.0.
   also write nothing in chartroom's home outside the task's folder, and name no push, publish,
   deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread, and
   have no place where the shell runs a value as code (an arithmetic, an array subscript or
-  substring offset holding a name, a `[[ ]]` comparison or `-v` test, `${!X}`, `read "$n"` or
-  `read PATH`, `declare -i`, a prompt variable such as `PS4`, zsh's `${(e)X}`, bash's `${X@P}`, a
+  substring offset holding a name (`${@:$n}` and `${a[@]:$n}` too), a `[[ ]]` comparison or `-v`
+  test, `${!X}`, `read "$n"`, zsh's `read -t "$n"`, `read PATH`, `declare -i`, a prompt variable
+  such as `PS4`, zsh's `${(e)X}`, bash's `${X@P}`, a
   quoted heredoc with a `$(...)` that a command other than `cat` or `tee` reads). A probe script
   that a quoted heredoc writes with `cat` may hold `$(...)`. The second mate answers it `once`
   under a live ruling or escalates it.
