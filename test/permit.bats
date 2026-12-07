@@ -5055,6 +5055,73 @@ pre-tool|["push-branch"]|allow grant:push-branch|/usr/bin/git push origin cap/x
 EOF
 }
 
+@test "policy: PR 67's review 4: an array element set past export or local; a script xargs, find -exec, a pipe or a file descriptor feeds; a directory run that holds a file the line wrote" {
+  why_rows <<'EOF'
+# P1-1: an element of an array set past export, local, typeset, declare, readonly or builtin, whatever
+# the array, is unread: zsh's export path[1]=/tmp/scr puts /tmp/scr first, and no grant covers it
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; git push origin cap/x
+permission|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; git push origin cap/x
+pre-tool|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; git push origin cap/x
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|local path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export PATH[1,0]=/tmp/scr:; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export -- path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|builtin export path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["open-pr"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
+permission|["open-pr"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
+pre-tool|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|export PATH[1]=/tmp/scr:/x; git log
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; npm test
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|local path[1]=/tmp/scr; git log
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|typeset path[1]+=/tmp/scr; git log
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|declare X[0]=1; ls
+permission|[]|card commander:elsewhere [a command line the policy cannot read]|readonly X[0]=1; ls
+# ... while a plain export keeps its verdict, and so does a plain push under the grant
+permission|[]|allow local:bash|export X=1; ls
+pre-tool|["push-branch"]|allow grant:push-branch|git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH=$PATH:/usr/local/bin; git push origin cap/x
+# P2-1: an interpreter, shell or runner fed by xargs or find -exec, or an interpreter reading its
+# program from a pipe, may run any file the line wrote
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; echo /tmp/scr/a.py | xargs python3
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; echo /tmp/scr/a.py | xargs python3
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; xargs python3 <<< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; ls /tmp/scr/*.py | xargs -I{} python3 {}
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.rb; echo /tmp/scr/a.rb | xargs ruby
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/t.py; echo /tmp/scr/t.py | xargs pytest
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; echo /tmp/scr/a.sh | xargs -I{} bash {}
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; find /tmp/scr -name '*.py' -exec python3 {} \\;
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 -
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 /dev/stdin
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.js; cat /tmp/scr/a.js | node
+# ... while a question, a runner that finds its own files, and xargs feeding another tool keep
+# their verdicts
+permission|[]|allow local:bash|python3 --version > /tmp/scr/v
+permission|[]|allow local:bash|node --test > /tmp/scr/log
+permission|[]|allow local:bash|python3 -m pytest -q > /tmp/scr/log
+permission|[]|allow local:bash|pytest > /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log
+permission|[]|allow local:bash|ls *.py | xargs grep foo > /tmp/scr/out
+permission|[]|allow local:bash|go test ./... > /tmp/scr/log
+permission|[]|allow local:bash|swift build > /tmp/scr/log
+# P2-2: a directory run that holds a file the line wrote
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > d/__main__.py; python3 d
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > d/__main__.py; python3 d
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/d/__main__.py; python3 /tmp/scr/d
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > d/index.js; node d
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf '{"main":"x.js"}' > d/package.json; node d
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > d/__main__.py; uv run d
+permission|[]|allow local:bash|python3 scripts/x.py > out/result.txt
+permission|[]|allow local:bash|uv run pytest -q > /tmp/scr/log
+permission|[]|allow local:bash|uv run python scripts/x.py > /tmp/scr/log
+# P3-1: a script on a file descriptor other than stdin's may be any file the line wrote
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd/3 3< /tmp/scr/a.py
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/fd/3 3< /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; exec 3< /tmp/scr/a.py; python3 /dev/fd/3
+EOF
+}
+
 @test "hooks: a value slot that splits, xargs's verb, a runner's push and a git carrier ask at PreToolUse and are not allowed; everyday launcher forms are" {
   task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
   local c out

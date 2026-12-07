@@ -1709,6 +1709,12 @@ def seg_cmd($vals; $cx):
     # shell expands)
     + ([$parts.rw[] | select(unq | test("\\A(PATH|path)\\+?="))] | if . != [] then {pathw: .} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
+    # (an element of an array set past export, local, typeset, declare, readonly or builtin, whatever
+    # the array: zsh's export path[1]=/tmp/scr puts /tmp/scr first in PATH, and local path[1]= and
+    # export PATH[1,0]=/tmp/scr: too; bash refuses the word. The policy does not read it: unread)
+    + (if (($wr.w[0] // "") | split("/") | last | IN("export", "local", "typeset", "declare", "readonly", "builtin"))
+          and ($wr.w[1:] | any(test("\\A[A-Za-z_][A-Za-z0-9_]*\\[[^=]*\\]\\+?=")))
+       then {unread: true} else {} end)
   # (one command read as more than seg_max commands, the many readings of a pathological chain,
   # keeps the first and is unread: it cards whatever the rest would add, and costs no more)
   | [seg_launch($wr.r; $wr.v; $cx; 0), wrap_alts($sw)]
@@ -3537,15 +3543,15 @@ def runner_files:
         + (if $h == "npm" then [opt_vals(["-w", "--workspace"])[] | $p + "/" + . + "/package.json"] else [] end)
         + ((([.path] + $a) as $w | [($w | launched | .at[]) as $k | $w[$k] // empty | select(contains("/") | not) | sub("(?<=.)@[^@]*\\z"; "")])
            | map($p + "/node_modules/.bin/" + .))
-    # (uv run x.py runs x.py as python's script, past --directory DIR; and with --script, -s or
-    # --gui-script, the first word past its options, whatever its name)
+    # (uv run x.py runs x.py as python's script, past --directory DIR; and the first word past its
+    # options, whatever its name, with --script, -s or --gui-script, or as a directory: uv run d)
     elif $h == "uv" then
       (first(range(0; $a | length) as $i | select($a[$i] | startswith("-") | not) | $i) // null) as $vi
       | ((opt_vals(["--directory"]) | last) // "") as $d
       | if $vi == null or $a[$vi] != "run" then []
         else ($a[($vi + 1):] | map(select(startswith("-") | not))) as $o
-          | ([$o[] | select(test("\\.pyw?\\z"))]
-             + (if ($a[($vi + 1):] | any(IN("--script", "-s", "--gui-script"))) then $o[:1] else [] end))
+          # (and its first word past run, whatever its name: uv run d runs a directory d's __main__.py)
+          | ([$o[] | select(test("\\.pyw?\\z"))] + $o[:1])
           | unique | under($d)
         end
     elif ($h | IN("pytest", "py.test", "jest", "vitest", "mocha", "ava", "bats", "rspec", "phpunit", "tap", "jasmine")) then [$a[] | select(startswith("-") | not)]
@@ -3558,6 +3564,24 @@ def runner_files:
             + (if ($mm.m | IN("pytest", "unittest", "nose2")) then [$a[$mm.at:][] | select(startswith("-") | not)] else [] end)
         end
     else [] end;
+# The runners whose files runner_files reads: fed by xargs or find -exec, the file may be any.
+def runner_heads: ["make", "gmake", "bmake", "npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx", "uv", "pytest", "py.test", "jest", "vitest", "mocha", "ava", "bats", "rspec", "phpunit", "tap", "jasmine"];
+# An interpreter that reads its program from stdin, from a pipe when no file is fed in (cat
+# /tmp/scr/a.py | python3): no script word (<sw>, script_words), no stdin file, and no option that
+# gives it code, a module, a test run or a question instead (python3 -c, -m, --version; node -e, -p,
+# --test; ruby and perl -e; php -r). deno and swift with no word at all.
+def stdin_prog($sw):
+  .head as $h | .args as $a
+  | ($sw | length) == 0 and ((.ins // []) | length) == 0
+    and (if ($h | test("^python")) then ($a | any(test("\\A-[A-Za-z]*[cm]") or IN("-V", "-VV", "--version", "-h", "--help", "-?")) | not)
+         elif ($h | IN("node", "nodejs", "tsx", "ts-node")) then ($a | any(test("\\A-[epvhc]\\z|\\A--(eval|print|test|version|help|check|run|v8-options)(=|\\z)")) | not)
+         elif $h == "ruby" then ($a | any(test("\\A-[A-Za-z]*e|\\A-[vh]\\z|\\A--(version|help)\\z")) | not)
+         elif $h == "perl" then ($a | any(test("\\A-[A-Za-z]*[eE]|\\A-[vVh]\\z")) | not)
+         elif $h == "php" then ($a | any(test("\\A-[rvhSmila]|\\A--(version|help)")) | not)
+         elif $h == "lua" then ($a | any(test("\\A-[ev]")) | not)
+         elif ($h | IN("Rscript", "osascript")) then ($a | any(test("\\A-e|\\A--(version|help)")) | not)
+         elif ($h | IN("deno", "swift")) then ($a | length) == 0
+         else false end);
 # The files a command writes that its options name: base64, uudecode, patch and curl's -o or
 # --output, openssl's -out, wget's -O, dd's of=, and a decompressor's output (gunzip x.sh.gz, or
 # gzip, xz, bzip2 or zstd -d, writes x.sh).
@@ -3691,14 +3715,24 @@ def bash_tracked_writes($segs; $R):
                elif $okc and ($cs | length) > 0 then [$cs[] as $c | {p: (if $x.p == "" then $c + "/" else $x.p | resolve($c; $R.user_home) end), t: $x.t}]
                else [{p: "", t: $x.t}] end
            end;
+        # (a script on a file descriptor other than stdin's, /dev/fd/3 3< a.py or exec 3< a.py, and
+        # stdin's when no file is fed in, cat a.py | python3 /dev/stdin, may be any file)
+        def fdw: select(test("\\A(/dev/fd/[0-9]+|/proc/self/fd/[0-9]+|/dev/stdin|-)\\z")
+                        and ((IN("/dev/stdin", "/dev/fd/0", "-") and (($s.ins // []) | length) > 0) | not))
+                 | {p: "", t: ""};
          [ (if ($s.head | IN(shells[], "source", ".")) and ($s.args | any(test("^-[A-Za-z]*c")) | not) then
-              (if ($ops | length) > 0 then ($ops[] | wsp | wpats[])
+              (if ($ops | length) > 0 then ($ops[] | wsp | (wpats[], fdw))
                elif (($s.ins // []) | length) == 0 then {p: "", t: ""}
                else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
             else empty end),
            (if ($s.head | test(interp_re)) then
-              (if ($sw | length) > 0 then ($sw[] | wsp | wpats[]) else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
-            else empty end) ]) as $seg_wild
+              (if ($sw | length) > 0 then ($sw[] | wsp | (wpats[], fdw)) else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
+            else empty end),
+           ($sx | runner_files[] | fdw),
+           # (an interpreter, shell or runner fed by xargs or find -exec runs what it is fed, and
+           # one that reads its program from a pipe runs what comes down it: either may be any file)
+           (if $s.xargs and (($s.head | test(interp_re)) or ($s.head | IN(shells[], runner_heads[]))) then {p: "", t: ""} else empty end),
+           (if ($s.head | test(interp_re)) and ($s | stdin_prog($sw)) then {p: "", t: ""} else empty end) ]) as $seg_wild
       # (what it makes: not /dev/null and the like, which no line runs as a program)
       | .made += [($seg_redirs + $seg_made)[] | select((IN(dev_roots[]) or startswith("/dev/fd/")) | not)]
       | .made_trees += $seg_trees
@@ -3767,7 +3801,10 @@ def bash_tracked_writes($segs; $R):
      # file under two names, so the compare folds them, as it folds case)
      runs_made: (.made as $m | .made_trees as $t
                  | def fold: lc | sub("^/private(?=/(?:tmp|var|etc)(?:/|$))"; "");
-                 [.runs[] | select((. | fold) as $r | any($m[]; fold == $r) or any($t[]; fold as $d | $r | under_ci($d)))]
+                 # (and a directory it runs that holds a file it made: python3 d runs d/__main__.py,
+                 # node d d/index.js, uv run d)
+                 [.runs[] | select((. | fold) as $r | (($r | rtrimstr("/")) + "/") as $rd
+                   | any($m[]; fold | . == $r or startswith($rd)) or any($t[]; fold as $d | $r | under_ci($d)))]
                    # (a wild one: a file it made whose path starts and ends as it does, or a place it made under
                    # which one may)
                    + (if any(.wilds[] | {p: (.p | fold), t: (.t | lc)};

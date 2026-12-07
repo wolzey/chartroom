@@ -335,7 +335,10 @@ All the rules live in one file. **First match wins:**
   `path=(...)`, `path+=(...)` and `set -A path`, a `$PATH` the shell does not expand (`'$PATH'`,
   `\$PATH`, `"$"PATH`, `$\PATH`, `$'\x24PATH'`, a directory's name), and zsh's modifiers
   (`$PATH:tools` is `binools`, `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` before every entry,
-  `$PATH[1]` is `/`). Not covered: `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `NODE_PATH`,
+  `$PATH[1]` is `/`). An element of an array set past `export`, `local`, `typeset`, `declare`,
+  `readonly` or `builtin`, whatever the array, is a command line the policy cannot read
+  (`commander:elsewhere`, and no grant covers it): zsh's `export path[1]=/tmp/scr`, `local
+  path[1]=...` and `export PATH[1,0]=/tmp/scr:` put `/tmp/scr` first. Not covered: `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `NODE_PATH`,
   `ENV`, `IFS`, a pager (git runs one only on a terminal), and npm's `npm_config_script_shell`.
 - **A program the line wrote or made executable** cards `commander:elsewhere` on both hooks:
   `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. Both halves must be on
@@ -348,7 +351,9 @@ All the rules live in one file. **First match wins:**
     `rsync`), changes it with `chmod -R`, or unpacks into it (`tar x`, `unzip`, `patch`).
   - The runs counted are a file run as the command, by a shell, `source` or `.`, as an
     interpreter's script, or fed to a shell on stdin (`bash < x.sh`, and `/dev/stdin`,
-    `/dev/fd/0` or `-` as the script is that file).
+    `/dev/fd/0` or `-` as the script is that file), and a directory so run that holds a file the
+    line wrote (`python3 d` runs `d/__main__.py`, `node d` its `index.js` or `package.json`'s
+    main, `uv run d`).
     - An interpreter's script is its first operand, or the next one too when an option just
       before may take that one as its value: `python3 -W ignore x.py`, `perl -I lib x.pl`,
       `node --import tsx x.ts` run `x.*`. python's own options are known, so
@@ -379,8 +384,14 @@ All the rules live in one file. **First match wins:**
       has no blank and the line leaves `IFS` and git's repository variables alone), and `<(...)` or a pipe into a shell, on a
       line that writes any file (`printf ... > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash`).
       `/dev/null` and the like are not files the line wrote (`node --test test/*.js 2>/dev/null`).
-    - `uv run a.py` runs `a.py` (and `uv run --script a`, `a`), in `--directory dir` when given.
-  - Paths are compared without case, as macOS does, and with `/tmp`, `/var` and `/etc` the same
+      So may the script of an interpreter, shell or runner fed by `xargs` or `find -exec`
+      (`echo /tmp/scr/a.py | xargs python3`), of an interpreter that reads its program from a pipe
+      (`cat /tmp/scr/a.py | python3`, or `python3 -` or `/dev/stdin` with no file fed in), and a
+      script on another file descriptor (`python3 /dev/fd/3 3< a.py`).
+    - `uv run a.py` runs `a.py`, and so does `uv run` its first word past its options, whatever its
+      name (`uv run --script a`, `uv run d`), in `--directory dir` when given.
+  - Paths are compared without ASCII case (`A.PY` and `a.py` are one file, as macOS takes them;
+    other letters are compared as written, so `É.py` and `é.py` are not), and with `/tmp`, `/var` and `/etc` the same
     directories as `/private/tmp`, `/private/var` and `/private/etc`, which they link to on
     macOS: a file written under one name and run under the other cards.
 
