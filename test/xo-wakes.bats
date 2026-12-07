@@ -36,10 +36,11 @@ fake_second_mate() {
 }
 # Its heartbeat, written <age> seconds ago (and in <mode>, on by default).
 heartbeat() { # <age seconds> [mode]
-  local now; now="$(date +%s)"; mkdir -p "$CHARTROOM_HOME/second-mate"
+  # (a temp file moved into place, as the service writes it: a watch never reads half of one)
+  local now f="$CHARTROOM_HOME/second-mate/heartbeat.json"; now="$(date +%s)"; mkdir -p "$CHARTROOM_HOME/second-mate"
   jq -cn --argjson pid "$SMPID" --argjson e "$((now - $1))" --arg m "${2:-on}" \
     '{schema: 1, pid: $pid, started: "2026-12-01T00:00:00Z", at: "2026-12-01T00:00:00Z", epoch: $e,
-      version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$CHARTROOM_HOME/second-mate/heartbeat.json"
+      version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
 }
 # The machine last woke <ago> seconds ago, after sleeping <slept> (none by default), as macOS's
 # kern.waketime and kern.sleeptime say.
