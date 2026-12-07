@@ -1710,8 +1710,9 @@ def seg_cmd($vals; $cx):
     + ([$parts.rw[] | select(unq | test("\\A(PATH|path)\\+?="))] | if . != [] then {pathw: .} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
     # (an element of an array set past export, local, typeset, declare, readonly or builtin, whatever
-    # the array: zsh's export path[1]=/tmp/scr puts /tmp/scr first in PATH, and local path[1]= and
-    # export PATH[1,0]=/tmp/scr: too; bash refuses the word. The policy does not read it: unread)
+    # the array, in any spelling, "path[1]"=x or path\[1\]=x: zsh's export path[1]=/tmp/scr puts
+    # /tmp/scr first in PATH, and typeset -gx path[1]= and export PATH[1,0]=/tmp/scr: too, as bash's
+    # declare -x PATH[0]=/tmp/scr does. The policy does not read it: unread)
     + (if (($wr.w[0] // "") | split("/") | last | IN("export", "local", "typeset", "declare", "readonly", "builtin"))
           and ($wr.w[1:] | any(test("\\A[A-Za-z_][A-Za-z0-9_]*\\[[^=]*\\]\\+?=")))
        then {unread: true} else {} end)
@@ -3479,8 +3480,12 @@ def opt_vals($opts):
 # flags take a value only after =. deno run, serve, test and bench, and bun run and test, take
 # theirs past the verb, and go run its .go files (each of them), past run; go's other verbs none.
 # An option's value is one too, past its = or glued to a short one (node --require=x.js y.js,
-# ruby -rx.rb y.rb: a file it loads first).
-def script_words:
+# ruby -rx.rb y.rb: a file it loads first). script_scan says too whether one of them is surely
+# the script (def): an operand no option before it may take, or the word past --; with none, it may
+# read its program from stdin (node -r ./lib.js, ruby -rdate). And for python, whether an option
+# gives it code or a module, or asks a question, instead (ask: -c, -m, in a cluster too, -Bc; -V,
+# -h, --version, --help; never a word -W or -X takes, python3 -W -c).
+def script_scan:
   .head as $h | .args as $a0
   | ($h | test("^python")) as $py
   | (if ($h | IN("deno", "bun", "go")) then
@@ -3489,25 +3494,27 @@ def script_words:
          elif $h == "go" then []
          else $a0 end
      else $a0 end) as $a
-  | reduce range(0; $a | length) as $i ({out: [], pf: false, skip: false, end: false, dd: false};
+  | reduce range(0; $a | length) as $i ({out: [], pf: false, skip: false, end: false, dd: false, def: false, ask: false};
       $a[$i] as $x
       | if .end then .
-        elif .dd then .out += [$x] | .end = true
+        elif .dd then .out += [$x] | .end = true | .def = true
         elif .skip then .skip = false
         elif $x == "--" then .dd = true
         elif ($x | startswith("-")) and $x != "-" then
           if $py then
-            if ($x | startswith("--")) then .skip = ($x == "--check-hash-based-pycs")
+            if ($x | startswith("--")) then .skip = ($x == "--check-hash-based-pycs") | .ask = (.ask or ($x | IN("--version", "--help")))
             else ($x[1:] | capture("^(?<p>[^cmWX]*)(?<o>[cmWX]?)(?<r>[\\s\\S]*)$")) as $c
-              | if $c.o == "" then . elif ($c.o | IN("c", "m")) then .end = true else .skip = ($c.r == "") end
+              | .ask = (.ask or ($c.p | test("[Vh?]")))
+              | if $c.o == "" then . elif ($c.o | IN("c", "m")) then .end = true | .ask = true else .skip = ($c.r == "") end
             end
           # (deno's permission flags and the like name what it may touch or watch, not code it runs)
           elif $h == "deno" and ($x | test("^(-A|--allow-[a-z-]+|--deny-[a-z-]+|-q|--quiet|--check|--no-check|--watch|--reload|-r)(=[\\s\\S]*)?$")) then .pf = false
           elif ($x | contains("=")) then .out += [$x | sub("\\A[^=]*="; "")] | .pf = false
           else (if ($x | test("\\A-[A-Za-z].")) then .out += [$x[2:]] else . end) | .pf = true end
         elif .pf then .out += [$x] | .pf = false
-        else .out += [$x] | .end = true end)
-  | .out + (if $h == "go" then [$a[] | select(endswith(".go"))] else [] end);
+        else .out += [$x] | .end = true | .def = true end)
+  | {out: (.out + (if $h == "go" then [$a[] | select(endswith(".go"))] else [] end)), def, ask};
+def script_words: script_scan.out;
 # The values make's short option <o> (C or f) takes, in a cluster too (make -sf mk, -sC dir,
 # -sCdir): the rest of the word past it, or else the next word. A letter before it that takes a
 # value (C, f, I, o, W, and j, l and O glued) takes the rest of the word first.
@@ -3566,20 +3573,25 @@ def runner_files:
     else [] end;
 # The runners whose files runner_files reads: fed by xargs or find -exec, the file may be any.
 def runner_heads: ["make", "gmake", "bmake", "npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx", "uv", "pytest", "py.test", "jest", "vitest", "mocha", "ava", "bats", "rspec", "phpunit", "tap", "jasmine"];
-# An interpreter that reads its program from stdin, from a pipe when no file is fed in (cat
-# /tmp/scr/a.py | python3): no script word (<sw>, script_words), no stdin file, and no option that
-# gives it code, a module, a test run or a question instead (python3 -c, -m, --version; node -e, -p,
-# --test; ruby and perl -e; php -r). deno and swift with no word at all.
-def stdin_prog($sw):
+# An interpreter that may read its program from stdin, from a pipe when no file is fed in (cat
+# /tmp/scr/a.py | python3; cat a.js | node -r ./lib.js, whose ./lib.js is -r's): no word that is
+# surely its script (<sc>, script_scan), no stdin file, and no option that gives it code
+# or a module, or asks a question, instead: python's (script_scan's ask); node -e, -p, -c, --test,
+# --version; ruby -e and perl -e or -E, alone or past flags that take no value (-ne, -lane); php
+# -r, -v; lua -e, -v; Rscript and osascript -e. An option that takes a value glued is no such one
+# (perl -Mstrict, ruby -rdate, python3 -Wmodule), nor php -a, which reads its code from stdin.
+# deno and swift with no word at all. (A heredoc or a <<< string may hold what the line wrote,
+# python3 <<< "$(cat a.py)": no file is fed in.)
+def stdin_prog($sc):
   .head as $h | .args as $a
-  | ($sw | length) == 0 and ((.ins // []) | length) == 0
-    and (if ($h | test("^python")) then ($a | any(test("\\A-[A-Za-z]*[cm]") or IN("-V", "-VV", "--version", "-h", "--help", "-?")) | not)
-         elif ($h | IN("node", "nodejs", "tsx", "ts-node")) then ($a | any(test("\\A-[epvhc]\\z|\\A--(eval|print|test|version|help|check|run|v8-options)(=|\\z)")) | not)
-         elif $h == "ruby" then ($a | any(test("\\A-[A-Za-z]*e|\\A-[vh]\\z|\\A--(version|help)\\z")) | not)
-         elif $h == "perl" then ($a | any(test("\\A-[A-Za-z]*[eE]|\\A-[vVh]\\z")) | not)
-         elif $h == "php" then ($a | any(test("\\A-[rvhSmila]|\\A--(version|help)")) | not)
+  | ($sc.def | not) and ((.ins // []) | length) == 0
+    and (if ($h | test("^python")) then ($sc.ask | not)
+         elif ($h | IN("node", "nodejs", "tsx", "ts-node")) then ($a | any(test("\\A-(e|p|pe|ep|c|v|h)\\z|\\A--(eval|print|test|version|help|check)(=|\\z)")) | not)
+         elif $h == "ruby" then ($a | any(test("\\A-[acdlnpswy]*e\\z|\\A-[vh]\\z|\\A--(version|help)\\z")) | not)
+         elif $h == "perl" then ($a | any(test("\\A-[acnlpsStTuUwWX]*[eE]\\z|\\A-[vh]\\z|\\A-V(:|\\z)")) | not)
+         elif $h == "php" then ($a | any(test("\\A-[rvhmil]\\z|\\A-r|\\A--(version|help)\\z")) | not)
          elif $h == "lua" then ($a | any(test("\\A-[ev]")) | not)
-         elif ($h | IN("Rscript", "osascript")) then ($a | any(test("\\A-e|\\A--(version|help)")) | not)
+         elif ($h | IN("Rscript", "osascript")) then ($a | any(test("\\A-e|\\A--(version|help)\\z")) | not)
          elif ($h | IN("deno", "swift")) then ($a | length) == 0
          else false end);
 # The files a command writes that its options name: base64, uudecode, patch and curl's -o or
@@ -3689,11 +3701,11 @@ def bash_tracked_writes($segs; $R):
         # script, X='/tmp/scr/a.py x'; python3 $X)
         # (a word with an expansion left in it is wild_pat's, which pins nothing past a blank)
         def wsp: ., (select(test("[ \\t\\n]") and (test("[$`]") | not)) | splits("[ \\t\\n]+") | select(. != ""));
-        ($sx | script_words) as $sw
+        ($sx | script_scan) as $sc | $sc.out as $sw
       | ($seg_epaths
          + (if ($s.head | IN(shells[], "source", ".")) then [$ops[] | wsp | run_word]
             elif ($s.head | test(interp_re)) then
-              if ($sw | length) > 0 then [$sw[] | wsp | run_word] else [($s.ins // [])[] | expand_vars($vars) | rp] end
+              [$sw[] | wsp | run_word] + (if $sc.def then [] else [($s.ins // [])[] | expand_vars($vars) | rp] end)
             else [] end)
          + (if ($s.head | IN(shells[], "source", ".")) and ($ops | length) == 0 then [($s.ins // [])[] | expand_vars($vars) | rp] else [] end)
          + [$sx | runner_files[] | wsp | run_word]
@@ -3726,13 +3738,13 @@ def bash_tracked_writes($segs; $R):
                else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
             else empty end),
            (if ($s.head | test(interp_re)) then
-              (if ($sw | length) > 0 then ($sw[] | wsp | (wpats[], fdw)) else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
+              ($sw[] | wsp | (wpats[], fdw)), (if $sc.def then empty else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
             else empty end),
            ($sx | runner_files[] | fdw),
            # (an interpreter, shell or runner fed by xargs or find -exec runs what it is fed, and
            # one that reads its program from a pipe runs what comes down it: either may be any file)
            (if $s.xargs and (($s.head | test(interp_re)) or ($s.head | IN(shells[], runner_heads[]))) then {p: "", t: ""} else empty end),
-           (if ($s.head | test(interp_re)) and ($s | stdin_prog($sw)) then {p: "", t: ""} else empty end) ]) as $seg_wild
+           (if ($s.head | test(interp_re)) and ($s | stdin_prog($sc)) then {p: "", t: ""} else empty end) ]) as $seg_wild
       # (what it makes: not /dev/null and the like, which no line runs as a program)
       | .made += [($seg_redirs + $seg_made)[] | select((IN(dev_roots[]) or startswith("/dev/fd/")) | not)]
       | .made_trees += $seg_trees

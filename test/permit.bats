@@ -4897,7 +4897,10 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 -m json.tool /tmp/scr/log
 permission|[]|allow local:bash|echo x > /tmp/scr/out; python3 -m pytest tests/
 permission|[]|allow local:bash|npm test > /tmp/scr/log; node --max-old-space-size=4096 scripts/build.js
-permission|[]|allow local:bash|npm test > /tmp/scr/log; ruby -Ilib scripts/x.rb
+# (review 4: past a glued option, -Ilib, the next word may be that cluster's value, so stdin may
+# hold the program, and a pipe may feed it any file the line wrote: it cards)
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|npm test > /tmp/scr/log; ruby -Ilib scripts/x.rb
+permission|[]|allow local:bash|npm test > /tmp/scr/log; ruby scripts/x.rb
 permission|[]|allow local:bash|npm test > /tmp/scr/log; make -sC sub
 permission|[]|allow local:bash|npm test > /tmp/scr/log; go run ./cmd/app
 permission|[]|allow local:bash|go build ./... > /tmp/scr/log; go test ./...
@@ -5070,6 +5073,13 @@ pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy can
 pre-tool|["open-pr"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
 permission|["open-pr"]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
 pre-tool|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; gh pr create --title x --body y
+# ... in any spelling zsh takes, and bash's declare -x PATH[0]= too
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export "path[1]"=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export 'path[1]=/tmp/scr'; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|export path\\[1\\]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|typeset -gx path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|noglob export path[1]=/tmp/scr; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a command line the policy cannot read]|declare -x PATH[0]=/tmp/scr; git push origin cap/x
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|export PATH[1]=/tmp/scr:/x; git log
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|export path[1]=/tmp/scr; npm test
 permission|[]|card commander:elsewhere [a command line the policy cannot read]|local path[1]=/tmp/scr; git log
@@ -5095,9 +5105,23 @@ pre-tool|[]|card commander:elsewhere [a program the line wrote or made executabl
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 -
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 /dev/stdin
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.js; cat /tmp/scr/a.js | node
+# ... and with no word that is surely its script: an option's glued value is not one (perl
+# -Mstrict, ruby -rdate, python3 -Wmodule), nor the word an option may take (node -r ./lib.js);
+# php -a reads its code from stdin; a <<< string or exec < may feed it what the line wrote
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.pl; cat /tmp/scr/a.pl | perl -Mstrict
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.pl; cat /tmp/scr/a.pl | perl -Mstrict
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.rb; cat /tmp/scr/a.rb | ruby -rdate
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 -Wmodule
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cat /tmp/scr/a.py | python3 -u
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.js; cat /tmp/scr/a.js | node -r ./lib.js
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.php; cat /tmp/scr/a.php | php -a
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /dev/stdin <<< "$(cat /tmp/scr/a.py)"
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; exec < /tmp/scr/a.py; python3 -u
 # ... while a question, a runner that finds its own files, and xargs feeding another tool keep
 # their verdicts
 permission|[]|allow local:bash|python3 --version > /tmp/scr/v
+permission|[]|allow local:bash|python3 -VV > /tmp/scr/v
+permission|[]|allow local:bash|perl -v > /tmp/scr/v
 permission|[]|allow local:bash|node --test > /tmp/scr/log
 permission|[]|allow local:bash|python3 -m pytest -q > /tmp/scr/log
 permission|[]|allow local:bash|pytest > /tmp/scr/log

@@ -337,8 +337,10 @@ All the rules live in one file. **First match wins:**
   (`$PATH:tools` is `binools`, `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` before every entry,
   `$PATH[1]` is `/`). An element of an array set past `export`, `local`, `typeset`, `declare`,
   `readonly` or `builtin`, whatever the array, is a command line the policy cannot read
-  (`commander:elsewhere`, and no grant covers it): zsh's `export path[1]=/tmp/scr`, `local
-  path[1]=...` and `export PATH[1,0]=/tmp/scr:` put `/tmp/scr` first. Not covered: `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `NODE_PATH`,
+  (`commander:elsewhere`, and no grant covers it), in any spelling (`"path[1]"=x`,
+  `path\[1\]=x`, past `noglob`): zsh's `export path[1]=/tmp/scr`, `typeset -gx path[1]=...` and
+  `export PATH[1,0]=/tmp/scr:` put `/tmp/scr` first, as bash's `declare -x PATH[0]=/tmp/scr`
+  does. Not covered: `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `NODE_PATH`,
   `ENV`, `IFS`, a pager (git runs one only on a terminal), and npm's `npm_config_script_shell`.
 - **A program the line wrote or made executable** cards `commander:elsewhere` on both hooks:
   `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. Both halves must be on
@@ -385,9 +387,17 @@ All the rules live in one file. **First match wins:**
       line that writes any file (`printf ... > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash`).
       `/dev/null` and the like are not files the line wrote (`node --test test/*.js 2>/dev/null`).
       So may the script of an interpreter, shell or runner fed by `xargs` or `find -exec`
-      (`echo /tmp/scr/a.py | xargs python3`), of an interpreter that reads its program from a pipe
-      (`cat /tmp/scr/a.py | python3`, or `python3 -` or `/dev/stdin` with no file fed in), and a
-      script on another file descriptor (`python3 /dev/fd/3 3< a.py`).
+      (`echo /tmp/scr/a.py | xargs python3`), of an interpreter that may read its program from
+      stdin with no file fed in by `<` (`cat /tmp/scr/a.py | python3`, `python3 -` or
+      `/dev/stdin`, a heredoc or a `<<<` string, `exec < a.py`), and a script on another file
+      descriptor (`python3 /dev/fd/3 3< a.py`). An interpreter may read its program from stdin
+      when no word is surely its script: an option's glued value is not one (`perl -Mstrict`,
+      `ruby -rdate`, `python3 -Wmodule`), nor a word an option may take (`node -r ./lib.js`), and
+      past a glued option the next word may be its value (`ruby -Ilib x.rb` on a line that writes
+      a file cards). Code given on the line or a question is not such a program: python's `-c`,
+      `-m`, `-V` (its options are known, `-Bc` too), and `node -e`, `-p`, `--test`, `ruby -e`,
+      `perl -e` or `-ne`, `php -r`, `lua -e`, `osascript -e`, each spelled alone or past flags
+      that take no value (`php -a` reads its code from stdin).
     - `uv run a.py` runs `a.py`, and so does `uv run` its first word past its options, whatever its
       name (`uv run --script a`, `uv run d`), in `--directory dir` when given.
   - Paths are compared without ASCII case (`A.PY` and `a.py` are one file, as macOS takes them;
