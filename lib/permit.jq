@@ -2464,12 +2464,13 @@ def sm_place:
 # second-mate, rulings.log, config, commander.md, AGENTS.md, ...), a task's (meta.json,
 # claude-settings.json, launch.sh, events.log, grants.json, report.md, ...), a worktree's (.claude,
 # .mcp.json, .git, .agents, .gemini), or a user's (a shell's rc or profile file, .gitconfig, .netrc,
-# a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...).
+# a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...), or a git hook.
 def sm_record_name:
   test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research)(/|$)"; "i")
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
   or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local)(/|$)"; "i")
-  or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i");
+  or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i")
+  or test("(^|/)hooks/(applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|update|proc-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|sendemail-validate|fsmonitor-watchman|p4-[a-z-]+)$"; "i");
 # One command of a line the second mate may judge, by its kind alone (where its paths lead is
 # second_mate_may_judge's to check): a cd, pushd or popd (where it leads is checked apart); otherwise
 # one the local rule passes, run in the worktree with every path, redirect, unresolved word ($X,

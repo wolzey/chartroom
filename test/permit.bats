@@ -2422,6 +2422,7 @@ EOF
     'cd "$X" && echo "alias ls=rm" >> .zshrc'
     'cd "$X" && printf "[alias]\n" >> .gitconfig'
     'echo x >> "$X/.bashrc"'
+    'T=$(git rev-parse --git-common-dir); cp /tmp/sm-scratch/h "$T/hooks/pre-commit"'
     # a program off the second mate's safe list: a git that writes, a script by its path, inline code
     'S=$(mktemp -d); git clone -q '"$WT"' "$S/repo"'
     'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
