@@ -60,11 +60,14 @@ quiet_task() {
 count() { grep -cF -- "$1" <<<"$output" || true; } # <text>: lines of the last run's output holding it
 # Run outside this process tree, as the second mate's daemon or the commander's terminal would (a
 # test run inside a crew worker would otherwise be refused as that worker).
+# Each call's files have a name no other call has (a reused name would hand back that call's
+# output and status while this one still runs); its status is moved into place whole.
 as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+  local o i rc
+  o="$(mktemp "$BATS_TEST_TMPDIR/commander.XXXXXX")"
+  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc.tmp"; mv -f "$o.rc.tmp" "$o.rc" ) 3>&- & )
+  for i in $(seq 1 300); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  cat "$o.out" 2>/dev/null; rc="$(cat "$o.rc" 2>/dev/null || true)"; return "${rc:-1}"
 }
 escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
 # The cursor's inode: each watch writes the cursor anew (a temp file moved over it) in its first round.
