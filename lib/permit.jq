@@ -517,7 +517,7 @@ def is_redirect: test("^[0-9]*[<>]");
 # Precommand wrappers and modifiers (zsh's noglob and nocorrect among them), and the shell's
 # words that a command follows; the command is the first word past them and their flags.
 def keyword_heads: ["do","then","else","elif","if","while","until","!"];
-def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","gtime","timeout","setsid","xargs","caffeinate","gtimeout","noglob","nocorrect","stdbuf","arch","script","flock","watch","parallel","ionice","chrt","taskset","unbuffer","rlwrap","strace","ltrace","dtrace"] + keyword_heads;
+def wrappers: ["sudo","doas","exec","command","builtin","env","nohup","nice","time","timeout","setsid","xargs","caffeinate","gtimeout","noglob","nocorrect","stdbuf"] + keyword_heads;
 # A wrapper's options that take a value: v, its short ones (the rest of the word, or else the next
 # word: nice -n 5, nice -n5, timeout -sKILL 5); ov, short ones whose value is only ever glued
 # (xargs -i{}); lv, its long ones (--signal KILL, --signal=KILL), or a prefix of one, which getopt
@@ -531,7 +531,7 @@ def wrap_opts($h):
   elif $h == "doas" then {v: ["u", "C"]}
   elif $h == "stdbuf" then {v: ["i", "o", "e"], lv: ["--input", "--output", "--error"]}
   elif $h == "caffeinate" then {v: ["t", "w"]}
-  elif ($h | IN("time", "gtime")) then {v: ["f", "o"], lv: ["--format", "--output"]}
+  elif $h == "time" then {v: ["f", "o"], lv: ["--format", "--output"]}
   elif $h == "exec" then {v: ["a"]}
   elif $h == "xargs" then {v: ["a", "E", "I", "L", "n", "P", "d", "s", "J", "R", "S"], ov: ["e", "i", "l"],
     lv: ["--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var"]}
