@@ -2951,6 +2951,8 @@ unread_card() {
     # is no write target or cd operand)
     "card commander:elsewhere" 'gh run view 1 --web > "$(mktemp)"'
     "card commander:elsewhere" 'echo "${X:-none}" > "$(mktemp)"'
+    "card commander:elsewhere" 'printf '"'%s\\n'"' "${X:-none}" > "$(mktemp)"'
+    "card commander:elsewhere" 'CHARTROOM_HOME=/h bats test/x.bats > "$(mktemp)"'
     "card commander:elsewhere" "printf 'x\\ty\\n' > \"\$(mktemp)\""
     # a gh read in a fresh temp directory
     "card commander:unlisted" 'cd "$(mktemp -d /tmp/sm-scratch/d.XXXXXX)" && gh run view 12345 --log'
@@ -3120,6 +3122,24 @@ unread_card() {
     "sets BROWSER, a browser, pager or editor" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { BROWSER=/tmp/sm-scratch/b.sh gh run view 1 --web; }\nEOF\nbats "$S/t.bats"'
     "names a secret or credential" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { cat /u/me/keys/id_ed25519 > /tmp/sm-scratch/k; }\nEOF\nbats "$S/t.bats"'
     "writes or moves into \${OUT:=/u/me/bin}/git" 'mv a.txt "${OUT:=/u/me/bin}/git"; echo "$(date)"'
+    # the operator one assignment away: a value the line gives a variable through one, a loop's
+    # value, printf -v, or a ${D:=...} that assigns one; and a write target carried by a flag
+    "gives a variable a value a parameter operator decides (\${HOME:-/u/me}/bin)" 'for d in "${HOME:-/u/me}/bin"; do cp /tmp/sm-scratch/git "$d/git"; done'
+    "gives a variable a value a parameter operator decides (D=\${CHARTROOM_HOME:?})" 'D="${CHARTROOM_HOME:?}"; cd "$D"; echo "{}" > todo.md'
+    "gives a variable a value a parameter operator decides (D=\${HOME:-/u/me})" 'export D="${HOME:-/u/me}"; cd "$D"; echo "{}" > todo.md'
+    "gives a variable a value a parameter operator decides (\${HOME:-/u/me}/bin)" 'printf -v D '"'%s'"' "${HOME:-/u/me}/bin"; cp /tmp/sm-scratch/git "$D/git"; echo "$(date)"'
+    "gives a variable a value a parameter operator decides (\${D:=/u/me/bin})" ': "${D:=/u/me/bin}"; cp /tmp/sm-scratch/git "$D/git"; echo "$(date)"'
+    "writes or moves into \${HOME:-/u/me}/bin/git" 'D="${HOME:-/u/me}/bin"; cp /tmp/sm-scratch/git "$D/git"; echo "$(date)"'
+    "writes or moves into \${HOME:-/u/me}/bin," 'tar -xf /tmp/sm-scratch/a.tar -C "${HOME:-/u/me}/bin"; echo "$(date)"'
+    "writes or moves into \${HOME:-/u/me}/bin," 'cp -t "${HOME:-/u/me}/bin" /tmp/sm-scratch/git; echo "$(date)"'
+    "writes or moves into \${HOME:-/u/me}/bin," 'cp --target-directory="${HOME:-/u/me}/bin" /tmp/sm-scratch/git; echo "$(date)"'
+    # gh's browser through its config: GH_CONFIG_DIR, XDG_CONFIG_HOME or HOME
+    "sets GH_CONFIG_DIR, a browser, pager or editor" 'GH_CONFIG_DIR=/tmp/sm-scratch/cfg gh run view 1 --web > "$(mktemp)"'
+    "sets XDG_CONFIG_HOME, a browser, pager or editor" 'XDG_CONFIG_HOME=/tmp/sm-scratch gh run view 1 --web > "$(mktemp)"'
+    "sets HOME, a browser, pager or editor" 'HOME=/tmp/sm-scratch gh run view 1 --web > "$(mktemp)"'
+    # a record one level below the home: the second mate's own files, a task's messages
+    "names audit.ndjson where" 'cd "$(cat /tmp/sm-scratch/d)"; echo "{}" >> audit.ndjson'
+    "names messages/7.md where" 'cd "$(cat /tmp/sm-scratch/d)"; echo "hi" > messages/7.md'
     "names .git/info/exclude where" 'cd "$X"; echo '"'*.log'"' >> .git/info/exclude'
     "names \$(echo ~)/.config/gh/hosts.yml where" 'cat "$(echo ~)/.config/gh/hosts.yml" > /tmp/sm-scratch/k'
     # (a write operand holding a substitution with blanks counts as a write the line cannot place)
@@ -3252,21 +3272,27 @@ def second_mate_may_judge_real($q; $cmd; $segs; $tw; $m; $R):/' "$REPO_ROOT/lib/
   [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
 }
 
-@test "second mate: every name chartroom writes under its home and permits/ is refused by a bare name after a cd the line cannot follow" {
+@test "second mate: every name chartroom writes below its home is refused by a bare name after a cd the line cannot follow" {
   local roots names r cid n
-  # 1. From the source: every literal name chartroom joins to its home or to the permits root, as
-  #    "$CR_HOME/NAME", "$CR_HOME"/NAME or printf '%s/NAME' "$CR_HOME" (and ${1:-$CR_HOME},
-  #    permit_root, permit_tdir, $CHARTROOM_HOME). A name ending in - is the stem of one built at
+  # 1. From the source: every literal path part chartroom joins below its home: after $CR_HOME
+  #    (also quoted, or as ${X:-$CR_HOME}), $CHARTROOM_HOME, or a helper that prints a path in the
+  #    home (name() { printf '%s/...' "$CR_HOME"; }, and tdir, permit_root, permit_tdir), written
+  #    "$ROOT/a/$x/b" or printf '%s/a/%s/b' "$ROOT". A name ending in - is the stem of one built at
   #    run time (p-*.json, .watch-cursor.client-<id>): its full forms are added below.
-  roots='\$CR_HOME|\$\{CR_HOME\}|\$CHARTROOM_HOME|\$\{CHARTROOM_HOME\}|\$\{[A-Za-z0-9_]+:-\$CR_HOME\}|\$\(permit_root\)|\$\(permit_tdir [^)]*\)'
+  local src=("$REPO_ROOT/bin/chartroom" "$REPO_ROOT"/lib/*.sh) home helpers
+  home='\$CR_HOME|\$\{CR_HOME\}|\$CHARTROOM_HOME|\$\{CHARTROOM_HOME\}|\$\{[A-Za-z0-9_]+:-\$CR_HOME\}'
+  helpers="$(grep -ohE "^[a-z_]+\(\) \{ printf '%s/[^']*' \"(${home}|\\\$\((tdir|permit_root|permit_tdir)[^)]*\))" "${src[@]}" \
+    | sed -E 's/\(\).*//' | sort -u | paste -sd'|' -)"
+  [[ "|$helpers|" == *"|second_mate_dir|"* && "|$helpers|" == *"|tdir|"* ]] || { echo "the helper scan lost a root: $helpers"; false; }
+  roots="${home}|\\\$\\((${helpers})( [^)]*)?\\)"
   names="$(
-    { grep -ohE "(${roots})\"?/[.A-Za-z0-9_-]+" "$REPO_ROOT/bin/chartroom" "$REPO_ROOT"/lib/*.sh | sed -E 's#^.*/##'
-      grep -ohE "printf '%s/[.A-Za-z0-9_-]+[^']*' \"(${roots})" "$REPO_ROOT/bin/chartroom" "$REPO_ROOT"/lib/*.sh \
-        | sed -E "s#^printf '%s/([.A-Za-z0-9_-]+).*#\1#"
-    } | grep -vE '^\.+$|^-|-$'
+    { grep -ohE "(${roots})\"?(/[^/\"' ;|&)]+)+" "${src[@]}" | sed -E 's#^[^/]*/##'
+      grep -ohE "printf '%s(/[^/']+)+' \"(${roots})" "${src[@]}" | sed -E "s#^printf '%s/([^']*)'.*#\1#"
+    } | tr '/' '\n' | grep -E '^[.A-Za-z0-9_-]+$' | grep -vE '^\.+$|^-|-$'
   )"
   # the source has these as literals; a sanity floor, so a broken grep cannot pass the test
-  for n in permits tasks worktrees relays usage focus.json rulings.ndjson .live-ruling-rules.json grants.json always.ndjson; do
+  for n in permits tasks worktrees relays usage focus.json rulings.ndjson .live-ruling-rules.json grants.json always.ndjson \
+    events.spool audit.ndjson heartbeat.json messages; do
     grep -qxF -- "$n" <<<"$names" || { echo "the source scan lost $n"; false; }
   done
   # the card files, whose names lib/permit.sh builds from the card's id (see its header)
@@ -3284,6 +3310,7 @@ def second_mate_may_judge_real($q; $cmd; $segs; $tw; $m; $R):/' "$REPO_ROOT/lib/
   names+=$'\n'"$(cd "$CHARTROOM_HOME" && find . -mindepth 1 -maxdepth 1 | sed 's#^\./##')"
   names+=$'\n'"$(cd "$CHARTROOM_HOME/permits" && find . -mindepth 1 -maxdepth 1 -type f | sed 's#^\./##')"
   names+=$'\n'"$(cd "$CHARTROOM_HOME/permits" && find . -mindepth 2 | sed -E 's#^\./[^/]+/##')"
+  names+=$'\n'"$(cd "$CHARTROOM_HOME/tasks" && find . -mindepth 2 -maxdepth 2 | sed -E 's#^\./[^/]+/##')"
   # 3. Each, as a bare name after a cd the line cannot follow, is refused by the second mate's check
   #    (one jq for all; a name is listed if it is judged).
   sort -u <<<"$names" | grep -v '^$' >"$BATS_TEST_TMPDIR/names"
@@ -3297,7 +3324,7 @@ def second_mate_may_judge_real($q; $cmd; $segs; $tw; $m; $R):/' "$REPO_ROOT/lib/
   run bash -c 'paste "$1" "$2" | awk -F"\t" "\$2 != \"false\" {print \$1}"' _ "$BATS_TEST_TMPDIR/names" "$BATS_TEST_TMPDIR/ok"
   [ -z "$output" ] || { echo "judged as a bare name after a lost cd: $output"; false; }
   # (and each name was asked about: the names are many, so a short list means the scan broke)
-  [ "$(wc -l <"$BATS_TEST_TMPDIR/names")" -ge 40 ]
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/names")" -ge 80 ]
 }
 
 @test "policy: a substituted, globbed or = word naming the command or its verb is unread; a runner's inline code and npm run by node are read as if run directly" {
