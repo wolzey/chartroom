@@ -424,9 +424,10 @@ node_ingest() { # <events|files|permits|asks|bundle>
       # A typed card from the device's worker. `for` is this home's offset of the event line
       # the card was posted for, never the offset the device computed. A line that is not here
       # yet is refused so the device retries, even when the card is already here. A later push
-      # of the same card updates that link. An empty for_line does not clear one. A new card
-      # is inserted once.
-      local card qid line off for_id bytes posted have
+      # of the same card updates that link. When that link moves, a withdraw recorded via ask
+      # is cleared so the card is open on the new ask. An empty for_line does not clear a link
+      # or a withdraw. A new card is inserted once.
+      local card qid line off for_id bytes posted have ans
       card="$(jq -c 'if (.card | type) == "object" then .card else empty end' <<<"$in")"
       [[ -n "$card" ]] || fleet_fail 2 "a typed ask card is needed"
       bytes="$(printf '%s' "$card" | wc -c | tr -d ' ')"
@@ -451,6 +452,10 @@ node_ingest() { # <events|files|permits|asks|bundle>
           if [[ "$have" != "$for_id" ]]; then
             posted="$(jq -c --arg f "$for_id" '.for = $f' <<<"$posted")"
             ask_card_write "$qid" "$posted" || fleet_fail 2 "the card could not be kept"
+            ans="$(ask_answer_get "$qid" || true)"
+            if [[ -n "$ans" ]] && jq -e '.withdrawn == true and .via == "ask"' >/dev/null <<<"$ans"; then
+              ask_answer_clear "$qid" || fleet_fail 2 "the card could not be kept"
+            fi
           fi
         fi
         jq -cn '{ok: true, kept: false}'

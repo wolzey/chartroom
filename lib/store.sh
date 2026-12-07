@@ -250,6 +250,11 @@ store_doc_list() { # <kind> [id]: its docs, one JSON line each, oldest first; no
   store_uid_of; [[ -n "$STORE_UID" ]] || return 0
   store_py doc-list "${STORE_HOME_ARGS[@]}" --kind "$1" ${2:+--id "$2"} || die "could not read the store (${STORE_DB:-$CR_DB})"
 }
+store_doc_delete() { # <kind> <id>: drop one doc; a missing row is already gone
+  store_home_ensure
+  store_py doc-delete "${STORE_HOME_ARGS[@]}" --kind "$1" --id "$2" || return 1
+  store_stamp
+}
 store_meta_set_json() { # <id> <key> <json value | "">: "" takes the key out
   if [[ -z "$3" ]]; then store_py meta-set "${STORE_HOME_ARGS[@]}" --id "$1" --key "$2" --delete || exit 1
   else store_py meta-set "${STORE_HOME_ARGS[@]}" --id "$1" --key "$2" --json "$3" || exit 1; fi

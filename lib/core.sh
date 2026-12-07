@@ -342,8 +342,9 @@ meta_set_json() { # <id> <key> <json value | "">
 # After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
 # (lib/ask.sh). A newer ask re-links a worker card posted after the earlier ask, and
 # withdraws one posted at or before it, with a warning, recorded via ask. A done
-# retires a worker's open typed card that is not this done's own ask, warns, and records
-# that as superseded by the done, not via xo. A steer withdraws a worker's typed card
+# re-links a worker card posted after the ask it is on, and withdraws one posted at or
+# before that ask, one with no recorded place, and one with no link. The worker is warned,
+# and that record is superseded by the done, not via xo. A steer withdraws a worker's typed card
 # linked to a strictly earlier ask, recorded via steer. A sibling on the answered card's ask stays open. A
 # dispatch by itself, a nudge, a comment and a progress line do not. A failure there is
 # warned and the event stands: the hook never writes another event.

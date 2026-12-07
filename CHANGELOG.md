@@ -160,10 +160,11 @@ are stable from 0.1.0.
   superseded by that steer. The card leaves the desk and no longer blocks Accept.
 - A dispatch line leaves the open cards in place. When the worker posts a new typed ask
   after a dispatch, the older open worker card is superseded by the new one, recorded via
-  dispatch. When the same task logs done, a worker's open typed card is superseded unless
-  it is linked to that done. The worker is warned, and that record is superseded by the
-  done, not via xo. A card posted from outside the worker stays open. The record names the
-  done or the new ask.
+  dispatch. When the same task logs done, a worker card posted after the ask it is on is
+  re-linked onto that done and stays open. A worker card posted at or before that ask, a
+  card with no recorded place, and a worker card with no link are withdrawn. The worker is
+  warned, and that record is superseded by the done, not via xo. A card posted from outside
+  the worker stays open. The record names the done or the new ask.
 - A worker's card records the ask still open when it was posted, and where the events log
   ended. A card posted after the last ask binds to the next one by that place in the log,
   even when progress or waiting lines sit between. A progress line never drops a card. A
@@ -182,7 +183,8 @@ are stable from 0.1.0.
   when it is linked to that review's current ask, and that hidden card does not block the
   parent's Accept. A worker's typed card with no link yet waits 60 seconds before a push,
   or until its event links it. When a device card's link changes, the guest pushes it
-  again, and the brain updates that card's link.
+  again, and the brain updates that card's link. A withdraw recorded via ask is cleared
+  when that link moves.
 - Answering the last open card on a live row marks that row sent. Answering one while
   another card on the same ask is still open leaves the row on the card that is still open.
   Answering the card on a task in review records that card and leaves the review row up.
@@ -520,8 +522,10 @@ are stable from 0.1.0.
   is warned, and the record is via ask. Answering it keeps that row sent.
   A steer withdraws a worker card linked to a strictly earlier ask, recorded via steer. A
   new typed ask after a dispatch supersedes the older worker card, recorded via dispatch.
-  Done withdraws a worker card that is not that done, and warns. Close withdraws an open
-  typed card.
+  Done re-links a worker card posted after the ask it is on, and withdraws one posted at
+  or before that ask, one with no recorded place, and one with no link, and warns. A device
+  re-push that moves a card's link clears a withdraw recorded via ask. Close withdraws an
+  open typed card.
   Approving a typed approve card records the approval. A worker cannot post a typed card, positional
   or JSON, on another task or the inbox, and the card's own `asked_by` is ignored. A word in
   parentheses inside an option stays in that option. An explicit decision class other than plan is

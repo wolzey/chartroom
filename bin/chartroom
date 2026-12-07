@@ -500,6 +500,7 @@ brief_report_steps() { # <id>
      CHARTROOM_HOME=$CR_HOME $CR_BIN ask $id do|choose|approve|read|open "<the ask>"
      CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
    For example: \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\` then \`$CR_BIN event $id blocked --needs human "..."\`.
+   The card belongs to the event logged next. If an earlier ask is still open, that card is re-linked onto the event logged next, including a done, and it stays until it is answered or withdrawn.
    \`choose\` needs at least two \`--option\` labels (mark one \`--recommended\`; \`--note\` on an option asks for a short note). \`open\` needs \`--why "<reason>"\`. \`--returns output\` asks them to paste a result after Done it. A worker asks only on its own task.
    Flags on the event, after the kind: \`decision --class plan|product|scope|authority|risk|technical\`, \`blocked\` or \`failed --needs human|crew\`, \`waiting --on ci|review|release|outside|crew\`, \`progress --phase <phase>\` (shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating, report-ready). The line format is unchanged.
    The commander reads your headline as a card in their app, often on a phone. Write it as one

@@ -431,6 +431,14 @@ ask_answer_set() { # <id> <record>
   printf '%s\n' "$2" >"$f.tmp" && mv "$f.tmp" "$f"
 }
 
+# Drop the recorded answer so the card is open again. A device re-push that moves the
+# link uses this for a withdraw recorded via ask. It writes no event.
+ask_answer_clear() { # <id>
+  if [[ "$(ask_place "$1")" == db ]]; then store_doc_delete answer "$1" || return 1
+  else rm -f "$(ask_answer_file "$1")"; fi
+  stamp_changed
+}
+
 # Every answer kept, {card id: answer}: the files and the store's.
 answers_json() {
   local d afiles=() st; d="$(ask_dir)"
@@ -880,7 +888,7 @@ accept_guard_cards() { # <task> [cards_json]
   events_path "$task" || { printf '%s\n' "$cards"; return 0; }
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || { printf '%s\n' "$cards"; return 0; }
-  off="$(awk '
+  off="$(LC_ALL=C awk '
     { if ($2 == "done:") at = pos; pos += length($0) + 1 }
     END { if (at != "") print at }
   ' "$f")"
@@ -905,7 +913,7 @@ ask_settle_done_reads() { # <task>
   events_path "$task" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  off="$(awk '
+  off="$(LC_ALL=C awk '
     { if ($2 == "done:") at = pos; pos += length($0) + 1 }
     END { if (at != "") print at }
   ' "$f")"
@@ -995,7 +1003,7 @@ ask_supersede_on_steer() { # <task>
   events_path "$task" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  soff="$(awk '
+  soff="$(LC_ALL=C awk '
     { if ($2 == "steered:") at = pos; pos += length($0) + 1 }
     END { if (at != "") print at }
   ' "$f")"
@@ -1033,15 +1041,18 @@ ask_supersede_on_steer() { # <task>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# A done retires a worker's open typed card that is not this done's own ask. The record
-# names the done and is not via xo. The worker sees a warning on this event's stderr.
-# It is not an answer. Bind runs first, so an unlinked card that this done takes stays.
-# A card already stamped onto an earlier ask does not move here, so this retires it.
-# The review row does not fold it. A card posted from outside the worker stays. A
-# progress line does not come through here.
+# A done re-links a worker card posted after the ask it is on (its log_off is past that
+# ask's offset) onto this done. It does not withdraw that card, and it does not warn.
+# A worker card linked to an earlier ask that was posted at or before that ask, or that
+# has no log_off, is withdrawn. So is a worker card with no link. The worker is warned,
+# and the record is via done. It is not an answer. Bind runs first, so an unlinked card
+# that this done takes stays. A card posted from outside the worker stays. A progress
+# line does not come through here. The review row does not fold a card linked to the done.
 ask_supersede_on_done() { # <task> <ev-id>
-  local task="$1" evid="$2" cards card id by linked
+  local task="$1" evid="$2" cards card id by linked foroff thisoff loff
   [[ "$evid" == ev-${task}-* ]] || return 0
+  thisoff="${evid##*-}"
+  [[ "$thisoff" =~ ^[0-9]+$ ]] || return 0
   cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r card; do
     [[ -n "$card" ]] || continue
@@ -1050,6 +1061,17 @@ ask_supersede_on_done() { # <task> <ev-id>
     [[ "$by" == worker ]] || continue
     linked="$(jq -r '.for // empty' <<<"$card")"
     [[ "$linked" == "$evid" ]] && continue
+    if [[ "$linked" == ev-${task}-* ]]; then
+      foroff="${linked##*-}"
+      if [[ "$foroff" =~ ^[0-9]+$ ]] && (( foroff < thisoff )); then
+        loff="$(jq -r '.log_off // empty' <<<"$card")"
+        if [[ "$loff" =~ ^[0-9]+$ ]] && (( loff > foroff )); then
+          card="$(jq -c --arg evid "$evid" '.for = $evid' <<<"$card")"
+          ask_card_write "$id" "$card" || return 1
+          continue
+        fi
+      fi
+    fi
     warn "$id was superseded by the done $evid"
     ask_withdraw "$id" --via "done" "superseded by the done $evid" >/dev/null || return 1
   done < <(jq -c '.[]' <<<"$cards")
@@ -1099,7 +1121,7 @@ ask_supersede_after_dispatch() { # <task> <new-id>
   events_path "$task" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  doff="$(awk '
+  doff="$(LC_ALL=C awk '
     { if ($2 == "note:" && $3 == "dispatched") at = pos; pos += length($0) + 1 }
     END { if (at != "") print at }
   ' "$f")"
@@ -1123,12 +1145,12 @@ ask_supersede_after_dispatch() { # <task> <new-id>
 # Called from log_event after the line is kept, and from a forwarded line (log_event_line).
 # An ask (including done) binds an open card that was posted for it, by log position.
 # A newer ask re-links a worker card posted after the earlier ask, and withdraws one
-# posted at or before it. A done instead
-# retires a worker's open typed card that is not this done's own ask, and warns. Close
-# withdraws every open typed card. A steer withdraws a worker's typed card linked to a
-# strictly earlier ask, not a sibling on the answered card's ask, and that withdraw is
-# not an answer. A dispatch by itself, a nudge, a comment and a progress line do not
-# settle one. The hook writes no event.
+# posted at or before it. A done re-links the same way onto that done, and withdraws the
+# rest (posted at or before the ask, no recorded place, or no link) with a warning,
+# recorded via done. Close withdraws every open typed card. A steer withdraws a worker's
+# typed card linked to a strictly earlier ask, not a sibling on the answered card's ask,
+# and that withdraw is not an answer. A dispatch by itself, a nudge, a comment and a
+# progress line do not settle one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -1158,7 +1180,7 @@ ask_line_off() { # <task> <line>
   events_path "$1" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" && -n "$line" ]] || return 0
-  awk -v exact="$line" -v suffix="${line:20}" '
+  LC_ALL=C awk -v exact="$line" -v suffix="${line:20}" '
     {
       if ($0 == exact || (length(suffix) > 0 && substr($0, 21) == suffix)) at = pos
       pos += length($0) + 1

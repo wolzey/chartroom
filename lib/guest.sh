@@ -590,7 +590,7 @@ guest_push_task() { # <home> <id>
     if [[ "$byte" == ev-"$id"-* ]]; then
       byte="${byte##*-}"
       if [[ "$byte" =~ ^[0-9]+$ && -f "$(guest_log_file "$g" "$id")" ]]; then
-        lno="$(awk -v target="$byte" 'BEGIN { n = 1 } { if (pos + 0 >= target + 0) { print n; exit } pos += length($0) + 1; n++ }' "$(guest_log_file "$g" "$id")")"
+        lno="$(LC_ALL=C awk -v target="$byte" 'BEGIN { n = 1 } { if (pos + 0 >= target + 0) { print n; exit } pos += length($0) + 1; n++ }' "$(guest_log_file "$g" "$id")")"
         [[ "$lno" =~ ^[0-9]+$ && "$lno" -le "$off" ]] || continue
         fline="$(tail -c +"$((byte + 1))" "$(guest_log_file "$g" "$id")" | head -n 1)"
       fi

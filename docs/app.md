@@ -85,9 +85,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     shares the answered card's ask stays open. The record says superseded by that steer. The card
     leaves the desk and no longer blocks Accept.
   - When the worker posts a new typed ask after a dispatch, the older open worker card is
-    superseded by the new one, recorded via dispatch. When the same task logs done, a worker's open typed card is
-    superseded unless it is linked to that done. The worker is warned, and that record is
-    superseded by the done, not via xo. A card posted from outside the worker stays open.
+    superseded by the new one, recorded via dispatch. When the same task logs done, a worker
+    card posted after the ask it is on is re-linked onto that done and stays open. A worker
+    card posted at or before that ask, a card with no recorded place, and a worker card with
+    no link are withdrawn. The worker is warned, and that record is superseded by the done,
+    not via xo. A card posted from outside the worker stays open.
   - A worker's card records the ask still open when it was posted, and where the events log
     ended. A card posted after the last ask binds to the next one by that place in the log,
     even when progress or waiting lines sit between. A progress line never drops a card. A
@@ -109,7 +111,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     permission card carries the one folded card.
   - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
     links it. When a device card's link changes, the guest pushes it again, and the brain
-    updates that card's link. A progress report or a waiting line leaves the question and
+    updates that card's link. A withdraw recorded via ask is cleared when that link moves.
+    A progress report or a waiting line leaves the question and
     the one folded card on the row while the task is still decision, blocked or failed.
   - Answering the last open card on a live row marks that row sent. Answering one while another
     card on the same ask is still open leaves the row on the card that is still open. Answering

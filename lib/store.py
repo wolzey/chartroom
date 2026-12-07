@@ -811,6 +811,18 @@ def doc_put(conn, home, kind, did, doc, mode):
                          "ON CONFLICT(hid, kind, id) DO UPDATE SET doc = excluded.doc, at = excluded.at", (hid, kind, did, text, at))
 
 
+def doc_delete(conn, home, kind, did):
+    """Remove one doc. A missing row is already gone."""
+    doc_check(kind, did)
+    if conn is None:
+        return
+    with Tx(conn):
+        hid = home.hid(conn)
+        if hid is None:
+            return
+        conn.execute("DELETE FROM docs WHERE hid = ? AND kind = ? AND id = ?", (hid, kind, did))
+
+
 def doc_list(conn, home, kind, did=None):
     """The kind's docs, one JSON line each, oldest first (by at, then by when they were written)."""
     if conn is None:
@@ -1179,6 +1191,9 @@ def main(argv):
         if mode not in ("upsert", "insert"):
             raise Fail("doc-put: --mode upsert or insert")
         doc_put(connect(True), home, opts.get("kind", ""), opts.get("id", ""), opts.get("json", ""), mode)
+        return 0
+    if cmd == "doc-delete":
+        doc_delete(connect(True), home, opts.get("kind", ""), opts.get("id", ""))
         return 0
     if cmd == "doc-list":
         doc_check(opts.get("kind", ""), opts.get("id", "x"))
