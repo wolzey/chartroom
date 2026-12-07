@@ -156,14 +156,19 @@ def declared_answer($card):
 def with_answered($card):
   if ($card.answer.at // null) == null then .
   else .answered_at = $card.answer.at | .controls = [] | .sent = true end;
+# A card is typed when it carries a type, or any question does. Mixed questions leave
+# the card's own type unset and still count.
+def card_typed:
+  .type != null or any(.questions[]?; .type != null);
 # Oldest unanswered card, or the last one when every card is answered.
 def primary_card:
   (sort_by([.asked_at // "", .id // ""])) as $cs
   | ([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1];
 def fold_questions:
   [.[] | . as $c | ($c.questions // [])[]
-    | . + {card: $c.id}
-    | if ($c.answer.at // null) == null then . else .answered_at = $c.answer.at end];
+    | . + {card: $c.id, controls: controls(.type; ((.options // []) | opt_pub))}
+    | if ($c.answer.at // null) == null then .
+      else .answered_at = $c.answer.at | .controls = [] end];
 
 . as $in
 | ($in.answers // {}) as $answers
@@ -259,7 +264,9 @@ def fold_questions:
 # non-read, or the first open card when every one is a read. A live row folds at most
 # one card, the one linked to its current ask (the oldest still open, or the last when
 # every one is answered). On that row the group, and kind where the app keys on it,
-# come from the declared type. An untyped review row still guesses. Answering a live
+# come from the declared type. Questions of different types leave the card's type unset.
+# The row's answer is the first question's, and each question carries its own controls.
+# An untyped review row still guesses. Answering a live
 # row marks it sent. Any other open, non-withdrawn card on that task is its own item,
 # so it keeps its own returns and its option order. An inbox card is its own item even
 # when it names a task. A card linked to the current ask of a task whose row is not on
@@ -274,7 +281,7 @@ def fold_questions:
        else ($ask.line | askline) end) as $raw
     | (if $ask == null then null else $ask.id end) as $ask_id
     | (if $ask_id == null then []
-       else [$in.cards[]? | select(.inbox != true and .task == $t.id and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
+       else [$in.cards[]? | select(.inbox != true and .task == $t.id and card_typed and .for == $ask_id and ((.answer.withdrawn // false) | not))]
          | sort_by([.asked_at // "", .id // ""])
        end) as $linked
     | (if $t.status == "review" or ($linked | length) == 0 then {decl: false, card: null, cards: [], ty: null}
@@ -333,7 +340,7 @@ def fold_questions:
         (($by_id[$p.task].ask.id) // null) as $ask_id
         | (if $ask_id == null then []
            else [$in.cards[]?
-             | select(.inbox != true and .task == $p.task and .type != null and .for == $ask_id and ((.answer.withdrawn // false) | not))]
+             | select(.inbox != true and .task == $p.task and card_typed and .for == $ask_id and ((.answer.withdrawn // false) | not))]
              | sort_by([.asked_at // "", .id // ""])
            end) as $linked
         | if ($linked | length) == 0 then {item: $p, fold: []}
@@ -373,10 +380,12 @@ def fold_questions:
        group: (if $c.type == null or $k == "round" then "decide" else group_of($c.type) end),
        ref: .id, card: .id, title, project, task, initiative, at: .asked_at,
        asked_by: (.asked_by // null), for: (.for // null),
-       round, context, questions,
+       round, context,
+       questions: [($c.questions // [])[]
+         | . + {controls: (if ($c.answer.at // null) == null then controls(.type; ((.options // []) | opt_pub)) else [] end)}],
        summary: (.context // (if (.questions | length) == 1 then .questions[0].context else null end)),
        breaking: false, held: false,
-       answer: (if $c.type == null then null else (declared_answer($c) | with_answered($c)) end)}
+       answer: (if ($c | card_typed) then (declared_answer($c) | with_answered($c)) else null end)}
     | if .answer == null then del(.answer) else . end] as $desk_cards
 | [$in.inbox.waiting[]? | select(.short_id != null)
     | select((route_inbox).route == "desk")

@@ -353,6 +353,7 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A device card pushed before its done stays open when a later push binds it to that same done. A withdraw recorded via done is cleared only when the new link is the event that note names. A device card is rebuilt as that task's worker before it is kept: another task, the inbox, another poster, a card that does not normalize, or a secret is refused. One JSON card may carry questions of different types, each with its own controls. A worker may withdraw a card only on its own task.
 - A line in `tasks/<id>/asks.spool` is rebuilt as that task's worker. A line that names another task, the inbox, or another poster is skipped and logged. A typed card linked to a row's current ask is one item on the board and in `chartroom todo`, as it is in the app. A plan-gate brief tells the worker to log `decision --class plan` with the words "plan ready for approval".
 - A card that cannot be written says so, instead of exiting as if it were kept. A worker that cannot write the questions folder leaves the card in `tasks/<id>/asks.spool`, and the watch takes it in. A card posted from outside the worker stays on the desk when it is linked to a cold review's current ask, and it blocks Accept. A device card whose id already belongs to a different card is refused, and the device posts that card under a new id.
 - Three more ways a worker could run a push, publish or a fetched package with no card, all live on main

@@ -206,7 +206,8 @@ now as $now
      | (([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1]).id;
    def linked($tid; $ask):
      [$inbox.cards[]?
-       | select(.inbox != true and (.task // "") == $tid and .type != null
+       | select(.inbox != true and (.task // "") == $tid
+           and (.type != null or any(.questions[]?; .type != null))
            and (.for // "") == $ask and ((.answer.withdrawn // false) | not))];
    ([$tasks[]
       | select(.lane == "needs_you" and (app_task_status != "review") and ((.ask_id // "") != ""))

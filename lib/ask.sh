@@ -46,8 +46,8 @@ usage: chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
        chartroom ask withdraw <q-id> [reason]       the XO no longer needs it
        chartroom ask list [--all] [--json]          open cards (--all: answered ones too)
        chartroom ask show <id> [--json]
-A typed ask is a card with one type. Questions that carry a type must share that one type,
-and it becomes the card's type. Mixed types are refused: post one card per type. choose
+A typed ask names how it is answered. Questions that share one type make that the card's
+type. Questions of different types stay on one card, each with its own type. choose
 needs at least two --option labels
 (mark one --recommended; --note on an option asks for a short note with that button). open
 needs --why. --returns output asks for a paste after Done it. A worker posts only on its own
@@ -57,9 +57,9 @@ A card (JSON):
    "returns": "output", "round": {"n": 1, "of": 3},
    "questions": [{"text": "...", "type": "do|choose|approve|read|open", "context": "...", "why": "...",
                   "options": ["a", {"label": "b", "detail": "...", "note": true}], "recommended": 0}]}
-  (recommended: an option's 0-based index or its label; questions that carry a type share one
-   type, which becomes the card's type; post one card per type; a question with no type is
-   the older free-text card)
+  (recommended: an option's 0-based index or its label; questions that share one type
+   make that the card's type; questions of different types stay on one card, each with
+   its own type; a question with no type is the older free-text card)
 An answer (JSON): {"answers": [{"q": 1, "choice": "<option label>", "note": "..."}]}
   or, for a plan approval: {"action": "approve"|"changes", "note": "..."}
 EOF
@@ -92,11 +92,12 @@ ask_event_at() { # <task> <offset>
 
 # Normalize a posted card (JSON on stdin) or die with what is wrong.
 # A question's type (do|choose|approve|read|open), when set, is how that question is answered.
-# Questions that carry a type must share one type, and that type becomes the card's type.
-# Mixed types are refused. Absent, the card is the older free-text or choice card.
+# Questions that share one type make that the card's type. Questions of different types stay
+# on one card, each with its own type, and the card has no single type. Absent, the card is
+# the older free-text or choice card.
 # choose needs two options; open needs why.
 # asked_by comes from the caller (xo, or worker when this process is one). The card's own
-# asked_by is ignored. A typed card with one type is stamped onto the ask already open.
+# asked_by is ignored. A typed card is stamped onto the ask already open.
 # A worker's card uses the ask that a later progress or waiting line has not moved past.
 # A card posted from outside the worker uses the row's current ask, so a progress or
 # waiting line leaves that link in place. A card posted before that ask is logged is
@@ -145,7 +146,7 @@ ask_normalize() { # <id> <at> <by>
               | if .note then . else del(.note) end]}
          | if $ty == null then . else . + {type: $ty} end]}
     | ([.questions[].type // empty] | unique) as $ts
-    | (if ($ts | length) > 1 then error("questions that carry a type must share one type: post one card per type")
+    | (if ($ts | length) > 1 then null
        elif ($ts | length) == 1 then $ts[0]
        else atype($card.type) end) as $ct
     | if $ct == null then . else . + {type: $ct} end
@@ -206,6 +207,12 @@ ask_spool() { # <task> <json>
   warn "the questions folder did not take this card; it waits in tasks/$1/asks.spool"
 }
 
+# A card counts as typed when it carries a type, or any question does. Questions of
+# different types leave the card's own type unset and still count.
+ask_is_typed() { # <json>
+  jq -e '.type != null or any(.questions[]?; .type != null)' >/dev/null 2>&1 <<<"$1"
+}
+
 # A line the questions folder or the store kept. A worker's typed card then retires the
 # older cards a dispatch moved past, the same as a card that was kept on the first write.
 ask_import_kept() { # <card json>
@@ -213,7 +220,7 @@ ask_import_kept() { # <card json>
   stamp_changed || true
   by="$(jq -r '.asked_by // empty' <<<"$card" 2>/dev/null || true)"
   [[ "$by" == worker ]] || return 0
-  jq -e '.type != null' >/dev/null 2>&1 <<<"$card" || return 0
+  ask_is_typed "$card" || return 0
   task="$(jq -r '.task // empty' <<<"$card")"
   id="$(jq -r '.id // empty' <<<"$card")"
   [[ -n "$task" && -n "$id" ]] || return 0
@@ -396,7 +403,7 @@ ask_commit() { # <json>
   # spool is not kept yet, so that wait runs when the watch takes it in. Outside cards stay.
   if [[ "$kept" -eq 1 && "$by" == worker ]]; then
     task="$(jq -r '.task // empty' <<<"$card")"
-    if [[ -n "$task" ]] && jq -e '.type != null' >/dev/null <<<"$card"; then
+    if [[ -n "$task" ]] && ask_is_typed "$card"; then
       ask_supersede_after_dispatch "$task" "$id" || warn "could not retire an older typed ask on $task"
     fi
   fi
@@ -826,7 +833,7 @@ ask_answer() {
 }
 
 ask_withdraw() {
-  local id="${1:-}" via="xo" rec
+  local id="${1:-}" via="xo" rec card task
   shift || true
   # Supersede passes --via done, steer, ask, or dispatch. `ask withdraw` and close stay xo.
   if [[ "${1:-}" == "--via" ]]; then
@@ -834,7 +841,16 @@ ask_withdraw() {
     [[ "$via" =~ ^[a-z][a-z0-9-]*$ ]] || die "ask withdraw: --via needs a short word"
     shift 2 || true
   fi
-  [[ "$id" =~ $CR_ASK_ID_RE ]] && ask_posted_card "$id" >/dev/null || die "ask withdraw: no card $id (a q-xxxx the XO posted)"
+  [[ "$id" =~ $CR_ASK_ID_RE ]] || die "ask withdraw: no card $id (a q-xxxx the XO posted)"
+  card="$(ask_posted_card "$id")" || die "ask withdraw: no card $id (a q-xxxx the XO posted)"
+  # A worker withdraws only a card on its own task, whatever --via it passes. The watch
+  # is not a worker, so a supersede still withdraws. Inbox has no task.
+  if ask_from_worker; then
+    task="$(jq -r '.task // empty' <<<"$card")"
+    if [[ -z "${CHARTROOM_TASK:-}" || -z "$task" || "$task" != "$CHARTROOM_TASK" ]] || jq -e '.inbox == true' >/dev/null <<<"$card"; then
+      die "ask: a worker may withdraw a card only on its own task"
+    fi
+  fi
   rec="$(jq -n -c --arg id "$id" --arg at "$(now)" --arg via "$via" --arg r "$*" '{schema: 1, id: $id, at: $at, via: $via, withdrawn: true, note: (if $r == "" then null else $r end), answers: []}')"
   ask_answer_put "$id" "$rec" || die "ask withdraw: $id was already answered"
   stamp_changed
@@ -928,7 +944,7 @@ ask_show() {
 
 # Open typed cards on a task (answer still null), newest stored fields included.
 ask_open_typed() { # <task>
-  asks_json --all | jq -c --arg t "$1" '[.[] | select(.task == $t and .type != null and .answer == null)]'
+  asks_json --all | jq -c --arg t "$1" '[.[] | select(.task == $t and (.type != null or any(.questions[]?; .type != null)) and .answer == null)]'
 }
 
 # Rewrite a posted card in place. Never logs an event.
@@ -1014,7 +1030,7 @@ ask_row_ask() { # <task>
 ask_stamp_for() { # <json>
   local card="$1" task off by
   task="$(jq -r '.task // empty' <<<"$card")"
-  if [[ -z "$task" ]] || ! jq -e '.type != null' >/dev/null <<<"$card"; then
+  if [[ -z "$task" ]] || ! ask_is_typed "$card"; then
     printf '%s\n' "$card"
     return 0
   fi

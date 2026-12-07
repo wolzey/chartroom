@@ -103,9 +103,9 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     own item on the desk and in the ticket. The review row stays for Accept and does not
     carry that card. The board and `chartroom todo` fold that same card, so it is one item
     there too and not also a posted card.
-  - Questions on a JSON card that carry a type must share one type, and that type becomes the
-    card's type. Mixed types are refused: post one card per type. A question with no type stays
-    the older free-text card.
+  - Questions on one JSON card may carry different types. Each question keeps its own type.
+    When every typed question shares one type, that type is the card's type. A question with
+    no type stays the older free-text card. The snapshot carries each question's controls.
   - A worker's card stays off the desk when it is linked to a cold review's current ask, and
     that hidden card does not block the parent's Accept. A card posted from outside the worker
     still shows and still blocks Accept. A cold review card that is its own desk item still
@@ -114,6 +114,7 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
     links it. When a device card's link changes, the guest pushes it again, and the brain
     updates that card's link. A withdraw recorded via ask is cleared when that link moves.
+    A withdraw recorded via done is cleared when the link moves onto the done that note names.
     A progress report or a waiting line leaves the question and
     the one folded card on the row while the task is still decision, blocked or failed.
   - Answering the last open card on a live row marks that row sent. Answering one while another

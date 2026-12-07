@@ -623,7 +623,7 @@ guest_push_task() { # <home> <id>
       tries=$((tries + 1))
       qid="${qf##*/}"; qid="${qid%.json}"
       [[ "$qid" =~ ^q-[0-9a-f]{4,}$ ]] || break
-      jq -e --arg t "$id" '.task == $t and .type != null' "$qf" >/dev/null 2>&1 || break
+      jq -e --arg t "$id" '.task == $t and (.type != null or any(.questions[]?; .type != null))' "$qf" >/dev/null 2>&1 || break
       qfor="$(jq -r '.for // ""' "$qf")"
       if jq -e --arg q "$qid" --arg f "$qfor" '(.ask_for // {}) | has($q) and .[$q] == $f' >/dev/null <<<"$st"; then
         break

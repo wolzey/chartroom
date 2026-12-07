@@ -594,9 +594,11 @@ JSON
   [ "$(jq -c --arg q "$qa" '.[0] | {type, kind, group, atype: .answer.type, card}' <<<"$opena")" = "$(jq -nc --arg q "$qa" '{type:"task", kind:"approve", group:"approve", atype:"approve", card:$q}')" ]
 }
 
-@test "a worker JSON card with mixed question types or inbox is refused" {
-  own="$(new_task --backend command --command true)"
+@test "a worker JSON card may carry more than one answer type" {
+  own="$(TITLE="Plug the lead" new_task --backend command --command true)"
   other="$(new_task --backend command --command true)"
+  dispatch_mark "$own"
+  cr event "$own" blocked --needs human "The lead is out."
   export CHARTROOM_TASK="$own"
   run cr ask - <<<"$(jq -nc --arg t "$other" '{title:"Mixed", task:$t, questions:[{text:"Plug the lead back in", type:"do"},{text:"Read the note", type:"read"}]}')"
   [ "$status" -ne 0 ]
@@ -607,17 +609,55 @@ JSON
   run cr ask - <<<'{"title":"Inbox plain","inbox":true,"questions":[{"text":"Keep the old form?"}]}'
   [ "$status" -ne 0 ]
   [[ "$output" == *"may not post --inbox"* ]]
-  run cr ask - <<<"$(jq -nc --arg t "$own" '{title:"Own mix", task:$t, questions:[{text:"Plug the lead back in", type:"do"},{text:"Read the note", type:"read"}]}')"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"post one card per type"* ]]
-  run cr ask - <<<"$(jq -nc --arg t "$own" '{title:"Typed mix", type:"do", task:$t, questions:[{text:"Plug the lead back in", type:"do"},{text:"Read the note", type:"read"}]}')"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"post one card per type"* ]]
-  [ "$(cr ask list --all --json | jq '[.[] | select(.title == "Mixed" or .title == "Inbox mix" or .title == "Inbox plain" or .title == "Own mix" or .title == "Typed mix")] | length')" -eq 0 ]
+  q="$(cr ask - <<<"$(jq -nc --arg t "$own" '{title:"Own mix", task:$t, questions:[{text:"Plug the lead back in", type:"do"},{text:"Which bin?", type:"choose", options:["east","west"]}]}')")"
+  card="$(cr ask show "$q" --json)"
+  [ "$(jq -r '.type // "none"' <<<"$card")" = none ]
+  [ "$(jq -c '[.questions[].type]' <<<"$card")" = '["do","choose"]' ]
+  [ "$(jq -r .asked_by <<<"$card")" = worker ]
+  [ "$(jq -r .task <<<"$card")" = "$own" ]
+  [ "$(cr ask list --all --json | jq '[.[] | select(.title == "Mixed" or .title == "Inbox mix" or .title == "Inbox plain")] | length')" -eq 0 ]
   run cr ask --help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"post one card per type"* ]]
+  [[ "$output" == *"each with its own type"* ]]
+  [[ "$output" != *"post one card per type"* ]]
   unset CHARTROOM_TASK
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$own"-* ]]
+  open="$(cr app snapshot --json | jq -c --arg id "$own" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$open")" -eq 1 ]
+  [ "$(jq -r --arg q "$q" '.[0].card' <<<"$open")" = "$q" ]
+  [ "$(jq -r '.[0].answer.type' <<<"$open")" = do ]
+  [ "$(jq -c '.[0].answer.controls' <<<"$open")" = '["Done it","Couldn'"'"'t do it"]' ]
+  [ "$(jq -c '.[0].questions | map({type, controls})' <<<"$open")" = '[{"type":"do","controls":["Done it","Couldn'"'"'t do it"]},{"type":"choose","controls":["east","west"]}]' ]
+  export CHARTROOM_TASK="$own"
+  q2="$(cr ask - <<<"$(jq -nc --arg t "$own" '{title:"Typed mix", type:"do", task:$t, questions:[{text:"Plug the lead back in", type:"do"},{text:"Read the note", type:"read"}]}')")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q2" --json | jq -r '.type // "none"')" = none ]
+  [ "$(cr ask show "$q2" --json | jq -c '[.questions[].type]')" = '["do","read"]' ]
+
+  idd="$(TITLE="Spare bin" new_task --backend command --command true)"
+  dispatch_mark "$idd"
+  pin_device "$idd"
+  blocked="2026-01-02T00:00:00Z blocked: The lead is out."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$idd" --arg line "$blocked" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:0, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$idd" --arg line "$blocked" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0b43", task:$id, asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+            title:"Two answers", spare:"bin",
+            questions:[{text:"Plug the lead back in", type:"do"},{text:"Which bin?", type:"choose", options:["east","west"]}]},
+      for_line:$line}')"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = true ]
+  got="$(cr ask show q-0b43 --json)"
+  [ "$(jq -r '.type // "none"' <<<"$got")" = none ]
+  [ "$(jq -c '[.questions[].type]' <<<"$got")" = '["do","choose"]' ]
+  [ "$(jq -r .asked_by <<<"$got")" = worker ]
+  [ "$(jq -r '.spare // "none"' <<<"$got")" = none ]
+  [[ "$(jq -r .for <<<"$got")" == ev-"$idd"-* ]]
+  one="$(cr app snapshot --json | jq -c --arg id "$idd" '[.needs[] | select(.task == $id and .sent == null)]')"
+  [ "$(jq 'length' <<<"$one")" -eq 1 ]
+  [ "$(jq -c '.[0].questions | map({type, controls})' <<<"$one")" = '[{"type":"do","controls":["Done it","Couldn'"'"'t do it"]},{"type":"choose","controls":["east","west"]}]' ]
 }
 
 @test "a JSON card whose questions share one type gets that type and the typed lifecycle" {
@@ -1687,6 +1727,72 @@ pin_device() { # <id>
   [ "$(jq -c --arg q "$q" '.[0] | {kind, type: .answer.type, guessed: .answer.guessed, card}' <<<"$one")" = "$(jq -nc --arg q "$q" '{kind:"decide", type:"do", guessed:false, card:$q}')" ]
 }
 
+@test "a device card posted before its done stays open when the link moves onto that done" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  pin_device "$id"
+  progress="2026-01-02T00:00:00Z progress: Carrying on."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id" --arg line "$progress" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:0, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  early="$(jq -nc --arg id "$id" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0b41", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:""}')"
+  run cr fleet ingest asks <<<"$early"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = true ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.log_off // "none"')" = none ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer')" = null ]
+  done="2026-01-03T00:00:00Z done: The lead is back in."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id" --arg line "$done" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:1, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"superseded by the done"* ]]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.via')" = done ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.for // "none"')" = none ]
+  run cr fleet ingest asks <<<"$early"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = false ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.via')" = done ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.for // "none"')" = none ]
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$id" --arg line "$done" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0b41", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:$line}')"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = false ]
+  linked="$(cr ask show q-0b41 --json | jq -r .for)"
+  [[ "$linked" == ev-"$id"-* ]]
+  [[ "$(tail -c +"$(( ${linked##*-} + 1 ))" "$(log_of "$id")" | head -n 1)" == *"done:"* ]]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer')" = null ]
+  run cr accept "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"q-0b41 (do) still needs an answer: Plug the lead back in"* ]]
+  cr ask withdraw q-0b41 --via done "superseded by the done ev-$id-0" >/dev/null
+  failed="2026-01-04T00:00:00Z failed: The spare is out."
+  run cr fleet ingest events <<<"$(jq -nc --arg id "$id" --arg line "$failed" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", offset:2, lines:[$line]}')"
+  [ "$status" -eq 0 ]
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$id" --arg line "$failed" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0b41", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:$line}')"
+  [ "$status" -eq 0 ]
+  moved="$(cr ask show q-0b41 --json | jq -r .for)"
+  [[ "$moved" == ev-"$id"-* ]]
+  [ "$moved" != "$linked" ]
+  [[ "$(tail -c +"$(( ${moved##*-} + 1 ))" "$(log_of "$id")" | head -n 1)" == *"failed:"* ]]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.via')" = done ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.withdrawn')" = true ]
+  [ "$(cr ask show q-0b41 --json | jq -r '.answer.note')" = "superseded by the done ev-$id-0" ]
+}
+
 @test "answering a card on a review row leaves Accept on the desk" {
   id="$(TITLE="Read the note" new_task --backend command --command true)"
   dispatch_mark "$id"
@@ -2275,6 +2381,18 @@ card_hits() { # <snapshot json> <q-id>
   [ "$status" -eq 0 ]
   [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
   unset CHARTROOM_TASK
+  other="$(TITLE="The other bin" new_task --backend command --command true)"
+  dispatch_mark "$other"
+  qo="$(cr ask "$other" do "Seat the spare")"
+  qi="$(cr ask --inbox read "Read the east note")"
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" ask withdraw "$qo" "no longer needed"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only on its own task"* ]]
+  [ "$(cr ask show "$qo" --json | jq -r '.answer')" = null ]
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" ask withdraw "$qi" "no longer needed"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only on its own task"* ]]
+  [ "$(cr ask show "$qi" --json | jq -r '.answer')" = null ]
 }
 
 @test "a card write that cannot be kept dies, and does not say the id was taken" {
@@ -2411,7 +2529,7 @@ card_hits() { # <snapshot json> <q-id>
   cr event "$mine" decision "Which bin?"
   run cr fleet ingest asks <<<"$(jq -nc --arg id "$mine" --arg line "2026-01-01T00:00:00Z decision: Which bin?" \
     '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
-      card:{id:"q-0ee6", task:$id, type:"choose", asked_by:"xo", asked_at:"2026-01-03T00:00:00Z",
+      card:{id:"q-0ee6", task:$id, type:"choose", asked_by:"worker", asked_at:"2026-01-03T00:00:00Z",
             title:"Which bin?", questions:[{id:1, text:"Which bin?", type:"choose",
               options:[{label:"east"},{label:"west"}]}]},
       for_line:$line}')"
@@ -2442,13 +2560,64 @@ card_hits() { # <snapshot json> <q-id>
 
   run cr fleet ingest asks <<<"$(jq -nc --arg id "$mine" --arg line "2026-01-01T00:00:00Z decision: Which bin?" \
     '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
-      card:{id:"q-0ee6", task:$id, type:"choose", asked_by:"xo", asked_at:"2026-01-09T00:00:00Z",
-            title:"Which spare?", questions:[{id:1, text:"Which spare?", type:"choose"}]},
+      card:{id:"q-0ee6", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-09T00:00:00Z",
+            title:"Which spare?", questions:[{id:1, text:"Which spare?", type:"do"}]},
       for_line:$line}')"
   [ "$status" -eq 4 ]
   [[ "$output" == *"clash"* ]]
   [ "$(cr ask show q-0ee6 --json | jq -r '.questions[0].text')" = "Which bin?" ]
   [ "$(cr ask show q-0ee6 --json | jq -r '.answer.via')" = ask ]
+}
+
+@test "a forged device card is not kept" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  other="$(TITLE="The other bin" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  pin_device "$id"
+  push() { # <card json>
+    jq -nc --arg id "$id" --argjson card "$1" \
+      '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab", card:$card, for_line:""}'
+  }
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" \
+    '{id:"q-0b42", task:$id, type:"do", asked_by:"xo", asked_at:"2026-01-02T00:00:01Z",
+      title:"Plug the lead back in", questions:[{text:"Plug the lead back in", type:"do"}]}')")"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"not this task's worker"* ]]
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" \
+    '{id:"q-0b42", task:$id, inbox:true, type:"read", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      title:"Read the east note", questions:[{text:"Read the east note", type:"read"}]}')")"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"may not post --inbox"* ]]
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" --arg other "$other" \
+    '{id:"q-0b42", task:$other, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      title:"Plug the lead back in", questions:[{text:"Plug the lead back in", type:"do"}]}')")"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"only on its own task"* ]]
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" \
+    '{id:"q-0b42", task:$id, type:"open", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      title:"What changed", questions:[{text:"What changed", type:"open"}]}')")"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"open needs why"* ]]
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" \
+    '{id:"q-0b42", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      title:"Plug the lead back in", questions:[{text:"api_key=abcdefgh", type:"do"}]}')")"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"password or key"* ]]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b42.json" ]
+  run cr fleet ingest asks <<<"$(push "$(jq -nc --arg id "$id" \
+    '{id:"q-0b42", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      title:"Plug the lead back in", spare:"bin",
+      questions:[{text:"Plug the lead back in", type:"do"}]}')")"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = true ]
+  got="$(cr ask show q-0b42 --json)"
+  [ "$(jq -r .asked_by <<<"$got")" = worker ]
+  [ "$(jq -r .task <<<"$got")" = "$id" ]
+  [ "$(jq -r '.spare // "none"' <<<"$got")" = none ]
+  [ "$(jq -r '.inbox // "none"' <<<"$got")" = none ]
+  [ "$(jq -r '.questions[0].text' <<<"$got")" = "Plug the lead back in" ]
+  [ "$(jq -r '.for // "none"' <<<"$got")" = none ]
+  [ "$(jq -r '.log_off // "none"' <<<"$got")" = none ]
 }
 
 @test "a device mints a new id when the brain says the card clashes" {
