@@ -3152,14 +3152,15 @@ def sm_place:
   else {s: "known", p: .} end;
 # A path the line cannot place that names, by its own words, one of chartroom's records, a worker's
 # controls or a protected file, wherever the line may be: the home's (permits, tasks, worktrees,
-# second-mate, rulings.log, config, commander.md, AGENTS.md, ...), a task's (meta.json,
+# second-mate, rulings.log, config, commander.md, AGENTS.md, .changed, .park-ref, .radar, ...), a task's (meta.json,
 # claude-settings.json, launch.sh, events.log, grants.json, report.md, ...), a worktree's (.claude,
 # .mcp.json, .git, .agents, .gemini), or a user's (a shell's rc or profile file, .gitconfig, .netrc,
 # a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...), or a git hook.
 def sm_record_name:
   test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research)(/|$)"; "i")
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
-  or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local)(/|$)"; "i")
+  or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local|radar)(/|$)"; "i")
+  or test("(^|/)\\.(changed|dashboard\\.log|home-id|park-ref|watch-cursor[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
   or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i")
   or test("(^|/)hooks/(applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|update|proc-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|sendemail-validate|fsmonitor-watchman|p4-[a-z-]+)$"; "i");
 # One command of a line the second mate may judge, by its kind alone (where its paths lead is
@@ -3196,15 +3197,28 @@ def sm_seg_ok_pre($q; $R; $pre):
           (if ($s.head // null) | IN(sure_heads[]) then $pre.sure else [] end); $pre.cdpath)
     end;
 def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // ""));
-# A word, read with its quotes and backslashes taken out, for an outward or destructive act: a push,
-# publish, deploy or delete; an HTTP write (a method, or a data or upload flag); a gh write; another
-# machine.
+# A word, read with its quotes and backslashes taken out, for an outward or destructive act anywhere
+# on the line, the part the policy cannot read included (a heredoc's body, a script it writes):
+#   - push, publish, deploy or delete, and a delete by its program: rm, rmdir, unlink, shred,
+#     truncate, rmtree, rimraf, rmSync, rmdirSync, unlinkSync;
+#   - an HTTP write: a method (POST, PUT, PATCH, DELETE, or -X/--request/--method with one), a long
+#     data or upload flag (--data..., --form, --upload-file, --json, --post-..., --body-...), or with
+#     curl or wget on the line a short one (-d, -F, -T or -K, alone, in a cluster or glued: -sd @f);
+#   - a gh write;
+#   - another machine: ssh, scp, sftp, mosh, nc, ncat, netcat, socat, telnet, ftp, rsync, rclone,
+#     and the cluster and cloud tools kubectl, helm, terraform, tofu, pulumi, ansible,
+#     ansible-playbook, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
+# (Not a word split or built at run time, "$(printf pu)sh", nor a library call such as
+# shutil.move: no word check reads those.)
 def sm_outward_text:
   explode | map(select(. != 34 and . != 39 and . != 92)) | implode
   | test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
+    or test("(^|[^A-Za-z0-9_-])(rm|rmdir|unlink|shred|truncate|rmtree|rimraf|rmSync|rmdirSync|unlinkSync)([^A-Za-z0-9_.-]|$)")
+    or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)")
     or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
     or test("(^|[[:space:]])(-X|--request|--method)[[:space:]=]*(post|put|patch|delete)"; "i")
-    or test("(^|[[:space:]])--(data|data-[a-z]+|form|form-string|upload-file|post-data|post-file|body-data|body-file)([=[:space:]]|$)")
+    or test("(^|[[:space:]])--(data|data-[a-z]+|form|form-string|upload-file|json|post-data|post-file|body-data|body-file)([=[:space:]]|$)")
+    or (test("(^|[^A-Za-z0-9_.-])(curl|wget)([^A-Za-z0-9_.-]|$)") and test("(^|[[:space:]])-[A-Za-z]*[dFTK]"))
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)")
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)");
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
@@ -3240,7 +3254,9 @@ def sm_unplaced_names($segs):
      ({}; .[$kv.n] = ((.[$kv.n] // []) + [$kv.v]))
    | reduce ($segs[] | select(.head == "for" and (.args[1] // "") == "in") | {n: .args[0], v: .args[2:]}) as $f
        (.; .[$f.n] = ((.[$f.n] // []) + $f.v))
-   | map_values(unique | .[0:20])) as $vals
+   # (more than 20 values for one variable: an error, which refuses the widening, rather than
+   # leaving the rest out of the names below)
+   | map_values(unique | if length > 20 then error("too many values for one variable") else . end)) as $vals
   | def expand:
       reduce ($vals | to_entries[]) as $e ([.];
         [.[] as $w | if ($w | test("\\$(\\{" + $e.key + "\\}|" + $e.key + "([^A-Za-z0-9_]|$))"))
@@ -3263,6 +3279,16 @@ def sm_unplaced_names($segs):
       elif .lost and .chain != "" then .chain as $c | .names += [$s | words | select(rel) | $c + "/" + .]
       else . end)
   | [.names | unique[] | expand] | unique;
+# A name that climbs from where it starts: a .. (in a path, or a word of its own: cd .., realpath
+# ..), a $(dirname ...), a ${X%/...} that strips the last part of a path, or zsh's :h modifier.
+# From the worktree, ../../.. is chartroom's home and .. holds the other tasks' worktrees, so a
+# climb from a place the line cannot follow may reach either; sm_place stops it only after an
+# absolute start (/tmp/$X/..).
+def sm_climb_name:
+  test("(^|[^A-Za-z0-9_.-])\\.\\.($|[^A-Za-z0-9_.-])")
+  or test("(\\$\\(|`)[[:space:]]*dirname([^A-Za-z0-9_-]|$)")
+  or test("\\$\\{[A-Za-z_][A-Za-z0-9_]*%%?/")
+  or test("\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?:h");
 # A variable that changes how programs run, where the line's paths lead, or what a prompt runs.
 def sm_special_name:
   test("^(PATH|IFS|CDPATH|BASH_ENV|ENV|HOME|PWD|OLDPWD|TMPDIR|FPATH|SHELLOPTS|BASHOPTS|GLOBIGNORE|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|PS[0-9]|PROMPT[A-Za-z0-9_]*|RPROMPT[0-9]?|RPS[0-9]|SPROMPT|path|cdpath|fpath|module_path)$");
@@ -3416,8 +3442,9 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | sm_unplaced_delete($segs; $tw; $R) as $bad_delete
   # (what a path it cannot place, a value it assigns or a cd it cannot follow names by its own words:
   # /tmp/s/$f/meta.json names /$f/meta.json; cd "$X"; cd .aws; cat credentials names $X/.aws/credentials)
-  | ([($a[] | select(startswith("/__unresolved__/")) | .[16:] | sm_unplaced_text), sm_unplaced_names($segs)[]]
-     | map(select(sm_record_dir)) | first) as $record
+  | [($a[] | select(startswith("/__unresolved__/")) | .[16:] | sm_unplaced_text), sm_unplaced_names($segs)[]] as $unames
+  | ($unames | map(select(sm_record_dir)) | first) as $record
+  | ($unames | map(select(sm_climb_name)) | first) as $climb
   | if ($unread | not) then no("the policy reads the whole line")
     elif $bad_reason != null then no($bad_reason.why)
     elif $bad_class != null then no("commander:\($bad_class.class) (\($bad_class.kind))")
@@ -3431,6 +3458,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
     elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
+    elif $climb != null then no("climbs from a place the policy cannot follow (\($climb)): a .., a dirname or a stripped path may reach chartroom's home or another task's worktree")
     elif $bad_cd != null then no("moves into \($bad_cd), outside the task's worktree, task folder and scratchpad")
     elif $bad_exec != null then no("runs \($bad_exec), outside the task's worktree, task folder and scratchpad")
     elif $bad_write != null then no("writes \($bad_write), outside the task's worktree, task folder and scratchpad")
