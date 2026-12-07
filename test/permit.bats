@@ -3210,6 +3210,13 @@ unread_card() {
     "a variable named by an expansion" 'n=$(cat /tmp/sm-scratch/p); read "$n" < /tmp/sm-scratch/q; echo > "$(mktemp)"'
     "command overrides execution-altering environment variables" 'n=$(cat /tmp/sm-scratch/p); unset "$n"; echo > "$(mktemp)"'
     "command overrides execution-altering environment variables" 'read -r PATH < /tmp/sm-scratch/p; bats test/permit.bats > "$(mktemp)"'
+    # a special name the fence's exec-env check leaves: read into one, or given as a prefix (TMPDIR
+    # moves where mktemp, and so a write target the policy places in the temp roots, lands)
+    "(a variable name taken from a value, or a special one)" 'read -r TMPDIR < /tmp/sm-scratch/p; bats test/permit.bats > "$(mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'echo x > "$(TMPDIR=/u/me/bin mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'D=$(TMPDIR=/u/me/bin mktemp -d); cp a "$D/git"'
+    "(a variable name taken from a value, or a special one)" 'TMPDIR=/u/me/bin; echo x > "$(mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'GLOBIGNORE=x bats test/permit.bats > "$(mktemp)"'
     "(an array subscript that holds a name)" 'i=$(cat /tmp/sm-scratch/p); echo "${a[$i]}" > "$(mktemp)"'
     "(an integer or nameref declaration)" 'declare -i n; n=$(cat /tmp/sm-scratch/p); echo > "$(mktemp)"'
     "(a prompt variable)" "PS4='\$(id) '; set -x; echo hi > \"\$(mktemp)\""
