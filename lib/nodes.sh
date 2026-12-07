@@ -145,12 +145,13 @@ NODES_ROW_JQ='
        path_source: (one("path_source")[1] | s),
        tools: ([$r[] | select(.[0] == "tool") | {key: .[1], value: {status: .[2], version: (.[3] | s)}}] | from_entries),
        logins: ([$r[] | select(.[0] == "login" and .[1] != "-") | {key: .[1], value: {status: .[2], detail: (.[3] | s)}}] | from_entries),
-       # (each reading read and judged as lib/usage.sh reads and judges one kept here)
+       # (each reading read and judged as lib/usage.sh reads and judges one kept here: with the
+       # readings kept here, $upeers, at hand for a stop on a machine with none of its own)
        usage: ([$r[] | select(.[0] == "usage" and (.[1] // "-") != "-")
          | usage_probe_rec($m.machine // ""; ($unow | todate))
-         | eval_rec($unow; $ulim; $uwarn; $ustale; $ucool)
+         | eval_rec($unow; $ulim; $uwarn; $ustale; $ucool; $upeers)
          | {key: .agent, value: {status, plan, account, sampled_at, windows, reason, limit_reached, hit_limit,
-              state, near, stale, hit_active, out, out_resets_at, out_reason}}] | from_entries),
+              state, near, stale, hit_active, hit_state, hit_note, out, out_resets_at, out_reason}}] | from_entries),
        checkouts: (one("checkouts")[1] | n), checkouts_scanned: (one("checkouts")[1] != "-"),
        repos: [$r[] | select(.[0] == "checkout") | {remote: .[1], path: .[2], fetch_age_s: (.[3] | n)} + (if (.[4] // "-") == "-" then {} else {flags: (.[4] | split(","))} end)]}
       | .checkouts_listed = ((.checkouts // 0) == 0 or (.repos | length) > 0)
@@ -168,10 +169,14 @@ NODES_ROW_JQ='
                  else null end)
     end)'
 
-nodes_settings() { # sets NODE_C, NODE_MG, and NODES_USAGE_ARGS (the usage thresholds a row judges readings by)
+nodes_settings() { # sets NODE_C, NODE_MG, and NODES_USAGE_ARGS (the usage thresholds a row judges readings by,
+  # and the readings kept here, which a stop on a machine with no reading of its own is weighed against)
   NODE_C="$(cfg WORKER_CPU '' 1.5)"; NODE_MG="$(cfg WORKER_MEM_GB '' 1.5)"
+  local upeers='[]'
+  if declare -F usage_peers_json >/dev/null 2>&1; then upeers="$(usage_peers_json 2>/dev/null || echo '[]')"; fi
   NODES_USAGE_ARGS=(--argjson ulim "$((10#${CR_USAGE_LIMIT_PCT:-95}))" --argjson uwarn "$((10#${CR_USAGE_WARN_PCT:-80}))"
-    --argjson ustale "$((10#${CR_USAGE_STALE_MIN:-30} * 60))" --argjson ucool "$((10#${CR_USAGE_COOLDOWN_MIN:-60} * 60))")
+    --argjson ustale "$((10#${CR_USAGE_STALE_MIN:-30} * 60))" --argjson ucool "$((10#${CR_USAGE_COOLDOWN_MIN:-60} * 60))"
+    --argjson upeers "${upeers:-[]}")
   [[ "$NODE_C" =~ ^[0-9]+(\.[0-9]+)?$ && "$NODE_MG" =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
     die "CHARTROOM_WORKER_CPU and CHARTROOM_WORKER_MEM_GB must be numbers, such as 1.5 (got '$NODE_C', '$NODE_MG')"
 }
@@ -203,7 +208,7 @@ nodes_json() { # <remote to look for, or ""> [ssh: 1 for the ssh list alone]
     --argjson urec "$(if declare -F usage_all_json >/dev/null 2>&1; then usage_all_json; else echo '[]'; fi)" '
     def epoch: if . == null then null else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null) end;
     ($urec | map({key: "\(.machine)|\(.agent)", value: {status, plan, account, sampled_at, windows, reason, limit_reached, hit_limit,
-        state, near, stale, hit_active, out, out_resets_at, out_reason}}) | from_entries) as $um
+        state, near, stale, hit_active, hit_state, hit_note, out, out_resets_at, out_reason}}) | from_entries) as $um
     # What the brain keeps for a machine wins over its probe, but a node heard by heartbeat is newer
     # than the last sync of it the brain keeps: there, a kept reading counts only for an agent the heartbeat
     # did not carry, or for a limit stop the brain heard (from a node task) after the probe of that
@@ -213,7 +218,12 @@ nodes_json() { # <remote to look for, or ""> [ssh: 1 for the ssh list alone]
             | {key: (.key | split("|")[1]), value: .value}
             | select($hb == null or $pu[.key] == null
                      or (.value.hit_active == true and ((.value.hit_limit.at | epoch) // 0) > ($hb - 60)
-                         and ((.value.hit_limit.at | epoch) // 0) > (($pu[.key].hit_limit.at | epoch) // 0)))] | from_entries))),
+                         and ((.value.hit_limit.at | epoch) // 0) > (($pu[.key].hit_limit.at | epoch) // 0)))] | from_entries))
+        # a stop the node cleared itself is not in its heartbeat; the brain keeps it (cleared_hit), so
+        # the row says so as `usage` does, unless it is out
+        | .usage |= with_entries(($um["\($mn)|\(.key)"] // null) as $k
+            | if $k != null and $k.hit_state == "cleared" and .value.hit_state == null and .value.out != true
+              then .value += {hit_state: $k.hit_state, hit_note: $k.hit_note} else . end)),
        project: (if $want == "" then null else $want end), settings: {worker_cpu: $c, worker_mem_gb: $mg}}'
   rm -rf "$dir"
 }

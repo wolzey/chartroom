@@ -25,6 +25,7 @@ setup() {
 
 teardown() {
   [[ -z "$SMPID" ]] || kill "$SMPID" 2>/dev/null || true
+  [[ ! -f "$CHARTROOM_HOME/second-mate/service.pid" ]] || as_commander second-mate stop >/dev/null 2>&1 || true
 }
 
 # A process that reads as the second mate's daemon (second_mate_daemon_alive checks its argv).
@@ -57,6 +58,11 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
+# The second mate's state as a cursor holds it: its whole @sm line (watch_sm_line).
+sm_is() { # <state> [note...]
+  local want="@sm" a; for a in "$@"; do want+=$'\t'"$a"; done
+  grep -qxF -- "$want" "${CURSOR:-$CHARTROOM_HOME/.watch-cursor}"
+}
 
 @test "a 3-minute sleep wakes no one: no down, no back, and the stream stays filtered meanwhile" {
   # (a grace shorter than the sleep, so only the sleep's own logic keeps the down away)
@@ -65,7 +71,7 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   local id; id="$(quiet_task)"
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = up ]
+  sm_is up
   # The machine slept 3 minutes and just woke: the heartbeat is 3 minutes old.
   heartbeat 180; woke 2
   cr event "$id" decision "routine formatting choice?" >/dev/null
@@ -73,7 +79,7 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate")" -eq 0 ]
   [ "$(count "routine formatting choice?")" -eq 0 ]
-  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = up ]
+  sm_is up
   # The second mate beats again: nothing to say.
   heartbeat 0
   run cr watch --once --timeout 2
@@ -93,7 +99,7 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate back]")" -eq 0 ]
-  [ ! -e "$CHARTROOM_HOME/.watch-sm-told" ]
+  sm_is up
 }
 
 @test "without a kernel wake time, a watch whose own wait jumped past the heartbeat's staleness reads it as a sleep" {
@@ -126,7 +132,7 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate down]")" -eq 1 ]
-  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = down ]
+  sm_is down
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate down]")" -eq 0 ]
@@ -155,17 +161,14 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
 @test "the fall-back stream replays what no one was given, not what the XO already had or what was settled" {
   local id es card="$CHARTROOM_HOME/permits"
   id="$(quiet_task)"
-  # No second mate yet: the XO's full stream gives it the first question.
+  # No second mate yet: a down no one is told of (quiet), so its coming up brings no back.
   run cr watch --once --timeout 1
-  cr event "$id" decision "old question the XO answered" >/dev/null
-  run cr watch --once --timeout 2
-  [ "$status" -eq 0 ]
-  [ "$(count "old question the XO answered")" -eq 1 ]
-  # The second mate comes up; the XO goes filtered (no back: it was never told of a down).
+  sm_is down quiet
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate back]")" -eq 0 ]
+  sm_is up
   # While filtered: a breaking report (the XO gets it), a card answered since, a card the second
   # mate handed the XO, and a question no one has handled yet.
   cr event "$id" blocked --breaking "the shared database is down" >/dev/null
@@ -195,10 +198,112 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate down]")" -eq 1 ]
   [ "$(count "routine question no one handled")" -eq 1 ]
-  [ "$(count "old question the XO answered")" -eq 0 ]
   [ "$(count "the shared database is down")" -eq 0 ]
   [ "$(count "p-aa000001")" -eq 0 ]
   [ "$(count "p-aa000002")" -eq 0 ]
+}
+
+@test "a task the XO read before the second mate started is not replayed when it goes down (a real start reconciles)" {
+  local stub="$BATS_TEST_TMPDIR/sm-judge.sh" id i
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"; chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub" CHARTROOM_SECOND_MATE_COALESCE=0
+  id="$(quiet_task)"
+  # No second mate yet: the XO's full stream gives it the question.
+  run cr watch --once --timeout 1
+  cr event "$id" decision "old question the XO answered" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$(count "old question the XO answered")" -eq 1 ]
+  # A real start: it folds what the XO's cursor read into the second mate's committed cursor.
+  as_commander second-mate start >/dev/null
+  for i in $(seq 1 50); do [[ -s "$CHARTROOM_HOME/second-mate/heartbeat.json" ]] && break; sleep 0.2; done
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  sm_is up
+  as_commander second-mate stop >/dev/null
+  # Gone past the grace, the machine awake: the fall-back replays nothing the XO already had.
+  jq -cn --argjson e "$(( $(date +%s) - 400 ))" '{schema: 1, pid: 1, started: "2026-12-01T00:00:00Z",
+    at: "2026-12-01T00:00:00Z", epoch: $e, version: "test", mode: "on", in_flight: 0, last_wake_at: null}' \
+    >"$CHARTROOM_HOME/second-mate/heartbeat.json"
+  woke 7200
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "old question the XO answered")" -eq 0 ]
+}
+
+@test "a down told on one cursor brings that cursor a back; a cursor never told of it gets none" {
+  fake_second_mate; heartbeat 0
+  local client="$BATS_TEST_TMPDIR/client-cursor"
+  run cr watch --once --timeout 1
+  sm_is up
+  # The service is gone past the grace: the home's XO is told.
+  heartbeat 400; woke 7200
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  sm_is down
+  # A client cursor made now finds the outage taken over already: a quiet down, no replay.
+  run cr watch --once --cursor "$client" --timeout 2
+  [ "$(count "[second-mate down]")" -eq 0 ]
+  CURSOR="$client" sm_is down quiet
+  # The service comes back: only the told cursor hears of it.
+  heartbeat 0
+  run cr watch --once --cursor "$client" --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate back]")" -eq 0 ]
+  CURSOR="$client" sm_is up
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  sm_is up
+}
+
+@test "a state the second mate logged from a probe, replayed by a fall-back the XO already had, is held back; probe lines are no news" {
+  fake_second_mate; heartbeat 0
+  local id; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  # While filtered, the second mate takes a probe's word that the worker's terminal is gone.
+  printf '%s note: probe: lost: hc terminal t1 is no longer running\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  # It dies before handling it: the fall-back gives it to the XO.
+  heartbeat 400; woke 7200
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "note: probe: lost: hc terminal t1")" -eq 1 ]
+  heartbeat 0
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  # Back, it logs the same state from its next probe, then dies again: the replay holds both back.
+  printf '%s note: probe: lost: hc terminal t1 is no longer running\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 2
+  heartbeat 400
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "lost: hc terminal t1")" -eq 0 ]
+}
+
+@test "a new prompt, or a usage stop that resets at another hour, is news however alike its words" {
+  local id; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  local t; t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s agent: awaiting-input: claude asks to run bash scripts/part1.sh\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$(count "scripts/part1.sh")" -eq 1 ]
+  printf '%s agent: awaiting-input: claude asks to run bash scripts/part2.sh\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "scripts/part2.sh")" -eq 1 ]
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$(count "resets 4pm")" -eq 1 ]
+  printf '%s agent: out-of-usage: claude resets 9pm; available: none\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "resets 9pm")" -eq 1 ]
+  # The same stop again, its hour unchanged: held back.
+  printf '%s agent: out-of-usage: claude resets 9pm; available: none\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
 }
 
 @test "a repeated identical machine-down wakes once, until something new happens" {
@@ -217,6 +322,13 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   [ "$status" -eq 124 ]
   [ "$(count "$es2")" -eq 0 ]
   [ "$(cr second-mate escalations --json | jq --arg e "$es2" '[.[] | select(.id == $e)] | length')" -eq 1 ]
+  # The second mate's own nudge and card answer in between (as cmd_steer and permit answer log
+  # them) change nothing: the same state again is still held back.
+  printf '%s steered: [second-mate] are you still waiting on the build machine?\n%s permit: allowed p-ab12cd34 once by second-mate (via second-mate, ruling r-1): Bash \"ls /srv/x\"\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 25 min; the worker carries on when it is back")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
   # Something new (the worker reported): the same words are news again.
   cr event "$id" progress "back on the remote machine" >/dev/null
   es3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 31 min; the worker carries on when it is back")"
