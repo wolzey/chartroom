@@ -33,7 +33,8 @@ Recommended rollout sequence:
 | `CHARTROOM_SECOND_MATE_MODEL` | `opus` | Model for judgment runs |
 | `CHARTROOM_SECOND_MATE_ROUTINE_MODEL` | same as `_MODEL` (`opus`) | Model for routine stall/nudge runs |
 | `CHARTROOM_SECOND_MATE_HEARTBEAT` | `15` | Heartbeat interval in seconds |
-| `CHARTROOM_SECOND_MATE_STALE_SECONDS` | `45` | Heartbeat staleness threshold before XO falls back to full stream |
+| `CHARTROOM_SECOND_MATE_STALE_SECONDS` | `45` | Heartbeat age past which the service counts as not alive |
+| `CHARTROOM_SECOND_MATE_DOWN_SECONDS` | `300` | How long the service must stay stopped or stale, sleep not counted, before the XO's watch falls back to the full stream and wakes with `[second-mate down]`; `0` falls back at once |
 | `CHARTROOM_SECOND_MATE_TIMEOUT` | `90` | Wall-clock cap in seconds for judgment runs (120 s for `done`/review; `min(90, seconds_left - 30)` for blocking permit cards) |
 | `CHARTROOM_SECOND_MATE_MAX_CONCURRENT` | `3` | Maximum concurrent per-task judgment runs |
 | `CHARTROOM_SECOND_MATE_MAX_RETRIES` | `2` | Cap for stall nudges, thin-`done` bounces, and cold-review rework rounds before mandatory escalation |
@@ -48,7 +49,7 @@ When `CHARTROOM_SECOND_MATE=on` and the daemon heartbeat is live (`second_mate_a
 | `[relay rl-xxxx]` (other homes) | No | **Always** | Inter-XO coordination stays with XO. |
 | `[xo] context: ...` | No | **Always** | XO's own context-handoff threshold. |
 | `--breaking` events & `guard:self-answer` | No | **Always** | Never filtered or delayed. |
-| `[second-mate es-xxxx]` & `[second-mate down/back]` | No | **Always** | Escalations, verified `done`, and service health transitions. |
+| `[second-mate es-xxxx]` & `[second-mate down/back]` | No | **Always** | Escalations, verified `done`, and service health transitions (a down only after `CHARTROOM_SECOND_MATE_DOWN_SECONDS`; see Liveness). A stale or repeated escalation is acked instead (see Quiet wakes). |
 | `permit: asks` — forbidden class (secrets, money, controls, prod-write, push/merge/deploy) | Fast-escalate (0 LLM) | Via `es-xxxx` (immediate) | Daemon runs `permit escalate --by second-mate` in <50 ms. |
 | `permit: asks` — remaining cards | **Judgment** | Only if escalated | Answers with `--by second-mate --ruling <r-id>` if a live ruling clearly covers it; otherwise escalates. |
 | `decision` — plan approval (`plan ready for approval`) | Fast-escalate (0 LLM) | Via `es-xxxx` (immediate) | Plan gates always go to the commander. |
@@ -73,13 +74,24 @@ Escalations are written via `mailbox_put` as `kind: "escalation"` records (`es-<
 
 - The supervisor loop atomically writes `$CR_HOME/second-mate/heartbeat.json` every 15 s (`{pid, started, at, epoch, version, mode, in_flight, last_wake_at}`).
 - `second_mate_alive()` checks `CHARTROOM_SECOND_MATE=on`, valid `heartbeat.json`, live PID with `second-mate run` argv, and heartbeat age `<= 45 s`.
-- On clean stop (`SIGTERM`), the daemon removes `heartbeat.json` and rings `bell_ring "" watch` so the XO's watch detects the transition within ~1 s.
-- On `up -> down`:
-  1. XO's watch emits `[second-mate down] service stopped or stale (last heartbeat <age> ago); watch fell back to the full stream`.
-  2. **Cursor rewind:** XO's watch rewinds each open task's offset to `min(xo_off, sm_committed_off)` from `$CR_HOME/.watch-cursor.second-mate.committed` (which the daemon updates only **after** a wake batch is handled or escalated), replaying any event consumed right before a crash.
-  3. **Open-permit rescan:** Any currently open, unescalated blocking permission card not already emitted in the rewind is emitted immediately.
-  4. The app's `Pusher` hold (120 s) remains an independent backstop.
-- On `down -> up`: XO's watch emits `[second-mate back] service running (pid <pid>); watch returned to filtered stream`.
+- On clean stop (`SIGTERM`), the daemon removes `heartbeat.json` and rings `bell_ring "" watch` so the XO's watch sees it within ~1 s.
+- **Grace before a down.** A service that is stopped or stale is not yet down. The XO's watch stays on the filtered stream until the service has been so for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (300), counted from its last heartbeat (or, with none, from when the watch first saw it gone). A service back within that window picks up from its committed cursor (below), so the XO never hears of it: a restart, an upgrade or a crash that launchd restarts wakes no one. The cost is latency: while the service is truly dead, routine wakes wait up to the threshold before the XO gets them (the app's push hold still puts permission cards in front of the commander). A daemon that is alive but beats in another mode (`shadow`) drops the filter at once, with no grace.
+- **Sleep is not a down.** A heartbeat that went stale while the machine slept is dated from the wake, not from before the sleep: the watch takes the machine's last wake time from the kernel (macOS `kern.waketime`), or from a clock jump it saw itself, a round that came longer than its wait plus `CHARTROOM_SECOND_MATE_STALE_SECONDS` after the last one (`$CR_HOME/.watch-woke-at`). The service has the whole threshold after a wake to beat again.
+- On `up -> down` (past the grace):
+  1. XO's watch emits `[second-mate down] service stopped or stale (last heartbeat <age> ago); watch fell back to the full stream`, once, and notes that it told the XO (`$CR_HOME/.watch-sm-told`).
+  2. **Cursor rewind:** XO's watch rewinds each open task's offset to `min(xo_off, sm_committed_off)` from `$CR_HOME/.watch-cursor.second-mate.committed` (which the daemon updates only **after** a wake batch is handled or escalated), replaying any event consumed right before a crash. It never rewinds below where its own full stream stood when it last went filtered (`$CR_HOME/.watch-sm-handoff`): those events were delivered then, so a task the second mate never handled is not replayed from its first line.
+  3. **Replay of what was settled is skipped:** within the rewound range, lines the filtered stream already printed (`[breaking]` reports, `guard:self-answer` refusals), `permit: asks` for a card answered or run out since, and a card the second mate already handed the XO as an escalation are not printed again.
+  4. **Open-permit rescan:** Any currently open, unescalated blocking permission card not already emitted in the rewind, and not handed to the XO by the second mate, is emitted immediately.
+  5. The app's `Pusher` hold (120 s) remains an independent backstop.
+- On `down -> up`: XO's watch emits `[second-mate back] service running (pid <pid>); watch returned to filtered stream`, only after a down it told the XO of. A down the XO never heard of (the role was `full`, or the service came back within the grace) has no back.
+
+## Quiet wakes
+
+The XO's watch (`full` or `first-mate`; never the second mate's own intake) gives a state once:
+
+- **Repeated state wakes.** A state wake (a stall, a lost or gone worker, a machine not heard from, an agent's error, a stop without a report, a prompt up, a usage-limit stop, a failed revive) or a second-mate escalation, whose text matches the last one the XO was given for the same subject (the task; for an escalation, the task and its reason), is not given again while nothing new has happened in the task's log. Digits are compared loosely, so "for 12 min" and "for 19 min" match. New is any line other than the state lines themselves: a worker report, a steer, a dispatch, a permission card, a note of anything else. A held-back escalation is acked, so it does not stay open in `status`. Worker reports (`decision`, `blocked`, `failed`, `done`), permission cards, `[breaking]` lines, the commander's words and relays are never held back. The record is `$CR_HOME/.watch-said`.
+- **Stale error escalations.** An escalation of an agent's error ("agent reported an error") for a task that has since been resumed or finished (closed, in review or done, its agent working again, or a report, steer or dispatch in its log after the escalation) is acked, not given.
+- A fresh watch start still replays every open escalation, as a new XO session needs them, but gives two alike for one task once.
 
 ## Worker Ownership, Locking & Mechanical Authority Fence
 

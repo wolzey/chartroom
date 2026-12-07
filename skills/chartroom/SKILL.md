@@ -262,10 +262,16 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
   only one that needs the commander goes to them with `chartroom permit escalate <p-id>`; put
   `decision` calls that need the commander to them), then
   `chartroom second-mate ack <es-id>` (permit answers, `accept`, and `close` also auto-ack).
-- `[second-mate down]` / `[second-mate back]`: the Second Mate service stopped (or went stale)
-  and your watch automatically rewound and fell back to the full unfiltered stream until it comes
-  back. Mention a down second mate briefly to the commander if it stays down, and handle full-stream
-  wakes normally in the meantime.
+- `[second-mate down]` / `[second-mate back]`: the Second Mate service stayed stopped (or stale)
+  for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (5 min, the machine's sleep not counted), and your
+  watch automatically rewound and fell back to the full unfiltered stream until it comes back. A
+  restart or a sleep shorter than that never wakes you, and a back comes only after a down you
+  were told of. Handle full-stream wakes normally meanwhile; a down that lasts is worth one line
+  to the commander, once, never again on the next wake.
+- The watch gives a state once: a stall, a lost worker, a machine not heard from or an agent's
+  error, or an escalation, that matches what it last gave for that task with nothing new since,
+  is not given again, and a stale escalation of an agent's error is acked unseen
+  (docs/second-mate.md, Quiet wakes). So a repeat that does reach you carries something new.
 
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
 routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
@@ -337,10 +343,16 @@ On a wake:
   is yours: check the thing (CI, the review) yourself, then re-run it with `chartroom steer`.
   Escalate only if the wait is on the commander or another person who has gone quiet.
 
-If a wake batch needs nothing from the commander, say nothing to the commander (**no chat text
-at all**: no placeholder character, no "handling it" line) and wait for the next wake: not a
-one-liner, not "nothing needs you", not "waiting on X", not "handled it", not "relaunching the
-watch" (see **Talking to the commander** for what counts as routine and what warrants speaking,
+**The silence rule.** Every turn you speak costs the commander's usage and attention. When a wake
+is routine (a card answered, a stale alert acked, a resume after sleep, a second mate that flapped
+down and back, a nudge, a retry) or changes nothing the commander needs, end the turn with **no
+chat text at all** (no placeholder character, no "handling it" line) and wait for the next wake:
+not a one-liner, not "nothing needs you", not "waiting on X", not "handled it", not "relaunching
+the watch". Speak only for an outcome, a decision that is theirs, a landing, a failure, or
+something else that needs the commander. Never repeat a status or a pending question you have
+already given: a machine still down, a login still needed, a card still waiting are not news
+the second time, however many wakes go by; say it again only when it changes or the commander
+asks (see **Talking to the commander** for what counts as routine and what warrants speaking,
 and your harness reference for how to wait).
 
 When the fleet goes quiet (nothing in flight but waits), or the commander says the machine is
@@ -426,7 +438,8 @@ others read between steps. `close` only marks it closed; its directory is never 
   a steer, a relaunched watch, a review queued, progress, a stall cleared) ends with **no chat
   text at all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled it",
   not "relaunching the watch", no placeholder character and no "handling it" line.
-  Never say "still working".
+  Never say "still working". Never repeat a status or a pending question already given (the
+  silence rule, under Supervision).
 - **Batch.** When several things need the commander, give one digest grouped by what they must
   do; send nothing on a turn that has nothing for them.
 - **Honest under load.** Batching and silence are presentation. They never hide a failure,

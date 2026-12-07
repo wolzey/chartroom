@@ -221,6 +221,36 @@ are stable from 0.1.0.
   where it is installed; a machine on an older chartroom still shows how many agents, with no names.
 
 ### Changed
+- **Fewer XO wakes.** What wakes the XO and changes nothing for the commander is cut at the source
+  (docs/second-mate.md, Liveness and Quiet wakes). What the second mate may approve and the permit
+  policy's verdicts are unchanged.
+  - A worker's brief teaches it to batch shell work: multi-step work goes in one script in its
+    scratchpad, run by the same fixed line each time (`S=<dir>; bash $S/job.sh > $S/job.txt 2>&1;
+    cat $S/job.txt`), so one "always" answer on that line covers every later run, and code is read
+    with the Read, Grep and Glob tools rather than Bash.
+  - `chartroom watch` wakes with `[second-mate down]` only once the service has stayed stopped or
+    stale for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (new, 300; `0` is the old behaviour). Until
+    then the stream stays filtered, and a service back within that window picks up from its
+    committed cursor, so a restart wakes no one. Routine wakes wait up to the threshold before the
+    XO gets them while the service is truly dead. A daemon alive in another mode still drops the
+    filter at once.
+  - A heartbeat gap the machine's sleep explains is not a down: the gap is dated from the
+    machine's last wake (macOS `kern.waketime`, or a clock jump the watch saw across its own wait).
+  - `[second-mate back]` comes only after a down the XO was told of.
+  - The fall-back stream no longer replays what was delivered or settled. It never rewinds below
+    where the XO's full stream stood when it went filtered, so a task the second mate never handled
+    is not replayed from its first line. It also skips lines the filtered stream already printed
+    (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards the second mate
+    already handed the XO.
+  - A state wake (stall, lost worker, machine not heard from, agent error, stop without a report,
+    prompt up, usage-limit stop, failed revive) or a second-mate escalation, matching the last one
+    the XO was given for the same task, with nothing new in its log since, is not given again; a
+    held-back escalation is acked. Worker reports, cards, breaking lines, the commander's words and
+    relays are never held back.
+  - An escalation of an agent's error for a task since resumed or finished is acked, not given.
+  - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a
+    resume after sleep, a flap) or one that changes nothing for the commander ends the turn with no
+    text, and the XO never repeats a status or a pending question it has already given.
 - The XO skill now states plainly that a turn handling only routine wakes ends with no chat text
   at all. Cards answered under a ruling or standing word are silent, and unasked sweep summaries
   that freed something are silent too. It speaks only for commander decisions, finished work
