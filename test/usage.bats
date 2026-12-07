@@ -1887,7 +1887,7 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
 }
 
 @test "a statusline reading clears a stop only when its own timestamp is after the stop" {
-  local hit_at fut old_ep old_iso new_iso f old_clock
+  local hit_at fut old_ep old_iso new_iso near_ep near_iso f old_clock
   fut="$(iso_offset 300000)"; hit_at="$(iso_offset -300)"
   f="$CHARTROOM_HOME/usage/desk--claude.json"
   claude_reading desk 58
@@ -1942,7 +1942,35 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
   [ "$(jq -c '.[] | select(.agent == "claude" and (.machines | index("desk"))) | {out, hit_active, hit_state}' <<<"$output")" \
     = '{"out":true,"hit_active":true,"hit_state":"active"}' ]
 
-  # An ISO timestamp from after the stop, with room, clears it.
+  # A time a day ahead is not a sample. The reading is undated, and the stop stays.
+  jq --argjson ts "$(( $(date +%s) + 86400 ))" \
+    '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk --account "claude.ai #a1b2c3" >/dev/null
+  [ "$(jq -r .undated "$f")" = true ]
+  [ "$(jq -r .sampled_at "$f")" = "$(jq -r .recorded_at "$f")" ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+
+  # Epoch milliseconds from before the stop are that time, not a date centuries ahead.
+  jq --argjson ts $((old_ep * 1000)) \
+    '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk --account "claude.ai #a1b2c3" >/dev/null
+  [ "$(jq -r .sampled_at "$f")" = "$old_iso" ]
+  [ "$(jq -r .undated "$f")" = null ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+
+  # A time a few seconds ahead of this clock is still a sample. With room, it clears the stop.
+  near_ep="$(( $(date +%s) + 30 ))"
+  near_iso="$(jq -rn --argjson e "$near_ep" '$e | todate')"
+  jq --argjson ts "$near_ep" \
+    '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk --account "claude.ai #a1b2c3" >/dev/null
+  [ "$(jq -r .sampled_at "$f")" = "$near_iso" ]
+  [ "$(jq -r .undated "$f")" = null ]
+  [ "$(jq -r .hit_limit "$f")" = null ]
+
+  # An ISO timestamp from after the stop, with room, clears it. The stop is planted again first.
+  usage_set desk claude '.hit_limit = {at: $at, resets_at: $re, resets_text: null, task: null, message: "You have hit your limit"} | del(.cleared_hit)' \
+    --arg at "$hit_at" --arg re "$fut"
   new_iso="$(iso_offset -30)"
   jq --arg ts "$new_iso" \
     '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
@@ -1955,12 +1983,11 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
     = '{"state":"ok","out":false,"hit_active":false,"hit_state":"cleared"}' ]
 }
 
-@test "codex labels a reading by its account id, and an organization id on the payload is ignored" {
-  local org seat_a seat_b other tag fdesk fmini flaptop fx
-  org="11111111-1111-1111-1111-111111111111"
-  seat_a="22222222-2222-2222-2222-222222222222"
-  seat_b="33333333-3333-3333-3333-333333333333"
-  other="99999999-9999-9999-9999-999999999999"
+@test "two machines on the same Codex account id match, and a different id does not" {
+  local workspace other hit tag fdesk fmini flaptop fx
+  workspace="22222222-2222-2222-2222-222222222222"
+  other="33333333-3333-3333-3333-333333333333"
+  hit="$(iso_offset -300)"
   fdesk="$CHARTROOM_HOME/usage/desk--codex.json"
   fmini="$CHARTROOM_HOME/usage/mini--codex.json"
   flaptop="$CHARTROOM_HOME/usage/laptop--codex.json"
@@ -1971,24 +1998,94 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
     else h="$(printf 'codex:%s' "$1" | sha256sum)"; fi
     printf 'chatgpt #%s' "$(printf '%s' "$h" | cut -c1-6)"
   }
-  # Two account ids stay two labels, even when both payloads name one organization.
-  jq --arg org "$org" --arg seat "$seat_a" '.organizationId = $org | .accountId = $seat' \
-    "$fx" | cr usage record codex --machine desk >/dev/null
-  jq --arg org "$org" --arg seat "$seat_b" '.organizationId = $org | .account = {organizationId: $org} | .accountId = $seat' \
-    "$fx" | cr usage record codex --machine mini >/dev/null
-  [ "$(jq -r .account "$fdesk")" = "$(tag "$seat_a")" ]
-  [ "$(jq -r .account "$fmini")" = "$(tag "$seat_b")" ]
+  desk_codex() {
+    bash -c 'source "'"$REPO_ROOT/lib/core.sh"'"; source "'"$REPO_ROOT/lib/usage.sh"'"; load_config
+      usage_all_json | jq -c ".[] | select(.machine == \"desk\" and .agent == \"codex\") | {state, out, hit_state}"'
+    dispatch_verdict codex desk
+  }
+  # desk read this workspace before the stop, and a later read failed, so the other machines judge it.
+  # A different account id does not clear it.
+  jq --arg id "$workspace" '.accountId = $id' "$fx" | cr usage record codex --machine desk >/dev/null
+  usage_set desk codex '.sampled_at = $t | .last_error = "codex app-server returned no rate limits" | .hit_limit = {at: $at, resets_at: $re, resets_text: null, task: null, message: "You have hit your limit"}' \
+    --arg t "$(iso_offset -600)" --arg at "$hit" --arg re "$(iso_offset 300000)"
+  jq --arg id "$other" '.accountId = $id' "$fx" | cr usage record codex --machine mini >/dev/null
+  [ "$(jq -r .account "$fdesk")" = "$(tag "$workspace")" ]
+  [ "$(jq -r .account "$fmini")" = "$(tag "$other")" ]
   [ "$(jq -r .account "$fdesk")" != "$(jq -r .account "$fmini")" ]
-  # The same account id is the same label when the injected organization id differs.
-  jq --arg org "$other" --arg seat "$seat_a" '.orgId = $org | .organization_id = $org | .accountId = $seat' \
-    "$fx" | cr usage record codex --machine mini >/dev/null
+  run desk_codex
+  [ "$output" = $'{"state":"out","out":true,"hit_state":"active"}\nout' ]
+  # The same account id is the same workspace. mini read it with room after the stop, so desk is clear.
+  jq --arg id "$workspace" '.accountId = $id' "$fx" | cr usage record codex --machine mini >/dev/null
   [ "$(jq -r .account "$fmini")" = "$(jq -r .account "$fdesk")" ]
-  # The account id nested on the codex bucket counts too.
-  jq --arg seat "$seat_b" 'del(.accountId, .organizationId, .orgId, .organization_id, .account) | .rateLimitsByLimitId.codex.accountId = $seat' \
+  run desk_codex
+  [ "$output" = $'{"state":"ok","out":false,"hit_state":"cleared"}\nfree' ]
+  # The account id nested on the codex bucket is the same workspace.
+  jq --arg id "$workspace" 'del(.accountId) | .rateLimitsByLimitId.codex.accountId = $id' \
     "$fx" | cr usage record codex --machine laptop >/dev/null
-  [ "$(jq -r .account "$flaptop")" = "$(tag "$seat_b")" ]
-  run grep -F -e "$org" -e "$other" -e "$seat_a" -e "$seat_b" "$fdesk" "$fmini" "$flaptop"
+  [ "$(jq -r .account "$flaptop")" = "$(jq -r .account "$fdesk")" ]
+  run grep -F -e "$workspace" -e "$other" "$fdesk" "$fmini" "$flaptop"
   [ "$status" -ne 0 ]
+}
+
+@test "a routine refresh reads the API while an undated statusline still holds a stop" {
+  local fut hit_at f
+  fut="$(iso_offset 300000)"; hit_at="$(iso_offset -300)"
+  f="$CHARTROOM_HOME/usage/desk--claude.json"
+  jq '.five_hour.utilization = 10 | .seven_day.utilization = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-oauth-api.json" >"$BATS_TEST_TMPDIR/claude-api.json"
+  export CHARTROOM_CLAUDE_USAGE_FILE="$BATS_TEST_TMPDIR/claude-api.json"
+  export CHARTROOM_CLAUDE_PLAN=max
+  # The suite turns the interval off. A routine refresh is the five-minute one, not --refresh.
+  export CHARTROOM_USAGE_REFRESH_MINUTES=5
+  claude_reading desk 58
+  usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -600)"
+  cr usage record claude --hit-limit --resets-at "$fut" --message "You have hit your limit" >/dev/null
+  usage_set desk claude '.hit_limit.at = $t' --arg t "$hit_at"
+  jq 'del(.timestamp, .sampled_at) | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -c '{undated, source, hit: .hit_limit.at}' "$f")" \
+    = "{\"undated\":true,\"source\":\"claude-statusline\",\"hit\":\"$hit_at\"}" ]
+  [ "$(dispatch_verdict claude desk)" = out ]
+  # recorded_at is this moment, inside the refresh interval. The API read still runs, and it clears.
+  run cr usage --agent claude --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '{source, undated, hit: (.hit_limit == null)}' "$f")" \
+    = '{"source":"claude-oauth-api","undated":null,"hit":true}' ]
+  [ "$(jq -c '.[0] | {state, out, hit_state}' <<<"$output")" \
+    = '{"state":"ok","out":false,"hit_state":"cleared"}' ]
+  [ "$(dispatch_verdict claude desk)" = free ]
+  # With no live stop, a fresh undated statusline does not force another API read.
+  jq 'del(.timestamp, .sampled_at) | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -r .source "$f")" = claude-statusline ]
+  run cr usage --agent claude --json
+  [ "$(jq -r .source "$f")" = claude-statusline ]
+}
+
+@test "an undated reading says it has no time of its own" {
+  local hit note
+  hit="$(iso_offset -300)"
+  claude_reading desk 40
+  usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -600)"
+  cr usage record claude --machine desk --hit-limit --resets-at "$(iso_offset 300000)" --message "You have hit your limit" >/dev/null
+  usage_set desk claude '.hit_limit.at = $t' --arg t "$hit"
+  jq 'del(.timestamp, .sampled_at) | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  claude_reading_at laptop 20 "claude.ai #a1b2c3" -60
+  # Read the verdict without refreshing. A routine refresh would replace this undated stop.
+  desk_note() {
+    bash -c 'source "'"$REPO_ROOT/lib/core.sh"'"; source "'"$REPO_ROOT/lib/usage.sh"'"; load_config
+      usage_all_json | jq -r ".[] | select(.machine == \"desk\" and .agent == \"claude\") | .hit_note // \"\""'
+  }
+  run desk_note
+  note="$output"
+  [[ "$note" == *"the last reading of desk has no time of its own and names no account"* ]]
+  [[ "$note" != *"from before the stop"* ]]
+  # A dated reading from before the stop, kept after a later failed read, keeps the older note.
+  usage_set desk claude 'del(.undated) | .sampled_at = $t | .recorded_at = $r | .last_error = "Claude usage endpoint returned HTTP 503"' \
+    --arg t "$(iso_offset -600)" --arg r "$(iso_offset -60)"
+  run desk_note
+  [[ "$output" == *"the last reading of desk is from before the stop and names no account"* ]]
 }
 
 @test "an undated statusline stays undated on the brain, and a missing sample time is not the sync time" {

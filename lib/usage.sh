@@ -60,8 +60,8 @@ usage_agent_bin() { # <agent>
 # Build a non-identifying account label (never storing emails or raw org/account IDs).
 # Precedence: CHARTROOM_USAGE_ACCOUNT_<AGENT> alias > "<base> #<6-hex sha256>" > "<base>".
 # The hashed id is Claude's organization (auth status orgId), so one organization matches across
-# seats. Codex passes usage_codex_match_id, the account id on the rate-limit payload. That payload
-# has no organization id, so Codex is not matched across seats.
+# seats. Codex passes usage_codex_match_id, the account id on the rate-limit payload. That id is
+# the ChatGPT workspace, personal or team, so seats of one workspace match.
 usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
   local agent="$1" base="${2:-}" raw_id="${3:-}" upper alias h=""
   upper="${agent^^}"
@@ -81,8 +81,8 @@ usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
   fi
 }
 
-# The account id a Codex rate-limit payload names, in memory only. GetAccountRateLimitsResponse
-# has accountId and no organization id. Callers hash it and drop it.
+# The account id a Codex rate-limit payload names, in memory only. It is the ChatGPT workspace,
+# personal or team. Callers hash it and drop it.
 usage_codex_match_id() { # stdin: app-server rateLimits JSON
   jq -r '.accountId // .rateLimitsByLimitId.codex.accountId // .rateLimits.accountId // ""' 2>/dev/null || true
 }
@@ -318,6 +318,7 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
        elif $peer_stale != null then
          "limit stop at \($hl.at) not confirmed: \($peer_stale.machine) read \(.agent) at \($peer_stale.sampled_at) with room (\($peer_stale | usage_room_text))"
          + (if $acct != null then ", but that reading names no account to match \($acct)"
+            elif .undated == true then "; the last reading of \(.machine) has no time of its own and names no account"
             elif ($rec | usage_usable) then "; the last reading of \(.machine) is from before the stop and names no account"
             else "; \(.machine) has no reading of its own, so its account is not known" end)
        else
@@ -423,25 +424,33 @@ usage_parse_claude_api() {
 }
 
 # Parse Claude Code statusLine JSON (stdin) into a schema-1 reading.
-# A payload that names timestamp or sampled_at is dated by that time. One that names neither
-# stores the record clock as sampled_at, so age and staleness still count, and undated true:
-# usage_after never treats that clock as a sample, so the reading cannot clear a stop.
+# A payload that names timestamp or sampled_at is dated by that time when it parses and is no
+# later than now plus two minutes. A number at or above 1e12 is epoch milliseconds. Any other
+# payload stores the record clock as sampled_at, so age and staleness still count, and undated
+# true: usage_after never treats that clock as a sample, so the reading cannot clear a stop.
 # Args: <machine> <local true|false> <plan> <account> [ignored]
 usage_parse_claude_statusline() {
   local machine="$1" loc="$2" plan="$3" acct="$4"
   jq -c --argjson schema "$CR_USAGE_SCHEMA" --arg m "$machine" --argjson loc "$loc" \
-    --arg plan "$plan" --arg acct "$acct" --arg rec "$(now)" '
+    --arg plan "$plan" --arg acct "$acct" --arg rec "$(now)" \
+    --argjson now_s "$(date +%s)" --argjson skew 120 '
     def norm_iso:
       if . == null or . == "" then null
       elif type == "number" then (if . > 0 then (floor | todate) else null end)
       else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) end;
     def r1: ((. * 10 + 0.5) | floor) / 10;
-    # the payload sample time; null when it names none (the record clock is not a sample)
+    # the payload sample time; null when it names none, or names one this clock will not accept
     def own_time:
       (.timestamp // .sampled_at // null) as $t
-      | if $t == null or $t == "" then null
-        elif ($t | type) == "number" then (if $t > 0 then ($t | floor | todate) else null end)
-        else ($t | tostring | norm_iso) end;
+      | (if $t == null or $t == "" then null
+         elif ($t | type) == "number" then
+           (if $t >= 1000000000000 then ($t / 1000) elif $t > 0 then $t else null end)
+         else ($t | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null)
+         end) as $sec
+      | if $sec == null then null
+        else ($sec | floor) as $e
+        | if $e > ($now_s + $skew) then null else ($e | todate) end
+        end;
     def win($id; $lbl; $obj):
       if ($obj | type) == "object" and ($obj.used_percentage // $obj.utilization) != null then
         (($obj.used_percentage // $obj.utilization) | tonumber | if . < 0 then 0 elif . > 100 then 100 else . end | r1) as $u
@@ -815,7 +824,7 @@ usage_read_codex() { # [machine]
   # 1. Live `codex app-server` RPC (matches Codex /status in real time).
   if [[ -n "$b" ]] && raw="$(usage_codex_appserver_read "$b")" && [[ -n "$raw" ]]; then
     if jq -e '(.rateLimitsByLimitId.codex // .rateLimits) | type == "object"' <<<"$raw" >/dev/null 2>&1; then
-      # Hash the account id in memory. The rate-limit payload has no organization id.
+      # Hash the account id in memory. It is the ChatGPT workspace.
       raw_aid="$(usage_codex_match_id <<<"$raw")"
       acct_label="$(usage_account_label codex chatgpt "$raw_aid")"
       raw_aid=""
@@ -909,8 +918,22 @@ usage_refresh_agent() { # <agent> [force 0|1] [machine]
     rec="$(jq -r '.recorded_at // .sampled_at // "" | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch 0' "$f" 2>/dev/null || echo 0)"
     age_s=$((now_s - rec))
     if (( age_s >= 0 && age_s < max_s )); then
-      # For Codex, re-read if a newer session file appeared since recorded_at.
-      if [[ "$a" != codex ]] || ! find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f -name '*.jsonl' -newer "$f" 2>/dev/null | grep -q .; then
+      # Codex re-reads when a newer session file appeared since recorded_at. An undated
+      # statusline refreshes recorded_at on every write and cannot clear a stop, so a live
+      # stop on that reading still takes the dated API read.
+      if [[ "$a" == codex ]] && find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f -name '*.jsonl' -newer "$f" 2>/dev/null | grep -q .; then
+        :
+      elif jq -e --argjson now "$now_s" --argjson cool "$((CR_USAGE_COOLDOWN_MIN * 60))" '
+        def ep:
+          if . == null or . == "" then null
+          else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null)
+          end;
+        .undated == true and (.hit_limit | type) == "object"
+        and ((.hit_limit.resets_at | ep) as $re | (.hit_limit.at | ep) as $at
+             | if $re != null then $now < $re elif $at != null then ($now - $at) < $cool else false end)' \
+        "$f" >/dev/null 2>&1; then
+        :
+      else
         return 0
       fi
     fi

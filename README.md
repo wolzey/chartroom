@@ -764,7 +764,7 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   sample time, machine, plan, and a non-identifying account label (an optional
   `CHARTROOM_USAGE_ACCOUNT_<AGENT>` alias, or `<provider> #<6-hex>` hashed in memory: Claude from
   its orgId, so one organization matches across seats; Codex from the rate-limit payload's
-  accountId, the account on that snapshot). Tokens, cookies, emails, and raw org or account ids
+  accountId, the ChatGPT workspace, personal or team). Tokens, cookies, emails, and raw org or account ids
   are never stored. Readings older than
   `CHARTROOM_USAGE_STALE_MINUTES` (30) are flagged stale with their age. An enrolled node sends its
   readings in every heartbeat, with model-only windows marked, the agent's own limit flags and
@@ -787,10 +787,13 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   `claude on desk: limit stop at <time> cleared: a reading at <time> had room (7d 1% used)`.
   A reading still at the limit, a failed reading, or one taken before the stop clears nothing; nor
   does a later failed reading bring a cleared stop back.
-  A Claude `statusLine` payload is dated by its own `timestamp` or `sampled_at`. One that names
-  neither stores the record clock as its sample time, so age still counts, and is marked undated:
-  that clock is not a sample, so the reading never clears a stop, and the other machines judge
-  that one. A time from before the stop does not clear it either.
+  A Claude `statusLine` payload is dated by its own `timestamp` or `sampled_at` when that time
+  parses and is no more than two minutes ahead of now. A number at or above 1e12 is epoch
+  milliseconds. One that names no such time stores the record clock as its sample time, so age
+  still counts, and is marked undated: that clock is not a sample, so the reading never clears a
+  stop, and the other machines judge that one. While that undated reading still holds a live
+  stop, the next routine refresh still reads the dated API, so the machine can clear its own
+  stop. A time from before the stop does not clear it either.
   A machine that cannot read its own usage is judged by the other machines' readings of that
   agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
   every read since the stop has failed (the failed reading itself, or the last good one kept with
@@ -1041,7 +1044,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_STALL_BUSY_MAX_MINUTES` | `60` | a quiet command still using CPU holds the `stalled` wake back for up to this long |
 | `CHARTROOM_USAGE_LIMIT_PCT` / `CHARTROOM_USAGE_WARN_PCT` | `95` / `80` | percent used at which an agent is treated as out of usage (skipped on dispatch) or near limit |
 | `CHARTROOM_USAGE_STALE_MINUTES` / `_REFRESH_MINUTES` / `_COOLDOWN_MINUTES` | `30` / `5` / `60` | age after which a usage reading is marked stale; cache refresh interval; fallback lockout when a limit error has no parseable reset time |
-| `CHARTROOM_USAGE_ACCOUNT_<AGENT>` | *(auto hash)* | optional non-identifying label (e.g. `work`, `personal`) for `CLAUDE`/`CODEX`/`AGY`/`GROK` readings; defaults to `<provider> #<6-hex>` hashed in memory (Claude's orgId, so one organization matches across seats; Codex's rate-limit accountId) |
+| `CHARTROOM_USAGE_ACCOUNT_<AGENT>` | *(auto hash)* | optional non-identifying label (e.g. `work`, `personal`) for `CLAUDE`/`CODEX`/`AGY`/`GROK` readings; defaults to `<provider> #<6-hex>` hashed in memory (Claude's orgId, so one organization matches across seats; Codex's rate-limit accountId, the ChatGPT workspace) |
 | `CHARTROOM_CODEX_HOOKS_DIALOG` | `ask` | Codex's "Hooks need review" dialog at startup: `ask` wakes the XO; `skip` takes Esc in a worktree chartroom created, so those hooks do not run for that worker. Never trusts a hook |
 | `CHARTROOM_BASH_SEARCH` | see Install | environment only: colon-separated dirs searched for a bash ≥ 4 when started under an older one (PATH is always searched first) |
 | `CHARTROOM_PATH_APPEND` | `/opt/homebrew/bin:/usr/local/bin` on macOS, else empty | environment only: dirs appended to PATH when they exist and are missing; empty turns it off |

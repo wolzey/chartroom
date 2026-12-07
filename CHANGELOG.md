@@ -394,9 +394,12 @@ are stable from 0.1.0.
     the node wrote itself: the heartbeat marks that placeholder.
   - A Claude statusline with no time of its own keeps the record clock for age and is marked
     undated. An undated reading never clears a stop, and the other machines judge that machine.
-    A payload time from before the stop does not clear it; one from after, with room, does.
-  - Codex readings are labeled by the rate-limit payload's account id. That payload has no
-    organization id, so two seats are not matched as one organization.
+    A payload time is kept only when it parses and is at most two minutes ahead; a number at or
+    above 1e12 is epoch milliseconds. A time from before the stop does not clear it; one from
+    after, with room, does. While an undated reading still holds a live stop, the next routine
+    refresh still reads the dated API.
+  - Codex readings are labeled by the rate-limit payload's accountId, the ChatGPT workspace
+    (personal or team). Seats of one workspace share that label.
   - The app's Usage card no longer puts a cleared stop on a machine that never had one.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing

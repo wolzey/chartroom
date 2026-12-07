@@ -52,8 +52,8 @@ report different plans, accounts, or numbers) under `$CHARTROOM_HOME/usage/<mach
 The `account` field stores only a non-identifying label: an optional
 `CHARTROOM_USAGE_ACCOUNT_<AGENT>` alias (e.g. `work`, `personal`), or `<provider> #<6-hex>`
 derived in memory via SHA-256. Claude hashes its orgId, so one organization matches across seats
-and machines. Codex hashes the account id on the rate-limit payload; that payload has no
-organization id. Tokens, cookies, emails, and raw account/org UUIDs are never stored or logged.
+and machines. Codex hashes the rate-limit payload's accountId, the ChatGPT workspace
+(personal or team). Tokens, cookies, emails, and raw account/org UUIDs are never stored or logged.
 
 | Agent | Real usage source | When unavailable (`unknown`) |
 |---|---|---|
@@ -116,9 +116,12 @@ organization id. Tokens, cookies, emails, and raw account/org UUIDs are never st
   `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
   included; the writer keeps it as `cleared_hit` with the reading that cleared it (the brain too,
   for a stop a node cleared itself). A statusline reading takes its time from the payload
-  (`timestamp` or `sampled_at`). One with no time stores the record clock for age and is marked
-  undated, so it does not clear a stop, and the other machines judge that one. A time from before
-  the stop does not clear it either. A machine that cannot read its own usage (its agent is not on
+  (`timestamp` or `sampled_at`) when that time parses and is no more than two minutes ahead.
+  A number at or above 1e12 is epoch milliseconds. One with no such time stores the record clock
+  for age and is marked undated, so it does not clear a stop, and the other machines judge that
+  one. While that undated reading still holds a live stop, the next routine refresh still reads
+  the dated API. A time from before the stop does not clear it either. A machine that cannot read
+  its own usage (its agent is not on
   PATH, or every read since the stop has failed, including a failure the heartbeat carries with
   when it was recorded, or the only record is a stop with no reading yet, which the heartbeat
   marks, or its newest reading is undated; any other waits for its own next reading) is judged
