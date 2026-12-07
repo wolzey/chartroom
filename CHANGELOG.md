@@ -262,7 +262,7 @@ are stable from 0.1.0.
     So does a write to a target with a variable in it (even `/tmp/$OUT`) on a line that also
     names a path outside those places; a name the line cannot place that holds a chartroom record,
     a worker's controls, a protected file or git's own files, read through substitutions (blanks
-    inside too), the `cd` operands after a `cd` it cannot follow and the line's own variable values
+    inside too), the `cd` operands after a `cd` it cannot follow (`cd -` and `pushd` too) and the line's own variable values
     (`cd "$X"; cd permits; ...`, `cd "$(git rev-parse --git-common-dir)/hooks"`, `cd "$X"; cd .aws;
     cat credentials`, the home's own `.changed`); a climb from a place it cannot follow (`..`,
     `$(dirname ...)`, `${X%/*}`, zsh's `:h`), which from the worktree reaches the other tasks'
