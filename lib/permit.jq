@@ -3427,19 +3427,31 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
 #   expansion, brace or group (sub/$(echo ..)/a.py, .{,}., zsh's (..|x)), and no segment that starts
 #   with a . and is wild (bash 3.2's .* and .? match ..);
 # - t, only with no empty, . or .. segment (/tmp/sc*/./a.py, //a.py, */../a.py), and no leading part
-#   of dots alone, which the wild part before it may join into a .. ($(echo /tmp/scr/.)./a.py).
-def wild_pat:
-  "[*?\\[\\]{}()<>$`\u0005\u0006]" as $w
+#   of dots alone, which the wild part before it may join into a .. ($(echo /tmp/scr/.)./a.py); and
+#   only when no expansion in the word may split it into words, since the script is then the first
+#   word and t ends the last ($(echo /tmp/scr/a.py x)/scripts/x.py runs /tmp/scr/a.py), nor past a
+#   blank a value put there (X='/tmp/scr/a.py x'; python3 $X/$(git rev-parse HEAD)/s.py). <one>: the
+#   substitutions that give one word may be read as one (one_word_subs).
+# The substitutions main already resolves that give one word without a blank or glob, on a line
+# that leaves IFS and git's repository variables alone and runs where the path has no blank or glob
+# character (wild_pat's <one>): the working directory, $(pwd); the repository's top, $(git rev-parse
+# --show-toplevel), which is it or a directory above it; and a commit's id (git_sha_subs).
+def one_word_subs:
+  "\\$\\([ \\t]*(?:git[ \\t]+rev-parse[ \\t]+--show-toplevel|pwd(?:[ \\t]+-L)?)[ \\t]*\\)"
+  + "|`[ \\t]*(?:git[ \\t]+rev-parse[ \\t]+--show-toplevel|pwd(?:[ \\t]+-L)?)[ \\t]*`|" + git_sha_subs;
+def wild_pat($one):
+  "[*?\\[\\]{}()<>$`\u0005\u0006\u0007]" as $w
+  | (if $one then gsub(one_word_subs; "\u0007") else . end)
   | gsub("\\$\\{[^}]*\\}?|\\$[A-Za-z_][A-Za-z0-9_]*|\\$[0-9#?@*!$-]|`[^`]*`?"; "\u0005")
   | until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; "\u0006"))
   | if test($w) | not then null
-    else capture("\\A(?<p>[^*?\\[\\]{}()<>$`\u0005\u0006]*)(?<r>[\\s\\S]*)\\z") as $c
-      | capture("(?<t>[^*?\\[\\]{}()<>$`\u0005\u0006]*)\\z").t as $t
-      | (($c.r | test("(^|/)\\.\\.?(/|$)|[{}()<>$`\u0005\u0006]") | not)
-         and (test("(^|/)\\.[^/]*[*?\\[\\]{}()<>$`\u0005\u0006]") | not)) as $pok
+    else capture("\\A(?<p>[^*?\\[\\]{}()<>$`\u0005\u0006\u0007]*)(?<r>[\\s\\S]*)\\z") as $c
+      | capture("(?<t>[^*?\\[\\]{}()<>$`\u0005\u0006\u0007]*)\\z").t as $t
+      | (($c.r | test("(^|/)\\.\\.?(/|$)|[{}()<>$`\u0005\u0006\u0007]") | not)
+         and (test("(^|/)\\.[^/]*[*?\\[\\]{}()<>$`\u0005\u0006\u0007]") | not)) as $pok
       | {p: (if $pok then $c.p else "" end),
-         t: (if $t | test("//|/\\.\\.?(/|$)|\\A\\.+(/|$)") then "" else $t end),
-         lead: (($pok | not) or test("\\A[$`\u0005\u0006(]"))} end;
+         t: (if test("[$`\u0005[:space:]]") or ($t | test("//|/\\.\\.?(/|$)|\\A\\.+(/|$)")) then "" else $t end),
+         lead: (($pok | not) or test("\\A[$`\u0005\u0006\u0007(]"))} end;
 # The interpreters that run a script file their words name: python3 x.py, node x.js, ruby x.rb, and
 # the compilers that run a source file they are given (java A.java, swift a.swift, go run x.go).
 def interp_re: "^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|java|swift|go)$";
@@ -3571,6 +3583,8 @@ def bash_tracked_writes($segs; $R):
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   | ((._bash.trust // var_trust($cmd | sh_read; $cmd)) | trust_builtins($segs) | trust_words($segs; $cmd)) as $vt
   | work_roots($R) as $wr
+  # (one_word_subs read as one word only on a line that leaves IFS and git's repository alone)
+  | ($cmd | test("IFS|GIT_|--git-dir|--work-tree|core\\.worktree") | not) as $oneok
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
   | reduce range(0; $segs | length) as $i (
       {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
@@ -3647,14 +3661,18 @@ def bash_tracked_writes($segs; $R):
          else [] end) as $seg_trees
       # (/dev/stdin, /dev/fd/0 or - as the script is the file the command reads on stdin)
       | def run_word: if IN("/dev/stdin", "/dev/fd/0", "-") then (($s.ins // [])[] | expand_vars($vars) | rp) else rp end;
+        # (a value the line resolves with a blank in it is split by bash: each part may be the
+        # script, X='/tmp/scr/a.py x'; python3 $X)
+        # (a word with an expansion left in it is wild_pat's, which pins nothing past a blank)
+        def wsp: ., (select(test("[ \\t\\n]") and (test("[$`]") | not)) | splits("[ \\t\\n]+") | select(. != ""));
         ($sx | script_words) as $sw
       | ($seg_epaths
-         + (if ($s.head | IN(shells[], "source", ".")) then [$ops[] | run_word]
+         + (if ($s.head | IN(shells[], "source", ".")) then [$ops[] | wsp | run_word]
             elif ($s.head | test(interp_re)) then
-              if ($sw | length) > 0 then [$sw[] | run_word] else [($s.ins // [])[] | expand_vars($vars) | rp] end
+              if ($sw | length) > 0 then [$sw[] | wsp | run_word] else [($s.ins // [])[] | expand_vars($vars) | rp] end
             else [] end)
          + (if ($s.head | IN(shells[], "source", ".")) and ($ops | length) == 0 then [($s.ins // [])[] | expand_vars($vars) | rp] else [] end)
-         + [$sx | runner_files[] | run_word]
+         + [$sx | runner_files[] | wsp | run_word]
          # (and the makefiles MAKEFILES lists when the line exported it: export MAKEFILES=x; make)
          + (if ($s.head | IN("make", "gmake", "bmake")) and ($vars.MAKEFILES | type) == "string" then [$vars.MAKEFILES | splits("[ \\t\\n]+") | select(. != "") | rp] else [] end)) as $seg_runs
       # (and a file it runs whose name the line does not pin down, which may be one the line made:
@@ -3663,9 +3681,10 @@ def bash_tracked_writes($segs; $R):
       # as where it may be, {p: the start of its path, t: the end of its name} (wild_pat, its
       # directory resolved: test/*.js is {p: "/w/wt/test/", t: ".js"}), for runs_made to match
       # what the line made against; p is "" when it may be anywhere, <(...), a pipe or $X/x.py.)
+      | ($oneok and $okc and ($cs | length) > 0 and ($cs | all(test("[[:space:]*?\\[\\]{}$`]") | not))) as $one
       | (def wpats:
            if test("<\\(") then [{p: "", t: ""}]
-           else wild_pat as $x
+           else wild_pat($one) as $x
              | if $x == null then []
                elif $x.lead then [{p: "", t: $x.t}]
                elif ($x.p | startswith("/") or startswith("~/") or . == "~") then [{p: ($x.p | resolve("/"; $R.user_home)), t: $x.t}]
@@ -3673,12 +3692,12 @@ def bash_tracked_writes($segs; $R):
                else [{p: "", t: $x.t}] end
            end;
          [ (if ($s.head | IN(shells[], "source", ".")) and ($s.args | any(test("^-[A-Za-z]*c")) | not) then
-              (if ($ops | length) > 0 then ($ops[] | wpats[])
+              (if ($ops | length) > 0 then ($ops[] | wsp | wpats[])
                elif (($s.ins // []) | length) == 0 then {p: "", t: ""}
                else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
             else empty end),
            (if ($s.head | test(interp_re)) then
-              (if ($sw | length) > 0 then ($sw[] | wpats[]) else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
+              (if ($sw | length) > 0 then ($sw[] | wsp | wpats[]) else (($s.ins // [])[] | expand_vars($vars) | wpats[]) end)
             else empty end) ]) as $seg_wild
       # (what it makes: not /dev/null and the like, which no line runs as a program)
       | .made += [($seg_redirs + $seg_made)[] | select((IN(dev_roots[]) or startswith("/dev/fd/")) | not)]

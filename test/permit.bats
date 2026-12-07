@@ -5008,6 +5008,23 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a; python3 =(cat /tmp/scr/a)
 permission|[]|allow local:bash|node --test test/../*.js > /tmp/scr/log
 permission|[]|allow local:bash|npm test > /tmp/scr/log; node --test test/*.{js,mjs}
+# (nor past an expansion that may split the word: the script is then its first word; only the
+# substitutions main resolves that give one word, the repository's top, $(pwd) and a commit's id,
+# leave the end pinned, and not on a line that sets IFS or git's repository variables)
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 $(echo /tmp/scr/a.py x)/scripts/x.py
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 $(echo /tmp/scr/a.py x)/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 `echo /tmp/scr/a.py x`/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; bash $(echo /tmp/scr/a.sh x)/scripts/x.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; X='/tmp/scr/a.py x'; python3 $X/s.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; X='/tmp/scr/a.py x'; python3 $X/$(git rev-parse HEAD)/s.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; X='/tmp/scr/a.sh x'; bash $X
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 $UNSET/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; IFS=/; python3 $(git rev-parse --show-toplevel)/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; GIT_WORK_TREE='/tmp/scr/a.py x' python3 $(git rev-parse --show-toplevel)/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; cd "/tmp/scr/a b" && python3 $(pwd)/scripts/x.py
+permission|[]|allow local:bash|python3 `git rev-parse --show-toplevel`/scripts/x.py > /tmp/scr/out.txt
+permission|[]|allow local:bash|python3 $(git rev-parse HEAD)/x.py > /tmp/scr/out.txt
+permission|[]|allow local:bash|printf x > /tmp/scr/a.py; python3 "my script.py" > /tmp/scr/log
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|mkdir -p /tmp/scr/d && tar -xf x.tar -C /tmp/scr/d && python3 /tmp/scr/d/*/run.py
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; bash <(cat /tmp/scr/a.sh)
@@ -5028,6 +5045,8 @@ permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.z
 permission|[]|card commander:unlisted|HISTFILE+=x; ls
 permission|[]|card commander:unlisted|PATH+=:/tmp/scr; git log
 pre-tool|["push-branch"]|card commander:outward [git-push]|PATH+=:/opt/x; git push origin cap/x
+# P2-1: git's ssh program is one of the variables that drop a grant, so unsetting it does too
+pre-tool|["push-branch"]|card commander:outward [git-push]|unset GIT_SSH_COMMAND; git push origin cap/x
 permission|[]|allow local:bash|HISTFILE=x; ls
 # P3-3: git or gh by path keeps a grant only from a system directory, the ones the PATH rule takes
 pre-tool|["push-branch"]|card commander:outward [git-push]|/opt/homebrew/bin/git push origin cap/x

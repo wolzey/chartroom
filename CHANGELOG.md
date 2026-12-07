@@ -365,7 +365,9 @@ are stable from 0.1.0.
     by a glob or `$(...)` that a file the line wrote may match, by where it starts and how it ends
     (`printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` was allowed on main); a start or end that
     a `.` or `..` part, an expansion or a brace may move pins nothing (`/tmp/sc*/./a.py`,
-    `sub/$(echo ..)/a.py`, bash 3.2's `sub/.*/a.py`), so such a name may be any file; or one piped into a
+    `sub/$(echo ..)/a.py`, bash 3.2's `sub/.*/a.py`), and an end past an expansion that may split
+    the word pins nothing (`$(echo /tmp/scr/a.py x)/scripts/x.py` runs `/tmp/scr/a.py`): only the
+    repository's top, `$(pwd)` and a commit's id read as one word, so such a name may be any file; or one piped into a
     shell on a line that writes a file. `/dev/null` and the like are not files the line wrote, so
     `node --test test/*.js 2>/dev/null` and `python3 $(git rev-parse --show-toplevel)/scripts/x.py
     | tee /tmp/scr/out` stay local. An existing worktree or task-folder script runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one

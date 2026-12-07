@@ -372,7 +372,11 @@ All the rules live in one file. **First match wins:**
       `node --test test/*.js > /tmp/scr/log` does not; a start or end that a `.`, `..` or empty
       part, an expansion past the start, a brace or a group may move pins nothing, nor does a
       wild part that starts with a `.`, which bash 3.2 matches to `..`: `/tmp/sc*/./a.py`,
-      `sub/$(echo ..)/a.py` and `sub/.*/a.py` may be any file), and `<(...)` or a pipe into a shell, on a
+      `sub/$(echo ..)/a.py` and `sub/.*/a.py` may be any file; so may one with an expansion that
+      can split it into words, `$(echo /tmp/scr/a.py x)/x.py`, an unset `$X/x.py` or a value
+      with a blank, since the script is then its first word: only `$(git rev-parse
+      --show-toplevel)`, `$(pwd)` and a commit's id read as one word, where the working directory
+      has no blank and the line leaves `IFS` and git's repository variables alone), and `<(...)` or a pipe into a shell, on a
       line that writes any file (`printf ... > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash`).
       `/dev/null` and the like are not files the line wrote (`node --test test/*.js 2>/dev/null`).
     - `uv run a.py` runs `a.py` (and `uv run --script a`, `a`), in `--directory dir` when given.
