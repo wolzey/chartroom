@@ -333,26 +333,40 @@ are stable from 0.1.0.
     (`false && F\`⏎`=/tmp/scr/x`, `${F\`⏎`::=...}` were not counted), and a `CDPATH` assigned that
     way leaves a relative `cd` unresolved, so the redirect after it cards
     (`CDPATH=~; false && CDPATH=/w/wt; cd .config && echo hi > x` had no opinion at `PreToolUse`).
+    A name keeps a value only while every word that may set it is a plain `NAME=value`: one spelled
+    otherwise (`F"="x`, `"F"=x`, `F'='x`, `F\=x`, `F""=x`, `F$'\x3d'x`, which the shell takes for
+    no assignment, or `export F\=x` in a branch, a loop, a subshell or a `$(...)`) leaves it with
+    none, as zsh's `set -A F x` does (`HOME"="/w/wt; echo hi > $HOME/.zshrc` wrote `~/.zshrc`).
   - **A variable that changes what runs** cards `commander:elsewhere`. That covers `LD_*`,
     `DYLD_*` and `BASH_ENV`, a name the line computes (`export $(cat f)`), and a `PATH` that puts
-    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`, `path=(...)`), macOS's
-    `env -P dir` or `unset PATH`. So does `PS4` (bash runs its `$(...)` as it traces), `SHELLOPTS`,
-    `BASHOPTS`, `EDITOR`, `VISUAL` and zsh's `ZDOTDIR`. Each cards under the push grant too, and a
-    grant no longer covers git or gh named by a path other than a system one (`./git push origin
-    <task branch>` and `/tmp/scr/git push ...` were allowed by the grant). Appends and
-    `/usr/bin`-style system directories first stay local (`PATH=$PATH:dir`,
-    `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`. An append is read
-    from the word as written: a `$PATH` the shell does not expand (`"$"PATH`, `$\PATH`,
-    `$'\x24PATH'`, all a directory named `$PATH`) is no append, nor is zsh's `$PATH:tools`
-    (`:t` is a modifier: the value is `binools`) or `$PATH[1]`. `export PATH="$"PATH:/usr/bin;
-    git push origin <task branch>` was allowed by the push grant.
+    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`), macOS's `env -P dir`
+    or `unset PATH`. So does `PS4` (bash runs its `$(...)` as it traces), `SHELLOPTS`, `BASHOPTS`,
+    `EDITOR`, `VISUAL` and zsh's `ZDOTDIR`; git's ssh program, `GIT_SSH_COMMAND` and `GIT_SSH`
+    (`GIT_SSH_COMMAND=/tmp/scr/x git push origin <task branch>` ran a program the line wrote under
+    the push grant; `GIT_SSH_COMMAND='ssh -i key'` cards too now); and node's and python's start-up
+    code, `NODE_OPTIONS`, `PYTHONPATH` and `PYTHONSTARTUP` (`NODE_OPTIONS='--import=data:...'
+    npm test` ran inline code; `PYTHONPATH=src pytest` cards too now). Each cards under the push
+    grant too, and a grant no longer covers git or gh named by a path other than a system one,
+    `/usr/bin` and the like (`./git push origin <task branch>`, `/tmp/scr/git push ...` and
+    `/opt/homebrew/bin/git push ...` were allowed by the grant). A `PATH` is taken only when it is
+    plain: `:`-joined absolute directories and the `PATH` it had, read from the word as written,
+    with that `PATH` first or only system directories before it (`PATH=$PATH:/opt/x`,
+    `PATH+=:/opt/x`, `env -i PATH=/usr/bin npm test`). Any other cards, whatever it does: a relative
+    or `~` directory (`$PATH:work/bin`, `$PATH:node_modules/.bin`, `$PATH:~/bin`, `$PATH:$HOME/bin`,
+    allowed on main), an empty entry, zsh's `path=(...)`, `path+=(...)` and `set -A path`, a `$PATH`
+    the shell does not expand (`"$"PATH`, `$\PATH`, `$'\x24PATH'`), and zsh's modifiers
+    (`$PATH:tools` is `binools`; `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` first). `export
+    PATH=$PATH:gs#/#/tmp/scr:/#; git push origin <task branch>` was allowed by the push grant.
+    `NODE_ENV=test npm test` stays local.
   - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
     means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
     as a command, by a shell or `source`, as a script, or on a shell's stdin:
     `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. So does a script named
-    by a glob or `$(...)`, or piped into a shell, on a line that writes a file
-    (`python3 /tmp/scr/*.py` was allowed on main). An existing worktree or task-folder script
-    runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one
+    by a glob or `$(...)` that a file the line wrote may match, by where it starts and how it ends
+    (`printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` was allowed on main), or one piped into a
+    shell on a line that writes a file. `/dev/null` and the like are not files the line wrote, so
+    `node --test test/*.js 2>/dev/null` and `python3 $(git rev-parse --show-toplevel)/scripts/x.py
+    | tee /tmp/scr/out` stay local. An existing worktree or task-folder script runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one
     directory they are on macOS. An interpreter option that takes a value no longer hides the
     script (`python3 -W ignore x.py`, `perl -I lib x.pl`, `node --import tsx x.ts`), and
     `/dev/stdin` as the script is the file fed on stdin. A runner's own file counts as run
@@ -362,11 +376,12 @@ are stable from 0.1.0.
     (`node --require=x.js`, `--import=x.mjs`, `ruby -rx.rb`), the module `python3 -m evil` runs
     (`evil.py`, a package's `__main__.py`, or a `pytest.py` for `-m pytest`), `java A.java`,
     `swift a.swift`, `go run x.go`, make's makefiles in a cluster (`make -sf mk`, `-sC dir`), on
-    stdin (`make -f - < mk`) or in `MAKEFILES`, the `package.json` of `npm -w dir`, and the
-    `node_modules/.bin` program `npx`, `npm exec`, `pnpm exec` or `bunx` runs.
+    stdin (`make -f - < mk`) or in `MAKEFILES`, the `package.json` of `npm -w dir`, the
+    `node_modules/.bin` program `npx`, `npm exec`, `pnpm exec` or `bunx` runs, and `uv run a.py`'s
+    script (or `uv run --script a`'s).
   - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
     main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
-    command past one stays unlisted, as on main.
+    command past one stays unlisted, as on main, and so does one on its own (`HISTFILE+=x; ls`).
   - **zsh's flagged `${...::=...}`** (`${(L)NAME::=v}`, `${=NAME::=v}`, `${~NAME::=v}`, `${^NAME::=v}`),
     which assign as `${NAME::=v}` does and under `set -a` export, were passed over where the plain
     form carded. That covered git's config (`set -a; : ${(L)GIT_CONFIG_PARAMETERS::="'diff.external'='git
@@ -379,7 +394,8 @@ are stable from 0.1.0.
     `npx create-<pkg>` are, so an unlisted package cards at the prompt (review 3, P2-1 and P2-2).
     `npm create vite@latest app` now cards, as `npx create-vite app` does.
   - `export PATH="$PWD/bin:$PATH"` puts a directory the worker writes before git and the rest, and
-    cards as a variable that changes what runs. `export PATH="$PATH:$PWD/bin"` stays local.
+    cards as a variable that changes what runs. So does `export PATH="$PATH:$PWD/bin"`, a `PATH`
+    that is not plain; `export PATH="$PATH:/opt/x/bin"` stays local.
   - The deep-nesting checks now test the depth cap by its verdicts: 8 launcher or `eval` levels
     are read, 9 are not, and `pnpm m` (recursive) 7 levels deep is read, 8 is a nested package
     launcher. The 2000 ms timing checks, all of them, are now a loose 5000 ms guard, best of three.

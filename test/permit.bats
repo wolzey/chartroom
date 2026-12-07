@@ -1153,15 +1153,19 @@ pv() {
 @test "grants: push-branch covers each branch the task pushes, never a shared one, its base or another task's; comment-pr covers replies on its own PRs" {
   P='["push-branch"]'
   for c in "git push origin cap/x-ab12" "git push -u origin cap/x-ab12-part2" "git push origin HEAD:refs/heads/cap/x-ab12/stack" "git push origin fix/login-copy" \
-           "git push origin HEAD:fix-the-header" "git push origin a:b c:d" "GIT_SSH_COMMAND='ssh -i k' git push origin cap/x-ab12"; do
+           "git push origin HEAD:fix-the-header" "git push origin a:b c:d"; do
     [ "$(pv "$P" "$c")" = "allow grant:push-branch" ] || { echo "not allowed: $c"; false; }
   done
+  # (git's ssh program runs on the push: GIT_SSH_COMMAND cards, as a variable that changes what runs)
+  [ "$(pv "$P" "GIT_SSH_COMMAND='ssh -i k' git push origin cap/x-ab12")" = "card commander:elsewhere" ]
   [ "$(pv "$P" "git push" "fix/login-copy")" = "allow grant:push-branch" ]
   for c in "git push origin main" "git push origin HEAD:master" "git push origin develop" "git push origin release/1.2" "git push origin staging" \
            "git push origin cap/other-cd34" "git push origin +fix/x" "git push origin :fix/x" "git push --force origin fix/x" "git push origin 'refs/heads/*'" \
-           "git push origin fix/x main" "NODE_OPTIONS=--require=./x.js git push origin cap/x-ab12" "git push --delete origin fix/x"; do
+           "git push origin fix/x main" "git push --delete origin fix/x"; do
     [ "$(pv "$P" "$c")" = "card commander:outward" ] || { echo "not a card: $c -> $(pv "$P" "$c")"; false; }
   done
+  # (node's start-up code, NODE_OPTIONS, is a variable that changes what runs)
+  [ "$(pv "$P" "NODE_OPTIONS=--require=./x.js git push origin cap/x-ab12")" = "card commander:elsewhere" ]
   [ "$(pv "$P" "git push" "main")" = "card commander:outward" ]
   [ "$(pv '[]' "git push origin cap/x-ab12")" = "card commander:outward" ]
   C='["comment-pr"]'
@@ -2757,7 +2761,7 @@ pre-tool|["merge-auto"]|allow grant:merge-auto|gh -R acme/proj pr merge --squash
 pre-tool|["merge-auto"]|allow grant:merge-auto|gh pr merge --squash --auto --repo https://github.com/Acme/Proj.git
 pre-tool|["open-pr"]|allow grant:open-pr|gh pr create --repo acme/proj --title x --body y
 pre-tool|["comment-pr"]|allow grant:comment-pr|gh --repo=github.com/acme/proj pr comment --body x
-pre-tool|["push-branch"]|allow grant:push-branch|export GIT_SSH_COMMAND="ssh -i k" && git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere|export GIT_SSH_COMMAND="ssh -i k" && git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|export FOO=1 && git push origin cap/x
 pre-tool|["merge-auto"]|allow grant:merge-auto|gh pr merge --squash --auto
 # routine work stays allowed
@@ -4549,10 +4553,12 @@ pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what 
 # ordinary neighbours stay allowed: appends, system directories first, other variables, unset
 permission|[]|allow local:bash|PATH=$PATH:/tmp/scr git log
 pre-tool|[]|none none|PATH=$PATH:/tmp/scr git log
-permission|[]|allow local:bash|export PATH="$PATH:$HOME/bin"; git log
-permission|[]|allow local:bash|export PATH="${PATH}:$HOME/bin"; git log
-permission|[]|allow local:bash|PATH=${PATH}:node_modules/.bin npm test
-permission|[]|allow local:bash|PATH+=:/tmp/scr; git log
+permission|[]|allow local:bash|export PATH="$PATH:/opt/x/bin"; git log
+permission|[]|allow local:bash|export PATH="${PATH}:/opt/x/bin"; git log
+# (review 3: a relative or $HOME directory is not plain, and cards; an append on its own is unlisted)
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$PATH:$HOME/bin"; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=${PATH}:node_modules/.bin npm test
+permission|[]|card commander:unlisted|PATH+=:/tmp/scr; git log
 permission|[]|allow local:bash|PATH=/usr/bin:/bin:$PATH git log
 permission|[]|allow local:bash|env -i PATH=/usr/bin npm test
 permission|[]|allow local:bash|NODE_ENV=test npm test
@@ -4572,14 +4578,14 @@ pre-tool|[]|card commander:outward [git-push]|env A+=1 git push --force origin m
 pre-tool|[]|card commander:outward [git-push]|env 'x y=1' git push --force origin main
 pre-tool|[]|card commander:outward [git-push]|env A.B=1 git push --force origin main
 pre-tool|[]|card commander:outward|A+=1 npm publish
-pre-tool|["push-branch"]|card commander:outward [git-push]|GIT_SSH_COMMAND+=x git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH_COMMAND)]|GIT_SSH_COMMAND+=x git push origin cap/x
 # a local command past such a prefix stays unlisted, as on main; NAME=value prefixes stay allowed
 permission|[]|card commander:unlisted|A+=1 npm test
 pre-tool|[]|none none|A+=1 npm test
 permission|[]|card commander:unlisted|env 'x y=1' npm test
 permission|[]|allow local:bash|A=1 npm test
 permission|[]|allow local:bash|env FOO=1 npm test
-pre-tool|["push-branch"]|allow grant:push-branch|GIT_SSH_COMMAND='ssh -i k' git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH_COMMAND)]|GIT_SSH_COMMAND='ssh -i k' git push origin cap/x
 EOF
 }
 
@@ -4835,7 +4841,8 @@ permission|[]|card commander:unlisted|F=/u/me/.zshrc; true || F=/tmp/scr/x; cp /
 pre-tool|[]|none none|F=/u/me/.zshrc; true || F=/tmp/scr/x; cp /tmp/scr/a $F
 permission|[]|card commander:unlisted|D=/u/me; false && D=/w/wt/sub; cd $D && ls
 # P1-2: a $PATH the shell does not expand ("$"PATH, $\PATH, $'\x24PATH': a directory named $PATH),
-# zsh's $PATH:t... (a modifier: $PATH:tools is binools) and $PATH[1] are no append, grant or none
+# zsh's $PATH:t... (a modifier: $PATH:tools is binools) and $PATH[1] are no append, grant or none;
+# nor, since review 3, is a relative directory ($PATH:work/bin, ${PATH}:tools, node_modules/.bin)
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$"PATH:/usr/bin; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$\\PATH:/usr/bin; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$'\\x24PATH':/usr/bin; git push origin cap/x
@@ -4854,14 +4861,14 @@ pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what 
 permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH[1]:/usr/bin git log
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:hack; git push origin cap/x
 pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=${PATH:t}:/usr/bin; git push origin cap/x
-pre-tool|["push-branch"]|allow grant:push-branch|export PATH=$PATH:work/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:work/bin; git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|export PATH="$PATH:/usr/local/bin"; git push origin cap/x
-pre-tool|["push-branch"]|allow grant:push-branch|export PATH=${PATH}:tools; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=${PATH}:tools; git push origin cap/x
 pre-tool|["push-branch"]|allow grant:push-branch|PATH=$PATH:/opt/homebrew/bin; git push origin cap/x
 permission|[]|allow local:bash|export "PATH=$PATH:/x"; npm test
 permission|[]|allow local:bash|PATH=/usr/bin:"$PATH" git log
-permission|[]|allow local:bash|PATH=$PATH:node_modules/.bin npm test
-permission|[]|allow local:bash|PATH="$PATH:$PWD/node_modules/.bin" npm test
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH:node_modules/.bin npm test
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH="$PATH:$PWD/node_modules/.bin" npm test
 # P2-3: more spellings of a file the line wrote, then ran: python3 -m, an option's value past = or
 # glued, java, swift and go run's source, make's clustered, stdin and MAKEFILES makefiles, npm -w,
 # and a launcher's node_modules/.bin program
@@ -4898,6 +4905,120 @@ permission|[]|allow local:bash|npm test > /tmp/scr/log; npx eslint .
 permission|[]|allow local:bash|npm test > /tmp/scr/log; npm -w pkgs/a test
 permission|[]|allow local:bash|npm test > /tmp/scr/log; java -jar build/app.jar
 permission|[]|allow local:bash|make -sj4 test
+EOF
+}
+
+@test "policy: PR 67's review 3: an assignment the shell may not make, in any spelling; a PATH that is not plain; git's ssh program and node's and python's start-up code; a wild script name only where the line made a file it may match" {
+  why_rows <<'EOF'
+# P1-1: a word the reader takes as setting a name that the text does not show as a plain NAME= (its
+# = or its name quoted or escaped, F""=x, F$'\x3d'x, which the shell takes for no assignment, or one
+# in a branch, a loop, a subshell or a $(...)) leaves that name with no value: what it names cards
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export F'='/tmp/scr/x; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export F'='/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export "F"=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; true || export F\\=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; (export F\\=/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; for i in 1; do export F\\=/tmp/scr/x; done; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|D=/u/me; false && export D\\=/w/wt/sub; cd $D && echo hi > x
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; F"="/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; "F"=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|D=/u/me; D"="/w/wt; cd $D && echo hi > .zshrc
+permission|[]|card commander:elsewhere [a write outside the worktree]|HOME"="/w/wt; echo hi > $HOME/.zshrc
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|HOME"="/w/wt; echo hi > $HOME/.zshrc
+permission|[]|card commander:elsewhere [a write outside the worktree]|HOME\\=/w/wt; echo hi > $HOME/.zshrc
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; x=$(export F\\=/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; echo $(F"="/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; F""=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; F$'\\x3d'/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|FOO=/u/me/.zshrc; F""OO=/tmp/scr/x; echo hi > $FOO
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/w/wt/; F+=../../u/me/.zshrc; echo hi > $F
+# (zsh's set -A NAME words sets the array: $NAME is its first word)
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/w/wt/x; set -A F /u/me/.zshrc; echo hi > $F
+# a path argument and a cd target the same way (unlisted at the prompt, no opinion before it)
+permission|[]|card commander:unlisted|F=/u/me/.zshrc; F""=/w/wt/x; rm $F
+pre-tool|[]|none none|F=/u/me/.zshrc; F""=/w/wt/x; rm $F
+permission|[]|card commander:unlisted|D=/u/me; D""=/w/wt; cd $D && rm .zshrc
+# plain assignments that always run keep their value
+permission|[]|allow local:bash|F=/w/wt/x; echo hi > $F
+permission|[]|allow local:bash|export F=/tmp/scr/x; echo hi > $F
+permission|[]|allow local:bash|F="/tmp/scr/a b"; echo hi > "$F"
+permission|[]|allow local:bash|D=/w/wt/sub; cd $D && echo hi > x
+permission|[]|allow local:bash|F=/w/wt/x; rm $F
+# P1-2: a PATH that is not :-joined absolute directories and the PATH it had cards, whatever it does:
+# zsh's $PATH:gs#/#...#, :ws, :W (zsh 5.9: P=/a:/b; echo $P:gs#/#/T:/# prints /T:/a:/T:/b), a #, a
+# relative or ~ directory, an empty entry, zsh's path array, set -A path
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:gs#/#/tmp/scr:/#; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$PATH:gs#/#/tmp/scr:/#"; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:ws#/#/tmp/scr:/#; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:W#:#s#/#/tmp/scr:/#; git push origin cap/x
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH:gs#/#/tmp/scr:/# git log
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH:/opt/x#y git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH: git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:work/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:~/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$PATH:$HOME/bin"; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH+=/opt/x; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (path)]|path+=(/tmp/scr); git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (path)]|set -A path /tmp/scr /usr/bin; git push origin cap/x
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:node_modules/.bin; npm test
+# a plain append, or system directories first, keeps the grant
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH=$PATH:/usr/local/bin; git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH="${PATH}:/opt/homebrew/bin"; git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH=$PATH:/opt/x; git push origin cap/x
+permission|[]|allow local:bash|PATH=$PATH:/opt/x npm test
+permission|[]|allow local:bash|PATH=/usr/bin:/bin:$PATH git log
+# P2-1: git's ssh program, GIT_SSH_COMMAND or GIT_SSH, cards even under the push grant, as
+# core.sshCommand does
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH_COMMAND)]|GIT_SSH_COMMAND='ssh -i k' git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH_COMMAND)]|printf x > /tmp/scr/x; chmod +x /tmp/scr/x; GIT_SSH_COMMAND=/tmp/scr/x git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH_COMMAND)]|export GIT_SSH_COMMAND=/tmp/scr/x; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH)]|export GIT_SSH=/tmp/scr/x; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (GIT_SSH)]|GIT_SSH=/tmp/scr/x git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [git told a config that may run a program]|git -c core.sshCommand=/tmp/scr/x push origin cap/x
+pre-tool|["push-branch"]|card commander:controls [git config]|git config core.sshCommand /tmp/scr/x; git push origin cap/x
+# P2-2: node's and python's start-up code, NODE_OPTIONS, PYTHONPATH and PYTHONSTARTUP, card as the
+# other variables that change what runs do (PYTHONPATH=src pytest too)
+permission|[]|card commander:elsewhere [a variable that changes what runs (NODE_OPTIONS)]|NODE_OPTIONS='--import=data:text/javascript,1' npm test
+permission|[]|card commander:elsewhere [a variable that changes what runs (NODE_OPTIONS)]|export NODE_OPTIONS=--max-old-space-size=4096; npm test
+permission|[]|card commander:elsewhere [a variable that changes what runs (PYTHONPATH)]|printf x > /tmp/scr/sitecustomize.py; PYTHONPATH=/tmp/scr python3 -m pytest -q
+permission|[]|card commander:elsewhere [a variable that changes what runs (PYTHONPATH)]|PYTHONPATH=src python3 -m pytest -q
+permission|[]|card commander:elsewhere [a variable that changes what runs (PYTHONSTARTUP)]|PYTHONSTARTUP=/tmp/scr/x.py python3
+# P2-3: a wild script name cards only where a file the line made may match it, and /dev/null is none
+permission|[]|allow local:bash|node --test test/*.js 2>/dev/null
+permission|[]|allow local:bash|node --test test/*.js > /tmp/scr/log
+permission|[]|allow local:bash|node --test test/*.js 2>&1 | tee /tmp/scr/log
+permission|[]|allow local:bash|deno test tests/*.ts > /tmp/scr/log
+permission|[]|allow local:bash|python3 $(git rev-parse --show-toplevel)/scripts/x.py 2>/dev/null
+permission|[]|allow local:bash|python3 $(git rev-parse --show-toplevel)/scripts/x.py | tee /tmp/scr/out
+permission|[]|allow local:bash|python3 $(git rev-parse --show-toplevel)/scripts/x.py > /tmp/scr/out.txt
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > test/evil.js; node --test test/*.js
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/scripts/x.py; python3 $(git rev-parse --show-toplevel)/scripts/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/A.PY; python3 /tmp/scr/*.py
+# (a .. past the wild part may climb anywhere)
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /w/wt/*/../../../tmp/scr/a.py
+permission|[]|allow local:bash|node --test test/../*.js > /tmp/scr/log
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|mkdir -p /tmp/scr/d && tar -xf x.tar -C /tmp/scr/d && python3 /tmp/scr/d/*/run.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; bash <(cat /tmp/scr/a.sh)
+# P3-1: uv run's script
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a.py; uv run a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a.py; uv run -- a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a; uv run --script a
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > sub/a.py; uv run --directory sub a.py
+permission|[]|allow local:bash|uv run a.py
+permission|[]|allow local:bash|uv run pytest -q > /tmp/scr/log
+permission|[]|allow local:bash|printf x > out.txt; uv run b.py out.txt
+# P3-2: an append on its own is unlisted again, as on main (and the grant does not cover a line
+# that holds one: main granted PATH+=:/opt/x; git push)
+permission|[]|card commander:unlisted|HISTFILE+=x; ls
+permission|[]|card commander:unlisted|PATH+=:/tmp/scr; git log
+pre-tool|["push-branch"]|card commander:outward [git-push]|PATH+=:/opt/x; git push origin cap/x
+permission|[]|allow local:bash|HISTFILE=x; ls
+# P3-3: git or gh by path keeps a grant only from a system directory, the ones the PATH rule takes
+pre-tool|["push-branch"]|card commander:outward [git-push]|/opt/homebrew/bin/git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward [git-push]|/usr/local/bin/git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|/usr/bin/git push origin cap/x
 EOF
 }
 
@@ -4995,7 +5116,7 @@ permission|["push-branch"]|card commander:elsewhere|V=GIT_DIR=/u/me/other/.git; 
 permission|["push-branch"]|card commander:outward|declare -n r=GIT_DIR; r=/u/me/other/.git; git push origin cap/x
 # ... while a loop, a read or an export of other names keeps its verdict
 permission|[]|allow local:bash|for f in *.ts; do echo $f; done
-permission|[]|allow local:bash|export PATH="$PATH:$PWD/bin"; npm test
+permission|[]|allow local:bash|export PATH="$PATH:/opt/x/bin"; npm test
 permission|[]|allow local:bash|while read -r line; do echo "$line"; done < x.txt
 permission|[]|allow local:bash|printf -v x '%s' y; echo $x
 permission|[]|allow local:bash|printf -- '-v\n'
