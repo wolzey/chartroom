@@ -241,6 +241,8 @@ are stable from 0.1.0.
     machine's last wake (macOS `kern.waketime`, or a clock jump the watch saw across its own wait).
   - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
     this, and the grace's start, on its own `@sm` line, so a client home's XO is told what it saw.
+  - The fall-back stream no longer replays what a full-stream XO read in an earlier outage with no
+    start since: every rewind floors at `second-mate/xo-consumed.tsv`, as a fresh cursor's did.
   - The fall-back stream no longer replays what was settled. It skips lines the filtered stream
     already printed (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards
     the second mate already handed the XO.
@@ -248,7 +250,8 @@ are stable from 0.1.0.
     revive, waiting window run out) or a second-mate escalation of a state (`stuck`, `blocked`),
     matching the last one the XO was given for the same task, with no other wake for the task and
     nothing new in its log since, is not given again. Its words are compared exactly but for ISO
-    times, durations and ages, so a new prompt or a usage stop resetting at another hour is news; a
+    times, durations and ages, and a prompt or a usage stop exactly, so a new prompt or a usage
+    stop resetting at another hour is news; a
     state the second mate logged from a probe (`note: probe:`) matches its note, and probe lines and
     the second mate's own nudges and card answers are not news; a held-back escalation is skipped and stays
     open, never acked. Worker reports, turn ends, hc's own error wake, cards, escalations of a

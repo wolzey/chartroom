@@ -1945,10 +1945,14 @@ wake_news() { # <task>: how many lines of its log are news (not a state line or 
 }
 # A wake's text as compared between repeats: without its time, its note or probe label, and the
 # parts that move while a state lasts (ISO times, durations and ages: "for 12 min", "6m40s ago").
-# Anything else, a prompt's words or a usage reset's hour, is compared as it is.
+# A prompt (awaiting-input) and a usage stop (out-of-usage, with its reset hour) are compared as
+# they are, and so is anything else in a text.
 wake_norm() { # <text>
-  printf '%s' "$1" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* //; s/^(note|agent): //; s/^probe: //;
-    s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/T/g;
+  local t="$1" re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* (.*)$'
+  [[ "$t" =~ $re ]] && t="${BASH_REMATCH[1]}"
+  t="${t#note: }"; t="${t#agent: }"; t="${t#probe: }"
+  case "$t" in awaiting-input*|out-of-usage*) printf '%s' "$t"; return 0 ;; esac # (a prompt, a reset hour)
+  printf '%s' "$t" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/T/g;
     s/([0-9]+(\.[0-9]+)? ?(seconds|second|secs|sec|minutes|minute|mins|min|hours|hour|hrs|hr|days|day|[smhd]))+([^A-Za-z]|$)/N\4/g'
 }
 wake_repeat() { # <subject> <task or ""> <text>: 0 when this cursor already gave it; else 1, remembered (SAID)
@@ -2194,10 +2198,12 @@ watch_hc_stream() {
 
 # Rewind XO's task offsets to min(OFF[id], floor[id]) on second-mate fallback so
 # any event the second mate consumed before crashing mid-judgment is replayed to the XO.
-# When called with `fresh` (a brand-new / streaming / recreated cursor with no prior `@sm` state
-# while another persisted XO cursor already took over the outage), floor[id] is
-# max(.committed[id], persisted full-stream XO cursors, xo-consumed floor) so already-delivered
-# outage wakes are never replayed.
+# Every rewind floors at what a full-stream XO consumed since the service last started
+# (second-mate/xo-consumed.tsv, folded into .committed at the next start): with no start between
+# two outages (a stale heartbeat that resumed), the second must not replay what the XO had in the
+# first. When called with `fresh` (a brand-new / streaming / recreated cursor with no prior `@sm`
+# state while another persisted XO cursor already took over the outage), floor[id] also takes the
+# persisted full-stream XO cursors, so already-delivered outage wakes are never replayed.
 watch_sm_rewind() { # [fresh]
   local mode="${1:-}" cf id sm_off m xc xc_sm a ffloor
   local -A committed=() xo_floor=()
@@ -2208,14 +2214,14 @@ watch_sm_rewind() { # [fresh]
       committed[$id]="$sm_off"
     done <"$cf"
   fi
+  ffloor="$(second_mate_xo_floor_file)"
+  if [[ -f "$ffloor" ]]; then
+    while IFS=$'\t' read -r id a _; do
+      [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
+      if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
+    done <"$ffloor"
+  fi
   if [[ "$mode" == fresh ]]; then
-    ffloor="$(second_mate_xo_floor_file)"
-    if [[ -f "$ffloor" ]]; then
-      while IFS=$'\t' read -r id a _; do
-        [[ -n "$id" && "$id" != @* && "$a" =~ ^[0-9]+$ ]] || continue
-        if [[ -z "${xo_floor[$id]+x}" ]] || (( a > xo_floor[$id] )); then xo_floor[$id]="$a"; fi
-      done <"$ffloor"
-    fi
     while IFS= read -r xc; do
       [[ -n "$xc" && -f "$xc" ]] || continue
       xc_sm=""
@@ -2246,7 +2252,7 @@ watch_sm_rewind() { # [fresh]
         [[ "$mj" =~ \"migrated_log_bytes\":[[:space:]]*\"([0-9]+)\" ]] && sm_off="${BASH_REMATCH[1]}"
       fi
     fi
-    if [[ "$mode" == fresh && -n "${xo_floor[$id]+x}" ]] && (( xo_floor[$id] > sm_off )); then
+    if [[ -n "${xo_floor[$id]+x}" ]] && (( xo_floor[$id] > sm_off )); then
       sm_off="${xo_floor[$id]}"
     fi
     if [[ -z "${OFF[$id]+x}" ]] || (( OFF[$id] > sm_off )); then
@@ -2349,6 +2355,9 @@ watch_sm_check() {
   WATCH_FILTERED=0
   WATCH_PROBES=1
   WATCH_SM_STATE="down"; WATCH_SM_SINCE=0
+  # (a down is the XO's to hear of only where it is printed below: any other way into it, from off,
+  # from nothing on record or behind another cursor's takeover, is quiet and brings no back)
+  [[ "$sm_prev" == down ]] || WATCH_SM_QUIET=1
   if [[ "$sm_prev" == up ]]; then
     printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
     WOKE=1; WATCH_SM_QUIET=0
@@ -2358,7 +2367,6 @@ watch_sm_check() {
     if second_mate_xo_already_down; then
       # Another persisted XO cursor already took over this outage: rewind only past bytes no
       # full-stream XO has consumed yet, without repeating [second-mate down] or replaying wakes.
-      WATCH_SM_QUIET=1
       watch_sm_rewind fresh
     else
       printf '[second-mate down] service stopped or stale (last heartbeat %s ago); watch fell back to the full stream\n' "$(second_mate_heartbeat_age)"
@@ -2366,8 +2374,6 @@ watch_sm_check() {
       watch_sm_rewind
       SM_FALLBACK_SCAN=1
     fi
-  elif [[ -z "$sm_prev" ]]; then
-    WATCH_SM_QUIET=1 # (no service on record: a down no one is told of)
   fi
 }
 # The cursor's @sm line, into SM_LINE (no subshell: it runs every round): the state, then

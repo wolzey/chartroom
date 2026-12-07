@@ -231,6 +231,63 @@ sm_is() { # <state> [note...]
   [ "$(count "old question the XO answered")" -eq 0 ]
 }
 
+@test "a second outage with no restart between replays nothing the XO had in the first" {
+  fake_second_mate; heartbeat 0
+  local id; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  sm_is up
+  heartbeat 400; woke 7200
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  cr event "$id" decision "a question the XO had in the first outage" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$(count "a question the XO had in the first outage")" -eq 1 ]
+  # Its heartbeat resumes (a wedged watch let go, say): no start, so nothing is reconciled.
+  heartbeat 0
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  heartbeat 400
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "a question the XO had in the first outage")" -eq 0 ]
+}
+
+@test "a service gone with no heartbeat left is dated from when the cursor first found it gone" {
+  # A clean stop removes the heartbeat; the second mate's committed cursor shows it ran here.
+  touch "$CHARTROOM_HOME/.watch-cursor.second-mate.committed"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  grep -qE $'^@sm\tup\tsince=[0-9]+$' "$CHARTROOM_HOME/.watch-cursor"
+  # The same cursor, the grace run out since it first found the service gone: one down.
+  local c="$CHARTROOM_HOME/.watch-cursor"
+  sed -E "s/^(@sm"$'\t'"up"$'\t'"since=)[0-9]+$/\1$(( $(date +%s) - 400 ))/" "$c" >"$BATS_TEST_TMPDIR/cursor" && cp "$BATS_TEST_TMPDIR/cursor" "$c"
+  grep -qE $'^@sm\tup\tsince=[0-9]+$' "$c"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  sm_is down
+  run cr watch --once --timeout 2
+  [ "$(count "[second-mate")" -eq 0 ]
+}
+
+@test "a down the XO was never told of brings no back, however the watch came to it" {
+  # The second mate off: the XO takes the full stream.
+  CHARTROOM_SECOND_MATE=off run cr watch --once --timeout 1
+  sm_is off
+  # Turned on, its daemon not beating yet: a down no one is told of.
+  fake_second_mate
+  run cr watch --once --timeout 2
+  [ "$(count "[second-mate")" -eq 0 ]
+  sm_is down quiet
+  heartbeat 0
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate back]")" -eq 0 ]
+  sm_is up
+}
+
 @test "a down told on one cursor brings that cursor a back; a cursor never told of it gets none" {
   fake_second_mate; heartbeat 0
   local client="$BATS_TEST_TMPDIR/client-cursor"
@@ -293,6 +350,14 @@ sm_is() { # <state> [note...]
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "scripts/part2.sh")" -eq 1 ]
+  # A duration inside a prompt is the prompt's own words, compared as they are.
+  printf '%s agent: awaiting-input: claude asks to run timeout 5m npm test\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$(count "timeout 5m npm test")" -eq 1 ]
+  printf '%s agent: awaiting-input: claude asks to run timeout 9m npm test\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "timeout 9m npm test")" -eq 1 ]
   printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$t" >>"$(log_of "$id")"
   run cr watch --once --timeout 3
   [ "$(count "resets 4pm")" -eq 1 ]
@@ -438,6 +503,21 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   gate_round c3
   [ "$status" -eq 124 ]
   [ "$(cr second-mate escalations --json | jq -c '[.[].id] | sort')" = "$(jq -cn --arg a "$es" --arg b "$es2" '[$a, $b] | sort')" ]
+}
+
+@test "a down given in a gate round never acked is given again; once acked, it is not" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  heartbeat 400; woke 7200
+  gate_round d1
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  # The link dropped before the ack: the home's cursor still holds up, so the next round tells it.
+  gate_round d2
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  gate_ack d2
+  sm_is down
+  gate_round d3
+  [ "$(count "[second-mate down]")" -eq 0 ]
 }
 
 @test "a stale escalation of an agent's error, for a task resumed or finished since, is acked and not given" {
