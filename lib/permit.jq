@@ -3267,8 +3267,12 @@ def sm_unplaced_names($segs):
   reduce $segs[] as $s ({lost: false, chain: "", names: []};
     .names += [$s | words | select(test("[$`]")) | sm_unplaced_text]
     | if ($s.head | IN("cd", "pushd")) then
-        ([$s.args[]? | select(startswith("-") | not)] | first) as $op
-        | if $s.unread == true or $op == "-" then .lost = true | .chain = ""
+        # (cd's -L, -P, -e and -@, pushd's -n and -- are options; cd -, pushd +N or -N and a bare
+        # pushd go where the directory stack was, which the line cannot place, so a later relative
+        # cd is a chain: cd -; cd permits; echo x > p.json names permits/p.json)
+        ([$s.args[]? | select((test("^-[LPe@n]+$") or . == "--") | not)] | first) as $op
+        | if $s.unread == true or ($op != null and ($op | test("^(-|[-+][0-9]+)$")))
+             or ($s.head == "pushd" and $op == null) then .lost = true | .chain = ""
           elif $op == null then .lost = false | .chain = ""
           elif ($op | test("[$`]")) then .lost = true | .chain = ($op | sm_unplaced_text)
           elif ($op | startswith("/") or startswith("~")) then .lost = false | .chain = ""
