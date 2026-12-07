@@ -294,7 +294,8 @@ db() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [print("|
   # through meta_path, events_path or task_meta_files (lib/store.sh). The places allowed are the
   # seams' own file halves, names in lists, the file-task loops the watch keeps, and migrate-home,
   # which reads another machine's records and staged copies (no seam reaches those) and refuses a
-  # home with anything in the store (test/migrate.bats).
+  # home with anything in the store (test/migrate.bats). Claude's Bash sandbox denyWrite names the
+  # task record path in lib/agents.sh. That string does not open the file.
   cat >"$BATS_TEST_TMPDIR/allowed" <<'PATTERNS'
 ^[^:]+:[0-9]+:[[:space:]]*#
 ^lib/store\.sh:
@@ -321,6 +322,7 @@ has no events\.log of its own
 ^lib/app/server\.py:.*GET  /api/v1/homes/<home>/tasks/<id>/files/
 ^lib/app/server\.py:.*FILE_RECORD = "meta\.json"
 ^lib/permit\.jq:.*def control_files\(\$R\): \[\$R\.task_dir \+ "/meta\.json"
+^lib/agents\.sh:.*printf '%s\\0' "\$td/meta\.json" "\$td/claude-settings\.json" "\$td/launch\.sh"
 PATTERNS
   cd "$REPO_ROOT"
   shopt -s nullglob
