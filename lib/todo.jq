@@ -31,7 +31,8 @@
 #                               `chartroom permit answer <p-id> once|always|deny`. Its command is
 #                               not scanned for urgent or a due date. The label names the decision.
 #   card                        an open posted card the router put on the desk. An answered or
-#                               withdrawn card is not listed. It is answered with
+#                               withdrawn card is not listed. A typed card the board folded into
+#                               its row is not listed again. It is answered with
 #                               `chartroom ask show` and `chartroom ask answer`, not ticked here.
 #   stories                     proposed initiative stories the router put on the desk. Approved
 #                               on the initiative page (`chartroom initiative show`), not ticked here.

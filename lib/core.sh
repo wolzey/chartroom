@@ -373,11 +373,49 @@ meta_set_json() { # <id> <key> <json value | "">
   else jq --arg k "$2" --argjson v "$3" '.[$k]=$v | .updated=(now|todate)' "$f" >"$f.tmp"; fi && mv "$f.tmp" "$f" && stamp_changed
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
+# After the line is kept, an ask, a done, or a steer updates typed cards (lib/ask.sh).
+# A note does not: accept and close settle the open cards themselves. A newer ask
+# re-links a worker card posted after the earlier ask, and withdraws one posted at or
+# before it, with a warning, recorded via ask. That withdraw happens only when this
+# task's own worker wrote the line, or a device forwarded it. A line chartroom writes
+# itself does not supersede. A done
+# re-links a worker card posted after the ask it is on, and withdraws one posted at or
+# before that ask, one with no recorded place, and one with no link. The worker is warned,
+# and that record is superseded by the done, not via xo. A steer withdraws a worker's typed card
+# linked to a strictly earlier ask, recorded via steer. A sibling on the answered card's ask stays open. A
+# dispatch by itself, a nudge, a comment and a progress line do not. A failure there is
+# warned and the event stands: the hook never writes another event. When the questions
+# folder cannot be written, the event is left in the task folder and the next read that
+# can write applies it.
 log_event() {
-  if is_store_task "$1"; then store_event "$1" "$2" "${3//$'\n'/ }"
-  else printf '%s %s: %s\n' "$(now)" "$2" "${3//$'\n'/ }" >>"$(tdir "$1")/events.log"; fi
+  local text="${3//$'\n'/ }" off="" f
+  STORE_EVENT_KEPT=1
+  if is_store_task "$1"; then store_event "$1" "$2" "$text"
+  else
+    # The offset of the line about to be appended, counted the same way ask offsets are.
+    # Recorded here so a later done is not what a failed hook retries.
+    # File tasks append on the path the store seam returns.
+    f="$(events_file_log "$1")"
+    if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
+    else off=0; fi
+    printf '%s %s: %s\n' "$(now)" "$2" "$text" >>"$f"
+  fi
   stamp_changed; bell_ring "" watch
   if [[ "$2" == "done" ]]; then review_mark "$1"; fi
+  # A spooled line is not in the log yet. The hook is a subshell: die in it cannot fail this
+  # command or drop the line, and it never writes another event.
+  if [[ ${STORE_EVENT_KEPT:-1} -eq 1 ]] && declare -F ask_on_event >/dev/null; then
+    # The caller is visible here. A subshell would not show permit.sh, second-mate.sh
+    # or the node backend, and those lines must not supersede even inside a worker.
+    local from=""
+    if declare -F ask_event_from_chartroom >/dev/null && ask_event_from_chartroom; then
+      from=chartroom
+    fi
+    case "$2" in
+      decision|blocked|failed|done|note|steered)
+        ( ASK_EVENT_FROM="$from" ask_on_event "$1" "$2" "$text" ) || ask_hook_miss "$1" "$2" "$text" "$off" ;;
+    esac
+  fi
 }
 # Steer attribution prefix (set to "[second-mate] " by cmd_steer --by second-mate).
 STEER_LOG_PREFIX=""
@@ -398,11 +436,24 @@ second_mate_clear_env() {
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
 # task's device: lib/backends/node.sh). A store task takes its kind and text (the store stamps it).
 log_event_line() { # <id> <line>
-  if is_store_task "$1"; then local rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
-  else printf '%s\n' "$2" >>"$(tdir "$1")/events.log"; fi
+  local rest="" off="" f
+  if is_store_task "$1"; then rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
+  else
+    # File tasks append on the path the store seam returns.
+    f="$(events_file_log "$1")"
+    if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
+    else off=0; fi
+    printf '%s\n' "$2" >>"$f"
+  fi
   stamp_changed; bell_ring "" watch
   # Remote pushes must return before the node can answer the review diff request.
   # The watch consumes this done event and creates the review outside the push handler.
+  # A forwarded ask binds a typed card the same way a local one does. The hook writes no event.
+  # When the questions folder cannot be written, the line is left for the next read that can.
+  if declare -F ask_on_event >/dev/null && [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ (decision|blocked|failed|done|steered):\  ]]; then
+    rest="${2:21}"
+    ( ASK_EVENT_FROM=device ask_on_event "$1" "${rest%%: *}" "${rest#*: }" ) || ask_hook_miss "$1" "${rest%%: *}" "${rest#*: }" "$off"
+  fi
 }
 pid_alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }
 
@@ -716,7 +767,7 @@ review_children_of() { # <parent>
 TASK_OPEN_ASK=""
 task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: full|review_close|desk_only]
   local id="$1" inbox="${2:-}" cards="${3:-}" shorts="${4:-}" mode="${5:-full}"
-  local st rev_of sid qid iid
+  local st rev_of sid qid iid skip_for="" aoff=""
   TASK_OPEN_ASK=""
   st="$(state_of "$id")"
   rev_of="$(meta "$id" review_of)"
@@ -732,10 +783,17 @@ task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: f
   fi
   [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
   sid="$(jq -r --arg id "$id" '.[$id] // $id' <<<"$shorts")"
+  # A cold review's row stays off the desk, and so does a worker's card linked to that
+  # row's current ask. A card posted from outside the worker still shows, and desk_only
+  # counts it: the parent's accept check counts the cards that still show.
+  if [[ "$mode" == desk_only ]] && declare -F ask_row_ask >/dev/null 2>&1; then
+    IFS=$'\t' read -r aoff _ < <(ask_row_ask "$id") || true
+    if [[ "${aoff:-}" =~ ^[0-9]+$ ]]; then skip_for="ev-${id}-${aoff}"; fi
+  fi
   if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
   if [[ -n "$cards" && "$cards" != "[]" ]]; then
-    qid="$(jq -r --arg id "$id" --arg sid "$sid" \
-      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid))) | .id) // empty' \
+    qid="$(jq -r --arg id "$id" --arg sid "$sid" --arg skip "$skip_for" \
+      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid)) and ($skip == "" or (.asked_by // "") != "worker" or (.for // "") != $skip)) | .id) // empty' \
       <<<"$cards" 2>/dev/null || true)"
     if [[ -n "$qid" ]]; then
       TASK_OPEN_ASK="$id has an open question card ($qid)"
@@ -963,9 +1021,12 @@ waiting_info() { # <id>
     | ([range($i) | select($ev[.] | .kind == "steered" or (.kind == "note" and (.text | startswith("dispatched"))))] | last // -1) as $r
     | select([$ev[$r + 1:$i][] | select(.kind | test("^(decision|blocked|failed|done)$"))] | length == 0)
     | $ev[$i] as $w
-    | ([$w.text | match("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]+)?Z"; "g").string] | first | if . then epoch else null end) as $until
+    # A flag token ([on:ci], and the same shape for the other kinds) rides in the text. The
+    # sentence after it is what status and the board say the wait is on.
+    | ($w.text | sub("^\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "")) as $on
+    | ([$on | match("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]+)?Z"; "g").string] | first | if . then epoch else null end) as $until
     | (if $until != null then $until + $grace * 60 else (($w.ts | epoch) // now) + $max * 60 end) as $deadline
-    | {on: $w.text, since: $w.ts, until: (if $until != null then ($until | todate) else null end),
+    | {on: $on, since: $w.ts, until: (if $until != null then ($until | todate) else null end),
        deadline: ($deadline | todate), overdue: (now > $deadline),
        announced: ($ev[$i + 1:] | any(.kind == "note" and (.text | startswith("waiting overdue"))))}
   ' "$EVENTS_PATH"

@@ -9,6 +9,8 @@
 #   STUB_MODE=fail       report + failed
 #   STUB_MODE=silent     exit without any event
 #   STUB_MODE=waiting    say it is waiting (on $STUB_WAITING, default "CI"), then exit
+#   STUB_MODE=ask        log a blocked line, then post a typed do ask on this task
+#   STUB_MODE=ask-first  post the typed do ask, wait until it has been pushed, then log the blocked line
 #   STUB_SLEEP=N         sleep N seconds before acting
 #   STUB_COMMIT=1        commit a file on the task branch (ship tasks)
 set -euo pipefail
@@ -32,4 +34,17 @@ case "${STUB_MODE:-done}" in
   fail) printf 'outcome: failed\n' >"$d/report.md"; ev failed "stub failed on purpose" ;;
   silent) : ;;
   waiting) ev waiting "${STUB_WAITING:-CI}" ;;
+  ask)
+    ev blocked "The lead is out."
+    "${CHARTROOM_BIN:-chartroom}" ask "$id" "do" "Plug the lead back in" ;;
+  ask-first)
+    qid="$("${CHARTROOM_BIN:-chartroom}" ask "$id" "do" "Plug the lead back in")"
+    pushf="$CHARTROOM_HOME/.push/$id.json"
+    found=0
+    for _ in $(seq 1 30); do
+      if [[ -f "$pushf" ]] && grep -q -F -- "$qid" "$pushf"; then found=1; break; fi
+      sleep 1
+    done
+    [[ "$found" -eq 1 ]]
+    ev blocked "The lead is out." ;;
 esac

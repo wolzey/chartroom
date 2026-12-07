@@ -401,7 +401,11 @@ it too, since the ticket's activity shows them): a headline first, at most ~140
 characters, saying what happened and what is needed. Details follow under labels the app
 reads as blocks: `Cause:`, `Options: (1) ... (2) ...` with one marked RECOMMENDED, `Need:`,
 `Report:`. A worker whose events are walls of text gets one steer asking for the headline and
-labels, with the long part in report.md.
+labels, with the long part in report.md. Flags ride in the same line: `decision --class
+plan|product|scope|authority|risk|technical`, `blocked` or `failed --needs human|crew`,
+`waiting --on ci|review|release|outside|crew`, `progress --phase <phase>` (shaping, building,
+in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating,
+report-ready).
 
 **Parked workers.** An hc:claude worker whose agent has been at rest for an hour
 (`CHARTROOM_PARK_AFTER_MINUTES`) is parked by the watch: its process ends, its session is kept,
@@ -410,7 +414,7 @@ in a second or two, with its whole conversation; never re-dispatch a parked task
 it. A worker running a tool command (a dev server, a background wait) or blocked at a dialog is
 never parked. `chartroom park <id>` parks one now.
 
-Answer a worker with `chartroom steer <id> "<answer>"`. Live backends type it in (or write it
+Answer a worker with `chartroom steer <id> "<answer>"`. When relaying the commander's answer to a typed ask, use `chartroom steer <id> --answers <q-id> "<their words>"`: it records that card answered via you, and only that card. A plain steer never settles a card. Live backends type it in (or write it
 to the stream) and confirm it was taken; a parked worker is resumed with it as its first prompt
 (`resumed the parked session ...`, then the usual `delivered`). Between-runs backends refuse while the worker is
 running, then resume or re-run it with your message. For subagents it records the answer, and
@@ -495,23 +499,40 @@ others read between steps. `close` only marks it closed; its directory is never 
   ends the worker first, only on the commander's word. `chartroom done <ref>...` marks inbox
   items and artifacts done in bulk. Each ref succeeds or fails on its own; say which failed.
 - **Questions in the app.** The commander answers in the chartroom app as often as in this
-  session. Every multiple-choice question you ask them, and every grilling round, also goes there
-  as a card: `chartroom ask --title "<question>" --option "<a>" --option "<b>" --recommend 1
+  session. Declare how a new ask is answered, on the task it belongs to:
+  `chartroom ask <task> do|choose|approve|read|open "<the ask>"`. `--inbox` is a question that
+  belongs to no task (`chartroom ask --inbox read "The sale moved to Wednesday"`). That replaces
+  a second inbox line for the same ask. `choose` needs at least two `--option` labels; mark one
+  `--recommended`. `open` needs `--why`. For example a step only they can take is
+  `chartroom ask <task> do "Replug the sensor straight into the Mac"`. The title form still
+  works for an older card: `chartroom ask --title "<question>" --option "<a>" --option "<b>" --recommend 1
   --project <project>` for one question, or `chartroom ask <card.json>` for a round (its format is
   in `chartroom ask --help`); then ask it here too. When the question is about a task, name it
   (`--task <id>`, or `"task"` in the card's JSON). The answers then stay on that task's page in
   the app under Decisions, and on its initiative's page; a card with no task shows nowhere once
   answered. The first answer wins, wherever it comes
-  from: when they answer in this session, record it with `chartroom ask answer <q-id> --pick N
-  [--note "..."]` (or an answer file) so the app's card closes; if that says it was already
+  from: when they answer a typed ask in this session, relay it with
+  `chartroom steer <id> --answers <q-id> "<their words>"`. That steers the worker and records
+  that card answered via you, and only that card. For a card that is not a worker's typed ask,
+  record it with `chartroom ask answer <q-id> --pick N [--note "..."]` (or an answer file) so
+  the app's card closes; if that says it was already
   answered, the app's answer stands and has reached you as a `[commander ...]` wake. A worker's
   `decision` and an inbox question are cards already; nothing to post. When the commander answers
-  a worker's own ask in the app, chartroom steers the answer to that worker itself, and your wake
+  a worker's own ask in the app, chartroom steers the answer to that worker itself when the
+  task is still in flight, and your wake
   reads `Answered <task> directly from the app: the worker has it already (steered), so there is
   nothing to relay. ...`: note it, and don't steer it again. One that says a steer `is still being
   delivered` means: check the task's events for its `steered:` line before relaying. A wake with
-  neither (the worker could not take it then) is yours to relay with `steer`, as before. `chartroom ask withdraw
-  <q-id>` takes back a card you no longer need.
+  neither (the worker could not take it then) is yours to relay with
+  `chartroom steer <id> --answers <q-id> "<their words>"` when it is a typed ask, and with
+  `steer` otherwise. An
+  answer on a task that is already finished is recorded and told to you; it does not steer
+  that worker or take the task out of review. `chartroom ask withdraw
+  <q-id>` takes one back. A plain steer records no answer: relay with
+  `chartroom steer <id> --answers <q-id>`. A newer ask re-links the worker's card
+  posted after the earlier ask. A card posted before that ask is withdrawn, the worker
+  is warned, and the record is superseded by the newer ask.
+  Read `docs/app.md` when the question is how a card is linked, folded or settled.
 - **New work from the app.** A `[commander ...] [re rq-xxxx] New task request ...` wake is the
   commander asking for a task from the app's composer. Treat it like a request in this session:
   brief it and dispatch it (or ask first, as you would), then `chartroom request done <rq-id>

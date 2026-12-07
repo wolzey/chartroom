@@ -839,7 +839,16 @@ var AppModel = (function () {
       if (parts.length >= 3 && lead.length > 90) { lead = parts[0]; list = parts.slice(1).concat(list); intro = null; }
       // what a finished report still asks is said as such, not as "Also"
       if (list.length && list.every((x) => /\?$/.test(x))) intro = "It still asks";
-      return { title, lead: lead || null, intro, list, more: s.more, asks: asks(it.summary) };
+      // A typed ask declares itself. ASKS is only the fallback for an old untyped report, and
+      // that item is marked guessed. A declared read is not a question. A card linked to a
+      // done is its own item, so pending on this row is the only signal Accept all sees:
+      // a read does not ask, and anything else does. That wins over the declared answer and
+      // over Need: in the done line. guessed stays what this row itself says.
+      const declared = it.answer && it.answer.guessed === false && it.answer.type;
+      const pendingType = it.pending && it.pending.type;
+      const guessed = !declared && !!(asks(it.summary) || (it.answer && it.answer.guessed && it.answer.type));
+      const asksFlag = pendingType ? pendingType !== "read" : (declared ? it.answer.type !== "read" : asks(it.summary));
+      return { title, lead: lead || null, intro, list, more: s.more, asks: asksFlag, guessed: guessed };
     }
     return { title, lead: null, list: [], more: null, asks: true };
   }

@@ -497,6 +497,13 @@ brief_report_steps() { # <id>
    is needed. Details follow under labels the app shows as blocks: \`Cause:\`,
    \`Options: (1) ... (2) ...\` (mark one RECOMMENDED), \`Need:\`, \`Report:\`; or pass them as
    \`--detail "<the rest>"\`, before the headline. Anything longer than a few lines goes in report.md.
+   Before a \`blocked\`, \`failed\`, \`decision\` or \`done\` that asks the commander something, declare how it is answered, then log the event, so the card binds to that ask. One command per ask:
+     CHARTROOM_HOME=$CR_HOME $CR_BIN ask $id do|choose|approve|read|open "<the ask>"
+     CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
+   For example: \`$CR_BIN ask $id do "Replug the sensor straight into the Mac"\` then \`$CR_BIN event $id blocked --needs human "..."\`.
+   The card belongs to the event logged next. If an earlier ask is still open, that card is re-linked onto the event logged next, including a done, and it stays until it is answered or withdrawn.
+   \`choose\` needs at least two \`--option\` labels (mark one \`--recommended\`; \`--note\` on an option asks for a short note). \`open\` needs \`--why "<reason>"\`. \`--returns output\` asks them to paste a result after Done it. A worker asks only on its own task.
+   Flags on the event, after the kind: \`decision --class plan|product|scope|authority|risk|technical\`, \`blocked\` or \`failed --needs human|crew\`, \`waiting --on ci|review|release|outside|crew\`, \`progress --phase <phase>\` (shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating, report-ready). The line format is unchanged.
    The commander reads your headline as a card in their app, often on a phone. Write it as one
    plain sentence a person would say: what happened, or what you need from them and why it
    matters. No task ids, file paths or rule codes in it. One question per \`decision\`. A \`done\`
@@ -528,7 +535,7 @@ write_brief() {
   if [[ "$(meta "$id" plan_gate)" == 1 ]]; then
     plan="
 - Plan gate: before changing any project file, investigate, then write \`$d/plan.md\` (approach, files to touch,
-  risks, test strategy, open questions). Record a \`decision\` event \"plan ready for approval\" and STOP.
+  risks, test strategy, open questions). Record \`event $id decision \"plan ready for approval\"\` and STOP.
   Build only after the XO relays approval; fold any requested changes into plan.md first."
   fi
   if [[ "$kind" == ship ]]; then
@@ -646,11 +653,14 @@ cmd_join() {
   if [[ -n "$existing" ]]; then log_event "$id" note "re-joined${where:+ from $where}"
   else log_event "$id" note "dispatched via joined:$agent${where:+ ($where)}${pid:+, pid $pid}"; fi
   local listen; listen="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") listen $id"
-  printf 'id=%s\nbrief=%s\n' "$id" "$d/brief.md"
+  printf 'id=%s\nbrief=%s\nCHARTROOM_TASK=%s\n' "$id" "$d/brief.md" "$id"
   [[ -n "$existing" ]] && echo "already joined: this session is task $id (record refreshed)"
   cat <<EOF
 terminal: ${where:-none recorded (peek/attach unavailable; steering uses the mailbox)}
 steering: $(joined_steer_mode "$agent")
+
+Prefix each ask so it counts as this task's. A later command starts fresh, so the prefix is on the ask itself:
+     CHARTROOM_TASK=$id chartroom ask $id ...
 
 Next, as this task's worker:
 1. Fill the brief's "Commander's intent" (what the user asked you for in this session, in
@@ -854,12 +864,18 @@ cmd_dispatch() {
 
 # --breaking (a production outage, an active security exposure, data loss) starts the text
 # with "[breaking] ", which focus mode never holds (lib/focus.sh). --detail "<the rest>" keeps the
-# text a headline and appends the rest as its "Details:" part, on the same line: the line format
-# is unchanged either way, so every reader of events.log reads it as before.
+# text a headline and appends the rest as its "Details:" part, on the same line.
+# --class, --needs, --on and --phase ride in the text too, as one token after [breaking] when
+# that is present ([class:plan], [needs:human], [on:ci], [phase:verifying]). The line is still
+# "<time> <kind>: <text>", so a reader that only splits on the kind keeps working.
 cmd_event() {
-  local usage="usage: chartroom event <id> <kind> [--breaking] [--detail <details>] <text>"
+  local usage="usage: chartroom event <id> <kind> [--breaking] [--detail <details>] <text>
+       chartroom event <id> decision --class plan|product|scope|authority|risk|technical <text>
+       chartroom event <id> blocked|failed --needs human|crew <text>
+       chartroom event <id> waiting --on ci|review|release|outside|crew <text>
+       chartroom event <id> progress --phase shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready <text>"
   [[ $# -ge 3 ]] || die "$usage"
-  local id="$1" kind="$2" mark="" detail="" text; shift 2
+  local id="$1" kind="$2" mark="" detail="" class="" needs="" on="" phase="" text; shift 2
   need_task "$id"
   [[ "$kind" =~ ^($EVENT_KINDS)$ ]] || die "event kind must be one of: ${EVENT_KINDS//|/, }"
   [[ "$kind" != permit ]] || die "permit lines are written by chartroom's permission hooks and \`permit answer\` only"
@@ -871,6 +887,26 @@ cmd_event() {
       --detail)
         [[ $# -ge 2 && -n "$2" ]] || die "--detail needs its text"
         detail="$2"; shift 2 ;;
+      --class)
+        [[ "$kind" == decision ]] || die "--class goes with decision"
+        [[ $# -ge 2 && "$2" =~ ^(plan|product|scope|authority|risk|technical)$ ]] || die "--class is plan, product, scope, authority, risk or technical"
+        [[ -z "$class" ]] || die "--class given twice"
+        class="$2"; shift 2 ;;
+      --needs)
+        [[ "$kind" =~ ^(blocked|failed)$ ]] || die "--needs goes with blocked or failed"
+        [[ $# -ge 2 && "$2" =~ ^(human|crew)$ ]] || die "--needs is human or crew"
+        [[ -z "$needs" ]] || die "--needs given twice"
+        needs="$2"; shift 2 ;;
+      --on)
+        [[ "$kind" == waiting ]] || die "--on goes with waiting"
+        [[ $# -ge 2 && "$2" =~ ^(ci|review|release|outside|crew)$ ]] || die "--on is ci, review, release, outside or crew"
+        [[ -z "$on" ]] || die "--on given twice"
+        on="$2"; shift 2 ;;
+      --phase)
+        [[ "$kind" == progress ]] || die "--phase goes with progress"
+        [[ $# -ge 2 && "$2" =~ ^(shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready)$ ]] || die "--phase is shaping, building, in-review, ci, awaiting-word, landing, releasing, verifying, shipped, investigating or report-ready"
+        [[ -z "$phase" ]] || die "--phase given twice"
+        phase="$2"; shift 2 ;;
       *) break ;;
     esac
   done
@@ -881,7 +917,12 @@ cmd_event() {
     [[ "$text" =~ [.!?]$ ]] || text+="."
     text+=" Details: $detail"
   fi
-  log_event "$id" "$kind" "$mark$text"
+  local flag=""
+  [[ -n "$class" ]] && flag="[class:$class] "
+  [[ -n "$needs" ]] && flag="[needs:$needs] "
+  [[ -n "$on" ]] && flag="[on:$on] "
+  [[ -n "$phase" ]] && flag="[phase:$phase] "
+  log_event "$id" "$kind" "$mark$flag$text"
 }
 
 # Agent-native signals -> events. Called by Claude Code hooks (JSON on stdin) and by
@@ -1164,9 +1205,12 @@ status_file_rows() {
     jq -c -L "$CR_ROOT/lib" --arg st "$st" --arg live "$live" --arg last "${lastline:21}" --arg last_at "${lastline:0:20}" --arg last_ev "${last_ev:21}" \
       --argjson wait "${wait:-null}" --argjson shorts "$shorts" --argjson focus "$focus" --argjson brk "$brk" --arg ment "$ment" \
       --argjson has_report "$([[ -s "$d/report.md" ]] && echo true || echo false)" --argjson landed "$TASK_LANDED" \
-      'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
-        state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
-        last_event:(if $last_ev=="" then null else $last_ev end),
+      'include "route";
+      def strip_flag_display:
+        sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
+      {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
+        state:$st,live:$live,created,last:($last | strip_flag_display),last_at:(if $last_at=="" then null else $last_at end),
+        last_event:(if $last_ev=="" then null else ($last_ev | strip_flag_display) end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
@@ -1218,6 +1262,8 @@ status_store_rows() {
     --argjson landed_map "$(jq -R -s -c 'split("\n") | map(select(length > 0) | {key: ., value: true}) | from_entries' <<<"$landed_lines")" \
     --argjson shorts "$shorts" --argjson focus "$focus" '
     include "route";
+    def strip_flag_display:
+      sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
     ._cr as $c | ($lives[.id] // "-") as $live | $c.wait as $wait
     | (if $wait != null and ($live | test("^(stopped|gone|idle|done|listening|parked)$")) then (if $wait.overdue then "waiting-overdue" else "waiting" end)
        elif $wait != null then "working" else $c.state end) as $st1
@@ -1225,13 +1271,13 @@ status_store_rows() {
        elif $st1 == "working" and $live == "blocked" then "awaiting-input" else $st1 end) as $st
     | ($c.breaking_mark and ($st | test("^(decision|blocked|failed)$"))) as $brk
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
-        state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
-        last_event:($c.last_event // null),
+        state:$st,live:$live,created,last:(if ($c.last | type) == "string" then ($c.last | strip_flag_display) else $c.last end),last_at:(if $c.last_at=="" then null else $c.last_at end),
+        last_event:(if ($c.last_event | type) == "string" then ($c.last_event | strip_flag_display) else ($c.last_event // null) end),
         updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_task_marks($focus)
-    | if $c.extra then . + {_extra: $c.extra} else . end' <<<"$raw"
+    | if $c.extra then . + {_extra: ($c.extra | if (.last_event | type) == "string" then .last_event |= strip_flag_display else . end)} else . end' <<<"$raw"
 }
 
 cmd_status() {
@@ -1542,15 +1588,25 @@ cmd_peek() {
 
 cmd_steer() {
   migrating_guard steer
-  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
-  local id="$1" inbox="" by="xo" if_unchanged=""; shift
+  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  local id="$1" inbox="" by="xo" if_unchanged="" answers=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
+  # Off: only --inbox and --answers are flags. `--` and `--by` stay in the message,
+  # which is what a steer looked like before those flags existed.
+  # An internal permit tell still uses the full parser, including --by.
   if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
-    if [[ "${1:-}" == --inbox ]]; then inbox=--inbox; shift; fi
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --inbox) inbox=--inbox; shift ;;
+        --answers) [[ $# -ge 2 ]] || die "steer: --answers needs a card id"; answers="$2"; shift 2 ;;
+        *) break ;;
+      esac
+    done
   else
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --inbox) inbox=--inbox; shift ;;
+        --answers) [[ $# -ge 2 ]] || die "steer: --answers needs a card id"; answers="$2"; shift 2 ;;
         --by) [[ $# -ge 2 ]] || die "steer: --by needs xo, commander or second-mate"; by="$2"; shift 2 ;;
         --if-unchanged) [[ $# -ge 2 ]] || die "steer: --if-unchanged needs a byte offset"; if_unchanged="$2"; shift 2 ;;
         --) shift; break ;;
@@ -1558,11 +1614,14 @@ cmd_steer() {
       esac
     done
   fi
-  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
   local canon_id; canon_id="$(cmd_resolve "$id" 2>/dev/null || true)"
   if [[ -n "$canon_id" ]] && task_exists "$canon_id"; then id="$canon_id"; fi
   if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    # --answers settles a commander's card. The second mate's steer does not, even after
+    # --if-unchanged, which is the form its own fence already allowed through.
+    [[ -z "$answers" ]] || die "second-mate authority fence: 'steer --answers' is not the second mate's to settle"
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
@@ -1591,6 +1650,12 @@ cmd_steer() {
   [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
   local msg="$*"
   need_task "$id"
+  # A bad card dies here, before anything is sent. The record is written only after the steer lands.
+  # A worker session can post a card. It cannot settle one, including with --answers.
+  if [[ -n "$answers" ]] && ask_from_worker; then
+    die "steer: a worker may not answer a card"
+  fi
+  [[ -z "$answers" ]] || ask_steer_answer_ready "$id" "$answers"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
   local r; r="$(backend_runner "$id")"
   if [[ -n "${CHARTROOM_GATE:-}" && "$r" =~ ^(headless|command)$ ]]; then
@@ -1629,6 +1694,9 @@ cmd_steer() {
   fi
   STEER_LOG_PREFIX=""
   [[ "$by" == second-mate ]] && STEER_LOG_PREFIX="[second-mate] "
+  # The steer hook withdraws a worker card this steer moves past. The card --answers
+  # names stays open so the answer below can record it. The delivery subshell inherits this.
+  if [[ -n "$answers" ]]; then export ASK_STEER_KEEP="$answers"; else unset ASK_STEER_KEEP; fi
   local rc=0
   # Strip CHARTROOM_SECOND_MATE_* in a subshell during delivery so workers spawned/resumed by a
   # second-mate steer never inherit the authority fence.
@@ -1643,7 +1711,11 @@ cmd_steer() {
     fi
   ) || rc=$?
   STEER_LOG_PREFIX=""
+  unset ASK_STEER_KEEP
   task_unlock "$id"; trap - EXIT
+  if [[ $rc -eq 0 && -n "$answers" ]]; then
+    ask_record_steer_answer "$answers" "$by" "$msg"
+  fi
   if [[ $rc -eq 0 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action steer "$id" "" "$msg" "$id"
   fi
@@ -1806,6 +1878,8 @@ cmd_close() {
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
   elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
   else log_event "$id" note "closed"; fi
+  # A note does not settle a card. Close does, and the record names close.
+  ( ask_release_open "$id" "settled" --via close ) || warn "could not settle open cards on $id"
   echo "closed $id"
   if [[ -n "$reviews" ]]; then
     if [[ -n "$parent_ask" ]]; then
@@ -1833,14 +1907,19 @@ cmd_accept() {
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
-  if parent_open_ask_reason "$id"; then
-    die "cannot accept $id: $TASK_OPEN_ASK"
+  local guard
+  guard="$(accept_guard_cards "$id")" || die "cannot accept $id: the read card could not be settled"
+  if parent_open_ask_reason "$id" "" "$guard"; then
+    die "cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")"
   fi
   if [[ $skip -eq 1 ]]; then
     meta_set "$id" review_skipped 1
     log_event "$id" note "cold review skipped by explicit accept --skip-review"
   fi
   review_ready "$id" || die "$(review_wait_reason "$id")"
+  ask_settle_done_reads "$id" || die "cannot accept $id: the read card could not be settled"
+  # A note does not settle a card. Accept does, after the read is already answered.
+  ( ask_release_open "$id" "settled" --via accept ) || die "cannot accept $id: an open card could not be settled"
   log_event "$id" note "accepted"
   second_mate_auto_ack_task "$id" || true
   echo "accepted $id: done (chartroom close $id removes its worktree)"
@@ -1856,7 +1935,7 @@ cmd_accept() {
 # Several ids: each checked (in review), then every store task's "accepted" in one transaction
 # and each file task's appended; the failures said by id (exit 1 when any failed).
 accept_many() {
-  local a id st accepted=() lines="" rc=0 inbox cards shorts
+  local a id st accepted=() lines="" rc=0 inbox cards shorts guard
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
     if permit_answer_not_close "$a"; then
@@ -1867,17 +1946,37 @@ accept_many() {
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
-    if parent_open_ask_reason "$id" "$inbox" "$cards" "$shorts"; then
-      echo "chartroom: $a: cannot accept $id: $TASK_OPEN_ASK" >&2; rc=1; continue
+    guard="$(accept_guard_cards "$id" "$cards")" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+    if parent_open_ask_reason "$id" "$inbox" "$guard" "$shorts"; then
+      echo "chartroom: $a: cannot accept $id: $(accept_open_words "$TASK_OPEN_ASK")" >&2; rc=1; continue
     fi
     if ! review_ready "$id"; then echo "chartroom: $(review_wait_reason "$id")" >&2; rc=1; continue; fi
-    accepted+=("$id")
-    if is_store_task "$id"; then lines+="$id"$'\t'note$'\t'accepted$'\n'; else log_event "$id" note "accepted"; fi
+    if is_store_task "$id"; then
+      lines+="$id"$'\t'note$'\t'accepted$'\n'
+      accepted+=("$id")
+    else
+      ask_settle_done_reads "$id" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+      ( ask_release_open "$id" "settled" --via accept ) || { echo "chartroom: $a: cannot accept $id: an open card could not be settled" >&2; rc=1; continue; }
+      log_event "$id" note "accepted"
+      accepted+=("$id")
+    fi
   done
   if [[ -n "$lines" ]]; then
     printf '%s' "$lines" | store_py events-add "${STORE_HOME_ARGS[@]}" || die "the store did not take the accepts: none of the store tasks were accepted"
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
+    # A single accept settles the read, then any card still open, before the note.
+    # The store write above does not. Settle after it succeeds. A note does not
+    # settle a card. A settle that fails here is warned: the lines are already kept.
+    local sid skind stext
+    while IFS=$'\t' read -r sid skind stext; do
+      [[ -n "$sid" ]] || continue
+      ask_settle_done_reads "$sid" || warn "could not settle the read on $sid"
+      ( ask_release_open "$sid" "settled" --via accept ) || warn "could not settle open cards on $sid"
+      # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
+      ( ask_on_event "$sid" "$skind" "$stext" ) || ask_hook_miss "$sid" "$skind" "$stext" ""
+    done <<<"$lines"
   fi
+  cards="$(asks_json)"
   for id in "${accepted[@]+"${accepted[@]}"}"; do
     second_mate_auto_ack_task "$id" || true
     echo "accepted $id: done (chartroom close $id removes its worktree)"
@@ -2459,6 +2558,7 @@ cmd_watch() {
       if [[ "$WATCH_PROBES" -eq 1 && -n "$HCS_UP" ]] && (( NOW_MS >= vnext )); then verify=1; vnext=$((NOW_MS + WATCH_SLOW_MS)); fi
       HC_HIT=(); herdr_round_reset; covered=1; hc_open=0; LOOK_ANY=0
       store_reset # (store tasks are read again each round: lib/store.sh)
+      ask_import_spools || true
       meta_cache_load
       store_render_events open
       for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
@@ -2519,6 +2619,13 @@ cmd_watch() {
       if [[ "$WATCH_ROLE" == first-mate ]] && (( next > NOW_MS + 30000 )); then next=$((NOW_MS + 30000)); fi
     else
       [[ "$WATCH_PROBES" -eq 1 ]] && hc_stream_wakes
+      for f in "$CR_HOME"/tasks/*/asks.spool; do
+        [[ -f "$f" ]] || continue
+        if [[ -z "$BELL_PREV" || ! "$f" -ot "$BELL_PREV" ]]; then
+          ask_import_spools || true
+          break
+        fi
+      done
       for f in "$CR_HOME"/tasks/*/events.log; do
         [[ "$f" -ot "$BELL_PREV" ]] && continue
         d="${f%/events.log}"; id="${d##*/}"
@@ -2823,7 +2930,7 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           here. Refused, with each node's numbers, when none can
                                           take it. --dry-run only says where; --over-limit passes
                                           the limits
-  chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
+  chartroom steer <id> [--inbox] [--answers <q-id>] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
                                           deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
                                           a parked worker is resumed with it)
@@ -2871,7 +2978,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           (decision, blocked, failed; a production outage, an
                                           active security exposure, data loss) is never held by
                                           focus mode. --detail keeps <text> a headline and adds the
-                                          rest as its "Details:" part, on the same line
+                                          rest as its "Details:" part, on the same line. Flags,
+                                          carried in the text so the line format is unchanged:
+                                          decision --class plan|product|scope|authority|risk|technical;
+                                          blocked|failed --needs human|crew; waiting --on
+                                          ci|review|release|outside|crew; progress --phase
+                                          shaping|building|in-review|ci|awaiting-word|landing|releasing|verifying|shipped|investigating|report-ready
   chartroom status [--json] [--all] [--spread]
                                           fleet view; --spread shows agent counts and review tally
   chartroom store doctor|check|legacy|events <id>
@@ -2921,6 +3033,12 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           "[commander <cm-id>] [via app] [<project>] [re <ref>]
                                           <text>". tell ack <cm-id> marks one read; tell list
                                           [--all] [--json] shows them
+  chartroom ask <task|--inbox> do|choose|approve|read|open "<the ask>"
+                                          [--option "<label>" [--recommended] [--note]]...
+                                          [--returns output] [--why "<reason>"] [--attach <ref>]
+                                          declare how an ask is answered (a card; prints its
+                                          q-id). choose needs two options; open needs --why. A
+                                          worker posts only on its own task; --inbox is the XO's
   chartroom ask <card.json|-> | ask --title T [--context C] [--option O]... [--recommend N]
                                           post a question card for the commander (a grilling
                                           round, or one multiple-choice question) to the app's

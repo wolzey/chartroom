@@ -376,6 +376,37 @@ PY
   [ "$out" = ok ]
 }
 
+@test "a worker's unlinked typed card waits sixty seconds, and a linked one does not" {
+  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+p = server.Pusher.__new__(server.Pusher)
+p.hold = 120
+card = {"type": "card", "kind": "decide", "asked_by": "worker", "id": "q-0001"}
+if p.due(card, 1000, 1000) != 1060:
+    raise SystemExit("unlinked %s" % p.due(card, 1000, 1000))
+card["for"] = ""
+if p.due(card, 1000, 1000) != 1060:
+    raise SystemExit("empty for %s" % p.due(card, 1000, 1000))
+card["for"] = "ev-t-work-0"
+if p.due(card, 1000, 1000) != 1000:
+    raise SystemExit("linked %s" % p.due(card, 1000, 1000))
+xo = {"type": "card", "kind": "decide", "asked_by": "xo", "id": "q-0002"}
+if p.due(xo, 1000, 1000) != 1000:
+    raise SystemExit("xo %s" % p.due(xo, 1000, 1000))
+blocked = {"type": "task", "kind": "blocked", "id": "t-b"}
+if p.due(blocked, 1000, 1000) != 1000:
+    raise SystemExit("blocked %s" % p.due(blocked, 1000, 1000))
+decide = {"type": "task", "kind": "decide", "id": "t-d"}
+if p.due(decide, 1000, 1000) != 1120:
+    raise SystemExit("decide %s" % p.due(decide, 1000, 1000))
+print("ok")
+PY
+)"
+  [ "$out" = ok ]
+}
+
 @test "the push waits until the snapshot lists a card, so the hold is not applied twice" {
   out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
 import sys

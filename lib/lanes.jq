@@ -33,9 +33,11 @@
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
 #                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
-#                an open posted card (an answered, withdrawn or dropped card is not), proposed initiative
-#                stories, and a permission card the router has
-#                put on the desk. That card replaces a decision that is not breaking; the decision
+#                an open posted card (an answered, withdrawn or dropped card is not; a typed card
+#                linked to a desk row's current ask is folded into that row, except a review row,
+#                the same way the app folds it), proposed initiative stories, and a permission
+#                card the router has put on the desk. That card replaces a decision that is not
+#                breaking; the decision
 #                stays on the card (its .decision) when the card is blocking and still open.
 #                A card still inside the hold is on no lane. A snoozed item is left off.
 #                A dropped task is left off. Its folded drafts stay folded: the task is
@@ -65,6 +67,9 @@
 
 include "route" {search: "./"};
 
+# Flag tokens stay in the event line. The board and the todo list show the words.
+def strip_flag_display:
+  sub("^(?<pre>([a-z-]+: )?(\\[breaking\\] )?)\\[(class|needs|on|phase):[a-z0-9-]+\\] "; "\(.pre)");
 def ts: if . == null or . == "" then null else (try fromdateiso8601 catch null) end;
 def waits_on_person:
   (. // "") | test("waiting (on|for)|awaiting (review|approval|response|reply|feedback|merge|sign-?off)|pending (review|approval)|on hold|blocked on (a |the )?(review|approval|person|human)"; "i");
@@ -135,7 +140,7 @@ now as $now
     . as $t
     | ($t | route_task({task_asks: $task_asks})) as $rt
     | ($t.prs | map({url: .} + ($prs[.] // {}) | .state = ((.state // "unknown") | ascii_upcase))) as $pr
-    | ($t.last_event // $t.last) as $ev
+    | (($t.last_event // $t.last) | if type == "string" then strip_flag_display else . end) as $ev
     | (($ev // "") | startswith("waiting: ")) as $said_waiting
     | (($t.closed | ts) // null) as $closed_at
     | ($pr | length > 0 and all(.[]; .state == "MERGED" or .state == "CLOSED") and any(.[]; .state == "MERGED")) as $merged
@@ -192,11 +197,35 @@ now as $now
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}
     | select(snooze_hit(.id) | not)] as $desk_artifacts
+# The app folds every open typed card linked to a desk row that is not a review into
+# that row. A listed permission card that replaced the row carries those same cards.
+# Either way none of them is also its own Needs you item. A review row does not fold.
+| (def linked($tid; $ask):
+     [$inbox.cards[]?
+       | select(.inbox != true and (.task // "") == $tid
+           and (.type != null or any(.questions[]?; .type != null))
+           and (.for // "") == $ask and ((.answer.withdrawn // false) | not))];
+   ([$tasks[]
+      | select(.lane == "needs_you" and (app_task_status != "review") and ((.ask_id // "") != ""))
+      | . as $t
+      | linked($t.id; $t.ask_id)[]
+      | .id]
+    + [$desk_permits[]
+      | select(.blocking == true and (.missed | not))
+      | . as $p
+      | select([$tasks[] | select(.id == $p.task and .lane == "needs_you")] | length == 0)
+      | ($asks[$p.task] // "") as $ask
+      | select($ask != "")
+      | linked($p.task; $ask)[]
+      | .id])
+ ) as $folded
 | [$inbox.cards[]?
     | select(.answer == null)
     | select(({surface: "card"} | route).route == "desk")
     | select(drop_of($drops; [.id]; null; .asked_at) == null)
     | select(snooze_hit(.id) | not)
+    # index's argument is read against the folded ids, so the card id is bound first.
+    | (.id as $cid | select(($folded | index($cid)) | not))
     | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
        title, project: (.project // null),
        text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),

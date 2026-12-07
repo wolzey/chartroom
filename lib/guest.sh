@@ -7,7 +7,7 @@
 # with this machine's chartroom, hc, claude/codex, git and gh logins. Nothing of the brain's is
 # copied here but the task's brief (its paths moved to the guest home) and its grants. What the
 # worker writes goes back to the brain from the agent's loop (guest_push_all): its event lines
-# from the dispatch on, report.md and plan.md, and its permission cards; an answer given on the
+# from the dispatch on, report.md and plan.md, its permission cards, and its typed ask cards; an answer given on the
 # brain comes back as a permit-sync command. Push state: <guest>/.push/<id>.json.
 
 guest_root() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/chartroom/node/guests"; }
@@ -549,9 +549,47 @@ guest_post() { # <route> <json>
   [[ "$DEV_HTTP" == 200 ]]
 }
 
+# The brain already holds a different card under this id. Mint another and leave the
+# new file's path on stdout. The old file is removed only after the new one is in place.
+guest_ask_rekey() { # <guest home> <card file>
+  local old="$2" dir id new card n=0
+  dir="$(dirname -- "$old")"
+  id="$(jq -r '.id // empty' "$old" 2>/dev/null || true)"
+  [[ -n "$id" && -f "$old" ]] || return 1
+  while (( n < 8 )); do
+    new="q-$(rand_hex4)"
+    [[ -e "$dir/$new.json" ]] || break
+    n=$((n + 1))
+  done
+  [[ -e "$dir/$new.json" ]] && return 1
+  card="$(jq -c --arg id "$new" '.id = $id' "$old")" || return 1
+  if ! printf '%s\n' "$card" >"$dir/$new.json.tmp"; then
+    rm -f -- "$dir/$new.json.tmp"
+    return 1
+  fi
+  mv -- "$dir/$new.json.tmp" "$dir/$new.json" || { rm -f -- "$dir/$new.json.tmp"; return 1; }
+  rm -f -- "$old" || return 1
+  printf '%s\n' "$dir/$new.json"
+}
+
+# A worker that could not write this guest's questions folder left the card in the task
+# folder. Take it in before the push, against this guest's own files, then put the
+# caller's home back.
+guest_take_ask_spool() { # <guest home> <task>
+  local saved_home="$CR_HOME" saved_store="${CR_STORE-}" saved_imp="${ASK_IMPORTING:-}"
+  CR_HOME="$1"
+  CR_STORE=files
+  ASK_IMPORTING=1
+  ask_import_spool "$2" || true
+  if [[ -n "$saved_imp" ]]; then ASK_IMPORTING="$saved_imp"; else unset ASK_IMPORTING; fi
+  CR_HOME="$saved_home"
+  if [[ -n "${saved_store}" ]]; then CR_STORE="$saved_store"; else CR_STORE=files; fi
+}
+
 guest_push_task() { # <home> <id>
-  local home="$1" id="$2" g sf st att off n lines res name f m pid t
+  local home="$1" id="$2" g sf st att off n lines res name f m pid t qf qid qcard fline byte lno qfor tries
   g="$(guest_dir "$home")"; sf="$g/.push/$id.json"; [[ -f "$sf" ]] || return 0
+  guest_take_ask_spool "$g" "$id"
   st="$(cat "$sf")"; att="$(jq -r .attempt <<<"$st")"; off="$(jq -r .off <<<"$st")"
   t="$(jq -cn --arg id "$(device_cfg ID)" --argjson p "$CR_FLEET_PROTOCOL" --arg h "$home" --arg t "$id" --argjson a "$att" \
     '{id: $id, protocol: $p, home: $h, task: $t, attempt: $a}')"
@@ -573,6 +611,44 @@ guest_push_task() { # <home> <id>
     if guest_post files "$(jq -c --arg n "$name" --rawfile c "$f" '. + {name: $n, content: $c}' <<<"$t")"; then
       st="$(jq -c --arg n "$name" --arg m "$m" '.files[$n] = $m' <<<"$st")"
     fi
+  done
+  # typed ask cards for this task, after the event lines they were posted for,
+  # and again when that link changes. A clash means this id is a different card on the
+  # brain: mint a new id and post that one in this same pass. Any other refusal leaves
+  # the push state where it is.
+  for qf in "$g/questions"/q-*.json; do
+    [[ -f "$qf" ]] || continue
+    tries=0
+    while (( tries < 4 )); do
+      tries=$((tries + 1))
+      qid="${qf##*/}"; qid="${qid%.json}"
+      [[ "$qid" =~ ^q-[0-9a-f]{4,}$ ]] || break
+      jq -e --arg t "$id" '.task == $t and (.type != null or any(.questions[]?; .type != null))' "$qf" >/dev/null 2>&1 || break
+      qfor="$(jq -r '.for // ""' "$qf")"
+      if jq -e --arg q "$qid" --arg f "$qfor" '(.ask_for // {}) | has($q) and .[$q] == $f' >/dev/null <<<"$st"; then
+        break
+      fi
+      fline=""
+      byte="$qfor"
+      if [[ "$byte" == ev-"$id"-* ]]; then
+        byte="${byte##*-}"
+        if [[ "$byte" =~ ^[0-9]+$ && -f "$(guest_log_file "$g" "$id")" ]]; then
+          lno="$(LC_ALL=C awk -v target="$byte" 'BEGIN { n = 1 } { if (pos + 0 >= target + 0) { print n; exit } pos += length($0) + 1; n++ }' "$(guest_log_file "$g" "$id")")"
+          [[ "$lno" =~ ^[0-9]+$ && "$lno" -le "$off" ]] || break
+          fline="$(tail -c +"$((byte + 1))" "$(guest_log_file "$g" "$id")" | head -n 1)"
+        fi
+      fi
+      qcard="$(jq -c 'del(.for)' "$qf")"
+      if guest_post asks "$(jq -c --argjson c "$qcard" --arg l "$fline" '. + {card: $c, for_line: $l}' <<<"$t")"; then
+        st="$(jq -c --arg q "$qid" --arg f "$qfor" '.asks = (((.asks // []) + [$q]) | unique) | .ask_for = ((.ask_for // {}) + {($q): $f})' <<<"$st")"
+        break
+      fi
+      if [[ "$DEV_HTTP" == 409 ]] && [[ "$(device_err)" == *clash* ]]; then
+        qf="$(guest_ask_rekey "$g" "$qf")" || break
+        continue
+      fi
+      break
+    done
   done
   # permission cards not sent yet (never an answer: answers are the brain's)
   for f in "$g/permits/$id"/p-*.json; do

@@ -28,14 +28,37 @@ app_pidfile() { printf '%s/app.pid' "$(app_state_dir)"; }
 app_logfile() { printf '%s/app.log' "$(app_state_dir)"; }
 app_port() { cfg APP_PORT '' "$CR_APP_PORT_DEFAULT"; }
 
-# A worker's latest ask in a task's events.log: "<byte offset>\t<line>" for the newest decision,
-# blocked, failed or agent awaiting-input line; nothing when there is none.
+# A worker's latest ask in a task's events.log: "<byte offset>\t<line>". A decision, blocked,
+# failed or done stays the ask while the task has not moved past it. A progress or waiting
+# line moves past it the same way a new worker card already sees, and the desk keeps that
+# question until a later awaiting-input line takes the row. A steer or a dispatch moves past
+# it, and a later awaiting-input line is then the ask. An awaiting-input line that is not
+# after such a move does not take the row from an ask that is still open. An awaiting-input
+# line with no report yet is the ask. A done line is the open ask while the task is in
+# review, so a typed card can fold onto that row. A worker's card links through ask_open_ask.
+# A card posted from outside the worker links through ask_row_ask, which keeps this ask
+# through a progress or waiting line and prints nothing once a steer or a dispatch has
+# moved past it.
 app_last_ask() { # <task>
   local f; events_path "$1"; f="$EVENTS_PATH"
   [[ -f "$f" ]] || return 0
-  LC_ALL=C awk '{ if ($2 ~ /^(decision|blocked|failed):$/ || ($2 == "agent:" && $3 ~ /^awaiting-input/)) { off = pos; line = $0 }
-                  pos += length($0) + 1 }
-                END { if (line != "") print off "\t" line }' "$f"
+  LC_ALL=C awk '
+    BEGIN { boundary = -1; aoff = -1; ioff = -1; moved = 0; moff = -1 }
+    {
+      if ($2 == "steered:" || ($2 == "note:" && $3 == "dispatched")) { boundary = pos; moved = 0 }
+      if ($2 ~ /^(decision|blocked|failed|done):$/) { aoff = pos; aline = $0; moved = 0 }
+      if (aoff > boundary && ($2 == "progress:" || $2 == "waiting:")) { moved = 1; moff = pos }
+      if ($2 == "agent:" && $3 ~ /^awaiting-input/) { ioff = pos; iline = $0 }
+      pos += length($0) + 1
+    }
+    END {
+      if (aoff > boundary && moved == 0) { print aoff "\t" aline; exit }
+      if (moved == 1 && ioff > moff) { print ioff "\t" iline; exit }
+      if (ioff >= 0 && ioff > aoff && aoff <= boundary) { print ioff "\t" iline; exit }
+      if (ioff >= 0 && aoff < 0) { print ioff "\t" iline; exit }
+      if (aoff > boundary) { print aoff "\t" aline; exit }
+      if (aoff >= 0) print aoff "\t" aline
+    }' "$f"
 }
 
 # The commander's intent from a task's brief (the "## Commander's intent" section), cut short.

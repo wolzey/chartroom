@@ -170,12 +170,15 @@ events_path_fresh() { # <id>
   [[ "$TASK_KIND" != db ]] || store_forget_events "$1"
   events_path "$1"
 }
+# A file task's own events log. Callers that already know the task is not in the store
+# use this and do not look the task up again.
+events_file_log() { printf '%s/tasks/%s/events.log' "$CR_HOME" "$1"; }
 # The file a process outside chartroom appends event lines to (printf >>): a file task's
 # events.log, a store task's events.spool (taken into the store on its next read).
 events_append_path() { # <id>
   task_kind "$1"
   if [[ "$TASK_KIND" == db ]]; then printf '%s/tasks/%s/events.spool' "$CR_HOME" "$1"
-  else printf '%s/tasks/%s/events.log' "$CR_HOME" "$1"; fi
+  else events_file_log "$1"; fi
 }
 task_events() { events_path "$1"; cat "$EVENTS_PATH" 2>/dev/null || true; } # <id>: its event lines
 
@@ -250,6 +253,11 @@ store_doc_list() { # <kind> [id]: its docs, one JSON line each, oldest first; no
   store_uid_of; [[ -n "$STORE_UID" ]] || return 0
   store_py doc-list "${STORE_HOME_ARGS[@]}" --kind "$1" ${2:+--id "$2"} || die "could not read the store (${STORE_DB:-$CR_DB})"
 }
+store_doc_delete() { # <kind> <id>: drop one doc; a missing row is already gone
+  store_home_ensure
+  store_py doc-delete "${STORE_HOME_ARGS[@]}" --kind "$1" --id "$2" || return 1
+  store_stamp
+}
 store_meta_set_json() { # <id> <key> <json value | "">: "" takes the key out
   if [[ -z "$3" ]]; then store_py meta-set "${STORE_HOME_ARGS[@]}" --id "$1" --key "$2" --delete || exit 1
   else store_py meta-set "${STORE_HOME_ARGS[@]}" --id "$1" --key "$2" --json "$3" || exit 1; fi
@@ -262,9 +270,13 @@ store_stamp() { { printf . >"$CR_HOME/tasks/.store-stamp"; } 2>/dev/null || true
 # An event into the store; when the store cannot take it (locked past its timeout, a damaged
 # database), it goes to the task's spool instead, which the store takes in later: never lost.
 store_event() { # <id> <kind> <text>
+  # STORE_EVENT_KEPT is 1 when the line is in the store. A refusal keeps it in the spool and
+  # sets this to 0, so log_event does not bind a typed card against a log that lacks the line.
+  STORE_EVENT_KEPT=1
   if ! store_py event "${STORE_HOME_ARGS[@]}" --id "$1" --kind "$2" --text "$3"; then
     printf '%s %s: %s\n' "$(now)" "$2" "$3" >>"$CR_HOME/tasks/$1/events.spool"
     warn "the store did not take this event; it waits in tasks/$1/events.spool"
+    STORE_EVENT_KEPT=0
   fi
   store_forget_events "$1"; store_stamp
 }

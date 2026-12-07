@@ -60,10 +60,87 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   The rule lives in `lib/route.jq` alone (`cold_days`, `cold_at`): the snapshot stamps each item's
   `cold_at` with it, and `chartroom todo` lists the same items last, under "gone cold".
 - **Question cards.** A worker's `decision` (its options parsed from its own words), an inbox
-  question, and a card the XO posts with `chartroom ask` are all cards. Only an explicit
-  marker (`(1) RECOMMENDED: ...`) recommends an option, one per question at most. An ask with
-  several questions is a grilling round, answered on its own page and submitted together. The
-  first answer wins, from the app or the terminal (`chartroom ask answer`).
+  question, and a card posted with `chartroom ask` are all cards. A typed ask
+  (`chartroom ask <task|--inbox> do|choose|approve|read|open`) names its controls: Done it /
+  Couldn't do it, one button per option, Yes / No, Got it, or a text box.
+  - The snapshot carries that type, the options (recommended first), and whether the ask returns
+    output. An older event with no type is still shown, and marked guessed.
+  - Only an answer settles a card, and it settles only that card. Answering one card leaves the
+    others. A typed card stays open until it is answered, withdrawn by name, or its task is
+    closed. A newer decision, blocked or failed line re-links a worker card posted after the
+    earlier ask. A card posted at or before that ask is withdrawn, the worker is warned, and
+    the record is superseded by the newer ask, only when that task's own worker wrote the line
+    or a device forwarded it. A line chartroom writes itself does not supersede, and a line
+    someone else logged does not withdraw.
+  - Accept records Got it on a read card linked to that done, via accept, and only after
+    every accept guard has passed. A refused accept leaves that read open. A do, choose, or
+    approve card linked to that done still blocks Accept, and the message names the card.
+    Accept all skips those rows. Close withdraws every open typed card on the task. Accept
+    refuses first, so a card that blocked it is still open when Accept stops. A cold review's
+    card on the desk still blocks Accept.
+  - A worker session cannot answer a card. When relaying the commander's answer to a typed ask,
+    the XO uses `chartroom steer <id> --answers <q-id> "<their words>"`: it steers and records
+    that card answered via the sender, and only that card.
+  - A plain steer (a comment, a nudge, or a second-mate steer) records no answer. A progress line
+    leaves a card open. A dispatch line leaves the open cards in place.
+  - A steer withdraws a worker's typed card linked to a strictly earlier ask, recorded via steer. A sibling that
+    shares the answered card's ask stays open. The record says superseded by that steer. The card
+    leaves the desk and no longer blocks Accept.
+  - When the worker posts a new typed ask after a dispatch, the older open worker card is
+    superseded by the new one, recorded via dispatch. When the same task logs done, a worker
+    card posted after the ask it is on is re-linked onto that done and stays open. A worker
+    card posted at or before that ask, a card with no recorded place, and a worker card with
+    no link are withdrawn. The worker is warned, and that record is superseded by the done,
+    not via xo. A card posted from outside the worker stays open.
+  - A worker's card records the ask still open when it was posted, and where the events log
+    ended. A card posted after the last ask binds to the next one by that place in the log,
+    even when progress or waiting lines sit between. A progress line never drops a card. A
+    card posted from outside the worker records the row's current ask, and a progress or
+    waiting line leaves that link in place. Logging an ask does not move a card that already
+    has a link. A newer ask re-links a worker card posted after the earlier ask.
+    A card with no recorded place is not bound by the clock. With no ask open, a card posted
+    from outside the worker is its own item.
+  - Every open, non-withdrawn card is on the desk once. A row folds every open card linked
+    to its current ask into that row's questions, except a review row: a card linked to a
+    done stays its own item on the desk and in the ticket. The review row stays for Accept
+    and does not carry that card. The board and `chartroom todo` fold those same cards, so
+    each is one item there too and not also a posted card.
+  - Questions on one JSON card may carry different types. Each question keeps its own type.
+    When every typed question shares one type, that type is the card's type. A question with
+    no type stays the older free-text card. The snapshot carries each question's controls,
+    whether that card returns output, and its options with the recommended one first.
+  - A worker's card stays off the desk when it is linked to a cold review's current ask, and
+    that hidden card does not block the parent's Accept. A card posted from outside the worker
+    still shows and still blocks Accept. A cold review card that is its own desk item still
+    blocks Accept. An inbox card is its own item even when it names a task. A listed
+    permission card carries every open card linked to that ask.
+  - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
+    links it. When a device card's link changes, the guest pushes it again, and the brain
+    updates that card's link. A withdraw recorded via ask is cleared when that link moves.
+    A withdraw recorded via done is cleared when the link moves onto the done that note names.
+    A progress report or a waiting line leaves the question and
+    the one folded card on the row while the task is still decision, blocked or failed.
+    A later awaiting-input prompt takes that row, and the card stays its own item.
+  - Answering the last open card on a live row marks that row sent. Answering one while another
+    card on the same ask is still open leaves the row on the card that is still open. Answering
+    the card on a task in review records that card and leaves the review row up until the task
+    is accepted.
+  - A folded row takes its group from the declared type. Kind becomes approve when that type is
+    approve. A review row stays kind review, and a blocked row stays kind blocked. A card on its
+    own uses decide or approve as its kind.
+  - A blocked or failed line is a do even when the words look like a plan. Plan wording is a
+    guessed approve only on a decision. An explicit class of plan is an approve and not a guess.
+    An untyped blocked or failed line stays a do and stays guessed, including an explicit
+    human needs flag. A report that says Need: is a guessed do on
+    the review row only when no declared card is linked to that done. When one is linked,
+    the review row uses that card's type and does not guess, answered or not, and the
+    card stays its own item. A decision
+    that says Need:, and has no options, is not.
+  - Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
+    or a trailing `RECOMMENDED`, one per question at most. An ask with several questions is a
+    grilling round, answered on its own page and submitted together. The first answer wins, from
+    the app or the terminal (`chartroom ask answer`). A late answer is delivered as a steer that
+    starts "this may be late; the task has moved on" when that ask is no longer the open one.
 - **The note box.** It grows with what is in it, typed or accepted from a writing assistant, up to
   320 px (less on a short screen), and scrolls past that. A suggestion drawn over the page, before
   it is accepted, is not in the box, so the box cannot grow for it.
