@@ -931,8 +931,12 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # (lib/permit.jq's second_mate_may_judge holds the whole rule). Only the refusals of an unread
   # line give way for it: its unread class, its unresolved paths and its unreadable reason. Every
   # other check below still applies to it.
-  local judge_unread=false
+  local judge_unread=false sm_why=""
   if [[ "$tool" == Bash ]] && jq -e '.may_judge.ok == true' >/dev/null 2>&1 <<<"$v"; then judge_unread=true; fi
+  # (why second_mate_may_judge left an unread line to these refusals, said with them)
+  if [[ "$tool" == Bash && "$judge_unread" != true ]]; then
+    sm_why="$(jq -r '.may_judge | select(type == "object" and .ok == false and .why != "the policy reads the whole line") | " (second mate check: \(.why))"' <<<"$v" 2>/dev/null)"
+  fi
   # Any match of secrets, money, controls, sudo or remote machine anywhere on the line is always forbidden.
   bad="$(jq -r --argjson ju "$judge_unread" '
     [.classes[]? | select((.class | IN("secrets", "money", "controls"))
@@ -940,7 +944,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
           and (($ju and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read"))) | not)))]
     | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
   if [[ -n "$bad" ]]; then
-    echo "commander:$bad requires the commander; escalate instead"; return 0
+    echo "commander:$bad requires the commander; escalate instead$sm_why"; return 0
   fi
   # Any network client (curl/wget/http/xh/nc/ssh/scp/rsync/tsh/rclone/... or WebFetch) stays
   # forbidden to the second mate and goes to the XO.
@@ -983,7 +987,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
         "write target in a protected system, shell/git config, PATH, agent-config, Library or secrets location requires the commander; escalate instead"
       else empty end' <<<"$v")"
   if [[ -n "$bad_write" ]]; then
-    echo "$bad_write"; return 0
+    echo "$bad_write$sm_why"; return 0
   fi
   # Refuse any Bash card the policy could not read (inline code, git -c/GIT_*, shells/eval,
   # substitutions/heredocs, or scripts/binaries outside the task's work roots), unless
@@ -991,7 +995,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   local unreadable
   unreadable="$(jq -r '.unreadable // empty' <<<"$v")"
   if [[ -n "$unreadable" && "$judge_unread" != true ]]; then
-    echo "$unreadable; escalate instead"; return 0
+    echo "$unreadable; escalate instead$sm_why"; return 0
   fi
   # A command behind a precommand wrapper or modifier (sudo, env, exec, command, builtin, nice,
   # nohup, time, timeout, xargs, arch, script, flock, watch, parallel, noglob, stdbuf, ...):
