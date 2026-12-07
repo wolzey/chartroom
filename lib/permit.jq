@@ -3104,18 +3104,27 @@ def sm_safe_seg:
 # config or plugin file as code (eslint.config.js, .rubocop.yml's require, mypy's plugins); and
 # python -m any of them.
 def sm_runs_files: (.head | IN(sm_safe_dev_heads[])) or ((.head | test("^python[0-9.]*$")) and (.args[0] // "") == "-m");
-# A file the line writes from its own text, which such a program may then run: a heredoc or
-# here-string (<<, which may also hand its text to the runner itself: jest --config "$(cat <<EOF
-# ...)"), a process substitution (<(...), >(...)), the output of any command but the runner into a
-# file (printf '@test x {...}' > t.bats, echo ... >> f; not /dev/null), tee, tar (which may read
-# its archive from the line, with -f - or none), or a copy of the line's own input (/dev/stdin,
-# /dev/fd/N, -).
-def sm_text_file($cmd; $segs):
-  ($cmd | test("<<|[<>]\\("))
-  or any($segs[];
-       ((sm_runs_files | not) and ((.redirs // []) | any(test("^/dev/(null|stdout|stderr|tty)$") | not)))
-       or (.head | IN("tee", "tar"))
-       or ((.args // []) | any(test("^(/dev/(stdin|fd(/.*)?)|/proc/self/fd(/.*)?|-)$"))));
+# (of those, a test runner, whose output is a report on files that already exist)
+def sm_test_runner:
+  (.head | IN("pytest", "bats", "vitest", "jest", "mocha", "ava", "playwright", "cypress", "rspec", "minitest", "phpunit", "ctest"))
+  or ((.head | test("^python[0-9.]*$")) and (.args[0] // "") == "-m" and ((.args[1] // "") | IN("pytest", "unittest")));
+# The line both writes a file from its own text and runs a program that runs or loads files, which
+# may run that file: a heredoc or here-string (<<, which may also hand its text to the runner
+# itself: jest --config "$(cat <<EOF ...)"), a process substitution (<(...), >(...)), tee, tar
+# (which may read its archive from the line, with -f - or none), a copy of the line's own input
+# (/dev/stdin, /dev/fd/N, -, glued too: -c/dev/stdin, --rcfile=-), or a command's output into a
+# file (printf '@test x {...}' > t.bats, echo ... >> f; not /dev/null): any command's but a test
+# runner's, and a formatter's or linter's when another program on the line runs files (printf ... |
+# shfmt > t.bats; bats t.bats), so shellcheck x > "$(mktemp)" alone stays judged.
+def sm_runs_text_file($cmd; $segs):
+  [$segs | to_entries[] | select(.value | sm_runs_files) | .key] as $runners
+  | ($runners | length) > 0
+    and (($cmd | test("<<|[<>]\\("))
+         or any($segs[]; (.head | IN("tee", "tar")) or ((.args // []) | any(test("/dev/(stdin|fd)|/proc/[^/[:space:]]+/fd|^-$|=-$"))))
+         or any($segs | to_entries[];
+              ((.value.redirs // []) | any(test("^/dev/(null|stdout|stderr|tty)$") | not))
+              and ((.value | sm_test_runner) | not)
+              and (((.value | sm_runs_files) | not) or (($runners - [.key]) | length) > 0)));
 # Every reason the second mate's fence finds a Bash line unreadable, in this order, as {key, why}:
 # [] when it reads the whole line. (second_mate_unreadable is the first; second_mate_may_judge
 # tells the reasons apart.)
@@ -3243,7 +3252,7 @@ def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // "")
 #     ansible-playbook, aws, az, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
 # (Not a word split or built at run time, "$(printf pu)sh", nor a library call such as
 # shutil.move: no word check reads those. Nor any other name for an outward act: a file the line
-# writes from its own text and then runs is sm_text_file's, which refuses the line whole.)
+# writes from its own text and then runs is sm_runs_text_file's, which refuses the line whole.)
 # (gh's options, each with its value or none, as gh takes them before a noun or a verb: -R x,
 # --repo x, --repo=x, -Rx, --hostname x)
 def sm_gh_opts: "([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*";
@@ -3452,7 +3461,7 @@ def sm_unplaced_delete($segs; $tw; $R):
 #     by a variable, a script by its path, inline code or one whose verb is substituted; and no tar
 #     option runs a script;
 #   - it does not both write a file from its own text and run a program that runs or loads files
-#     (sm_text_file, sm_runs_files: a test file a heredoc writes and bats runs may hold anything);
+#     (sm_runs_text_file: a test file a heredoc writes and bats runs may hold anything);
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
 #     machine (sm_outward_text) and holds no escaped or decoded text, so none can hide in what the
 #     policy cannot read; and no place on it runs a value as code (sm_runs_data), since a value may
@@ -3578,7 +3587,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $bad_delete != null then no("deletes or moves what the policy cannot place (\($bad_delete))")
     elif $unplaced_link != null then no("links to or from \($unplaced_link), which the policy cannot place")
     elif ($cmd | sm_secret_text) then no("names a secret or credential (a credentials file, gh auth token), which the part the policy cannot read may carry")
-    elif sm_text_file($cmd; $segs) and ([$segs[] | select(sm_runs_files)] | length) > 0 then
+    elif sm_runs_text_file($cmd; $segs) then
       ([$segs[] | select(sm_runs_files) | if (.head | test("^python")) then "\(.head) -m \(.args[1] // "")" else .head end] | first) as $runner
       | no("writes a file from text on the line (a heredoc, here-string, process substitution or a command's output) and runs \($runner), which runs or loads files: what it runs or loads may hold what the policy cannot read")
     else {ok: true, why: "unreadable, but confined to the task's worktree, task folder and scratchpad, with nothing outward or destructive in it"} end;
