@@ -3648,7 +3648,9 @@ permission|[]|allow local:bash|cargo +x
 EOF
   [ "$bad" -eq 0 ]
 
-  # Deeply nested npm exec / pnpm m with unknown flags must hit the depth cap, card outward, and finish well under 1s
+  # Deeply nested npm exec / pnpm m with unknown flags must hit the depth cap, card outward, and finish well under 2s
+  # (2000 ms, not 1000: each time counts jq starting and compiling lib/permit.jq, about 100 ms here and
+  # twice that on CI's runner, and CI's pool runs these at about 1000 ms on main's code too)
   local nested32="npm" nested200="npm" nested_pnpm="pnpm" i t0 t1 elapsed got
   for ((i = 0; i < 32; i++)); do
     nested32+=" exec --u npm"
@@ -3663,7 +3665,7 @@ EOF
     t1="$(jq -n 'now * 1000 | floor')"
     elapsed=$((t1 - t0))
     [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:outward/elsewhere, got '$got' for nested line"; return 1; }
-    [ "$elapsed" -lt 1000 ] || { echo "nested line took ${elapsed}ms (>= 1000ms)"; return 1; }
+    [ "$elapsed" -lt 2000 ] || { echo "nested line took ${elapsed}ms (>= 2000ms)"; return 1; }
   done
 
   # Long leading-flag chains hit lead_cap, card as unreadable (elsewhere), and stay linear (under 1s on Mac, <5s on CI)
@@ -4362,6 +4364,8 @@ EOF
   rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
   # (each line is timed up to three times and the best counts: a loaded runner slows one run, a
   # slow reader every run)
+  # (2000 ms, not 1000: each time counts jq starting and compiling lib/permit.jq, about 100 ms here and
+  # twice that on CI's runner, and CI's pool runs these at about 1000 ms on main's code too)
   for c in "$(rep 'npx ' 200)git push --force origin main" "$(rep 'nice -n 5 ' 200)git push --force origin main" \
            "$(rep 'timeout -s KILL 5 ' 100)git push --force origin main" "$(rep 'xargs -n 1 ' 100)git push" \
            "$(rep 'mise exec -- ' 100)git push --force origin main" "$(rep 'uv run ' 200)git push --force origin main" \
@@ -4377,9 +4381,9 @@ EOF
       t1="$(jq -n 'now * 1000 | floor')"
       [[ "$got" == "card commander:outward"* || "$got" == "card commander:elsewhere"* ]] || { echo "want a card, got '$got' for ${c:0:60}"; return 1; }
       if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
-      if [ "$best" -lt 1000 ]; then break; fi
+      if [ "$best" -lt 2000 ]; then break; fi
     done
-    [ "$best" -lt 1000 ] || { echo "${c:0:60} took ${best}ms at best (>= 1000ms)"; return 1; }
+    [ "$best" -lt 2000 ] || { echo "${c:0:60} took ${best}ms at best (>= 2000ms)"; return 1; }
   done
   # one word over the reader's cap (4096 characters) where it resolves one: unread, at once
   local W; W="$(rep a 50000)"
@@ -4391,9 +4395,9 @@ EOF
       t1="$(jq -n 'now * 1000 | floor')"
       [[ "$got" == "card commander:elsewhere"* ]] || { echo "want card commander:elsewhere, got '$got' for ${c:0:20}"; return 1; }
       if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
-      if [ "$best" -lt 1000 ]; then break; fi
+      if [ "$best" -lt 2000 ]; then break; fi
     done
-    [ "$best" -lt 1000 ] || { echo "${c:0:20} took ${best}ms at best (>= 1000ms)"; return 1; }
+    [ "$best" -lt 2000 ] || { echo "${c:0:20} took ${best}ms at best (>= 2000ms)"; return 1; }
   done
   # a long argument is no such word: a commit message, a heredoc, printf's text
   for c in "git commit -m \"$(rep 'fix the thing ' 500)\"" "$(printf 'cat > notes.md <<%s\n%s\nEOF2' "'EOF2'" "$(rep $'a line of notes\n' 2000)")" \
