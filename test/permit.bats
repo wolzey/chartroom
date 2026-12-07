@@ -2955,6 +2955,10 @@ unread_card() {
     "card commander:elsewhere" 'printf '"'%s\\n'"' "${X:-none}" > "$(mktemp)"'
     "card commander:elsewhere" 'CHARTROOM_HOME=/h bats test/x.bats > "$(mktemp)"'
     "card commander:elsewhere" "printf 'x\\ty\\n' > \"\$(mktemp)\""
+    # (a linter's or a test runner's own report into the scratchpad: nothing on the line wrote
+    # what they run)
+    "card commander:elsewhere" 'shellcheck lib/permit.sh > "$(mktemp)"'
+    "card commander:elsewhere" $'S=$(mktemp -d)\nbats test/permit.bats > "$S/a.log" 2>&1\nbats test/second-mate.bats > "$S/b.log" 2>&1\ntail -3 "$S/a.log" "$S/b.log"'
     # a gh read in a fresh temp directory
     "card commander:unlisted" 'cd "$(mktemp -d /tmp/sm-scratch/d.XXXXXX)" && gh run view 12345 --log'
   )
@@ -3220,6 +3224,13 @@ unread_card() {
     "writes a file from text on the line" $'S=$(mktemp -d); printf \'x\' | tar -xf - -C "$S"; bats "$S/t.bats"'
     "writes a file from text on the line" $'S=$(mktemp -d); printf \'x\' | tar -x -C "$S"; bats "$S/t.bats"'
     "writes a file from text on the line" $'jest --config "$(cat <<\'EOF\'\n{"testMatch": ["**/*.t.js"]}\nEOF\n)"'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'@test x { true; }\' | shfmt > "$S/t.bats"; bats "$S/t.bats"'
+    "writes a file from text on the line" $'S=$(mktemp -d); printf \'export default [];\' | prettier --stdin-filepath c.js > "$S/eslint.config.js"; eslint -c "$S/eslint.config.js" src'
+    "writes a file from text on the line" $'printf \'x\' | eslint -c/dev/stdin src > "$(mktemp)"'
+    "writes a file from text on the line" $'printf \'x\' | eslint --config=- src > "$(mktemp)"'
+    "writes a file from text on the line" $'S=$(mktemp -d); { printf \'@test x { true; }\'; } > "$S/t.bats"; bats "$S/t.bats"'
+    # (a cd to a place outside the roots, then a runner: refused as the fence always refused it)
+    "moves into /usr/local/src/proj, outside" 'cd /usr/local/src/proj && pytest -q > "$(mktemp)"'
     "writes a file from text on the line" $'S=$(mktemp -d); date \'+@test x { true; }\' > "$S/t.bats"; bats "$S/t.bats"'
     "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { twine upload dist/*; }\nEOF\nbats "$S/t.bats"'
     "writes a file from text on the line" $'S=$(mktemp -d)\ncat > "$S/t.bats" <<\'EOF\'\n@test x { echo \'* * * * * true\' | crontab -; }\nEOF\nbats "$S/t.bats"'
