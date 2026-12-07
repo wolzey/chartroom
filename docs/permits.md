@@ -108,12 +108,17 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   production reads) or `flags` call not covered by an explicit structured ruling rule.
   One kind of unreadable line is answerable all the same: a Bash line the policy cannot fully read
   (a heredoc, `$(...)`, an unresolved `cd` or variable) whose programs are all on the allowlist (or
-  are `gh` reads), whose every path the policy can place stays in the task's worktree, task folder
-  or scratchpad (here any temp directory, `/tmp` or `/var/folders`, shared with other tasks), that
-  writes nothing in chartroom's home outside the task's folder, and on which none of these words
-  appears anywhere (read or unread, a printf format's `\n` read as a break): push, publish, deploy or delete, a deleting program (`rm`,
+  are `gh` reads), that runs in the task's worktree, task folder or scratchpad (a card whose cwd is
+  elsewhere, a system folder included, is refused as before, read whole or not), whose every path
+  the policy can place stays in those places (the scratchpad here is any temp directory, `/tmp` or
+  `/var/folders`, shared with other tasks), that writes nothing in chartroom's home outside the
+  task's folder, that does not both write a file from its own text (a heredoc, a here-string,
+  `printf`'s or another command's output, `tee`, `<(...)`) and run a test runner, linter or other
+  program that runs or loads files, and on which none of these words appears anywhere (read or
+  unread, in any case, a printf format's `\n` read as a break, a backslash-newline joined): push,
+  publish, unpublish, deploy or delete, a deleting program (`rm`,
   `rmdir`, `unlink`, `shred`, `truncate`, `rmtree`, ...), an HTTP write (a method, a long data flag,
-  or curl's and wget's `-d`, `-F`, `-T`, `-K`), a gh write, or another machine (`ssh`, `nc`,
+  or curl's and wget's `-d`, `-F`, `-T`, `-K`), a gh write (`gh -R x pr merge` too), or another machine (`ssh`, `nc`,
   `socat`, `rsync`, `kubectl`, `terraform`, `aws`, `az`, ...; the full list is in second-mate.md),
   and no secret (a secret's path as the worker's check reads one, a credentials directory such as
   `.aws` or `.gnupg`, gh's `hosts.yml`, `gh auth token`). Nothing on it sets a browser, pager or

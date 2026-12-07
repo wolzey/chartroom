@@ -241,11 +241,16 @@ are stable from 0.1.0.
   mate's safe allowlist (or is a `gh` read) and every path the policy can place is inside the task's
   worktree, task folder or scratchpad (or is a plain read of a system directory). The scratchpad
   here means any temp directory (`/tmp`, `/var/folders`), which other tasks share. The card must
-  also write nothing in chartroom's home outside the task's folder, and name no push, publish,
+  also run in the task's own places, write nothing in chartroom's home outside the task's folder,
+  and name no push, publish, unpublish,
   deploy or delete, no deleting program (`rm`, `rmdir`, `unlink`, `shred`, `truncate`, `rmtree`,
-  ...), no HTTP write (a method, a data flag, curl's `-d`/`-F`/`-T`), no gh write and no other
+  ...), no HTTP write (a method, a data flag, curl's `-d`/`-F`/`-T`), no gh write (gh's options
+  before its noun or verb too: `gh -R acme/widgets pr merge 5`) and no other
   machine (`ssh`, `nc`, `socat`, `rsync`, `kubectl`, `terraform`, ...) anywhere on the line, read
-  or unread, even in a test file the line writes and runs (a heredoc or a printf format), and have no place where the shell runs a value as code (an arithmetic, an array subscript or
+  or unread, in any case (`RM`, `AWS`) and with each backslash-newline joined; it must not both
+  write a file from its own text (a heredoc, a here-string, `printf`'s or another command's
+  output, `tee`, `<(...)`) and run a test runner, linter or other program that runs or loads
+  files, whatever that file holds; and it must have no place where the shell runs a value as code (an arithmetic, an array subscript or
   substring offset holding a name (`${@:$n}` and `${a[@]:$n}` too), a `[[ ]]` comparison or `-v`
   test, `${!X}`, `read "$n"`, zsh's `read -t "$n"`, `read PATH`, `declare -i`, a prompt variable
   such as `PS4`, zsh's `${(e)X}`, bash's `${X@P}`, a
@@ -278,7 +283,9 @@ are stable from 0.1.0.
     runs `b.sh`); `aws` and `az`
     with the other machines; and a secret named anywhere on the line, read or unread (the worker's
     secret paths, `.aws`, `.azure`, `.gnupg`, `.kube`, `.docker`, gh's `hosts.yml`,
-    `gh auth token`). The record names cover every name chartroom writes below its home
+    `gh auth token`). A card whose cwd is outside the task's places (a system folder such as
+    `/usr/local/src/proj`) is refused as before, whether the policy reads the line whole or not.
+    The record names cover every name chartroom writes below its home
     (`focus.json`, `rulings.ndjson`, `.live-ruling-rules.json`, a card's `p-<id>.json` and its
     `.answer.json`, `.late.json` or `.escalated.json`, a task's `messages/` and `plan.md`, the
     second mate's `audit.ndjson` and `heartbeat.json`, locks, ...), and a test derives them from
