@@ -188,7 +188,8 @@ USAGE_ROOM_JQ='
   # A machine that cannot read its own usage since the stop at $hat, so others judge it (rule 2): it
   # has no usable reading since the stop, and either its agent is not on PATH (or not installed), or
   # a read failed after the stop (a failed reading in place of the record, or an older reading kept
-  # with that failure as last_error; recorded_at is when the failed read was taken), or the only
+  # with that failure as last_error; recorded_at is when the failed read was taken, and a
+  # last_error whose recorded_at is missing does not count), or the only
   # record is the placeholder a stop writes where no reading exists yet (source worker-limit, no
   # windows), or its newest reading is undated (a statusline that named no sample time). Any other
   # machine waits for its own next reading. An undated reading that names no account still counts
@@ -993,12 +994,16 @@ usage_device_refresh() { # [force 0|1]
 # first. A line from an older chartroom has no LIMIT-REACHED or HIT-AT field and no ":s" marks.
 # LAST-ERROR and RECORDED-AT follow HIT-AT only when a read failed and the last good reading was
 # kept: the error, and when that failed read was recorded. Without them the brain cannot tell a
-# node whose reads keep failing from one that has not tried since the stop. A trailing ~FLAGS
-# field follows those when set (undated, placeholder, or both). undated means SAMPLED-AT is the
-# record clock, not a sample, so the brain must not treat it as one. placeholder means the record
-# is a stop written where no reading exists yet (source worker-limit, no windows); the brain
-# rebuilds every line as node-probe unless that flag says otherwise. A missing SAMPLED-AT stays
-# missing. It is not the time the line was read.
+# node whose reads keep failing from one that has not tried since the stop. When LAST-ERROR is
+# present and RECORDED-AT is not, recorded_at stays unknown. The time the line was read is not
+# used for that failure, so other machines do not treat it as after the stop. Without the error
+# pair, recorded_at is still the time the line was read. Any last field that starts with ~ is
+# flags. Known names are undated and placeholder. Any other name is ignored, so a newer flag is
+# not read as the error. undated means SAMPLED-AT is the record clock, not a sample, so the brain
+# must not treat it as one. placeholder means the record is a stop written where no reading
+# exists yet (source worker-limit, no windows); the brain rebuilds every line as node-probe
+# unless that flag says otherwise. A missing SAMPLED-AT stays missing. It is not the time the
+# line was read.
 # shellcheck disable=SC2016
 USAGE_PROBE_JQ='
   def usage_probe_rec($m; $rec):
@@ -1017,7 +1022,7 @@ USAGE_PROBE_JQ='
           + (if (.[3] // "") == "s" then {scoped: true} else {} end)) end;
     . as $raw
     | ($raw | length) as $n
-    | (if $n > 0 and ($raw[($n - 1)] | type) == "string" and ($raw[($n - 1)] | test("^~(undated|placeholder)(,(undated|placeholder))?$"))
+    | (if $n > 0 and ($raw[($n - 1)] | type) == "string" and ($raw[($n - 1)] | startswith("~"))
        then {f: $raw[0:($n - 1)], flag: $raw[($n - 1)][1:]}
        else {f: $raw, flag: ""}
        end) as $p
@@ -1040,8 +1045,8 @@ USAGE_PROBE_JQ='
                         resets_text: null, task: null, message: "worker hit usage limit on \($m)"}}
          else {} end)
       + (if ($f[11] | d) != null then
-           {last_error: ($f[11] | d)}
-           + (if ($f[12] | d) != null then {recorded_at: ($f[12] | d)} else {} end)
+           {last_error: ($f[11] | d),
+            recorded_at: (if ($f[12] | d) != null then ($f[12] | d) else null end)}
          else {} end);
 '
 

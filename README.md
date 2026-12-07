@@ -798,7 +798,9 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   A machine that cannot read its own usage is judged by the other machines' readings of that
   agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
   every read since the stop has failed (the failed reading itself, or the last good one kept with
-  the error and when that read was recorded; a node's heartbeat carries both), or the only record
+  the error and when that read was recorded; a node's heartbeat carries both. A trailing flag
+  this chartroom does not know is ignored. A failure with no recorded time is not counted as
+  after the stop), or the only record
   is the placeholder a stop writes where no reading exists yet (a node's heartbeat marks that
   placeholder, so the brain still sees it), or its newest reading is undated and names an account.
   An undated reading with the bare label is not this case: the stop stands. Any other machine

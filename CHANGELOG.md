@@ -399,6 +399,8 @@ are stable from 0.1.0.
     at most two minutes ahead; a number at or above 1e12 is epoch milliseconds. A time from
     before the stop does not clear it; one from after, with room, does. While an undated reading
     still holds a live stop, the next routine refresh still reads the dated API.
+  - A heartbeat flag this chartroom does not know is ignored. A failed read whose recorded time
+    is missing does not let the other machines judge that node.
   - Codex readings are labeled by the rate-limit payload's accountId, the ChatGPT workspace
     (personal or team). Seats of one workspace share that label.
   - The app's Usage card no longer puts a cleared stop on a machine that never had one.

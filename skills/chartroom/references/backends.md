@@ -68,8 +68,9 @@ and machines. Codex hashes the rate-limit payload's accountId, the ChatGPT works
   refresh their own readings into `$XDG_STATE_HOME/chartroom/usage/` for every heartbeat, which
   carries them as `usage` lines (`lib/nodeprobe.sh`: model-only windows marked `:s`, the agent's
   own limit flag, the last worker stop's reset and time, a failed read's error and when it was
-  recorded when the last good reading was kept, and a flag when a reading is undated or is a stop
-  written where no reading exists yet); the brain reads those lines with
+  recorded when the last good reading was kept, and a trailing flag field. A flag this chartroom
+  does not know is ignored. `undated` and a stop written where no reading exists yet are the
+  flags it keeps. A failed read with no recorded time is not counted as after the stop); the brain reads those lines with
   the same evaluator as its own readings, in `nodes` at once and in its kept records at each
   refresh. A sample time the line does not carry stays missing. Readings
   older than `CHARTROOM_USAGE_STALE_MINUTES` (30) are flagged stale with their age. Once a
@@ -124,7 +125,7 @@ and machines. Codex hashes the rate-limit payload's accountId, the ChatGPT works
   reading still holds a live stop, the next routine refresh still reads the dated API. A machine
   that cannot read its own usage (its agent is not on
   PATH, or every read since the stop has failed, including a failure the heartbeat carries with
-  when it was recorded, or the only record is a stop with no reading yet, which the heartbeat
+  when it was recorded (a failure with no recorded time does not count), or the only record is a stop with no reading yet, which the heartbeat
   marks, or its newest reading is undated and names an account; a bare undated reading is not this
   case, and any other machine waits for its own next reading) is judged
   by the other machines' stored readings of that agent,

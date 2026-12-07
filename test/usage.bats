@@ -2180,6 +2180,95 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
     = "{\"undated\":true,\"last_error\":\"endpoint down\",\"recorded_at\":\"$sampled\",\"sampled_at\":\"$sampled\"}" ]
 }
 
+@test "an unknown heartbeat flag is not a failed read, and a failure with no recorded time does not count" {
+  local hit_ep hit_iso sampled fut failed_at
+  hit_ep=$(( $(date +%s) - 600 ))
+  hit_iso="$(jq -rn --argjson e "$hit_ep" '$e | todate')"
+  sampled="$(iso_offset -900)"
+  fut="$(jq -rn '(now | floor) + 300000')"
+  export CHARTROOM_NODES=none CHARTROOM_NODE_CONFIG="$BATS_TEST_TMPDIR/nodecfg/node"
+  # A peer of the same account, with room, sampled after the stop. A failed read dated
+  # after the stop would let this peer release it.
+  claude_reading_at desk 20 "claude.ai #a1b2c3" -30
+
+  probe_line() { # <extra fields, leading tab included>
+    printf 'runner\thc\tup\t0.9\nlogin\tclaude\tok\t-\nusage\tclaude\tok\tmax\tclaude.ai #a1b2c3\t%s\t5h:10:%s,7d:20:%s\t-\t-\t0\t%s%s\n' \
+      "$sampled" "$fut" "$fut" "$hit_ep" "$1" >"$BATS_TEST_TMPDIR/probe.out"
+    heartbeat_from_mini "$BATS_TEST_TMPDIR/probe.out"
+    cr usage --json >/dev/null
+  }
+
+  # ~stale is not a known flag. It is not a failed read recorded just now.
+  probe_line $'\t~stale'
+  [ "$(jq -c '{last_error, undated}' "$CHARTROOM_HOME/usage/mini--claude.json")" = '{"last_error":null,"undated":null}' ]
+  ! grep -q 'stale' "$CHARTROOM_HOME/usage/mini--claude.json"
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"out","out":true,"hit_state":"active"} out' ]
+  [ "$(jq -r .hit_limit.at "$CHARTROOM_HOME/usage/mini--claude.json")" = "$hit_iso" ]
+
+  # ~undated,quota keeps the known name and drops the unknown one. The same account
+  # still clears the live verdict. The stored stop stays. quota is not the error.
+  probe_line $'\t~undated,quota'
+  [ "$(jq -c '{undated, last_error}' "$CHARTROOM_HOME/usage/mini--claude.json")" = '{"undated":true,"last_error":null}' ]
+  ! grep -q 'quota' "$CHARTROOM_HOME/usage/mini--claude.json"
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"ok","out":false,"hit_state":"cleared"} free' ]
+  [ "$(jq -r .hit_limit.at "$CHARTROOM_HOME/usage/mini--claude.json")" = "$hit_iso" ]
+
+  # LAST-ERROR with no RECORDED-AT. The failure time is unknown, so it is not after the stop.
+  probe_line $'\tendpoint down'
+  [ "$(jq -c '{last_error, recorded_at, undated}' "$CHARTROOM_HOME/usage/mini--claude.json")" \
+    = '{"last_error":"endpoint down","recorded_at":null,"undated":null}' ]
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"out","out":true,"hit_state":"active"} out' ]
+
+  # The same error with a recorded time after the stop does count.
+  failed_at="$(iso_offset -30)"
+  probe_line "$(printf '\tendpoint down\t%s' "$failed_at")"
+  [ "$(jq -r .last_error "$CHARTROOM_HOME/usage/mini--claude.json")" = "endpoint down" ]
+  [ "$(jq -r .recorded_at "$CHARTROOM_HOME/usage/mini--claude.json")" = "$failed_at" ]
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"ok","out":false,"hit_state":"cleared"} free' ]
+}
+
+@test "two Claude seats of one organization share a label, and another organization does not" {
+  stub_auth() { # <org> <email> <seat>
+    cat >"$BIN/claude" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1 \$2" == "auth status" ]]; then
+  printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","orgId":"$1","email":"$2","accountUuid":"$3"}'
+fi
+exit 0
+EOF
+    chmod +x "$BIN/claude"
+  }
+  read_as() { # <machine> <org> <email> <seat>
+    stub_auth "$2" "$3" "$4"
+    CHARTROOM_MACHINE_NAME="$1" run cr usage --agent claude --refresh --json
+    [ "$status" -eq 0 ]
+    [[ "$(jq -r .reason "$CHARTROOM_HOME/usage/$1--claude.json")" == *"no matching Claude OAuth credential"* ]]
+  }
+  read_as desk org-seat-1111 one@example.test seat-one
+  read_as mini org-seat-1111 two@example.test seat-two
+  read_as laptop org-seat-2222 three@example.test seat-three
+  local a1 a2 a3
+  a1="$(jq -r .account "$CHARTROOM_HOME/usage/desk--claude.json")"
+  a2="$(jq -r .account "$CHARTROOM_HOME/usage/mini--claude.json")"
+  a3="$(jq -r .account "$CHARTROOM_HOME/usage/laptop--claude.json")"
+  [[ "$a1" =~ ^claude\.ai\ #[0-9a-f]{6}$ ]]
+  [[ "$a3" =~ ^claude\.ai\ #[0-9a-f]{6}$ ]]
+  [ "$a1" = "$a2" ]
+  [ "$a1" != "$a3" ]
+  ! grep -qE 'org-seat-1111|org-seat-2222|one@example|two@example|three@example|seat-one|seat-two|seat-three' \
+    "$CHARTROOM_HOME/usage/desk--claude.json" \
+    "$CHARTROOM_HOME/usage/mini--claude.json" \
+    "$CHARTROOM_HOME/usage/laptop--claude.json"
+}
+
 @test "a placeholder a node writes itself is judged on the brain; a failed read with no windows is not" {
   local hit node_rec line
   hit="$(iso_offset -300)"
