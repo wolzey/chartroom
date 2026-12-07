@@ -135,6 +135,38 @@ permit_ref() { # <p-id | task/p-id>
   PR_TASK="${open[0]}"
 }
 
+# 0 when $1 is a permission card on disk. 1 when no card has this id and a task does:
+# a one-letter title slugifies to p-, so the id looks like a card. 2 otherwise.
+permit_id_kind() { # <id>
+  [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]] || return 2
+  permit_ref "$1" && return 0
+  task_exists "$1" && return 1
+  return 2
+}
+# Close, accept and todo done refuse this id as a permission card only when a card
+# has it (return 0). A task with this id and no card is the task (return 1). No card
+# and no task (return 2) is the same refusal as any other missing task.
+permit_answer_not_close() { # <id>
+  local k=0
+  [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]] || return 1
+  permit_id_kind "$1" || k=$?
+  case "$k" in
+    0) return 0 ;;
+    2) return 2 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The decision a permission card stands in for: the task's last event, and only when that
+# event is a decision. An earlier decision the task has moved on from is not one.
+# `permit:` lines are already left out of that event (status_rows).
+permit_open_decision() { # <task id>
+  local last
+  last="$(status_rows --id "$1" | jq -r 'select(type == "object") | .last_event // .last // empty')" || true
+  [[ "$last" == "decision: "* ]] || return 0
+  printf '%s\n' "${last#decision: }"
+}
+
 # The call as one short phrase for events and cards: Bash "<command>", Edit <path>, or the tool.
 permit_desc() { # <tool> <input json>
   jq -r --arg t "$1" '
@@ -499,26 +531,209 @@ permit_refuse_worker() { # <what> <task id or ""> -> dies
   die "a worker may not $1: only the commander answers permission cards (through the XO or the app)"
 }
 
-# A card's state: open (waiting), answered, expired, lapsed (its wait ended unanswered: the hook
-# was stopped, or the terminal answered), and the answer if any.
-permit_rows() { # [<task id>] [--all] -> one JSON object per card
-  local only="$1" all="$2" f d
+# 0 when the file has a character that is not whitespace. An empty file and a
+# whitespace-only file are no answer, the same rule the desk parse uses.
+permit_answer_present() { # <file>
+  [[ -f "$1" ]] || return 1
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ [^[:space:]] ]] && return 0
+  done <"$1"
+  return 1
+}
+
+# Names of card files to read, in PERMIT_FILES. An answer with a non-space character is an
+# answered, expired or lapsed card: `open` skips it before any parse. An empty or
+# whitespace-only answer is no answer, so that card is still read. `all` keeps every card.
+# The desk list is permit_desk_json, which keeps the last hour without this walk.
+permit_collect() { # <task id or empty> <open|all>
+  local only="$1" mode="$2" root f ans ng=0
+  PERMIT_FILES=()
+  root="$(permit_root)"
+  [[ -d "$root" ]] || return 0
+  shopt -q nullglob && ng=1
   shopt -s nullglob
-  for f in "$(permit_root)"/${only:-*}/p-*.json; do
-    [[ "$f" == *.answer.json || "$f" == *.late.json || "$f" == *.escalated.json ]] && continue
+  for f in "$root"/${only:-*}/p-*.json; do
+    case "$f" in
+      *.answer.json|*.late.json|*.escalated.json) continue ;;
+    esac
+    [[ -f "$f" ]] || continue
+    ans="${f%.json}.answer.json"
+    if [[ "$mode" != all ]] && permit_answer_present "$ans"; then continue; fi
+    PERMIT_FILES+=("$f")
+  done
+  (( ng )) || shopt -u nullglob
+}
+
+# One jq per named card file: the card plus its answer, late and escalated siblings
+# (null when absent or empty) and .state. A file that does not parse is skipped.
+# `open` drops anything that is not still waiting. An empty or whitespace-only answer is no answer.
+permit_rows_read() { # <now> <open|all> <card files...>
+  local now="$1" keep="$2" f d
+  shift 2
+  (( $# )) || return 0
+  for f in "$@"; do
     d="${f%.json}"
-    jq -c --argjson now "$(date +%s)" --slurpfile a <(cat "$d.answer.json" 2>/dev/null || true) --slurpfile l <(cat "$d.late.json" 2>/dev/null || true) \
+    jq -c --argjson now "$now" --arg keep "$keep" \
+      --slurpfile a <(cat "$d.answer.json" 2>/dev/null || true) \
+      --slurpfile l <(cat "$d.late.json" 2>/dev/null || true) \
       --slurpfile x <(cat "$d.escalated.json" 2>/dev/null || true) '
       . + {answer: ($a[0] // null), late: ($l[0] // null), escalated: ($x[0] // null)}
       | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
-                  elif .answer.answer == "expired" then "expired" elif .answer.answer == "lapsed" then "lapsed" else "answered" end)' "$f" 2>/dev/null
-  done | if [[ "$all" == 1 ]]; then cat; else jq -c 'select(.state == "open")'; fi
+                  elif .answer.answer == "expired" then "expired"
+                  elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
+      | if $keep == "open" then select(.state == "open") else . end' "$f" 2>/dev/null || true
+  done
+}
+
+# A card's state: open (waiting), answered, expired, lapsed (its wait ended unanswered: the hook
+# was stopped, or the terminal answered), and the answer if any.
+permit_rows() { # [<task id>] [--all] -> one JSON object per card
+  local only="${1-}" all="${2-}" now mode=open
+  [[ "$all" == 1 ]] && mode=all
+  permit_collect "$only" "$mode"
+  (( ${#PERMIT_FILES[@]} )) || return 0
+  now="$(date +%s)"
+  if [[ "$mode" == all ]]; then permit_rows_read "$now" all "${PERMIT_FILES[@]}"
+  else permit_rows_read "$now" open "${PERMIT_FILES[@]}"; fi
+}
+
+# What the desk lists: open cards, plus expired or lapsed ones from the last hour.
+# One jq reads the card files. One find selects answers older than an hour that
+# contain a non-space character, and those cards are left out before the read.
+# An empty or whitespace-only answer is no answer. A file that does not parse,
+# or a sibling that is JSON but not an object, skips that card only. A file that
+# cannot be read is an empty body, so that file is skipped and the other cards
+# stay. A failed jq is a failed read, not an empty desk. An empty desk is the
+# one find, and nothing from the read is written down.
+permit_desk_add() { # <card json path>
+  local base ans
+  files+=("$1")
+  base="${1%.json}"
+  ans="$base.answer.json"
+  [[ -e "$ans" ]] && files+=("$ans")
+  [[ -e "$base.late.json" ]] && files+=("$base.late.json")
+  [[ -e "$base.escalated.json" ]] && files+=("$base.escalated.json")
+}
+
+permit_desk_json() {
+  local now root cut d f desk ref="" ng=0
+  local -a files=()
+  printf -v now '%(%s)T' -1
+  root="$(permit_root)"
+  [[ -d "$root" ]] || { echo '[]'; return 0; }
+  cut=$((now - 3600))
+  # One find, not a stat per card. The reference is touched at now-3600. The
+  # stamp and touch -t both use UTC, so the autumn daylight-saving hour cannot
+  # make the cut the later instant. An answer that is not newer, and that has a
+  # non-space character, is settled: its card is left out before the read. The
+  # find prints those answers and every card, and awk keeps only a card whose
+  # answer was not settled. No per-card fork, and no bash loop over the settled ones.
+  ref="$(mktemp "${TMPDIR:-/tmp}/cr-permit-cut.XXXXXX" 2>/dev/null || true)"
+  if [[ -n "$ref" ]] && TZ=UTC0 touch -t "$(TZ=UTC0 printf '%(%Y%m%d%H%M.%S)T' "$cut")" "$ref"; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      permit_desk_add "$f"
+    done < <(find "$root" -mindepth 2 -maxdepth 2 \
+      \( -name 'p-*.answer.json' '!' -newer "$ref" -exec grep -l -E '[^[:space:]]' -- {} + \) -o \
+      \( -name 'p-*.json' ! -name 'p-*.answer.json' ! -name 'p-*.late.json' ! -name 'p-*.escalated.json' -print \) \
+      2>/dev/null | awk '
+        /\.answer\.json$/ { old[$0] = 1; next }
+        { cards[++n] = $0 }
+        END {
+          for (i = 1; i <= n; i++) {
+            ans = cards[i]
+            sub(/\.json$/, ".answer.json", ans)
+            if (!(ans in old)) print cards[i]
+          }
+        }
+      ' || true)
+  else
+    shopt -q nullglob || ng=1
+    shopt -s nullglob
+    for d in "$root"/*/; do
+      [[ -d "$d" ]] || continue
+      for f in "$d"p-*.json; do
+        case "${f##*/}" in
+          *.answer.json|*.late.json|*.escalated.json) continue ;;
+        esac
+        [[ -f "$f" ]] || continue
+        permit_desk_add "$f"
+      done
+    done
+    (( ng )) && shopt -u nullglob
+  fi
+  rm -f "$ref"
+  if (( ${#files[@]} == 0 )); then
+    echo '[]'
+    return 0
+  fi
+  local one filter
+  # Each file is copied into jq with its NUL bytes removed. A NUL inside one
+  # file must not become a separator, or every card read after it shifts and
+  # drops. A file that cannot be opened, or that vanishes between the find and
+  # the read, is an empty body. One --rawfile of a path jq cannot open would
+  # fail the whole program, and that must not hide every card.
+  filter="$(cat <<'JQ'
+def kind:
+  if endswith(".answer.json") then "answer"
+  elif endswith(".late.json") then "late"
+  elif endswith(".escalated.json") then "escalated"
+  else "card" end;
+def base:
+  if endswith(".answer.json") then .[0:-12]
+  elif endswith(".late.json") then .[0:-10]
+  elif endswith(".escalated.json") then .[0:-15]
+  else .[0:-5] end;
+def parse:
+  if (. == "" or (test("\\S") | not)) then {v: null, st: "empty"}
+  else (try fromjson catch "BAD") as $v
+  | if $v == "BAD" then {v: null, st: "bad"}
+    elif ($v | type) == "object" then {v: $v, st: "ok"}
+    else {v: null, st: "bad"} end
+  end;
+(split("\u0000") | if length > 0 and .[-1] == "" then .[0:-1] else . end) as $parts
+| [range(0; ($parts | length); 2) | {file: $parts[.], body: ($parts[. + 1] // "")}]
+| group_by(.file | base)
+| map(
+    (map({key: (.file | kind), value: (.body | parse)}) | from_entries) as $p
+    | ($p.card // {v: null, st: "missing"}) as $c
+    | ($p.answer // {v: null, st: "missing"}) as $a
+    | ($p.late // {v: null, st: "missing"}) as $l
+    | ($p.escalated // {v: null, st: "missing"}) as $e
+    | select($c.st == "ok" and $a.st != "bad" and $l.st != "bad" and $e.st != "bad")
+    | $c.v + {answer: $a.v, late: $l.v, escalated: $e.v}
+    | .state = (if .answer == null then (if $now < .expires_epoch then "open" else "lapsed" end)
+                elif .answer.answer == "expired" then "expired"
+                elif .answer.answer == "lapsed" then "lapsed" else "answered" end)
+    | (.answer.at // null) as $at
+    | (if ($at | type) == "string" and ($at | length) >= 19 then
+         try ($at[0:19] + "Z" | fromdateiso8601) catch null
+       else null end) as $at_epoch
+    | (if (.expires_epoch | type) == "number" then .expires_epoch else null end) as $exp
+    | (if $at_epoch != null then $at_epoch elif $exp != null then $exp else null end) as $base
+    | select(.state == "open"
+        or ((.state == "expired" or .state == "lapsed") and .late == null and $base != null and ($now - $base) < 3600))
+  )
+JQ
+)"
+  desk="$(
+    {
+      for one in "${files[@]}"; do
+        printf '%s\0' "$one"
+        tr -d '\000' < "$one" 2>/dev/null || true
+        printf '\0'
+      done
+    } | jq -Rs --argjson now "$now" "$filter"
+  )" || return 1
+  printf '%s\n' "$desk"
 }
 # A card of the task answered in the last <seconds> (by anyone: the commander, the app, chartroom's expiry).
 permit_answered_within() { # <task id> <seconds>
   local f now t; [[ "$2" =~ ^[0-9]+$ ]] && (( $2 > 0 )) || return 1
   now="$(date +%s)"; shopt -s nullglob
   for f in "$(permit_tdir "$1")"/p-*.answer.json; do
+    permit_answer_present "$f" || continue
     # GNU stat first: on Linux `stat -f` reports the filesystem and succeeds.
     t="$(stat -c %Y "$f" 2>/dev/null)" || t="$(stat -f %m "$f" 2>/dev/null)" || t=0; [[ "$t" =~ ^[0-9]+$ ]] || t=0
     (( now - t <= $2 )) && { shopt -u nullglob; return 0; }
@@ -552,7 +767,7 @@ cmd_permit() {
     escalate) permit_cmd_escalate "$@" ;;
     audit) permit_cmd_audit "$@" ;;
     grant|revoke|grants) permit_cmd_grant "$sub" "$@" ;;
-    *) die "usage: chartroom permit ls [<task>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>] | escalate <card> [--note <text>] [--by xo|second-mate] | audit [--since <Nd|Nh|YYYY-MM-DD>] [--by commander|app|xo|second-mate|policy] [--ruling <r-id>] [--json] | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
+    *) die "usage: chartroom permit ls [<task or card>] [--all] [--json] | show <card> | answer <card> once|always|deny [--note <text>] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling <r-id>] | escalate <card> [--note <text>] [--by xo|second-mate] | audit [--since <Nd|Nh|YYYY-MM-DD>] [--by commander|app|xo|second-mate|policy] [--ruling <r-id>] [--json] | grant <task> <name>... | revoke <task> <name>... | grants <task>" ;;
   esac
 }
 
@@ -613,7 +828,19 @@ permit_cmd_escalate() {
 permit_cmd_ls() {
   local only="" all=0 json=0
   while [[ $# -gt 0 ]]; do
-    case "$1" in --all) all=1 ;; --json) json=1 ;; -*) die "permit ls: unknown flag $1" ;; *) only="$(cmd_resolve "$1")" || exit 1 ;; esac
+    case "$1" in
+      --all) all=1 ;;
+      --json) json=1 ;;
+      -*) die "permit ls: unknown flag $1" ;;
+      *)
+        if [[ "$1" =~ ^p-[0-9a-f]{4,16}$ ]]; then
+          permit_ref "$1" || die "$PR_ERR"
+          only="$PR_TASK"
+        else
+          only="$(cmd_resolve "$1")" || exit 1
+        fi
+        ;;
+    esac
     shift
   done
   if [[ $json -eq 1 ]]; then permit_rows "$only" "$all" | jq -s -c '.'; return; fi

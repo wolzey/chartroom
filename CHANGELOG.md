@@ -74,9 +74,10 @@ are stable from 0.1.0.
 - Shared desk router (`lib/route.jq`), included by `lib/app/snapshot.jq`, `lib/lanes.jq` and
   `lib/todo.jq`, so the app's **Needs me**, the board's **Needs you** and `chartroom todo` route
   tasks, tagged inbox items and open drafts through one table and one shared open-asks/focus
-  helper (app-only surfaces like posted cards and proposed stories keep their existing desk
-  routing; permission cards follow the hold, below; the board and todo never listed permission
-  cards; untagged inbox lines stay on the board and todo until tagged). First rules:
+  helper. Open posted cards and proposed stories are on the desk in Needs me, the board and
+  `chartroom todo`. An answered or withdrawn posted card stays on Needs me as sent for 48 hours
+  and is not on the board or `chartroom todo`. Permission cards follow the hold, and the board and todo list one once the
+  router puts it on the desk. Untagged inbox lines stay on the board and todo until tagged. First rules:
   `--breaking` tasks and `[breaking]` drafts always reach the desk first (even from a cold review
   or an owned draft); non-breaking cold review tasks (`review_of` set, carried by `status_rows`)
   stay off the desk in every state, finished ones (`review`/`done`) stay out of the board's lanes
@@ -100,7 +101,20 @@ are stable from 0.1.0.
   hold it started with into each snapshot, and the push sends a card when Needs me lists it. A
   snapshot read that fails after the hold still sends the card. A card with no created time is
   listed and pushed at once. Expired and lapsed cards stay on the desk for the same hour as before.
-  The board and `chartroom todo` still do not list permission cards.
+  The board and `chartroom todo` list that same card, and drop a decision that is not breaking
+  while the card is listed. Opening the card shows the decision only when it is still the task's
+  last event. `chartroom todo done`
+  does not answer a card; `chartroom permit answer <p-id> once|always|deny` does. One unreadable
+  permission file skips that file, and an empty or whitespace-only answer is no answer.
+  A task whose title is a single letter still resolves as that task. A posted card the commander
+  dropped leaves the board and `chartroom todo` together. A snoozed item leaves the board and
+  `chartroom todo`, the same as Needs me, and the draft it owns leaves with it. A dropped task
+  or inbox ask leaves the board and `chartroom todo`.
+- The phone push sends a Needs me item only when its route is the desk. An item routed to fyi
+  or fold is not pushed. A card still inside its hold is stamped below and is not pushed while
+  that hold is running; once the hold is over, a failed confirming read can still send it. An
+  item with no route is still a desk item (a fleet sign-in has none). Landed ship work can
+  route to FYI.
 - grok (xAI's Grok Build) as a crew agent, for full sessions only (`hc:grok`, `herdr:grok`, or
   `node:grok` on a device where grok is signed in). It is in the default backend order and joins
   the automatic spread rotation alongside Codex, agy and Claude wherever it is signed in; unknown
