@@ -2509,6 +2509,14 @@ def sm_outward_text:
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
 def sm_encoded_text:
   test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
+# Code kept as data that the shell can still run: a $(...) or `...` in single quotes, after a
+# backslash or in a quoted heredoc's body (an arithmetic, an array subscript or a prompt may run
+# it: X='a[$(cmd)]'; echo $((X))), or an expansion that runs or globs a variable's value (zsh's
+# ${(e)X} and its other flags, ${~X} and $~X; bash's ${X@P}).
+def sm_data_code:
+  test("'[^']*(\\$\\(|`)[^']*'|\\\\(\\$\\(|`)|\\$\\{\\(|\\$\\{?~|@P\\}")
+  or ([scan("<<-?[ \\t]*(?:'([A-Za-z0-9_]+)'|\"([A-Za-z0-9_]+)\"|\\\\([A-Za-z0-9_]+))[^\\n]*\\n([\\s\\S]*?)(?:\\n[ \\t]*(?:\\1|\\2|\\3)[ \\t]*(?:\\n|$)|$)")]
+      | any(.[3] // "" | test("\\$\\(|`")));
 # The first delete or move whose target the line cannot place (rm, rmdir, mv, unlink or shred given a
 # $X or $(...) it does not resolve, or a relative path once its directory is lost), or git cleaning,
 # resetting or checking out where its directory is lost; null when there is none.
@@ -2540,8 +2548,8 @@ def sm_unplaced_delete($segs; $tw; $R):
 #     and each command passes the local rule (sm_seg_ok): never a program named by a variable, a
 #     script by its path, inline code or one whose verb is substituted;
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
-#     machine (sm_outward_text), and holds no escaped or decoded text, so none can hide in what
-#     the policy cannot read;
+#     machine (sm_outward_text), holds no escaped or decoded text, and keeps no code as data the
+#     shell could still run (sm_data_code), so none can hide in what the policy cannot read;
 #   - every path it can place (sm_place) is inside the worktree, the task folder or the scratchpad
 #     (the temp roots), or for a plain read a system directory; nothing in chartroom's home outside
 #     the task's own folder and worktree; a cd or a script it runs inside the roots; once a write
@@ -2598,6 +2606,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $wrapped != null then no("runs a command behind the precommand wrapper '\($wrapped)'")
     elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
     elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
+    elif ($cmd | sm_data_code) then no("keeps code as data that the shell can still run (a $(...) or backtick quoted or escaped, or a ${(e)X}, ${~X} or ${X@P} expansion)")
     elif $unsafe_prog != null then no("runs '\(if ($unsafe_prog.path // "") != "" then $unsafe_prog.path else $unsafe_prog.head end)', which is not on the second mate's safe list of programs")
     elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work the policy passes")
     elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
