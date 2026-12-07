@@ -656,6 +656,16 @@ test("usageView: a limit stop a fresher reading had room after reads as cleared,
   assert.strictEqual(M.usageView(urow("claude", "desk", { state: "out", hit_active: true, hit_state: "active", out_resets_at: iso(5400) }), NOW).note, "A worker hit the limit; it resets in 1h 30m");
 });
 
+test("usageRows: a cleared stop does not share a card with a machine that never had one", () => {
+  const cleared = urow("claude", "attic", { hit_state: "cleared" });
+  const never = urow("claude", "bench");
+  const rows = M.usageRows({ homes: [uhome("a", [cleared, never])] }, NOW);
+  assert.deepStrictEqual(rows.map((r) => [r.machine, r.per_machine, r.hit_state || null]),
+    [["attic", true, "cleared"], ["bench", true, null]]);
+  assert.strictEqual(M.usageView(rows[0], NOW).note, "A worker hit the limit, but a newer reading has room");
+  assert.strictEqual(M.usageView(rows[1], NOW).note, null);
+});
+
 test("usageSummary: who is out, who is near (by machine when split), else all within limits", () => {
   assert.deepStrictEqual(M.usageSummary([]), { level: "ok", text: "No usage reading yet" });
   assert.deepStrictEqual(M.usageSummary([urow("claude", "desk")]), { level: "ok", text: "Every agent is within its limits" });

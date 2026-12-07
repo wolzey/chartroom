@@ -59,6 +59,9 @@ usage_agent_bin() { # <agent>
 
 # Build a non-identifying account label (never storing emails or raw org/account IDs).
 # Precedence: CHARTROOM_USAGE_ACCOUNT_<AGENT> alias > "<base> #<6-hex sha256>" > "<base>".
+# The hashed id is the organization, not a seat: Claude passes auth status orgId; Codex passes
+# usage_codex_match_id (the organization id on the rate-limit payload, or the account id only
+# when that payload names no organization).
 usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
   local agent="$1" base="${2:-}" raw_id="${3:-}" upper alias h=""
   upper="${agent^^}"
@@ -76,6 +79,17 @@ usage_account_label() { # <agent> <base_label> [raw_id_in_memory]
   else
     printf '%s' "$base"
   fi
+}
+
+# The id a Codex rate-limit payload is matched by, in memory only: the organization when the
+# payload names one, else the account id (one seat). Callers hash it and drop it.
+usage_codex_match_id() { # stdin: app-server rateLimits JSON
+  jq -r '
+    [ .organizationId, .orgId, .organization_id,
+      .account.organizationId, .account.orgId,
+      .rateLimits.organizationId, .rateLimitsByLimitId.codex.organizationId,
+      .accountId, .rateLimitsByLimitId.codex.accountId, .rateLimits.accountId ]
+    | map(select(. != null and . != "")) | first // ""' 2>/dev/null || true
 }
 
 # Write one reading atomically (0600) under a per-record mkdir lock, preserving any active
@@ -174,13 +188,16 @@ USAGE_ROOM_JQ='
   def usage_after($hat): (.sampled_at | usage_ep) as $s | $hat != null and $s != null and $s > $hat;
   # A machine that cannot read its own usage since the stop at $hat, so others judge it (rule 2): it
   # has no usable reading since the stop, and either its agent is not on PATH (or not installed), or
-  # a read failed after the stop: a failed reading in place of the record, or an older reading kept
-  # with that failure as last_error. Any other machine waits for its own next reading.
+  # a read failed after the stop (a failed reading in place of the record, or an older reading kept
+  # with that failure as last_error; recorded_at is when the failed read was taken), or the only
+  # record is the placeholder a stop writes where no reading exists yet (source worker-limit, no
+  # windows). Any other machine waits for its own next reading.
   def usage_cannot_read($hat):
     ((usage_usable and usage_after($hat)) | not)
     and ((.status != "ok" and ((.reason // "") | test("not on PATH|not installed"; "i")))
          or (.status != "ok" and usage_after($hat))
-         or (.last_error != null and ((.recorded_at | usage_ep) as $r | $hat != null and $r != null and $r > $hat)));
+         or (.last_error != null and ((.recorded_at | usage_ep) as $r | $hat != null and $r != null and $r > $hat))
+         or (.source == "worker-limit" and ((.windows // []) | length) == 0));
   # an account label that names one account: an alias, or "<provider> #<6-hex>"; never the bare defaults
   def usage_account_id:
     (.account // "") as $a
@@ -245,7 +262,9 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
   # A limit stop (hit_limit) locks the agent out until its resets_at (or the cooldown), unless:
   #   rule 1: a reading of this machine, sampled after the stop, has room (USAGE_ROOM_JQ): cleared;
   #   rule 2: this machine cannot read its own usage (usage_cannot_read: its agent is not on PATH,
-  #     or every read since the stop has failed), so the readings of the other machines judge it,
+  #     or every read since the stop has failed, including a failure its heartbeat carries with when
+  #     it was recorded, or the only record is a stop with no reading yet), so the readings of the
+  #     other machines judge it,
   #     each account by its newest reading sampled after the stop, with room or not
   #     (usage_group_verdict); a live stop there newer than that reading counts as no room. Any other
   #     machine waits for its own next reading:
@@ -402,16 +421,24 @@ usage_parse_claude_api() {
 }
 
 # Parse Claude Code statusLine JSON (stdin) into a schema-1 reading.
-# Args: <machine> <local true|false> <plan> <account> <sampled_at ISO>
+# The sample time is the payload's own timestamp or sampled_at (epoch seconds or ISO), never the
+# clock at record: an undated payload, or one from before a stop, must not clear that stop.
+# Args: <machine> <local true|false> <plan> <account> [ignored]
 usage_parse_claude_statusline() {
-  local machine="$1" loc="$2" plan="$3" acct="$4" sampled="$5"
+  local machine="$1" loc="$2" plan="$3" acct="$4"
   jq -c --argjson schema "$CR_USAGE_SCHEMA" --arg m "$machine" --argjson loc "$loc" \
-    --arg plan "$plan" --arg acct "$acct" --arg sampled "$sampled" --arg rec "$(now)" '
+    --arg plan "$plan" --arg acct "$acct" --arg rec "$(now)" '
     def norm_iso:
       if . == null or . == "" then null
       elif type == "number" then (if . > 0 then (floor | todate) else null end)
       else (tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) end;
     def r1: ((. * 10 + 0.5) | floor) / 10;
+    # the payload sample time; null when it names none (the record clock is not a sample)
+    def own_time:
+      (.timestamp // .sampled_at // null) as $t
+      | if $t == null or $t == "" then null
+        elif ($t | type) == "number" then (if $t > 0 then ($t | floor | todate) else null end)
+        else ($t | tostring | norm_iso) end;
     def win($id; $lbl; $obj):
       if ($obj | type) == "object" and ($obj.used_percentage // $obj.utilization) != null then
         (($obj.used_percentage // $obj.utilization) | tonumber | if . < 0 then 0 elif . > 100 then 100 else . end | r1) as $u
@@ -427,7 +454,7 @@ usage_parse_claude_statusline() {
         status: (if ($wins | length) > 0 then "ok" else "unknown" end),
         source: "claude-statusline",
         reason: (if ($wins | length) > 0 then null else "statusLine input contained no rate_limits windows" end),
-        sampled_at: $sampled, recorded_at: $rec,
+        sampled_at: own_time, recorded_at: $rec,
         windows: $wins
       }'
 }
@@ -783,8 +810,8 @@ usage_read_codex() { # [machine]
   # 1. Live `codex app-server` RPC (matches Codex /status in real time).
   if [[ -n "$b" ]] && raw="$(usage_codex_appserver_read "$b")" && [[ -n "$raw" ]]; then
     if jq -e '(.rateLimitsByLimitId.codex // .rateLimits) | type == "object"' <<<"$raw" >/dev/null 2>&1; then
-      # Hash accountId in memory into a non-identifying 6-hex tag; never store raw accountId.
-      raw_aid="$(jq -r '.accountId // .rateLimitsByLimitId.codex.accountId // .rateLimits.accountId // ""' <<<"$raw" 2>/dev/null || true)"
+      # Hash the organization (or the account id, when the payload names no organization) in memory.
+      raw_aid="$(usage_codex_match_id <<<"$raw")"
       acct_label="$(usage_account_label codex chatgpt "$raw_aid")"
       raw_aid=""
       usage_parse_codex_appserver "$m" true "$sampled" "$acct_label" <<<"$raw"
@@ -935,6 +962,9 @@ usage_device_refresh() { # [force 0|1]
 # read by the brain's stored records (usage_from_probe_line) and `chartroom nodes` (NODES_ROW_JQ)
 # alike, so both judge it with eval_rec as the node judged it. Input: the line's fields, "usage"
 # first. A line from an older chartroom has no LIMIT-REACHED or HIT-AT field and no ":s" marks.
+# LAST-ERROR and RECORDED-AT follow HIT-AT only when a read failed and the last good reading was
+# kept: the error, and when that failed read was recorded. Without them the brain cannot tell a
+# node whose reads keep failing from one that has not tried since the stop.
 # shellcheck disable=SC2016
 USAGE_PROBE_JQ='
   def usage_probe_rec($m; $rec):
@@ -966,6 +996,10 @@ USAGE_PROBE_JQ='
            {hit_limit: {at: (if $hat != null then ($hat | todate) else $rec end),
                         resets_at: (if $hre != null then ($hre | todate) else null end),
                         resets_text: null, task: null, message: "worker hit usage limit on \($m)"}}
+         else {} end)
+      + (if ($f[11] | d) != null then
+           {last_error: ($f[11] | d)}
+           + (if ($f[12] | d) != null then {recorded_at: ($f[12] | d)} else {} end)
          else {} end);
 '
 
@@ -2066,7 +2100,7 @@ cmd_usage_record() {
     codex)
       if jq -e 'has("rateLimits") or has("rateLimitsByLimitId")' <<<"$payload" >/dev/null 2>&1; then
         local raw_aid=""
-        raw_aid="$(jq -r '.accountId // .rateLimitsByLimitId.codex.accountId // .rateLimits.accountId // ""' <<<"$payload" 2>/dev/null || true)"
+        raw_aid="$(usage_codex_match_id <<<"$payload")"
         eff_acct="${acct:-$(usage_account_label codex chatgpt "$raw_aid")}"
         raw_aid=""
         doc="$(usage_parse_codex_appserver "$machine" "$loc" "$(now)" "$eff_acct" <<<"$payload")"

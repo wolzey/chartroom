@@ -1496,13 +1496,15 @@ EOF
 
 # ---------------------------------------------------------------- a fresh reading clears a limit stop
 
-# Record a Claude reading on <machine>, sampled now: 5h 10% used and 7d <pct> used, as [account].
+# Record a Claude reading on <machine>, sampled now (the payload's own timestamp): 5h 10% used and
+# 7d <pct> used, as [account]. A statusline with no timestamp has no sample time and cannot clear a stop.
 claude_reading() { # <machine> <7d used pct> [account label]
   local e5 e7 acct=()
   e5="$(jq -rn '(now | floor) + 7200')"; e7="$(jq -rn '(now | floor) + 300000')"
   [[ -z "${3:-}" ]] || acct=(--account "$3")
   jq --argjson e5 "$e5" --argjson e7 "$e7" --argjson u "$2" \
-    '.rate_limits.five_hour.used_percentage = 10.0 | .rate_limits.five_hour.resets_at = $e5
+    '.timestamp = (now | floor)
+     | .rate_limits.five_hour.used_percentage = 10.0 | .rate_limits.five_hour.resets_at = $e5
      | .rate_limits.seven_day.used_percentage = $u | .rate_limits.seven_day.resets_at = $e7' \
     "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine "$1" --plan max "${acct[@]}" >/dev/null
 }
@@ -1793,6 +1795,161 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
   run mini_verdict
   [ "$status" -eq 0 ]
   [ "$output" = '{"state":"unknown","out":false,"hit_state":"cleared"} free' ]
+}
+
+@test "a node that kept its last good reading reports the failed read, and peers judge only a failure after the stop" {
+  local hit_ep before after err line
+  hit_ep=$(( $(date +%s) - 600 ))
+  before="$(jq -rn --argjson e "$((hit_ep - 300))" '$e | todate')"
+  after="$(jq -rn --argjson e "$((hit_ep + 120))" '$e | todate')"
+  err="Claude usage endpoint returned HTTP 503"
+  # desk read the same account after mini's stop, with room. It must not count until mini's own
+  # failed read is newer than the stop.
+  claude_reading_at desk 20 "claude.ai #a1b2c3" -60
+  kept() { # <when the failed read was recorded>
+    jq -cn --arg s "$before" --arg r "$1" --arg err "$err" --arg re "$(iso_offset 300000)" \
+      '{status: "ok", reason: null, sampled_at: $s, recorded_at: $r, last_error: $err,
+        windows: [{id: "seven_day", label: "7d", used_pct: 40, left_pct: 60, resets_at: $re, active: true}]}'
+  }
+
+  # 1. The failure was recorded before the stop. The heartbeat carries it, and mini still waits.
+  mini_says "claude.ai #a1b2c3" "$hit_ep" "$(kept "$before")"
+  line="$(grep $'^usage\tclaude\t' "$BATS_TEST_TMPDIR/probe.out")"
+  [ "$(printf '%s' "$line" | awk -F'\t' '{print NF}')" -eq 13 ]
+  [ "$(printf '%s' "$line" | awk -F'\t' '{print $12}')" = "$err" ]
+  [ "$(printf '%s' "$line" | awk -F'\t' '{print $13}')" = "$before" ]
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"out","out":true,"hit_state":"active"} out' ]
+  [ "$(jq -r .last_error "$CHARTROOM_HOME/usage/mini--claude.json")" = "$err" ]
+  [ "$(jq -r .recorded_at "$CHARTROOM_HOME/usage/mini--claude.json")" = "$before" ]
+
+  # 2. The same reading, the failure recorded after the stop: the same account with room clears it.
+  mini_says "claude.ai #a1b2c3" "$hit_ep" "$(kept "$after")"
+  line="$(grep $'^usage\tclaude\t' "$BATS_TEST_TMPDIR/probe.out")"
+  [ "$(printf '%s' "$line" | awk -F'\t' '{print $13}')" = "$after" ]
+  run mini_verdict
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"state":"ok","out":false,"hit_state":"cleared"} free' ]
+  [ "$(jq -r .last_error "$CHARTROOM_HOME/usage/mini--claude.json")" = "$err" ]
+  [ "$(jq -r .recorded_at "$CHARTROOM_HOME/usage/mini--claude.json")" = "$after" ]
+}
+
+@test "a stop written where no reading exists yet is judged by other machines; a machine that already had a reading still waits" {
+  local hit
+  hit="$(iso_offset -300)"
+  # No file yet: the stop is a placeholder (no windows, no account), sampled at the stop, not after it.
+  cr usage record claude --machine mini --hit-limit --message "You have hit your limit" >/dev/null
+  usage_set mini claude '.sampled_at = $t | .hit_limit.at = $t' --arg t "$hit"
+  [ "$(jq -c '{source, n: (.windows | length), account, status}' "$CHARTROOM_HOME/usage/mini--claude.json")" \
+    = '{"source":"worker-limit","n":0,"account":null,"status":"unknown"}' ]
+
+  # 1. A reading from before the stop clears nothing.
+  claude_reading_at desk 20 "claude.ai #a1b2c3" -600
+  run cr usage --agent claude --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[] | select(.agent == "claude" and (.machines | index("mini"))) | {state, out, hit_state}' <<<"$output")" \
+    = '{"state":"out","out":true,"hit_state":"active"}' ]
+  [ "$(dispatch_verdict claude mini)" = out ]
+
+  # 2. A later reading that names an account (mini names none) leaves the stop unknown, not out.
+  usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -60)"
+  run cr usage --agent claude --json
+  [ "$(jq -c '.[] | select(.agent == "claude" and (.machines | index("mini"))) | {state, out, hit_state}' <<<"$output")" \
+    = '{"state":"unknown","out":false,"hit_state":"stale"}' ]
+  [ "$(dispatch_verdict claude mini)" = free ]
+  [[ "$(jq -r '.[] | select(.agent == "claude" and (.machines | index("mini"))) | .hit_note' <<<"$output")" \
+    == *"mini has no reading of its own, so its account is not known"* ]]
+
+  # 3. laptop already had a reading before its own stop. desk's room since does not judge it.
+  claude_reading_at laptop 40 "claude.ai #a1b2c3" -600
+  usage_set laptop claude '.hit_limit = {at: $at, resets_at: $re, resets_text: null, task: null, message: "You have hit your limit"}' \
+    --arg at "$hit" --arg re "$(iso_offset 300000)"
+  run cr usage --agent claude --json
+  [ "$(jq -c '.[] | select(.agent == "claude" and (.machines | index("laptop"))) | {state, out, hit_state}' <<<"$output")" \
+    = '{"state":"out","out":true,"hit_state":"active"}' ]
+  [ "$(dispatch_verdict claude laptop)" = out ]
+}
+
+@test "a statusline reading clears a stop only when its own timestamp is after the stop" {
+  local hit_at fut old_ep old_iso new_iso f
+  fut="$(iso_offset 300000)"; hit_at="$(iso_offset -300)"
+  f="$CHARTROOM_HOME/usage/desk--claude.json"
+  claude_reading desk 58
+  usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -600)"
+  cr usage record claude --hit-limit --resets-at "$fut" --message "You've hit your weekly limit" >/dev/null
+  usage_set desk claude '.hit_limit.at = $t' --arg t "$hit_at"
+
+  # No timestamp and no sampled_at: the numbers have room, and the stop stays. The record clock is not a sample.
+  jq '.rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -r .sampled_at "$f")" = null ]
+  [ "$(jq -r .recorded_at "$f")" != null ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+  run cr usage --agent claude --json
+  [ "$(jq -c '.[0] | {out, hit_active, hit_state}' <<<"$output")" = '{"out":true,"hit_active":true,"hit_state":"active"}' ]
+
+  # A timestamp from before the stop is the sample time, and it does not clear.
+  old_ep="$(jq -rn --argjson off -600 '(now | floor) + $off')"
+  old_iso="$(jq -rn --argjson e "$old_ep" '$e | todate')"
+  jq --argjson ts "$old_ep" \
+    '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -r .sampled_at "$f")" = "$old_iso" ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+  run cr usage --agent claude --json
+  [ "$(jq -c '.[0] | {out, hit_active, hit_state}' <<<"$output")" = '{"out":true,"hit_active":true,"hit_state":"active"}' ]
+
+  # An ISO timestamp from after the stop, with room, clears it.
+  new_iso="$(iso_offset -30)"
+  jq --arg ts "$new_iso" \
+    '.timestamp = $ts | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -r .sampled_at "$f")" = "$new_iso" ]
+  [ "$(jq -r .hit_limit "$f")" = null ]
+  run cr usage --agent claude --json
+  [ "$(jq -c '.[0] | {state, out, hit_active, hit_state}' <<<"$output")" = '{"state":"ok","out":false,"hit_active":false,"hit_state":"cleared"}' ]
+}
+
+@test "codex matches one organization across seats, and a seat only when the payload names no organization" {
+  local org seat_a seat_b tag fdesk fmini flaptop
+  org="11111111-1111-1111-1111-111111111111"
+  seat_a="22222222-2222-2222-2222-222222222222"
+  seat_b="33333333-3333-3333-3333-333333333333"
+  fdesk="$CHARTROOM_HOME/usage/desk--codex.json"
+  fmini="$CHARTROOM_HOME/usage/mini--codex.json"
+  flaptop="$CHARTROOM_HOME/usage/laptop--codex.json"
+  tag() { # <raw id> -> "chatgpt #<6 hex>", the same hash usage_account_label stores
+    local h
+    if command -v shasum >/dev/null 2>&1; then h="$(printf 'codex:%s' "$1" | shasum -a 256)"
+    else h="$(printf 'codex:%s' "$1" | sha256sum)"; fi
+    printf 'chatgpt #%s' "$(printf '%s' "$h" | cut -c1-6)"
+  }
+  # Two seats, one organization: one label, and neither id is stored.
+  jq --arg org "$org" --arg seat "$seat_a" '.organizationId = $org | .accountId = $seat' \
+    "$REPO_ROOT/test/fixtures/usage/codex-appserver-ratelimits.json" | cr usage record codex --machine desk >/dev/null
+  jq --arg org "$org" --arg seat "$seat_b" '.organizationId = $org | .accountId = $seat' \
+    "$REPO_ROOT/test/fixtures/usage/codex-appserver-ratelimits.json" | cr usage record codex --machine mini >/dev/null
+  [ "$(jq -r .account "$fdesk")" = "$(tag "$org")" ]
+  [ "$(jq -r .account "$fmini")" = "$(jq -r .account "$fdesk")" ]
+  # The organization named only under account, with a different seat, is the same label.
+  jq --arg org "$org" --arg seat "$seat_b" \
+    'del(.organizationId, .orgId, .organization_id) | .account = {organizationId: $org} | .accountId = $seat' \
+    "$REPO_ROOT/test/fixtures/usage/codex-appserver-ratelimits.json" | cr usage record codex --machine mini >/dev/null
+  [ "$(jq -r .account "$fmini")" = "$(tag "$org")" ]
+  run grep -F -e "$org" -e "$seat_a" -e "$seat_b" "$fdesk" "$fmini"
+  [ "$status" -ne 0 ]
+
+  # No organization: each seat is its own label.
+  jq --arg seat "$seat_a" 'del(.organizationId, .orgId, .organization_id, .account) | .accountId = $seat' \
+    "$REPO_ROOT/test/fixtures/usage/codex-appserver-ratelimits.json" | cr usage record codex --machine desk >/dev/null
+  jq --arg seat "$seat_b" 'del(.organizationId, .orgId, .organization_id, .account) | .accountId = $seat' \
+    "$REPO_ROOT/test/fixtures/usage/codex-appserver-ratelimits.json" | cr usage record codex --machine laptop >/dev/null
+  [ "$(jq -r .account "$fdesk")" = "$(tag "$seat_a")" ]
+  [ "$(jq -r .account "$flaptop")" = "$(tag "$seat_b")" ]
+  [ "$(jq -r .account "$fdesk")" != "$(jq -r .account "$flaptop")" ]
+  run grep -F -e "$seat_a" -e "$seat_b" "$fdesk" "$flaptop"
+  [ "$status" -ne 0 ]
 }
 
 @test "an unreadable usage file drops only itself: dispatch still sees an exhausted agent out, and the other readings still count" {

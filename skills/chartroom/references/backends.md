@@ -51,8 +51,9 @@ chartroom tracks real subscription/plan usage per agent (and per machine when re
 report different plans, accounts, or numbers) under `$CHARTROOM_HOME/usage/<machine>--<agent>.json`.
 The `account` field stores only a non-identifying label: an optional
 `CHARTROOM_USAGE_ACCOUNT_<AGENT>` alias (e.g. `work`, `personal`), or `<provider> #<6-hex>`
-derived in memory via SHA-256 of the org/account ID so separate subscriptions on different
-machines split cleanly — tokens, cookies, emails, and raw account/org UUIDs are never stored or
+derived in memory via SHA-256 of the organization id (Claude's orgId; Codex's organization id
+when the rate-limit payload names one, otherwise its account id) so one organization matches
+across seats and machines — tokens, cookies, emails, and raw account/org UUIDs are never stored or
 logged.
 
 | Agent | Real usage source | When unavailable (`unknown`) |
@@ -67,7 +68,8 @@ logged.
   automatically every `CHARTROOM_USAGE_REFRESH_MINUTES` (5; `0` disables; one refresh at a time), and enrolled nodes
   refresh their own readings into `$XDG_STATE_HOME/chartroom/usage/` for every heartbeat, which
   carries them as `usage` lines (`lib/nodeprobe.sh`: model-only windows marked `:s`, the agent's
-  own limit flag, and the last worker stop's reset and time); the brain reads those lines with
+  own limit flag, the last worker stop's reset and time, and, when a read failed and the last
+  good reading was kept, that error and when it was recorded); the brain reads those lines with
   the same evaluator as its own readings, in `nodes` at once and in its kept records at each
   refresh. Readings
   older than `CHARTROOM_USAGE_STALE_MINUTES` (30) are flagged stale with their age. Once a
@@ -113,9 +115,12 @@ logged.
   (`sampled_at > hit_limit.at`) that succeeded, with every account-wide window under
   `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
   included; the writer keeps it as `cleared_hit` with the reading that cleared it (the brain too,
-  for a stop a node cleared itself). A machine that cannot read its own usage (its agent is not on
-  PATH, or every read since the stop has failed; any other waits for its own next reading) is
-  judged by the other machines' stored readings of that agent,
+  for a stop a node cleared itself). A statusline reading takes its time from the payload
+  (`timestamp` or `sampled_at`); one with no time, or a time from before the stop, does not clear
+  it. A machine that cannot read its own usage (its agent is not on PATH, or every read since the
+  stop has failed, including a failure the heartbeat carries with when it was recorded, or the
+  only record is a stop with no reading yet; any other waits for its own next reading) is judged
+  by the other machines' stored readings of that agent,
   each account (alias or `#<6-hex>` label; a bare label stands for its machine) by its newest
   reading after the stop, with room or not; a live stop there newer than that reading counts as no
   room. The machine's own account decides when it names one and has such a reading: room clears,

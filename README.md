@@ -763,11 +763,13 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   exists, it reports `unknown` and why. Readings are stored under `$CHARTROOM_HOME/usage/` with
   sample time, machine, plan, and a non-identifying account label (an optional
   `CHARTROOM_USAGE_ACCOUNT_<AGENT>` alias, or `<provider> #<6-hex>` hashed in memory from the
-  account/org ID so distinct subscriptions split cleanly across machines) — never tokens, cookies,
-  emails, or raw org/account IDs. Readings older than `CHARTROOM_USAGE_STALE_MINUTES` (30) are
-  flagged stale with their age. An enrolled node sends its readings in every heartbeat, with
-  model-only windows marked and the agent's own limit flags and worker stops intact, so the brain
-  judges a node's agent exactly as the node does.
+  organization: Claude's orgId, or Codex's organization id when the rate-limit payload names one
+  and otherwise that payload's account id, so one organization matches across its seats). Tokens,
+  cookies, emails, and raw org or account ids are never stored. Readings older than
+  `CHARTROOM_USAGE_STALE_MINUTES` (30) are flagged stale with their age. An enrolled node sends its
+  readings in every heartbeat, with model-only windows marked, the agent's own limit flags and
+  worker stops, and a failed read's error and time when the last good reading was kept, so the
+  brain judges a node's agent exactly as the node does.
 - **Exhausted agents are skipped.** Once any active window reaches `CHARTROOM_USAGE_LIMIT_PCT`
   (default 95%; warning at `CHARTROOM_USAGE_WARN_PCT`, 80%), the agent itself allows no more use
   (Codex's spend cap or block), or a worker hits a usage-limit error,
@@ -783,9 +785,14 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   `claude on desk: limit stop at <time> cleared: a reading at <time> had room (7d 1% used)`.
   A reading still at the limit, a failed reading, or one taken before the stop clears nothing; nor
   does a later failed reading bring a cleared stop back.
+  A Claude `statusLine` payload is dated by its own `timestamp` or `sampled_at`, never by when it
+  was piped: one with no time, or a time from before the stop, does not clear it.
   A machine that cannot read its own usage is judged by the other machines' readings of that
   agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
-  every read since the stop has failed. Any other machine waits for its own next reading. Each
+  every read since the stop has failed (the failed reading itself, or the last good one kept with
+  the error and when that read was recorded; a node's heartbeat carries both), or the only record
+  is the placeholder a stop writes where no reading exists yet. Any other machine waits for its
+  own next reading. Each
   account counts by its newest reading taken after the stop, with room or not, and a stop there
   newer than that reading counts as no room:
   - When the machine names an account (an alias or `#<6-hex>` label), that account's newest
@@ -1029,7 +1036,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_STALL_BUSY_MAX_MINUTES` | `60` | a quiet command still using CPU holds the `stalled` wake back for up to this long |
 | `CHARTROOM_USAGE_LIMIT_PCT` / `CHARTROOM_USAGE_WARN_PCT` | `95` / `80` | percent used at which an agent is treated as out of usage (skipped on dispatch) or near limit |
 | `CHARTROOM_USAGE_STALE_MINUTES` / `_REFRESH_MINUTES` / `_COOLDOWN_MINUTES` | `30` / `5` / `60` | age after which a usage reading is marked stale; cache refresh interval; fallback lockout when a limit error has no parseable reset time |
-| `CHARTROOM_USAGE_ACCOUNT_<AGENT>` | *(auto hash)* | optional non-identifying label (e.g. `work`, `personal`) for `CLAUDE`/`CODEX`/`AGY`/`GROK` readings; defaults to `<provider> #<6-hex>` hashed in memory from org/account ID |
+| `CHARTROOM_USAGE_ACCOUNT_<AGENT>` | *(auto hash)* | optional non-identifying label (e.g. `work`, `personal`) for `CLAUDE`/`CODEX`/`AGY`/`GROK` readings; defaults to `<provider> #<6-hex>` hashed in memory from the organization (Claude's orgId; Codex's organization id when the payload names one, otherwise its account id) |
 | `CHARTROOM_CODEX_HOOKS_DIALOG` | `ask` | Codex's "Hooks need review" dialog at startup: `ask` wakes the XO; `skip` takes Esc in a worktree chartroom created, so those hooks do not run for that worker. Never trusts a hook |
 | `CHARTROOM_BASH_SEARCH` | see Install | environment only: colon-separated dirs searched for a bash ≥ 4 when started under an older one (PATH is always searched first) |
 | `CHARTROOM_PATH_APPEND` | `/opt/homebrew/bin:/usr/local/bin` on macOS, else empty | environment only: dirs appended to PATH when they exist and are missing; empty turns it off |
