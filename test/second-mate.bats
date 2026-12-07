@@ -3847,10 +3847,10 @@ STUB
   cr second-mate start >/dev/null
   local wpid1; wpid1="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
   [[ "$wpid1" =~ ^[0-9]+$ ]]
-  # Freeze child watch for 8s (longer than STALE_SECONDS=6, well below the 180s hang threshold):
-  # supervisor MUST NOT declare it hung or restart it.
+  # Freeze child watch for 13s (longer than the old max(STALE, 10) = 10s threshold, well below
+  # the new 180s hang threshold): supervisor MUST NOT declare it hung or restart it.
   kill -STOP "$wpid1"
-  sleep 8
+  sleep 13
   kill -CONT "$wpid1"
   [ "$(cat "$CHARTROOM_HOME/second-mate/watch.pid")" = "$wpid1" ]
   ! grep -q "child watch .* hung" "$CHARTROOM_HOME/second-mate/service.log"

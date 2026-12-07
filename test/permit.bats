@@ -4846,8 +4846,10 @@ EOF
     printf '%s' "$p"
   }
 
-  # Review-22 P2-2 & Follow-up Review P2-1: GIT_*, LD_*, DYLD_*, HOME, XDG_CONFIG_HOME, PATH overrides
-  # via inline assignment, export, declare, printf -v, read, mapfile, readarray, and set -a / -o allexport are all refused.
+  # Review-22 P2-2 & Follow-up Reviews P2-1: GIT_*, LD_*, DYLD_*, HOME, XDG_CONFIG_HOME, PATH overrides
+  # via inline assignment, export, declare (incl. -n nameref), printf -v (separate & glued), read,
+  # mapfile, readarray, for loop vars, dynamic $N setter names, and set -a / -ae / -eao / allexport
+  # are all refused.
   for c in \
     'GIT_EXTERNAL_DIFF=/var/tmp/evil.sh git diff' \
     'export GIT_EXTERNAL_DIFF=/var/tmp/evil.sh; git diff' \
@@ -4856,12 +4858,25 @@ EOF
     'set -a; printf -v GIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
     'set -a; read -r GIT_EXTERNAL_DIFF </var/tmp/f; git diff' \
     'set -o allexport; FOO=1; git diff' \
+    'set -euo allexport; FOO=1; git diff' \
     'set -ea; FOO=1; git diff' \
+    'set -ae; FOO=1; git diff' \
+    'set -eao pipefail; printf -vGIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
+    'set -ae; for GIT_EXTERNAL_DIFF in /var/tmp/evil.sh; do git diff; done' \
     'printf -v PATH /var/tmp/evil; ls' \
+    'printf -vPATH /var/tmp/evil; ls' \
+    'printf -v $N /var/tmp/evil; ls' \
+    'printf -v$N /var/tmp/evil; ls' \
     'read -r PATH </var/tmp/p; ls' \
+    'read -raPATH </var/tmp/p; ls' \
+    'read -r $N </var/tmp/p; ls' \
     'printf -v HOME /var/tmp/evil; git diff' \
     'mapfile -t PATH </var/tmp/p; ls' \
     'readarray -t PATH </var/tmp/p; ls' \
+    'for PATH in /var/tmp/evil; do ls; done' \
+    'for $N in /var/tmp/evil; do ls; done' \
+    'declare -n r=PATH; r=/var/tmp/evil; ls' \
+    'N=PATH; export $N=/var/tmp/evil; ls' \
     'HOME=/var/tmp/evil git diff' \
     'export HOME=/var/tmp/evil; git diff' \
     'XDG_CONFIG_HOME=/var/tmp/evil git diff' \

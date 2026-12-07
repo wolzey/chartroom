@@ -2881,11 +2881,19 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
                                           or (.env | any(test("^GIT_")))))) then
       "command overrides git config, alias or environment (GIT_*)"
     elif ($segs | any((.env | any(test(exec_env_var)))
-                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray"))
-                          and (.args | any(test(exec_env_var))))
-                      or (.head == "set" and (.args as $a
-                          | ($a | any(test("^(-[A-Za-z]*a|-oallexport)$")))
-                            or ([range(0; ($a | length) - 1) | select($a[.] == "-o" and $a[. + 1] == "allexport")] | length > 0))))) then
+                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
+                          and (.args | any(test(exec_env_var) or ((split("=")[0]) | contains("$")))))
+                      or ((.head | IN("declare", "typeset", "local"))
+                          and (.args | any(test("^-[^-]*n"))))
+                      or ((.head | IN("printf", "read", "mapfile", "readarray"))
+                          and (.args | any(test(exec_env_var) or (sub("^-[A-Za-z]*[va]"; "") | test(exec_env_var)))))
+                      or ((.head | IN("read", "mapfile", "readarray"))
+                          and (.args | any(contains("$"))))
+                      or (.head == "printf" and (.args as $a
+                          | ($a | any(test("^-[^-]*v.*\\$")))
+                            or ([range(0; ($a | length) - 1) | select(($a[.] | test("^-[^-]*v$")) and ($a[. + 1] | contains("$")))] | length > 0)))
+                      or (.head == "for" and ((.args[0] // "") | test(exec_env_var) or contains("$")))
+                      or (.head == "set" and (.args | any(test("^-[^-]*a") or . == "allexport"))))) then
       "command overrides execution-altering environment variables"
     elif ($tw.exec_paths | any(under_any($wr) | not)) then
       "command invokes a script or binary outside the task's work roots"
