@@ -807,6 +807,7 @@ def name_unread:
              | if test("^-[A-Za-z]*" + $o + "$") then ($a[$k + 1] // "") elif test("^-[A-Za-z]*" + $o + ".") then sub("^-[A-Za-z]*?" + $o; "") else empty end;
              ident | not)
      elif $h == "getopts" then ($a[1] // "x") | ident | not
+     elif $h == "set" then any($a[]; test("^-[^-]*k") or . == "keyword")
      else false end)
   or any((.env // [])[], $a[]; contains("${") and test("\\$\\{(![A-Za-z_][A-Za-z0-9_]*|\\([^)]*P[^)]*\\)[A-Za-z_][A-Za-z0-9_]*):{0,2}="));
 # A command that sets git's config by the environment for what runs after it: GIT_CONFIG_PARAMETERS,
@@ -3071,7 +3072,7 @@ def ruling_seg_match($p):
             or ($n >= 2
                 and ($p[1:] | any(inline_code_flag) | not)
                 and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
-def exec_env_var: "^(GIT_|LD_|DYLD_|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
+def exec_env_var: "^((GIT|LD|DYLD)_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
 # Network clients that stay forbidden to the second mate (must go to the XO).
 def sm_net_clients: ["curl","wget","http","https","xh","httpie","nc","ncat","socat","telnet","ftp","sftp","ssh","scp","rsync","tsh","rclone","s3cmd","azcopy"];
 # Explicit known-safe allowlist for second-mate commander:unlisted / commander:elsewhere Bash cards:
@@ -3139,7 +3140,18 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
       "command overrides git config, alias or environment (GIT_*)"
     elif ($segs | any((.env | any(test(exec_env_var)))
                       or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
-                          and (.args | any(test(exec_env_var)))))) then
+                          and (.args | any(test(exec_env_var) or ((split("=")[0]) | contains("$")))))
+                      or ((.head | IN("declare", "typeset", "local"))
+                          and (.args | any(test("^-[^-]*n"))))
+                      or ((.head | IN("printf", "read", "mapfile", "readarray"))
+                          and (.args | any(test(exec_env_var) or (sub("^-[A-Za-z]*[va]"; "") | test(exec_env_var)))))
+                      or ((.head | IN("read", "mapfile", "readarray"))
+                          and (.args | any(contains("$"))))
+                      or (.head == "printf" and (.args as $a
+                          | ($a | any(test("^-[^-]*v.*\\$")))
+                            or ([range(0; ($a | length) - 1) | select(($a[.] | test("^-[^-]*v$")) and ($a[. + 1] | contains("$")))] | length > 0)))
+                      or (.head == "for" and ((.args[0] // "") | test(exec_env_var) or contains("$")))
+                      or (.head == "set" and (.args | any(test("^-[^-]*[ak]") or . == "allexport" or . == "keyword"))))) then
       "command overrides execution-altering environment variables"
     elif ($tw.exec_paths | any(under_any($wr) | not)) then
       "command invokes a script or binary outside the task's work roots"

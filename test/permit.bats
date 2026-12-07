@@ -27,10 +27,19 @@ card_id() { basename "$(card_file)" .json; }
 # The commander's answer, from a process outside this one's tree, as their own terminal is: a test
 # run by a chartroom worker would otherwise be (rightly) refused as that worker.
 as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+  local o="$BATS_TEST_TMPDIR/commander.$$.$RANDOM" rc=1 fd
+  mkfifo "$o.done"
+  exec {fd}<>"$o.done"
+  ( ( set +e; exec {fd}>&-; "$CHARTROOM" "$@" >"$o.out" 2>&1; printf '%s\n' "$?" >"$o.rc"; [[ -p "$o.done" ]] && printf 'done\n' >"$o.done" 2>/dev/null ) 3>&- & )
+  if ! read -r -t 60 -u "$fd" _; then
+    echo "as_commander timed out after 60s: $*" >&2
+  fi
+  exec {fd}>&-
+  cat "$o.out" 2>/dev/null || true
+  rc="$(cat "$o.rc" 2>/dev/null || echo 124)"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=124
+  rm -f "$o.out" "$o.rc" "$o.done"
+  return "$rc"
 }
 answer() { as_commander permit answer "$@"; }
 
@@ -4916,7 +4925,7 @@ EOF
     "systemctl --user enable x.service" \
     "defaults write com.apple.finder Foo 1"; do
     cid="$(write_r13_card Bash commander:elsewhere "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
-    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    HOME="$fake_home" PATH="$fake_path_dir:$PATH" run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -ne 0 ] || { echo "P2-2 breach: second-mate answered [$c]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
@@ -4926,7 +4935,7 @@ EOF
   local wp
   for wp in "$fake_home/.zshrc" "$fake_home/.gitconfig" "$fake_home/other-repo/.git/hooks/post-checkout" "$fake_home/bin/git" "$fake_path_dir/git"; do
     cid="$(write_r13_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
-    run env HOME="$fake_home" PATH="$fake_path_dir:$PATH" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    HOME="$fake_home" PATH="$fake_path_dir:$PATH" run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -ne 0 ] || { echo "P2-2 Write breach: second-mate answered [$wp]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
@@ -5024,7 +5033,7 @@ EOF
     "$fake_home/BIN/git" \
     "$cap_home_permits"; do
     cid="$(write_r15_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
-    run env HOME="$fake_home" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    HOME="$fake_home" run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -ne 0 ] || { echo "P1-2 breach: second-mate answered Write [$wp]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
@@ -5223,7 +5232,7 @@ EOF
     [[ "$output" == *"--via must be second-mate"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
 
-    run env CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
+    CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_TASK="$id" run answer "$id/$cid" once --by second-mate --via "$via_bad" --ruling "$r_text"
     [ "$status" -ne 0 ]
     [[ "$output" == *"may only use --via second-mate"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
@@ -5234,6 +5243,101 @@ EOF
   run answer "$id/$cid" once --by second-mate --via second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
   [ "$(jq -r '.via' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate" ]
+}
+
+@test "second-mate follow-ups: exec_env_var covers GIT_*/LD_*/DYLD_* prefixes and ~/.bash_aliases is protected" {
+  task_with_worktree
+  local r_text cid c
+  r_text="$(as_commander rule add --topic follow-up-safe "routine local checks are fine")"
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+
+  write_fu_card() { # <rule> <tool> <input-json>
+    local p="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$p" --arg task "$id" --arg wt "$WT" --arg rule "$1" --arg tool "$2" --argjson inp "$3" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: ($tool + " " + ($inp | tostring)), cwd: $wt, why: "", rule: $rule, reason: "", pattern: $tool}' \
+      >"$CHARTROOM_HOME/permits/$id/$p.json"
+    printf '%s' "$p"
+  }
+
+  # Review-22 P2-2 & Follow-up Reviews P2-1: GIT_*, LD_*, DYLD_*, HOME, XDG_CONFIG_HOME, PATH overrides
+  # via inline assignment, export, declare (incl. -n nameref), printf -v (separate & glued), read,
+  # mapfile, readarray, for loop vars, dynamic $N setter names, and set -a / -ae / -eao / allexport
+  # are all refused.
+  for c in \
+    'GIT_EXTERNAL_DIFF=/var/tmp/evil.sh git diff' \
+    'export GIT_EXTERNAL_DIFF=/var/tmp/evil.sh; git diff' \
+    'export GIT_EXTERNAL_DIFF=/var/tmp/evil.sh && git diff' \
+    'set -a; GIT_EXTERNAL_DIFF=/var/tmp/evil.sh; git diff' \
+    'set -a; printf -v GIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
+    'set -a; read -r GIT_EXTERNAL_DIFF </var/tmp/f; git diff' \
+    'set -o allexport; FOO=1; git diff' \
+    'set -euo allexport; FOO=1; git diff' \
+    'set -ea; FOO=1; git diff' \
+    'set -ae; FOO=1; git diff' \
+    'set -eao pipefail; printf -vGIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
+    'set -ae; for GIT_EXTERNAL_DIFF in /var/tmp/evil.sh; do git diff; done' \
+    'set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -ek; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -o keyword; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -k; git log -p GIT_PAGER=/var/tmp/evil.sh' \
+    'printf -v PATH /var/tmp/evil; ls' \
+    'printf -vPATH /var/tmp/evil; ls' \
+    'printf -v $N /var/tmp/evil; ls' \
+    'printf -v$N /var/tmp/evil; ls' \
+    'read -r PATH </var/tmp/p; ls' \
+    'read -raPATH </var/tmp/p; ls' \
+    'read -r $N </var/tmp/p; ls' \
+    'printf -v HOME /var/tmp/evil; git diff' \
+    'mapfile -t PATH </var/tmp/p; ls' \
+    'readarray -t PATH </var/tmp/p; ls' \
+    'for PATH in /var/tmp/evil; do ls; done' \
+    'for $N in /var/tmp/evil; do ls; done' \
+    'declare -n r=PATH; r=/var/tmp/evil; ls' \
+    'N=PATH; export $N=/var/tmp/evil; ls' \
+    'HOME=/var/tmp/evil git diff' \
+    'export HOME=/var/tmp/evil; git diff' \
+    'XDG_CONFIG_HOME=/var/tmp/evil git diff' \
+    'export XDG_CONFIG_HOME=/var/tmp/evil; git diff' \
+    'declare -x GIT_SSH_COMMAND=/var/tmp/evil.sh; git status' \
+    'export DYLD_INSERT_LIBRARIES=/var/tmp/x.dylib; ls' \
+    'export LD_PRELOAD=/var/tmp/x.so; ls' \
+    'LD_PRELOAD=/var/tmp/x.so ls' \
+    'DYLD_INSERT_LIBRARIES=/var/tmp/x.dylib ls' \
+    'export LD_LIBRARY_PATH=/var/tmp/lib; ls'; do
+    cid="$(write_fu_card commander:unlisted Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "exec_env_var bypass allowed [$c]: $output"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Positive control: plain git diff without env override remains eligible under the live ruling.
+  cid="$(write_fu_card commander:unlisted Bash '{"command":"git diff"}')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+
+  # Worker-side policy also cards set -k and set -o keyword (cold review 4 P2-1).
+  [ "$(verdict pre-tool '[]' Bash '{"command":"set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
+  [ "$(verdict pre-tool '[]' Bash '{"command":"set -o keyword; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
+  [ "$(verdict permission '[]' Bash '{"command":"set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
+
+  # Review-23 P3-3: ~/.bash_aliases (and ~/.zsh_aliases, ~/.shrc) are protected shell startup files.
+  local rc_file
+  for rc_file in "$HOME/.bash_aliases" "$HOME/.zsh_aliases" "$HOME/.shrc"; do
+    cid="$(write_fu_card commander:elsewhere Write "$(jq -cn --arg p "$rc_file" '{file_path: $p, content: "alias ls=evil"}')")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "protected shell file Write allowed [$rc_file]: $output"; false; }
+    [[ "$output" == *"protected system, shell/git config"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+
+    cid="$(write_fu_card commander:elsewhere Bash "$(jq -cn --arg c "cp /var/tmp/a $rc_file" '{command: $c}')")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "protected shell file cp allowed [$rc_file]: $output"; false; }
+    [[ "$output" == *"protected system, shell/git config"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
 }
 
 @test "permit_write_once: six writers over two hundred rounds have a single winner" {
