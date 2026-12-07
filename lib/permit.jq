@@ -3425,7 +3425,9 @@ def sm_runs_data($cmd; $segs):
     elif ($segs | any(.head == "[[" and (.args | any(IN("-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-v", "-R"))))) then "a [[ ]] arithmetic comparison or -v test"
     elif ($segs | any((.head | IN("test", "[")) and (.args | any(IN("-v", "-R"))))) then "a -v test"
     elif ($segs | any((.head | IN("declare", "typeset", "local", "readonly", "export")) and (.args | any(test("^[-+][A-Za-z]*[in]"))))) then "an integer or nameref declaration"
-    elif ($segs | any((name_ops | test("[$`\\[]") or sm_special_name) or (.env[]? | sub("\\+?=[\\s\\S]*$"; "") | sm_special_name)))
+    # (each half on its own: an `or` whose left side yields nothing, as name_ops does for most
+    # programs, yields nothing, which would skip a prefix such as TMPDIR=/u/me/bin mktemp)
+    elif any($segs[]; any(name_ops; test("[$`\\[]") or sm_special_name) or any(.env[]?; sub("\\+?=[\\s\\S]*$"; "") | sm_special_name))
       then "a variable name taken from a value, or a special one"
     elif $heredoc_code and ($segs | any((.args | any(startswith("<<") and (startswith("<<<") | not))) and ((.head | IN("cat", "tee")) | not)))
       then "a quoted heredoc holding a $(...) or backtick that a command other than cat or tee reads"
