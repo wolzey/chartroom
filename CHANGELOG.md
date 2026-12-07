@@ -269,7 +269,11 @@ are stable from 0.1.0.
     or launcher (`pnpm git`, `npx git`, `uv run git`) and for `hub`. So does git config set by the environment on the
     line: `GIT_CONFIG_PARAMETERS`, the `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` list,
     `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG`, and `GIT_EXTERNAL_DIFF`, whether it is a prefix, `env`,
-    `export`, `declare`, `read` or `${NAME:=...}`. `git -c color.ui=always log` still runs. Lines that carded
+    a builtin that sets a name it is given (`export`, `declare`, `read`, `printf -v`, `getopts`, ...), a `for` or
+    `select` loop's variable, which `set -a` exports (`set -a; for GIT_CONFIG_PARAMETERS in ...; do git status; done`),
+    a nameref or `${NAME:=...}`. A variable whose name is an expansion (`V=GIT_CONFIG_PARAMETERS=...; export $V`,
+    `read "$N"`, `printf -v "$N"`, `${!N:=...}`, zsh's `${(P)N::=...}`) may be any of them, or `GIT_DIR`: it cards, and
+    a line with one, or with a loop over `GIT_DIR`, gets no push-branch grant. `git -c color.ui=always log` still runs. Lines that carded
     before and now card under another rule: `git -c alias.p='!...' p`, `git --config-env core.pager=X log` and
     `export GIT_CONFIG_GLOBAL=... && git push` (`elsewhere`, where they were `unlisted` or `outward`), and
     `git -c remote.origin.pushurl=/x push origin <branch>` (`elsewhere`, still with no grant).
@@ -281,14 +285,17 @@ are stable from 0.1.0.
     tsc`, `npm exec --package=evil-pkg -- tsc`, `pnpm --package=evil-pkg dlx tsc` (and `bunx -p`, `bun x --package`)
     checked only the bin's name against the list, and ran the fetched package. The package is now read as
     `npx <pkg>` reads it: an unlisted one cards (`npx -p typescript tsc` too, as `npx typescript` does), and
-    `npx -p eslint eslint .` stays local. A spec with a `:` before its first `/` (`npx github:o/r`,
+    `npx -p eslint eslint .` stays local. So is npm's package set by the environment (`npm_config_package=evil-pkg npx
+    tsc`, in any case, as a prefix, an assignment or by `export`; one whose value cannot be read cards), and the package
+    `uvx --from` or `uv tool run --from` names (`uvx --from evil-pkg pytest`). A spec with a `:` before its first `/` (`npx github:o/r`,
     `npx https://host/x.tgz`, `npx git+https://host/r.git`, `npx -y git+ssh://host/r`, `npx file:../x`), and an
     `owner/repo` word with one `/`, which npm fetches from GitHub, was taken for a path in the worktree; it cards now
     as a package the policy does not list, and so does such a spec after a listed name's `@` (`npx eslint@o/r .`). deno and go were uneven the same way: `deno run -A npm:<pkg>` read an
     unlisted package as local, and `deno run -A https://host/x.ts` and `go run example.com/x/cmd@latest` were allowed.
     `deno run npm:<pkg>` is now read as `npx <pkg>` is (`deno run -A npm:vite build`, allowed before, cards as
     `npx vite build` does), and a URL or `jsr:` spec for deno (`deno run`, or deno 2's `deno -A <url>` with no `run`),
-    or a `<module>@<version>` for `go run`, cards as a package the policy does not list, whatever its last name (a
+    or a `<module>@<version>` for `go run` (also past a flag that may take a value, `go run -debug-trace t
+    example.com/x@latest`), cards as a package the policy does not list, whatever its last name (a
     listed program's, or a wrapper's such as `npm:time`); `deno run https://host/git push --force origin main` is a push.
     `go run .` and `deno run main.ts` stay local. These card at the prompt, as `npx create-vite app` does.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,

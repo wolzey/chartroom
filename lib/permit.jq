@@ -754,19 +754,79 @@ def git_cfg_keys:
 # git runs as it reads: core.fsmonitor, core.pager, diff.external, a diff or filter driver's
 # command, an alias, core.sshCommand, credential.helper, gpg.program, include.path, ...
 def git_cfg_inert: ascii_downcase | test("^(user|color|advice)\\.|^core\\.quotepath$|^init\\.defaultbranch$");
+# The builtins that set a variable they are given the name of, in bash or zsh: export and its kin,
+# read, printf -v, getopts, wait -p, let, mapfile, zsh's print -v, vared, zparseopts and sysread,
+# and a for or select loop. (Under set -a, or for a name already exported, the value reaches
+# what runs after: set -a; for GIT_DIR in ...; do git push ...)
+def assign_heads: ["export", "declare", "typeset", "local", "readonly", "integer", "float", "read", "printf", "print", "mapfile", "readarray", "getopts", "wait", "let", "vared", "zparseopts", "sysread", "for", "select"];
+# The words of a command that may name a variable it sets: its NAME=value prefixes and
+# assignments, an assignment builtin's words (a nameref's target among them, declare -n r=NAME),
+# and a for or select loop's variables (the words before in, or before zsh's (list)).
+def set_words:
+  (.env // [])[],
+  (if (.head | IN("for", "select")) then (.args // []) | (first(range(0; length) as $k | select(.[$k] == "in" or (.[$k] | startswith("("))) | $k) // length) as $e | .[:$e][]
+   elif (.head | IN(assign_heads[])) then (.args // [])[] else empty end);
+# A word set_words gives that names a variable matching <re>: NAME=..., NAME+=..., NAME, or =NAME
+def names_var($re): test("(^|=)" + $re + "([+]?=|$)");
+def ident: test("^[A-Za-z_][A-Za-z0-9_]*$");
+# A command that sets a variable whose name is an expansion the policy does not read: export $V
+# or "$V" (with V=NAME=value), declare "${P}X=1", read "$N", printf -v "$N", getopts o "$N",
+# wait -p "$N", bash's indirect ${!N:=value} or zsh's ${(P)N::=value}. It may set any variable:
+# git's config (GIT_CONFIG_PARAMETERS), the repository a push goes to (GIT_DIR), npm's package.
+# (Gated on the head, and on a word holding ${, before any pattern is built.)
+def name_unread:
+  .head as $h | (.args // []) as $a
+  | (if ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then
+       # (each word past the options is NAME or NAME=value; -f, -F and -p name functions or print)
+       (any($a[]; test("^-[A-Za-z]*[fFp]")) | not)
+       and any($a[] | select(test("^[-+]") | not); sub("[+]?=[\\s\\S]*$"; "") | sub("\\[[^\\]]*\\]$"; "") | ident | not)
+     elif $h == "read" then
+       # (its names, past the values of -a, -d, -i, -n, -N, -p, -t and -u; zsh's name?prompt)
+       any(foreach $a[] as $x ({skip: false, w: null};
+             if .skip then {skip: false, w: null}
+             elif ($x | startswith("-")) then {skip: ($x | test("^-[A-Za-z]*[adinNptu]$")), w: null}
+             else {skip: false, w: $x} end;
+             .w // empty);
+           sub("\\?[\\s\\S]*$"; "") | ident | not)
+     elif ($h | IN("printf", "print", "wait")) then
+       # (the value of -v, or wait's -p, among the options before the first other word)
+       (if $h == "wait" then "p" else "v" end) as $o
+       | ($a | first(range(0; length) as $k | select(.[$k] | startswith("-") | not) | $k) // length) as $e
+       | any(range(0; $e) as $k | $a[$k]
+             | if test("^-[A-Za-z]*" + $o + "$") then ($a[$k + 1] // "") elif test("^-[A-Za-z]*" + $o + ".") then sub("^-[A-Za-z]*?" + $o; "") else empty end;
+             ident | not)
+     elif $h == "getopts" then ($a[1] // "x") | ident | not
+     else false end)
+  or any((.env // [])[], $a[]; contains("${") and test("\\$\\{(![A-Za-z_][A-Za-z0-9_]*|\\([^)]*P[^)]*\\)[A-Za-z_][A-Za-z0-9_]*):{0,2}="));
 # A command that sets git's config by the environment for what runs after it: GIT_CONFIG_PARAMETERS,
 # the GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> list, GIT_CONFIG_GLOBAL,
 # GIT_CONFIG_SYSTEM or GIT_CONFIG (a config file to read, one the worker may have written), or
 # GIT_EXTERNAL_DIFF (the program git diff runs, as diff.external): as a prefix or an assignment, by
-# env, by export, declare, read, printf -v and the like, or by ${NAME:=...}.
+# env, by any builtin that sets a name it is given (set_words: export, declare, read, printf -v, a
+# for loop's variable, a nameref, ...), or by ${NAME:=...}. (One named by an expansion, export $V,
+# is name_unread.)
 def git_env_names: "(GIT_CONFIG(_(PARAMETERS|COUNT|GLOBAL|SYSTEM|KEY_[0-9]+|VALUE_[0-9]+))?|GIT_EXTERNAL_DIFF)";
 # (every name holds GIT_: a word without it is passed over before any pattern is built)
 def git_env_cfg:
   ((.env // []) + (.args // [])) as $all
   | ($all | any(.[]; contains("GIT_")))
-    and (((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray")) then .args else [] end)
-          | any(test("^" + git_env_names + "([+]?=|$)")))
+    and (any(set_words; names_var(git_env_names))
          or ($all | any(test("\\$\\{" + git_env_names + ":{0,2}="))));
+# npm's package config set by the environment (npm reads its env config names in any case):
+# npm_config_package=<pkg>, which npx and npm exec install and run as they do -p <pkg>. A prefix,
+# an assignment and export npm_config_package=<pkg> (or declare, typeset, local, readonly) are
+# read as -p <pkg> (seg_launch); export npm_config_package alone sets nothing new.
+def npm_pkg_word: ascii_downcase | startswith("npm_config_package") and test("^npm_config_package[+]?=");
+# ... and one set where the policy cannot read the value: read npm_config_package, a for loop over
+# it, printf -v, a nameref to it, ${npm_config_package:=...}. (Only a command with an assignment,
+# an assignment builtin's head or a ${ looks at its words' text at all.)
+def npm_pkg_unread:
+  ((((.env // []) | length) > 0) or (.head | IN(assign_heads[])) or any((.args // [])[]; contains("${")))
+  and (((.env // []) + (.args // [])) as $all
+  | ($all | any(.[]; ascii_downcase | contains("npm_config_package")))
+    and (([(.env // [])[], (if (.head | IN("export", "declare", "typeset", "local", "readonly")) then (.args // [])[] else empty end)] | map(ascii_downcase)) as $rd
+         | any(set_words | ascii_downcase; names_var("npm_config_package") and ((IN($rd[]) and test("^npm_config_package([+]?=|$)")) | not))
+           or ($all | any(ascii_downcase | test("\\$\\{npm_config_package:{0,2}=")))));
 # npm's staged and trusted publishing (npm 11): stage publish uploads a version, stage approve
 # publishes it and stage reject removes it; trust github|gitlab|circleci lets a CI workflow
 # publish with no token, and trust revoke removes that. Only stage list, view and download, and
@@ -1044,9 +1104,10 @@ def pkg_spec:
 # (@scope/pkg) or a URL or git spec (pkg_spec). It fetches and runs that package: npx time npm
 # test runs the package time, npx @evil/tsc is not tsc, and npx github:o/r is no worktree path.
 # And pv: the packages a JavaScript launcher that fetches is told to install by -p or --package
-# (npx -p <pkg> <bin>, npm exec --package=<pkg> -- <bin>, pnpm --package=<pkg> dlx <bin>), which
-# it runs, not only the bin named: [{i (the word's index), p (a prefix the word holds before the
-# package, --package= or -p; "" when the word is the package)}]. npm's own -p is --parseable.
+# (npx -p <pkg> <bin>, npm exec --package=<pkg> -- <bin>, pnpm --package=<pkg> dlx <bin>), or uvx
+# or uv tool run by --from, which it runs, not only the bin named: [{i (the word's index), p (a
+# prefix the word holds before the package, --package=, -p or --from=; "" when the word is the
+# package)}]. npm's own -p is --parseable.
 def launched:
   . as $w
   | (($w[0] // "") | split("/") | (last // "")) as $h
@@ -1063,6 +1124,11 @@ def launched:
                      | if $x == "--package" or ($x == "-p" and $h != "npm") then (select($k + 1 < ($w | length)) | {i: ($k + 1), p: ""})
                        elif ($x | startswith("--package=")) then {i: $k, p: "--package"}
                        elif $h != "npm" and ($x | test("^-p.")) then {i: $k, p: "-p"}
+                       else empty end]
+                   # (uvx's, and uv tool run's, is --from: uvx --from <pkg> <bin>)
+                   elif ($h | IN("uv", "uvx")) then [range($from; $st.i) as $k | $w[$k] as $x
+                     | if $x == "--from" then (select($k + 1 < ($w | length)) | {i: ($k + 1), p: ""})
+                       elif ($x | startswith("--from=")) then {i: $k, p: "--from"}
                        else empty end] else [] end)
           # (a runner's own verb, bundle exec or uv run, is no launched exec)
           # (and hatch's env is its command group, hatch env run, not the env wrapper)
@@ -1297,11 +1363,21 @@ def launch_extra($w; $r; $v):
     elif $h == "go" then
       (["-C", "-p", "-asmflags", "-buildmode", "-compiler", "-gccgoflags", "-gcflags", "-installsuffix", "-ldflags", "-mod", "-modfile",
         "-overlay", "-pgo", "-pkgdir", "-tags", "-toolexec", "-exec", "-coverpkg", "-covermode"] | . + map("-" + .)) as $gv
+      # (go build's flags that take no value, from go help build; a flag in neither list, such as
+      # the hidden -debug-trace <file>, may take the next word, so both words after it may be the
+      # package: go run -debug-trace t example.com/x@latest)
+      | (["-a", "-n", "-x", "-v", "-race", "-msan", "-asan", "-cover", "-work", "-trimpath", "-linkshared", "-modcacherw", "-buildvcs", "-json"] | . + map("-" + .)) as $gb
       | (if ($w[1] // "") | IN("-C", "--C") then 3 elif ($w[1] // "") | test("^--?C=") then 2 else 1 end) as $vi
       | select(($w[$vi] // "") == "run")
-      | ([{k: ($vi + 1)} | recurse(if .k >= $n or ($w[.k] | startswith("-") | not) then empty
-                                   elif ($w[.k] | IN($gv[])) then {k: (.k + 2)} else {k: (.k + 1)} end)] | last.k) as $pi
-      | select($pi < $n and ($w[$pi] | test("@")))
+      # (one pass, keeping the positions a reading may stand at: at most two ahead)
+      | (reduce range($vi + 1; $n) as $k ({at: [$vi + 1], pos: []};
+           if any(.at[]; . == $k) | not then .
+           elif ($w[$k] | startswith("-") | not) then .pos += [$k]
+           elif ($w[$k] | IN($gv[])) then .at += [$k + 2]
+           elif ($w[$k] | contains("=")) or ($w[$k] | IN($gb[])) then .at += [$k + 1]
+           else .at += [$k + 1, $k + 2] end
+           | .at |= map(select(. > $k))) | .pos) as $pis
+      | $pis[] as $pi | select($w[$pi] | test("@"))
       | {w: $w[$pi:], r: $r[$pi:], v: $v[$pi:], soft: false, fx: true, pkg: true}
     elif ($h | IN("mise", "rtx")) then
       (first(range(1; $n) | select($w[.] | IN("exec", "x"))) // null) as $e | select($e != null)
@@ -1406,16 +1482,25 @@ def seg_launch($raw; $val; $cx; $d):
   | (if .head == "hub" and (git_sub.sub | IN(hub_own[])) then .soft = false else . end)
   | .args as $a | ([.path] + $a) as $w | ($a | length) as $na
   | ($w | launched) as $l
+  # (npm's package set by the environment, npm_config_package=<pkg> as a prefix or an assignment,
+  # or by export and its kin, is read as -p <pkg> is: npx and npm exec install and run it; a
+  # prefix once, not again in each command it runs, which carries it: cx.pe)
+  | (if (.env // []) == [] then [] else [.env[] | select(npm_pkg_word) | select(IN(($cx.pe // [])[]) | not)] end) as $pe
+  | (if $pe == [] and (.head | IN("export", "declare", "typeset", "local", "readonly") | not) then []
+     else [$pe[], (if (.head | IN("export", "declare", "typeset", "local", "readonly")) then .args[] | select(npm_pkg_word) else empty end)]
+          | map(sub("^[^=]*="; "")) end) as $npv
+  | (if $pe == [] then $cx else $cx + {pe: (($cx.pe // []) + $pe)} end) as $cx
   # (each package -p or --package names, as {w, r, v} past the option's own text: one read as npx
   # <pkg> would read it, with the words past the bin; one that is a wrapper's name, scoped or a
   # spec, as that package, pkg)
   | ([$l.at[]] | max // null) as $lb
-  | [$l.pv[] | . as $p
-     | (if $p.p == "" then "" else "^" + ($p.p | esc) + "=?" end) as $re
-     | {w: ($w[$p.i] | if $re == "" then . else sub($re; "") end),
-        r: ($raw[$p.i] | if $re == "" then . else sub("^(?<q>[\"']?)" + $re[1:]; "\(.q)") end),
-        v: ($val[$p.i] | if $re == "" then . else sub($re; "") end)}
-     | . + {spec: ((.w | startswith("@")) or (.w | sub("@[^@/]*$"; "") | IN(wrappers[])) or (.w | pkg_spec))}] as $pvs
+  | ([$l.pv[] | . as $p
+      | (if $p.p == "" then "" else "^" + ($p.p | esc) + "=?" end) as $re
+      | {w: ($w[$p.i] | if $re == "" then . else sub($re; "") end),
+         r: ($raw[$p.i] | if $re == "" then . else sub("^(?<q>[\"']?)" + $re[1:]; "\(.q)") end),
+         v: ($val[$p.i] | if $re == "" then . else sub($re; "") end)}]
+     + (if $npv == [] then [] else [$npv[] | {w: ., r: ., v: .}] end)
+     | map(. + {spec: ((.w | startswith("@")) or (.w | sub("@[^@/]*$"; "") | IN(wrappers[])) or (.w | pkg_spec))})) as $pvs
   | (.head | IN(verb_heads[])) as $vh
   | verb_at as $va | later_at as $lt | val_at as $vl
   # (an inherited variable in this command's value slots: one word only in a read-only form)
@@ -1938,6 +2023,8 @@ def seg_classes:
       # git config set by the environment, GIT_CONFIG_PARAMETERS=... git log: unread)
       (if $h == "git" and ($s | git_cfg_keys | any(git_cfg_inert | not)) then {class: "elsewhere", kind: "git told a config that may run a program"} else empty end),
       (if $s | git_env_cfg then {class: "elsewhere", kind: "git config set by the environment"} else empty end),
+      (if $s | name_unread then {class: "elsewhere", kind: "a variable named by an expansion"} else empty end),
+      (if $s | npm_pkg_unread then {class: "elsewhere", kind: "npm's package set where the policy cannot read it"} else empty end),
       ($s | npm_stage_kind | if . != null then {class: "outward", kind: .} else empty end),
       (if $h == "gh" then ($s | gh_words) as $gw | ($gw[0] // "") as $a0 | ($gw[1] // "") as $a1
         # A flag before the command's words (`gh --squash --auto pr merge`, `gh pr --x y merge`):
@@ -2075,11 +2162,17 @@ def env_ok: (.env // []) | all(test("^GIT_SSH_COMMAND="));
 # A command that sets a variable that can point gh or git at another repository, host, account or
 # config (GH_REPO, GH_HOST, GH_TOKEN, GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*, HOME...) for what runs
 # after it: `export GH_REPO=o/r &&`, `GIT_DIR=/o/.git; export GIT_DIR;`, `read GH_REPO`,
-# `printf -v GH_REPO`, or under `set -a`. Pagers, editors, tracing and the author's name are not.
+# `printf -v GH_REPO`, a for loop's variable (`for GIT_DIR in ...`), a nameref to one, or under
+# `set -a`; or a variable named by an expansion (`export $V`: name_unread). Pagers, editors,
+# tracing and the author's name are not.
+def repo_env_name:
+  test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)$")
+  and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)$") | not);
 def sets_repo_env:
-  ((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray")) then .args else [] end))
-  | any(test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([+]?=|$)")
-        and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)([+]?=|$)") | not));
+  any(set_words, (if .head == "unset" then (.args // [])[] else empty end);
+      (sub("[+]?=[\\s\\S]*$"; "") | repo_env_name)
+      or (test("^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z_][A-Za-z0-9_]*$") and (sub("^[^=]*="; "") | repo_env_name)))
+  or name_unread;
 
 def grant_for($R; $grants; $segs): # one outward match -> the grant that covers it, or null
   . as $m | $R.branch as $b | $R.current_branch as $cur | .seg as $s

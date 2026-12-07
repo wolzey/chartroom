@@ -376,18 +376,31 @@ All the rules live in one file. **First match wins:**
       local, as `npx eslint .` does. A scoped package, a wrapper's name or a spec there cards
       as a package. (npm's own `-p` is `--parseable`.) Like `npx create-vite app`, these card
       at the prompt (`PermissionRequest`); `PreToolUse` gives them no opinion.
+    - npm also takes the package from the environment: `npm_config_package=<pkg> npx <bin>`
+      (in any case, as npm reads its config names) installs and runs `<pkg>` as `-p` does. So
+      a value set on the line is read as `-p <pkg>` is, whether it is a prefix, an assignment
+      or `export npm_config_package=<pkg>`: `npm_config_package=evil-pkg npx tsc` cards as
+      unlisted, and `npm_config_package=eslint npx eslint .` stays local. One set where its
+      value cannot be read (`read`, a `for` loop's variable, `printf -v`,
+      `npm_config_package="$P"`) cards.
     - deno and go fetch packages too. `deno run npm:<package>` is read as `npx <package>` is:
       `deno run -A npm:vite build` cards as unlisted, as `npx vite build` does, and
       `deno run -A npm:eslint .` stays local. `deno run` of a URL or a `jsr:` spec
       (`deno run -A https://host/x.ts`, or deno 2's `deno -A https://host/x.ts`, with no
       `run`) and `go run <module>@<version>`
       (`go run example.com/x/cmd@latest`) card as a package the policy does not list, and the
-      words past them are still read as a command. `deno run main.ts`, `go run .` and
+      words past them are still read as a command. After a `go run` flag that is in neither of
+      the policy's lists of go's flags (`-debug-trace <file>` is hidden), the next word may be
+      its value, so both words after it are read for the module
+      (`go run -debug-trace t example.com/x@latest`). `deno run main.ts`, `go run .` and
       `go run ./cmd/x` run the worktree's own code and stay local.
   - **A Python launcher that fetches a package** does the same: `uvx`, its long form
     `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
     (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local. A URL or git
-    spec there is a package too (`uvx git+https://host/r.git`).
+    spec there is a package too (`uvx git+https://host/r.git`). The package `--from` names
+    (`uvx --from <pkg> <bin>`, `uv tool run --from=<pkg> <bin>`) is read as `uvx <pkg>` reads
+    it, as `-p` is for npx: `uvx --from evil-pkg pytest` and
+    `uvx --from git+https://host/r.git pytest` card, and `uvx --from pytest pytest` stays local.
   - **A Python or Ruby runner** runs a program from the project's own environment: `uv run`,
     `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `hatch env run`, `rye run`, and
     `bundle exec` (or `bundler exec`, and bundler's own short forms `bundle e`, `ex` and `exe`).
@@ -506,8 +519,19 @@ All the rules live in one file. **First match wins:**
   environment on the line: `GIT_CONFIG_PARAMETERS`, the `GIT_CONFIG_COUNT`,
   `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` list, a config file named by
   `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG`, and `GIT_EXTERNAL_DIFF` (the
-  program `git diff` runs). Any command that sets one cards, whether it is a prefix, an
-  assignment, `env`, `export`, `declare`, `read`, `printf -v` or `${NAME:=...}`.
+  program `git diff` runs). A command that sets one by its name on the line cards: a prefix,
+  an assignment, `env`, any builtin that sets a variable it is given the name of (`export`,
+  `declare`, `typeset`, `local`, `readonly`, `read`, `printf -v`, `getopts`, `let`, `mapfile`,
+  `wait -p`, zsh's `print -v`, ...), a `for` or `select` loop's variable (which `set -a` exports),
+  a nameref to one (`declare -n r=GIT_CONFIG_PARAMETERS`) and `${NAME:=...}`. So does a command
+  that sets a variable whose name is an expansion the policy does not read, which may be any
+  of these, `GIT_DIR` or another: `export $V` or `export "$V"` (with `V=NAME=value`),
+  `declare "${P}NAME=..."`, `read "$N"`, `printf -v "$N"`, bash's `${!N:=...}` and zsh's
+  `${(P)N::=...}`. A line with one of these, or a loop over `GIT_DIR`, gets no grant either.
+  A config file the worker wrote and git finds by itself is not read: a nested repository's
+  own `.git/config` (`git -C sub status`), `HOME` or `XDG_CONFIG_HOME` pointed at the
+  worktree, or a file `source`d under `set -a`. Like the worktree's own code below, the
+  policy does not inspect files.
 - **What `local:bash` does allow: running the worktree's own code.** That covers `node x.js`,
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
