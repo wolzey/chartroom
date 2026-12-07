@@ -1004,6 +1004,17 @@ second_mate_record_xo_floor() { # <cursor-file>
   ' "${inputs[@]}" >"$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
 }
 
+# A client XO's gate round (lib/brain.sh gate_watch1), once committed (the client acked it, or it
+# printed nothing): its cursor counts for the floor as the home's own does, since the watch records
+# none for a .gate.* copy, which may never be acked. Only a round that committed a down or an off:
+# what a filtered stream passed over while the second mate was up is the second mate's to handle.
+second_mate_record_gate_floor() { # <committed cursor-file>
+  local sm
+  [[ -f "$1" ]] || return 0
+  sm="$(awk -F'\t' '$1 == "@sm" { s = $2 } END { print s }' "$1" 2>/dev/null)"
+  case "$sm" in down|off) second_mate_record_xo_floor "$1" ;; esac
+}
+
 # True when a persisted full-stream XO cursor has already taken over since the daemon last started
 # (so a fresh stream or recreated cursor must not spam [second-mate down] or replay outage wakes).
 second_mate_xo_already_down() {

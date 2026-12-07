@@ -256,7 +256,9 @@ are stable from 0.1.0.
   - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
     this, and the grace's start, on its own `@sm` line, so a client home's XO is told what it saw.
   - The fall-back stream no longer replays what a full-stream XO read in an earlier outage with no
-    start since: every rewind floors at `second-mate/xo-consumed.tsv`, as a fresh cursor's did.
+    start since: every rewind floors at `second-mate/xo-consumed.tsv`, as a fresh cursor's did. A
+    client home's XO counts too: the brain's gate records its round once the client acks it (or it
+    printed nothing), if that round committed a down or an off.
   - The fall-back stream no longer replays what was settled. It skips lines the filtered stream
     already printed (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards
     the second mate already handed the XO.

@@ -120,7 +120,7 @@ sm_is() { # <state> [note...]
   heartbeat 0
   wait "$w" || rc=$?
   [ "$rc" -eq 124 ]
-  ! grep -qF "[second-mate" "$out"
+  [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
   [ -s "$CHARTROOM_HOME/.watch-woke-at" ]
 }
 
@@ -496,32 +496,46 @@ sm_is() { # <state> [note...]
   [ "$status" -eq 124 ]
 }
 
-# A client home's XO gets its wakes through the brain's gate: `watch --once` on a private copy of
-# the home's cursor, committed only on the client's ack (lib/brain.sh). A round whose link drops
-# before the ack must leave nothing behind, so the next round gives the same wakes again.
-gate_round() { # <name>: one gate round on a fresh copy of the home's cursor (not committed)
-  cp "$CHARTROOM_HOME/.watch-cursor" "$BATS_TEST_TMPDIR/$1"
-  run cr watch --once --cursor "$BATS_TEST_TMPDIR/$1" --timeout 3
+# A client home's XO gets its wakes through the brain's gate (lib/brain.sh gate_watch1): a round is
+# `watch --once` on a copy of the home's cursor, .watch-cursor.gate.<pid>, committed only when the
+# client acks what it printed, or when it printed nothing. A round whose link drops before the ack
+# must leave nothing behind, so the next round gives the same wakes again. These rounds go through
+# that gate, as a client's do.
+gate_round() { # ack|drop: one round; what it printed in $output, its exit in $status
+  local h fifo="$BATS_TEST_TMPDIR/gate.in" out="$BATS_TEST_TMPDIR/gate.out" gpid w i
+  printf 'acme = %s\n' "$CHARTROOM_HOME" >"$BATS_TEST_TMPDIR/homes" # (this home, by name, on this machine)
+  h="$(jq -cn '{v: 1, verb: "watch1", home: "acme", client: {machine: "test"}, timeout: 3}')"
+  rm -f "$fifo" "$out"; mkfifo "$fifo"
+  "$CHARTROOM" brain gate <"$fifo" >"$out" 2>/dev/null 3>&- &
+  gpid=$!
+  exec {w}>"$fifo"
+  printf '%s\n' "$h" >&"$w"
+  # The client acks once it has the round's end; a link that drops closes without one.
+  for i in $(seq 1 200); do grep -q 'CRB end' "$out" 2>/dev/null && break; sleep 0.1; done
+  [[ "$1" != ack ]] || ( printf 'ack\n' >&"$w" ) 2>/dev/null || true # (a round that printed nothing has gone)
+  exec {w}>&-
+  status=0; wait "$gpid" || status=$?
+  output="$(cat "$out")"
 }
-gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <name>: the client acked it
 
 @test "a state wake from a gate round never acked is given again; once acked, the repeat is held back" {
   local id; id="$(quiet_task)"
   run cr watch --once --timeout 1
   printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
-  gate_round c1
+  gate_round drop
   [ "$status" -eq 0 ]
   [ "$(count "agent: out-of-usage")" -eq 1 ]
-  # The link dropped before the ack: c1 is never committed. The next round gives it again.
-  gate_round c2
+  # The link dropped before the ack: nothing committed, and the round's copy is gone. The next
+  # round gives it again.
+  [ "$(grep -c '^@said:' "$CHARTROOM_HOME/.watch-cursor")" -eq 0 ]
+  [ -z "$(find "$CHARTROOM_HOME" -maxdepth 1 -name '.watch-cursor.gate.*')" ]
+  gate_round ack
   [ "$status" -eq 0 ]
   [ "$(count "agent: out-of-usage")" -eq 1 ]
-  grep -q "^@said:$id"$'\t' "$BATS_TEST_TMPDIR/c2"
-  ! grep -q '^@said:' "$CHARTROOM_HOME/.watch-cursor"
-  gate_ack c2
+  grep -q "^@said:$id"$'\t' "$CHARTROOM_HOME/.watch-cursor"
   # Acked: the record committed with the cursor, so the same state again is held back.
   printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
-  gate_round c3
+  gate_round ack
   [ "$status" -eq 124 ]
   # Each cursor keeps its own record: a client's own cursor, from before, still gets the state.
   run cr watch --once --cursor "$BATS_TEST_TMPDIR/client" --timeout 1 # (made now, at the logs' end)
@@ -537,16 +551,15 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   local id es es2; id="$(quiet_task)"
   run cr watch --once --timeout 1
   es="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
-  gate_round c1
+  gate_round drop
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate $es]")" -eq 1 ]
-  gate_round c2
+  gate_round ack
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate $es]")" -eq 1 ]
   [ "$(cr second-mate escalations --json | jq --arg e "$es" '[.[] | select(.id == $e)] | length')" -eq 1 ]
-  gate_ack c2
   es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
-  gate_round c3
+  gate_round drop
   [ "$status" -eq 124 ]
   [ "$(open_es "$id" stuck)" = "[\"$es2\"]" ]
   # A round that gives one and holds back its repeat (acking the first), its link dropped before
@@ -554,11 +567,11 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   local id2 e1 e2; id2="$(quiet_task)"
   e1="$(escalate --task "$id2" --reason stuck --summary "the test machine has not been heard from for 3 min")"
   e2="$(escalate --task "$id2" --reason stuck --summary "the test machine has not been heard from for 5 min")"
-  gate_round c4
+  gate_round drop
   [ "$(count "[second-mate $e1]")" -eq 1 ]
   [ "$(count "$e2")" -eq 0 ]
   [ "$(open_es "$id2" stuck)" = "[\"$e2\"]" ]
-  gate_round c5
+  gate_round drop
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate $e2]")" -eq 1 ]
 }
@@ -567,15 +580,42 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   heartbeat 400; woke 7200
-  gate_round d1
+  gate_round drop
   [ "$(count "[second-mate down]")" -eq 1 ]
-  # The link dropped before the ack: the home's cursor still holds up, so the next round tells it.
-  gate_round d2
+  # The link dropped before the ack: the home's cursor still holds up, so the next round tells it;
+  # and nothing the round read counts as consumed.
+  sm_is up
+  [ ! -e "$CHARTROOM_HOME/second-mate/xo-consumed.tsv" ]
+  gate_round ack
   [ "$(count "[second-mate down]")" -eq 1 ]
-  gate_ack d2
   sm_is down
-  gate_round d3
+  gate_round ack
   [ "$(count "[second-mate down]")" -eq 0 ]
+}
+
+@test "a client XO's second outage with no restart between replays nothing it had in the first" {
+  fake_second_mate; heartbeat 0
+  local id; id="$(quiet_task)"
+  gate_round ack
+  [ "$status" -eq 124 ]
+  sm_is up
+  # A round committed while the second mate is up records nothing: that is the second mate's.
+  [ ! -e "$CHARTROOM_HOME/second-mate/xo-consumed.tsv" ]
+  heartbeat 400; woke 7200
+  gate_round ack
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  cr event "$id" decision "a question the client's XO had in the first outage" >/dev/null
+  gate_round ack
+  [ "$(count "a question the client's XO had in the first outage")" -eq 1 ]
+  # Its heartbeat resumes: no start, so nothing is reconciled.
+  heartbeat 0
+  gate_round ack
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  heartbeat 400
+  gate_round ack
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "a question the client's XO had in the first outage")" -eq 0 ]
 }
 
 @test "a stale escalation of an agent's error, for a task resumed or finished since, is acked and not given" {
