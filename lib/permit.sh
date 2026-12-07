@@ -726,7 +726,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       or ($p | test("^/(var|Users|home|private|private/var)$"; "i"))
       or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"; "i"))
       or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"; "i"))
-      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
+      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
       or ($p | test("/\\.git/(hooks|config|info)(/|$)"; "i"))
       or ($uh != "" and (($p | under_ci($uh + "/Library")) or ($p | under_ci($uh + "/bin")) or ($p | under_ci($uh + "/.local/bin"))))
       or ($pds | any(. as $d | $p | under_ci($d)));
@@ -751,8 +751,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$unreadable" ]]; then
     echo "$unreadable; escalate instead"; return 0
   fi
-  # A command behind a precommand wrapper or modifier (sudo, env, exec, command, builtin, nice,
-  # nohup, time, timeout, xargs, arch, script, flock, watch, parallel, noglob, stdbuf, ...):
+  # A command behind a precommand wrapper or modifier (sudo, doas, env, exec, command, builtin,
+  # nice, nohup, time, timeout, gtimeout, setsid, xargs, caffeinate, noglob, nocorrect, stdbuf):
   # what runs is the commander's to judge.
   local wrapped
   wrapped="$(jq -r '[.wrappers[]?] | first // empty' <<<"$v")"
@@ -907,7 +907,8 @@ permit_sync_files_json() { # <id>
 
 # Tell the worker the outcome of a card it is no longer waiting on.
 permit_tell_worker() { # <task id> <answer> <card json> <note> [by] [ruling]
-  local id="$1" ans="$2" card="$3" note="$4" by="${5:-commander}" ruling="${6:-}" desc pattern actor msg
+  local id="$1" ans="$2" card="$3" note="$4" by="${5:-commander}" ruling="${6:-}" desc pattern actor msg cid
+  cid="$(jq -r '.id' <<<"$card")"
   desc="$(jq -r '.desc' <<<"$card")"; pattern="$(jq -r '.pattern' <<<"$card")"
   case "$by" in
     second-mate) actor="The second mate${ruling:+ (under ruling $ruling)}" ;;
@@ -915,16 +916,28 @@ permit_tell_worker() { # <task id> <answer> <card json> <note> [by] [ruling]
     *) actor="The commander" ;;
   esac
   case "$ans" in
-    once) msg="$actor allowed $desc (permission card $(jq -r '.id' <<<"$card")). Run it again now; chartroom lets exactly that call through once." ;;
-    always) msg="$actor allowed $desc for the rest of this task (permission card $(jq -r '.id' <<<"$card")): chartroom now allows calls matching \`$pattern\`. Run it again now." ;;
-    deny) msg="$actor said no to $desc (permission card $(jq -r '.id' <<<"$card")). Do not retry it." ;;
+    once) msg="$actor allowed $desc (permission card $cid). Run it again now; chartroom lets exactly that call through once." ;;
+    always) msg="$actor allowed $desc for the rest of this task (permission card $cid): chartroom now allows calls matching \`$pattern\`. Run it again now." ;;
+    deny) msg="$actor said no to $desc (permission card $cid). Do not retry it." ;;
   esac
   [[ -n "$note" ]] && msg+=" Their note: $note"
   [[ -n "$(meta "$id" dispatched)" && -z "$(meta "$id" closed)" ]] || return 0
-  if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 && "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" =~ ^[0-9]+$ ]]; then
-    ( cmd_steer "$id" --by second-mate --if-unchanged "$CHARTROOM_SECOND_MATE_SNAP_OFF" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+  local tell_rc=0
+  if [[ "$by" == second-mate || "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
+    # The answer has already won permit_write_once (and any pre-approval is in place); deliver
+    # the tell without --if-unchanged so a busy worker that logged progress, policy-allowed
+    # calls, or another card after raising this retry card still hears the answer.
+    ( CR_PERMIT_TELL_INTERNAL=1 cmd_steer "$id" --by second-mate "$msg" >/dev/null 2>&1 ) || tell_rc=$?
+    if (( tell_rc != 0 )); then
+      log_event "$id" note "could not tell the worker about $cid; steer it: $msg"
+      if declare -F second_mate_emit_escalation >/dev/null 2>&1; then
+        ( CHARTROOM_SECOND_MATE_ACTION_FILE="" second_mate_emit_escalation --task "$id" --reason permit --ref "$cid" \
+          --summary "Answered $cid ($ans) for $desc, but could not deliver steer to the worker; steer it manually" ) >/dev/null 2>&1 ||
+          log_event "$id" blocked "[breaking] second-mate answered $cid ($ans) but could not tell the worker or escalate; steer it: $msg" >/dev/null 2>&1 || true
+      fi
+    fi
   else
-    ( cmd_steer "$id" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $(jq -r '.id' <<<"$card"); steer it: $msg"
+    ( cmd_steer "$id" "$msg" >/dev/null 2>&1 ) || log_event "$id" note "could not tell the worker about $cid; steer it: $msg"
   fi
 }
 

@@ -33,10 +33,9 @@ launch_codex() { # <id> <wt> <prompt> [resume-thread]
   if [[ -n "$thread" ]]; then args+=(resume "$thread" "$prompt"); else args+=("$prompt"); fi
   # Detached on purpose: the worker must outlive the XO's session.
   (second_mate_clear_env
-  CR_T="$d" CR_E="$(events_append_path "$id")" nohup bash -c 'codex "$@" </dev/null >>"$CR_T/codex.jsonl" 2>>"$CR_T/codex.err"; rc=$?
+  CR_T="$d" CR_E="$(events_append_path "$id")" spawn_detached "$d/pid.tmp" bash -c 'codex "$@" </dev/null >>"$CR_T/codex.jsonl" 2>>"$CR_T/codex.err"; rc=$?
     printf "%s exited: codex process ended (exit %s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >>"$CR_E"' \
-    _ "${args[@]}" >/dev/null 2>&1 &
-    echo $! >"$d/pid.tmp"; disown || true)
+    _ "${args[@]}" >/dev/null 2>&1 3>&-)
   local pid; pid="$(cat "$d/pid.tmp")"; rm -f "$d/pid.tmp"
   meta_set "$id" pid "$pid"
   if [[ -z "$thread" ]]; then
@@ -76,7 +75,7 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   # it once the stream ends on a `result` with nothing new for 3s, then ends claude.
   (cd "$wt" || exit 1
   second_mate_clear_env
-  CR_T="$d" CR_E="$(events_append_path "$id")" CR_CLAUDE="$b" nohup bash -c '
+  CR_T="$d" CR_E="$(events_append_path "$id")" CR_CLAUDE="$b" spawn_detached "$d/pid.tmp" bash -c '
     "$CR_CLAUDE" "$@" <"$CR_T/stdin.fifo" >>"$CR_T/claude.jsonl" 2>>"$CR_T/claude.err" &
     cpid=$!
     exec 9>"$CR_T/stdin.fifo"
@@ -101,8 +100,7 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
     jq -r "select(.type==\"result\") | .result // empty" "$CR_T/claude.jsonl" 2>/dev/null | tail -n 1 >"$CR_T/final.md"
     rm -f "$CR_T/stdin.fifo"
     printf "%s exited: claude process ended (exit %s%s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" "$why" >>"$CR_E"' \
-    _ "${args[@]}" >/dev/null 2>&1 &
-    echo $! >"$d/pid.tmp"; disown || true)
+    _ "${args[@]}" >/dev/null 2>&1 3>&-)
   local pid; pid="$(cat "$d/pid.tmp")"; rm -f "$d/pid.tmp"
   meta_set "$id" pid "$pid"
   echo "headless claude worker running (pid $pid, session $sid)"

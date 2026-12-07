@@ -103,8 +103,8 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   rc/profile files, `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
   agent-config/Library/secrets dirs, or chartroom-home paths outside the task's work roots —
   compared case-insensitively), unreadable lines/scripts, commands behind a precommand wrapper
-  (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `arch`, `flock`, `script`,
-  `watch`, `parallel`, `noglob`, `stdbuf`, ...), and any `outward`, `production` (including
+  (`sudo`, `doas`, `env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `timeout`,
+  `setsid`, `xargs`, `caffeinate`, `noglob`, `nocorrect`, `stdbuf`), and any `outward`, `production` (including
   production reads) or `flags` call not covered by an explicit structured ruling rule.
   `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
   cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
