@@ -248,13 +248,14 @@ are stable from 0.1.0.
   - `chartroom watch` wakes with `[second-mate down]` only once the service has stayed stopped or
     stale for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (new, 300; `0` takes a down at once, with no grace and no allowance for sleep, and leaves the rest of this list as it is). Until
     then the stream stays filtered, and a service back within that window picks up from its
-    committed cursor, so a restart wakes no one. Routine wakes wait up to the threshold before the
+    committed cursor, so a restart wakes no one. The grace counts from the last heartbeat, and a
+    stale heartbeat a clean stop takes away leaves it counting from the last one the watch read. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
     filter at once.
-  - The time the machine slept is not counted toward a down: every known sleep that began after
+  - The time the machine slept is not counted toward a down: the part of every known sleep after
     the service was last heard from (macOS `kern.sleeptime` to `kern.waketime`, each time a watch
-    reads them, or a clock jump a watch saw across its own wait, kept in `.watch-woke-at`), overlaps
-    once. A wake alone restarts nothing, so a Mac that dark-wakes every minute after a second or two
+    reads them, or a clock jump a watch saw across its own wait or its own start, kept in
+    `.watch-woke-at` and counted in the same round), overlaps once. A wake alone restarts nothing, so a Mac that dark-wakes every minute after a second or two
     asleep still gives one down for a dead service, and a two-second sleep after a long one does
     not take the long one's allowance away.
   - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
@@ -271,13 +272,14 @@ are stable from 0.1.0.
     revive, waiting window run out) or a second-mate escalation of a state (`stuck`, `blocked`),
     matching the last one the XO was given for the same task, with no other wake for the task and
     nothing new in its log since, is not given again. Its words are compared exactly but for ISO
-    times, durations and ages, and a prompt or a usage stop exactly, so a new prompt or a usage
+    times, durations and ages (a duration only as a word of its own, not inside a name like
+    `build 3d4e5f`), and a prompt or a usage stop exactly, so a new prompt or a usage
     stop resetting at another hour is news; a
     state the second mate logged from a probe (`note: probe:`) matches its note, and probe lines and
     the second mate's own nudges (with a Claude worker's echo of a delivered one) and card answers
     are not news; a held-back escalation is skipped, never acked, and takes the place of the open
     ones it repeats, which are acked, so one stays open per state, and `second-mate ack` of the
-    one the XO was shown acks it too. Another wake for the task, an escalation of any reason
+    one the XO was shown acks it too, as it does a repeat that comes after that ack. Another wake for the task, an escalation of any reason
     included, makes a state news again. Worker reports, turn ends, hc's own error wake, cards, escalations of a
     card, decision, review or verified done, breaking lines, the commander's words and relays are
     never held back; an agent's error the second mate escalates is `blocked`, and held back like

@@ -64,6 +64,17 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
+# The cursor's inode: each watch writes the cursor anew (a temp file moved over it) in its first round.
+cursor_ino() { ls -i "$CHARTROOM_HOME/.watch-cursor" 2>/dev/null | awk '{print $1}'; }
+first_round() { # <the inode before the watch started>: waits until it has done a round
+  local i
+  for i in $(seq 1 200); do [[ "$(cursor_ino)" != "$1" ]] && return 0; sleep 0.1; done
+  echo "the watch did no round in 20 s" >&2; return 1
+}
+beat_until_gone() { # <watch pid>: the service beats every second until that watch has exited
+  local i
+  for i in $(seq 1 25); do heartbeat 0; kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+}
 open_es() { cr second-mate escalations --json | jq -c --arg t "$1" --arg r "$2" '[.[] | select(.task == $t and .reason == $r) | .id]'; } # <task> <reason>
 # The second mate's state as a cursor holds it: its whole @sm line (watch_sm_line).
 sm_is() { # <state> [note...]
@@ -115,17 +126,17 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
-  "$CHARTROOM" watch --once --timeout 16 >"$out" 2>&1 3>&- &
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
+  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
   w=$!
-  sleep 3 # (a few rounds in, so the next round has one before it to measure from)
+  first_round "$ino" # (so the next round has one before it to measure from)
   # The machine sleeps 10 s (the watch stops); the service last beat just before.
   kill -STOP "$w"
   heartbeat 3
   sleep 10
   kill -CONT "$w"
   sleep 2
-  heartbeat 0
+  beat_until_gone "$w"
   wait "$w" || rc=$?
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
@@ -179,23 +190,64 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
-  "$CHARTROOM" watch --once --timeout 16 >"$out" 2>&1 3>&- &
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
+  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
   w=$!
-  sleep 3
+  first_round "$ino"
   # The machine sleeps 10 s (the watch stops; no kernel time); the service last beat just before.
   kill -STOP "$w"
-  heartbeat 3
+  heartbeat 1
   sleep 10
   kill -CONT "$w"
   sleep 1
-  # Then a dark wake after 2 s asleep, which the kernel records.
+  # Then a dark wake after 2 s asleep, which the kernel records; rounds go on a while before the
+  # service beats again.
   woke 0 2
-  sleep 1
-  heartbeat 0
+  sleep 3
+  beat_until_gone "$w"
   wait "$w" || rc=$?
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
+}
+
+@test "a clock jump whose estimated start comes before the last heartbeat counts its part after it" {
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
+  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
+  w=$!
+  first_round "$ino"
+  # The machine sleeps 12 s (the watch stops; no kernel times), and the service beats once 2 s in
+  # (a dark wake): the jump the watch measures, from when its wait would have ended, begins before it.
+  kill -STOP "$w"
+  sleep 2
+  heartbeat 0
+  sleep 10
+  kill -CONT "$w"
+  sleep 3
+  beat_until_gone "$w"
+  wait "$w" || rc=$?
+  [ "$rc" -eq 124 ]
+  [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
+}
+
+@test "a stale heartbeat removed while the watch waits keeps the grace dated from it" {
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=12
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  sm_is up
+  # The service wedged 9 s ago; a clean stop then takes its heartbeat away while the watch runs.
+  heartbeat 9
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
+  "$CHARTROOM" watch --once --timeout 10 >"$out" 2>&1 3>&- &
+  w=$!
+  first_round "$ino"
+  rm -f "$CHARTROOM_HOME/second-mate/heartbeat.json"
+  wait "$w" || rc=$?
+  [ "$rc" -eq 0 ]
+  [ "$(grep -cF -- "[second-mate down]" "$out")" -eq 1 ]
 }
 
 @test "a 6-minute outage gives one down and one back; the threshold is configurable; a daemon in another mode drops the filter at once" {
@@ -648,6 +700,43 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(open_es "$id" stuck)" = "[\"$e2\"]" ]
+}
+
+@test "a repeat that comes after the XO acked the state it was shown is acked too" {
+  fake_second_mate; heartbeat 0
+  local id e1 e2 e3; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  e1="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  run as_commander second-mate ack "$e1"
+  [ "$status" -eq 0 ]
+  e2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(open_es "$id" stuck)" = "[]" ]
+  e3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 26 min")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(open_es "$id" stuck)" = "[]" ]
+  # A new XO session is given neither.
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 2
+  [ "$(count "$e2")" -eq 0 ]
+  [ "$(count "$e3")" -eq 0 ]
+}
+
+@test "a duration is folded only as a word of its own: builds named alike are two states" {
+  fake_second_mate; heartbeat 0
+  local id e1 e2; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  e1="$(escalate --task "$id" --reason stuck --summary "build 3d4e5f has been stuck on the linker for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  e2="$(escalate --task "$id" --reason stuck --summary "build 7d4e5f has been stuck on the linker for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $e2]")" -eq 1 ]
 }
 
 @test "another escalation for the task makes a held-back state news again" {

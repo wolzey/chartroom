@@ -201,20 +201,26 @@ second_mate_note_sleep() { # <fell asleep> <woke>
   fi
   return 0
 }
-# How long the machine slept from <since> to <now> (epoch seconds), by what is known of it: every
-# known sleep that began at or after <since> and ended by <now>, overlaps counted once. A wake
-# with no sleep time before it has no length: a dark wake every minute or so (a Mac on a USB-C
-# event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
-second_mate_slept() { # <since> <now>
+# How long the machine slept from <since> to <now> (epoch seconds), by what is known of it: the
+# part of every known sleep (the record, and <more>: "<fell asleep> <woke>" lines the caller
+# measured itself) that falls between the two, overlaps counted once. (A clock jump's start is an
+# estimate, so one may begin a little before the heartbeat it follows: its part after counts.) A
+# wake with no sleep time before it has no length: a dark wake every minute or so (a Mac on a
+# USB-C event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
+second_mate_slept() { # <since> <now> [more]
   local s=0 w=0 k f
   k="$(sysctl -n kern.waketime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
   k="$(sysctl -n kern.sleeptime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && s="${BASH_REMATCH[1]}"
   if (( s > 0 && w > s )); then second_mate_note_sleep "$s" "$w"; fi
   f="$(second_mate_woke_file)"
-  if [[ ! -s "$f" ]]; then printf 0; return 0; fi
-  awk -v since="$1" -v now="$2" '
-    NF >= 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $1 + 0 >= since + 0 && $2 + 0 > $1 + 0 && $2 + 0 <= now + 0 {
-      n++; a[n] = $1 + 0; b[n] = $2 + 0
+  [[ -f "$f" ]] || f=/dev/null
+  { cat -- "$f" 2>/dev/null || true; printf '%s\n' "${3:-}"; } | awk -v since="$1" -v now="$2" '
+    NF >= 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      x = $1 + 0; y = $2 + 0
+      if (x < since + 0) x = since + 0
+      if (y > now + 0) y = now + 0
+      if (y <= x) next
+      n++; a[n] = x; b[n] = y
       for (i = n; i > 1 && a[i - 1] > a[i]; i--) { t = a[i]; a[i] = a[i - 1]; a[i - 1] = t; t = b[i]; b[i] = b[i - 1]; b[i - 1] = t }
     }
     END {
@@ -225,7 +231,7 @@ second_mate_slept() { # <since> <now>
       }
       if (n) sum += e - st
       print sum + 0
-    }' "$f" 2>/dev/null || printf 0
+    }' 2>/dev/null || printf 0
 }
 
 # ---------------------------------------------------------------- escalations (es-xxxx)
@@ -236,13 +242,13 @@ escalations_json() { # [--all]
   lines="$(mailbox_lines)" || exit 1
   jq -R -s -c --argjson all "$all" --arg re "$CR_ESCALATION_ID_RE" <<<"$lines" '
     [split("\n")[] | fromjson? | select(type == "object" and (.id | type) == "string")] as $recs
-    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: (.at // "")}) | from_entries) as $acks
+    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: {at: (.at // ""), by: (.by // null)}}) | from_entries) as $acks
     | [$recs[] | select(.kind == "escalation" and (.id | test($re)) and (.summary | type) == "string")
        | {id, at: (.at // null), task: (.task // null), project: (.project // null),
           reason: (.reason // "decision"), ref: (.ref // null), breaking: (.breaking == true),
           summary: (.summary | gsub("(?![\\n\\t])[[:cntrl:]]"; "")),
           recommended: (.recommended // null),
-          acked: ($acks[.id] != null), acked_at: ($acks[.id] // null)}
+          acked: ($acks[.id] != null), acked_at: ($acks[.id].at // null), acked_by: ($acks[.id].by // null)}
        | select($all or (.acked | not))]
     | sort_by(.at // "")'
 }
