@@ -354,6 +354,40 @@ STUB
   [ "$(cr second-mate escalations --json | jq '[.[] | select(.ref == "p-aa000001")] | length')" -eq 0 ]
 }
 
+@test "routing: an unreadable card confined to the task's places goes to judgment; one whose unread part may push still fast-escalates" {
+  local id rid stub="$BATS_TEST_TMPDIR/sm-judge.sh" marker="$BATS_TEST_TMPDIR/judged"
+  rid="$(cr rule add --topic scratch-work "Scratchpad probes and test runs are fine")"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+pid="\${CHARTROOM_SECOND_MATE_PERMIT_ID:-}"
+touch "$marker.\$pid"
+if [[ "\$CHARTROOM_SECOND_MATE_WAKE_KIND" == permit ]]; then
+  "\$CHARTROOM_BIN" permit answer "\$CHARTROOM_SECOND_MATE_TASK/\$pid" once --by second-mate --ruling "$rid" --note "scratchpad test run" >/dev/null
+fi
+echo '{"usage":{"input_tokens":10,"output_tokens":5},"total_cost_usd":0.0}'
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. Bats run into a fresh scratchpad file: judged (the stub answers it once under the ruling)
+  write_permit_card "$id" p-cc000001 "commander:elsewhere" "a command line the policy cannot read" \
+    'bats test/permit.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000001" and .action == "permit_once"'
+  [ -e "$marker.p-cc000001" ]
+  [ "$(cr permit show "$id/p-cc000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+
+  # 2. A push in the inline code the policy cannot read: handed to the XO, never judged
+  write_permit_card "$id" p-cc000002 "commander:elsewhere" "a command line the policy cannot read" \
+    'python3 -c "import os; os.system('"'"'git push origin main'"'"')" > /tmp/sm-scratch/out.txt'
+  wait_audit '.task == "'"$id"'" and .ref == "p-cc000002" and .tier == "fast-escalate"'
+  [ ! -e "$marker.p-cc000002" ]
+  handed_to_xo "$id" p-cc000002
+}
+
 @test "judgment outcomes: ruling-covered card, stall retry cap, done verify/bounce, cold-review Clean vs Rework" {
   local rid id stub="$BATS_TEST_TMPDIR/sm-judge.sh"
   # Plan Decision 2: a live standing prose ruling suffices for allowlisted commander:unlisted / commander:elsewhere cards (no rule permit needed).

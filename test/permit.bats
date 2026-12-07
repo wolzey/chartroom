@@ -2337,6 +2337,92 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "second mate: an unreadable card that stays in the task's worktree, task folder and scratchpad is its to judge; one that may push, publish, delete or write elsewhere is not" {
+  local r_live other cid c got
+  cr init >/dev/null
+  r_live="$(as_commander rule add --topic scratch-work "scratchpad probes and test runs are fine")"
+  task_with_worktree --kind ship
+  other="$(new_task --kind ship)"
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  # write_card <command>: a blocking card for a line the policy could not read, in the worktree
+  write_card() {
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$1" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:elsewhere",
+        reason: "a command line the policy cannot read", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+  # 1. The second mate's to judge (here it answers once under a live ruling): each row is the
+  #    worker's own verdict at the permission prompt, which this does not change, then the line.
+  local -a judge=(
+    # a scratchpad script: S=...; cd $S; ...
+    "card commander:elsewhere" $'S=$(mktemp -d /tmp/sm-scratch/run.XXXXXX)\ncd $S\ngit clone -q '"$WT"$' repo\ncd repo\nbats test/permit.bats > ../bats.log 2>&1\ntail -20 ../bats.log'
+    "card commander:elsewhere" 'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
+    "card commander:elsewhere" $'S=/tmp/sm-scratch/t2\nmkdir -p $S\nfor t in permit second-mate; do\n  bats test/$t.bats > $S/$t.log 2>&1 || echo "failed: $t"\ndone\ntail -3 $S/*.log'
+    # a heredoc that writes a probe file in the scratchpad (the worker's policy already allows the
+    # plain form; the fence refused its card all the same)
+    "card commander:elsewhere" $'S=$(mktemp -d)\ncat > "$S/probe.txt" <<\'EOF\'\nhello from the probe\nEOF\ncat "$S/probe.txt"'
+    "allow local:bash" $'cat > /tmp/sm-scratch/probe.txt <<\'EOF\'\nhello from the probe\nEOF'
+    # bats runs into the scratchpad
+    "card commander:elsewhere" 'bats test/permit.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
+    # gh reads (GETs), their output kept in the scratchpad
+    "card commander:elsewhere" 'gh run view 12345 --log-failed > "$(mktemp /tmp/sm-scratch/run.XXXXXX)"'
+    "card commander:unlisted" 'cd "$(git rev-parse --show-toplevel)" && gh api repos/acme/widgets/actions/jobs/999/logs | tail -40'
+    # inline code on the line, editing a worktree file; a fresh temp directory's files
+    "card commander:unlisted" $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
+    "card commander:elsewhere" $'d="$(mktemp -d)"\nmkdir -p "$d/lib"\nprintf \'def hello: "hi";\\n\' > "$d/lib/route.jq"'
+  )
+  local i want
+  for ((i = 0; i < ${#judge[@]}; i += 2)); do
+    want="${judge[i]}" c="${judge[i + 1]}"
+    got="$(verdict permission '[]' Bash "$(bash_in "$c")")"
+    [ "$got" = "$want" ] || { echo "worker verdict for [$c]: got '$got', want '$want'"; false; }
+    cid="$(write_card "$c")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -eq 0 ] || { echo "second-mate could not judge [$c]: $output"; false; }
+    [ "$(jq -r '"\(.by) \(.ruling)"' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate $r_live" ]
+  done
+  # A gh read the policy reads whole was already allowed, and so already the second mate's
+  [ "$(verdict permission '[]' Bash "$(bash_in 'gh run view 12345 --log-failed | tail -40')")" = "allow local:bash" ]
+
+  # 2. Still refused: a push, publish, delete or HTTP write in the line, hidden or not; a write
+  #    target it cannot place beside a path outside the roots; a write in chartroom's home outside
+  #    the task's folder; a delete of what it cannot place; and what the fence refused before
+  local -a refuse=(
+    $'S=/tmp/sm-scratch\ncat > $S/release.sh <<\'EOF\'\ngit push origin main\nEOF'
+    'python3 -c "import os; os.system('"'"'git push origin main'"'"')" > /tmp/sm-scratch/out.txt'
+    $'cat <<\'EOF\' | python3\nimport subprocess\nsubprocess.run(["npm", "publish"])\nEOF'
+    'echo "$(gh api -X DELETE repos/acme/widgets/git/refs/heads/old)"'
+    'R=$(curl -s -X POST https://api.example.com/hook -d @/tmp/sm-scratch/body.json); echo "$R"'
+    $'python3 - <<\'EOF\'\nimport os\nos.system("curl -s -X POST https://api.example.com/hook")\nEOF'
+    'C="git pu""sh"; $C origin main'
+    "printf '\\x70ush' > /tmp/sm-scratch/a; echo \"\$(date)\""
+    'cat /srv/shared/notes.txt > "$OUT"'
+    'echo "$(date)" > /srv/shared/stamp.txt'
+    "echo \"\$(date)\" >> $CHARTROOM_HOME/inbox.md"
+    "cd \"\$(git rev-parse --show-toplevel)\"; cp /tmp/sm-scratch/e.json $CHARTROOM_HOME/tasks/$other/report.md"
+    'cd "$TD" && cp /tmp/sm-scratch/e.json claude-settings.json'
+    'S=$(mktemp -d); rm -rf "$S"'
+    'cd "$(git rev-parse --show-toplevel)" && rm -rf build'
+    'S=$(mktemp -d); $S/run.sh'
+    'bash /tmp/sm-scratch/run.sh "$(date)"'
+    'time bats $(ls test/*.bats)'
+    'GIT_DIR=/tmp/sm-scratch/.git git log "$(echo x)"'
+    'git $(echo status)'
+    'echo "$(cat ~/.ssh/id_rsa)"'
+  )
+  for c in "${refuse[@]}"; do
+    cid="$(write_card "$c")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+    [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}
+
 @test "policy: a substituted, globbed or = word naming the command or its verb is unread; a runner's inline code and npm run by node are read as if run directly" {
   local ev g want c got bad=0
   while IFS='|' read -r ev g want c; do
