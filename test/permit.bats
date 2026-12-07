@@ -3007,6 +3007,10 @@ unread_card() {
     "names \$X/second-mate where" 'cd "$X"; cd second-mate; echo x > state'
     "names \$X/.claude where" 'cd "$X"; cd .claude; cd hooks; cp /tmp/sm-scratch/h guard.sh'
     "names \$X/meta.json where" 'cd "$X"; cat meta.json > /tmp/sm-scratch/m'
+    # (the worker's hook passes these three with no card today, a separate gap; carded, they stay refused)
+    "names \$(git rev-parse --git-common-dir)/hooks/pre-commit where" 'cp /tmp/sm-scratch/h "$(git rev-parse --git-common-dir)/hooks/pre-commit"'
+    "names \$(echo ~)/.aws/credentials where" 'cat "$(echo ~)/.aws/credentials"'
+    "names \$(dirname \$PWD)/permits/t/p-1.answer.json where" 'cp /tmp/sm-scratch/a "$(dirname "$PWD")/permits/t/p-1.answer.json"'
     # a delete of what it cannot place: rm and mv, and ln, cp and tar that unlink first; a link to a
     # place it cannot place; tar running a script
     "deletes or moves what the policy cannot place (ln \$T)" 'ln -sf /dev/null "$T"; echo $(date)'
