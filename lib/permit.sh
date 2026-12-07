@@ -753,6 +753,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
 
       my $flush_seg = sub {
         collect_seg_writes($seg_head, $seg_cwd, \@seg_args);
+        # Only an earlier command that could create or modify a repo/config (or any file redirect)
+        # marks `$had_real_cmd`; pure shell/dir/printing commands without redirects (`mkdir`, `rm`,
+        # `cd`, `echo`, assignments) cannot plant a `.git/config` or create a populated repo.
+        my $inert_cmd = ($seg_head eq "" || $seg_head =~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd|mkdir|rm|rmdir|ls|echo|printf|test|\[|\[\[)$/) ? 1 : 0;
         if ($in_git) {
           push @git_bases, $git_base;
           push @post_cmd_cands, $git_base if $had_real_cmd;
@@ -769,11 +773,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               }
             }
           }
-        } elsif ($seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd)$/) {
+        } elsif (!$inert_cmd) {
           push @post_cmd_cands, $seg_cwd if $had_real_cmd;
         }
-        $had_real_cmd = 1 if $seg_has_redir
-          || ($seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd)$/);
+        $had_real_cmd = 1 if $seg_has_redir || !$inert_cmd;
         $seg_cwd = $cur;
         $git_base = $cur;
         $seg_head = "";
