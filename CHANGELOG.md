@@ -245,7 +245,7 @@ are stable from 0.1.0.
   deploy or delete, no deleting program (`rm`, `rmdir`, `unlink`, `shred`, `truncate`, `rmtree`,
   ...), no HTTP write (a method, a data flag, curl's `-d`/`-F`/`-T`), no gh write and no other
   machine (`ssh`, `nc`, `socat`, `rsync`, `kubectl`, `terraform`, ...) anywhere on the line, read
-  or unread, even in a test file the line writes and runs, and have no place where the shell runs a value as code (an arithmetic, an array subscript or
+  or unread, even in a test file the line writes and runs (a heredoc or a printf format), and have no place where the shell runs a value as code (an arithmetic, an array subscript or
   substring offset holding a name (`${@:$n}` and `${a[@]:$n}` too), a `[[ ]]` comparison or `-v`
   test, `${!X}`, `read "$n"`, zsh's `read -t "$n"`, `read PATH`, `declare -i`, a prompt variable
   such as `PS4`, zsh's `${(e)X}`, bash's `${X@P}`, a
@@ -265,7 +265,7 @@ are stable from 0.1.0.
     inside too), the `cd` operands after a `cd` it cannot follow (`cd -` and `pushd` too) and the line's own variable values
     (`cd "$X"; cd permits; ...`, `cd "$(git rev-parse --git-common-dir)/hooks"`, `cd "$X"; cd .aws;
     cat credentials`, the home's own `.changed`); a climb from a place it cannot follow (`..`,
-    `$(dirname ...)`, `${X%/*}`, zsh's `:h`), which from the worktree reaches the other tasks'
+    `$(dirname ...)`, `${X%/*}`, a rewritten `$PWD`, zsh's `:h`), which from the worktree reaches the other tasks'
     worktrees and chartroom's home; a delete or unlink of what it cannot place through `ln -f`, `cp -f` or
     `tar --remove-files`/`--recursive-unlink`/`-U`; a link to a place it cannot place; and a `tar`
     option that runs a script.
