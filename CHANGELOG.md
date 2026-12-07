@@ -227,8 +227,9 @@ are stable from 0.1.0.
   mate's safe allowlist (or is a `gh` read) and every path the policy can place is inside the task's
   worktree, task folder or scratchpad (or is a plain read of a system directory). The card must
   also write nothing in chartroom's home outside the task's folder, and name no push, publish,
-  deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread. The
-  second mate answers it `once` under a live ruling or escalates it.
+  deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread, and
+  keep no code as data the shell could still run (a quoted or escaped `$(...)`, zsh's `${(e)X}`,
+  bash's `${X@P}`). The second mate answers it `once` under a live ruling or escalates it.
   - The rule is one predicate, `second_mate_may_judge` in `lib/permit.jq`. The fence reads it
     through its inspect output only, so the worker hook's allow, card and deny verdicts do not
     change.
