@@ -923,11 +923,13 @@ var AppModel = (function () {
   const USAGE_SKIP = ["review", "done", "closed", "failed"];
   function usageHit(r, now) { return !!r.hit_active && !(r.out_resets_at && Date.parse(r.out_resets_at) <= now); }
   // What makes two machines' readings "the same", as the CLI's table judges it: plan, account, status,
-  // state and each window's percentage. Not the reset times: one account's reset is read a second or,
-  // for an unused window, minutes apart on each machine, and the shared card shows the first's.
+  // state, whether a limit stop was cleared, and each window's percentage. Not the reset times: one
+  // account's reset is read a second or, for an unused window, minutes apart on each machine, and the
+  // shared card shows the first's. hit_state keeps a cleared stop from sharing a card with a machine
+  // that never had one.
   function usageSig(r) {
     const w = (r.windows || []).map((x) => [x.label, x.used_pct == null ? -1 : x.used_pct].join("|")).sort();
-    return JSON.stringify([r.status, r.state, r.plan || "", r.account || "", r.out_resets_at || "", w]);
+    return JSON.stringify([r.status, r.state, r.plan || "", r.account || "", r.out_resets_at || "", r.hit_state || "", w]);
   }
   function usageRows(state, nowMs) {
     const now = nowMs == null ? Date.now() : nowMs, best = {}, live = {};
