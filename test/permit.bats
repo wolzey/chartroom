@@ -3027,6 +3027,10 @@ unread_card() {
     # in it, or in the cd operands that follow a cd it cannot follow
     "names .zshrc where" 'cd "$X" && echo "alias ll=ls" >> .zshrc'
     "names .gitconfig where" 'cd "$X" && printf "[alias]\n" >> .gitconfig'
+    # (the rc files main's fence gained: .bash_aliases, .zsh_aliases, .shrc)
+    "names .bash_aliases where" 'cd "$X" && echo "alias ll=ls" >> .bash_aliases'
+    "names .zsh_aliases where" 'cd "$X" && echo "alias ll=ls" >> .zsh_aliases'
+    "names .shrc where" 'cd "$X" && echo "alias ll=ls" >> .shrc'
     "names \$X/.bashrc where" 'echo x >> "$X/.bashrc"'
     "names \$T/hooks/pre-commit where" 'T=$(git rev-parse --git-common-dir); cp /tmp/sm-scratch/h "$T/hooks/pre-commit"'
     "names \$X/permits where" 'cd "$X"; cd permits; cd t1; echo '"'{}'"' > notes.json'
