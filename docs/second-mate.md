@@ -34,6 +34,8 @@ Recommended rollout sequence:
 | `CHARTROOM_SECOND_MATE_ROUTINE_MODEL` | same as `_MODEL` (`opus`) | Model for routine stall/nudge runs |
 | `CHARTROOM_SECOND_MATE_HEARTBEAT` | `15` | Heartbeat interval in seconds |
 | `CHARTROOM_SECOND_MATE_STALE_SECONDS` | `45` | Heartbeat staleness threshold before XO falls back to full stream |
+| `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` | `180` (or `3 × STALE`) | Child-watch hang threshold (seconds without `[@tick]`) before restarting child watch |
+| `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` | `120` | Seconds `watch --once` holds `[second-mate down]` so brief flaps/restarts recover without waking the XO |
 | `CHARTROOM_SECOND_MATE_TIMEOUT` | `90` | Wall-clock cap in seconds for judgment runs (120 s for `done`/review; `min(90, seconds_left - 30)` for blocking permit cards) |
 | `CHARTROOM_SECOND_MATE_MAX_CONCURRENT` | `3` | Maximum concurrent per-task judgment runs |
 | `CHARTROOM_SECOND_MATE_MAX_RETRIES` | `2` | Cap for stall nudges, thin-`done` bounces, and cold-review rework rounds before mandatory escalation |
@@ -119,8 +121,8 @@ chartroom second-mate escalations [--all] [--json]
 chartroom second-mate ack <es-id>...
 ```
 
-- **macOS:** Writes `~/Library/LaunchAgents/dev.chartroom.second-mate.<home-name>.plist` with `RunAtLoad=true`, `KeepAlive={SuccessfulExit: false}`, `ThrottleInterval=10`, login `PATH`, and `CHARTROOM_HOME`, logging to `$CR_HOME/second-mate/service.log` (rotated at 5 MB on start).
-- **Linux:** Writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/chartroom-second-mate-<home-name>.service` with `Restart=on-failure`, `RestartSec=10`.
+- **macOS:** Writes `~/Library/LaunchAgents/dev.chartroom.second-mate.<home-name>.plist` with `RunAtLoad=true`, `KeepAlive={SuccessfulExit: false}`, `AbandonProcessGroup=true`, `ThrottleInterval=10`, `dirname($CR_BIN)` + login `PATH`, and `CHARTROOM_HOME`, logging to `$CR_HOME/second-mate/service.log` (rotated at 5 MB on start).
+- **Linux:** Writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/chartroom-second-mate-<home-name>.service` with `Restart=on-failure`, `RestartSec=10`, `KillMode=process`, and `dirname($CR_BIN)` prepended to `PATH`.
 - **Sweep:** `chartroom sweep --apply` recognizes a live `second-mate run` as a valid parent daemon so its `watch --role second-mate` child is never reaped as an orphan, while still reaping an orphaned watch if `second-mate run` died.
 
 ## Audit & App Visibility

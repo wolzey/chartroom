@@ -4846,12 +4846,26 @@ EOF
     printf '%s' "$p"
   }
 
-  # Review-22 P2-2: GIT_*, LD_*, DYLD_* prefixes in export / declare / set -a / inline forms are all refused.
+  # Review-22 P2-2 & Follow-up Review P2-1: GIT_*, LD_*, DYLD_*, HOME, XDG_CONFIG_HOME, PATH overrides
+  # via inline assignment, export, declare, printf -v, read, mapfile, readarray, and set -a / -o allexport are all refused.
   for c in \
     'GIT_EXTERNAL_DIFF=/var/tmp/evil.sh git diff' \
     'export GIT_EXTERNAL_DIFF=/var/tmp/evil.sh; git diff' \
     'export GIT_EXTERNAL_DIFF=/var/tmp/evil.sh && git diff' \
     'set -a; GIT_EXTERNAL_DIFF=/var/tmp/evil.sh; git diff' \
+    'set -a; printf -v GIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
+    'set -a; read -r GIT_EXTERNAL_DIFF </var/tmp/f; git diff' \
+    'set -o allexport; FOO=1; git diff' \
+    'set -ea; FOO=1; git diff' \
+    'printf -v PATH /var/tmp/evil; ls' \
+    'read -r PATH </var/tmp/p; ls' \
+    'printf -v HOME /var/tmp/evil; git diff' \
+    'mapfile -t PATH </var/tmp/p; ls' \
+    'readarray -t PATH </var/tmp/p; ls' \
+    'HOME=/var/tmp/evil git diff' \
+    'export HOME=/var/tmp/evil; git diff' \
+    'XDG_CONFIG_HOME=/var/tmp/evil git diff' \
+    'export XDG_CONFIG_HOME=/var/tmp/evil; git diff' \
     'declare -x GIT_SSH_COMMAND=/var/tmp/evil.sh; git status' \
     'export DYLD_INSERT_LIBRARIES=/var/tmp/x.dylib; ls' \
     'export LD_PRELOAD=/var/tmp/x.so; ls' \
@@ -4864,6 +4878,11 @@ EOF
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
+
+  # Positive control: plain git diff without env override remains eligible under the live ruling.
+  cid="$(write_fu_card commander:unlisted Bash '{"command":"git diff"}')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
 
   # Review-23 P3-3: ~/.bash_aliases (and ~/.zsh_aliases, ~/.shrc) are protected shell startup files.
   local rc_file

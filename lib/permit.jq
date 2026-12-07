@@ -2814,7 +2814,7 @@ def ruling_seg_match($p):
             or ($n >= 2
                 and ($p[1:] | any(inline_code_flag) | not)
                 and (($n >= 3 and $p[1] == "-m") or (.args | any(inline_code_flag) | not)))));
-def exec_env_var: "^((GIT|LD|DYLD)_[A-Za-z0-9_]*|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
+def exec_env_var: "^((GIT|LD|DYLD)_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|BASH_ENV|ENV|IFS|PATH|CDPATH)([+]?=|$)";
 # Network clients that stay forbidden to the second mate (must go to the XO).
 def sm_net_clients: ["curl","wget","http","https","xh","httpie","nc","ncat","socat","telnet","ftp","sftp","ssh","scp","rsync","tsh","rclone","s3cmd","azcopy"];
 # Explicit known-safe allowlist for second-mate commander:unlisted / commander:elsewhere Bash cards:
@@ -2881,8 +2881,11 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
                                           or (.env | any(test("^GIT_")))))) then
       "command overrides git config, alias or environment (GIT_*)"
     elif ($segs | any((.env | any(test(exec_env_var)))
-                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
-                          and (.args | any(test(exec_env_var)))))) then
+                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray"))
+                          and (.args | any(test(exec_env_var))))
+                      or (.head == "set" and (.args as $a
+                          | ($a | any(test("^(-[A-Za-z]*a|-oallexport)$")))
+                            or ([range(0; ($a | length) - 1) | select($a[.] == "-o" and $a[. + 1] == "allexport")] | length > 0))))) then
       "command overrides execution-altering environment variables"
     elif ($tw.exec_paths | any(under_any($wr) | not)) then
       "command invokes a script or binary outside the task's work roots"

@@ -3749,37 +3749,60 @@ FCR
   [ "$(wc -l <"$CHARTROOM_HOME/second-mate/audit.ndjson" | tr -d ' ')" -eq 4 ]
   [ ! -e "$CHARTROOM_HOME/second-mate/.committed.lock" ]
   [ ! -e "$CHARTROOM_HOME/second-mate/.audit.lock" ]
+
+  # 3. PR 66 Review P3-2: a stale lock pointing at PID 1 (another user's live process -> EPERM)
+  #    is treated as dead and taken over promptly without spinning.
+  ln -s 1 "$CHARTROOM_HOME/tasks/$id/.sm-state.lock"
+  run bash -c '
+    set -euo pipefail
+    CR_ROOT="'"$root"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    second_mate_state_bump "'"$id"'" done_bounces
+  '
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .done_bounces "$CHARTROOM_HOME/tasks/$id/second-mate-state.json")" -eq 7 ]
+  [ ! -e "$CHARTROOM_HOME/tasks/$id/.sm-state.lock" ]
 }
 
-@test "Follow-up 5 (Review-21 P3-4 / Review-22 P3-2): sandbox denies .env/secrets in Grep glob, Glob pattern, nested paths, and absolute Glob patterns" {
+@test "Follow-up 5 (Review-21 P3-4 / Review-22 P3-2 / PR 66 Review P3-1): sandbox denies dotfiles, secret globs, *.env reads, and mismatched chartroom binaries" {
   local id wt out
   id="$(make_dispatched_task)"
   wt="$(meta_of "$id" worktree)"
 
-  # Grep with glob targeting .env or secret files
-  for g in ".env" ".env*" "**/.env*" "*.pem" ".npmrc" "../*" "/etc/*"; do
+  # Grep with glob targeting dotfiles, .env variants, or secret files/globs
+  for g in ".env" ".env*" ".ENV*" ".e*" ".en?" ".[e]nv" "{.env,x}" "*env*" "**/.e*" "**/.env*" "*.pem" "*.pe?" "*.[p]em" ".npmrc" ".npm*" "id_*" "credentials.*" "../*" "/etc/*"; do
     out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
       <<<"$(jq -cn --arg p "$wt" --arg g "$g" '{tool_name:"Grep",tool_input:{path:$p,pattern:"SECRET",glob:$g}}')")"
     [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ] || { echo "Grep glob [$g] unexpectedly allowed: $out"; false; }
   done
 
-  # Glob with pattern targeting .env, secrets, or absolute/tilde paths
-  for pat in ".env*" "**/.env*" "*.pem" "credentials.json" "/etc/*" "~/foo"; do
+  # Glob with pattern targeting dotfiles, .env variants, secrets, or absolute/tilde paths
+  for pat in ".env*" ".e*" "**/.e*" "**/.env*" "*env*" "**/{.env,x}" "**/*.p?m" "**/id_*" "*.pem" "credentials.json" "/etc/*" "~/foo"; do
     out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
       <<<"$(jq -cn --arg p "$wt" --arg pat "$pat" '{tool_name:"Glob",tool_input:{path:$p,pattern:$pat}}')")"
     [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ] || { echo "Glob pattern [$pat] unexpectedly allowed: $out"; false; }
   done
 
-  # Read targeting nested/uppercase .env and other secret files inside worktree
-  for f in "$wt/sub/.env.local" "$wt/.ENV" "$wt/.npmrc" "$wt/certs/key.pem" "$wt/credentials.json"; do
+  # Read targeting nested/uppercase .env, *.env, .envrc, and other secret files inside worktree
+  for f in "$wt/config/prod.env" "$wt/.env.local" "$wt/secrets/.envrc" "$wt/sub/.env.local" "$wt/.ENV" "$wt/.npmrc" "$wt/certs/key.pem" "$wt/credentials.json"; do
     out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
       <<<"$(jq -cn --arg p "$f" '{tool_name:"Read",tool_input:{file_path:$p}}')")"
     [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ] || { echo "Read [$f] unexpectedly allowed: $out"; false; }
   done
 
-  # Positive controls: legitimate code reads and greps still allowed
+  # Positive controls: legitimate code reads, greps, and globs still allowed
   out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
     <<<"$(jq -cn --arg p "$wt" '{tool_name:"Grep",tool_input:{path:$p,pattern:"NODE_ENV",glob:"*.ts"}}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = allow ]
+  out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
+    <<<"$(jq -cn --arg p "$wt" '{tool_name:"Glob",tool_input:{path:$p,pattern:"**/*.sh"}}')")"
   [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = allow ]
   out="$(CHARTROOM_SECOND_MATE_TASK="$id" cr second-mate hook \
     <<<"$(jq -cn --arg p "$wt/src/env.ts" '{tool_name:"Read",tool_input:{file_path:$p}}')")"

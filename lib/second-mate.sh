@@ -72,13 +72,14 @@ second_mate_running_pid() {
 
 # Atomically take over a stale symlink lock (or legacy stale mkdir lock) without a check-then-rm
 # race: serializes stale-lock recovery under a kernel flock on second-mate/.reap.lock, re-verifies
-# the recorded owner is dead (ESRCH), and replaces the dead symlink in place with rename(2) so
-# the lock path never disappears during takeover. Returns 0 when <me> now owns <lock>.
+# the recorded owner is dead (any failed kill 0, covering ESRCH and EPERM for PID reuse by another
+# user), and replaces the dead symlink in place with rename(2) so the lock path never disappears
+# during takeover. Returns 0 when <me> now owns <lock>.
 second_mate_takeover_stale_lock() { # <lock-path> <me>
   local lock="$1" me="$2" reap_file
   mkdir -p "$(second_mate_dir)"
   reap_file="$(second_mate_dir)/.reap.lock"
-  perl -MFcntl=:flock -MErrno=ESRCH -e '
+  perl -MFcntl=:flock -e '
     use strict;
     my ($lock, $me, $reap) = @ARGV;
     open my $rfh, ">>", $reap or exit 1;
@@ -86,7 +87,7 @@ second_mate_takeover_stale_lock() { # <lock-path> <me>
     my $is_dead = sub {
       my ($p) = @_;
       return 0 unless defined $p && $p =~ /^[0-9]+$/;
-      return (kill(0, $p) == 0 && $! == ESRCH) ? 1 : 0;
+      return kill(0, $p) ? 0 : 1;
     };
     if (-l $lock) {
       my $cur = readlink($lock);
@@ -136,7 +137,6 @@ second_mate_symlink_lock_acquire() { # <lock-path> <me> [tries; default 200] [sl
         if second_mate_takeover_stale_lock "$lock" "$me"; then
           return 0
         fi
-        continue
       fi
     elif [[ -d "$lock" ]]; then
       owner="$(cat "$lock/pid" 2>/dev/null || true)"
@@ -144,7 +144,6 @@ second_mate_symlink_lock_acquire() { # <lock-path> <me> [tries; default 200] [sl
         if second_mate_takeover_stale_lock "$lock" "$me"; then
           return 0
         fi
-        continue
       fi
     fi
     sleep "$wait_s"
@@ -854,17 +853,38 @@ second_mate_hook_cmd() {
       path="$(jq -r '.tool_input.file_path // .tool_input.path // ""' <<<"$payload" 2>/dev/null || true)"
       [[ -n "$path" ]] || sm_hook_deny "second-mate sandbox: $tool requires an explicit path inside the task dir or worktree"
       [[ "$path" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in path"
-      sm_secret_target() {
+      sm_secret_path() {
         local s="${1,,}"
-        [[ "$s" =~ (^|/)(\.env([./*?]|$)|\*?\.env([./*?]|$)|\.npmrc(/|$)|\.netrc(/|$)|\.pypirc(/|$)|id_rsa([./]|$)|id_ed25519([./]|$)|credentials\.json$|[^/]*\.(pem|p12|pfx)$) ]] && return 0
+        [[ "$s" =~ (^|/)(\.env([./]|$)|\.envrc(/|$)|[^/]*\.env(/|$)|\.npmrc(/|$)|\.netrc(/|$)|\.pypirc(/|$)|id_rsa([./]|$)|id_ed25519([./]|$)|credentials\.[^/]+$|[^/]*\.(pem|p12|pfx|key)$) ]] && return 0
         [[ "$s" =~ (^|/)\.(ssh|aws|gnupg|kube)(/|$) ]] && return 0
+        return 1
+      }
+      sm_secret_glob() {
+        local g="${1,,}" seg ext
+        sm_secret_path "$g" && return 0
+        [[ "$g" == "**" || "$g" == *"/**" ]] && return 0
+        local -a segs=()
+        IFS=/ read -r -a segs <<<"$g"
+        for seg in "${segs[@]}"; do
+          [[ -z "$seg" || "$seg" == "**" ]] && continue
+          [[ "$seg" == .* || "$seg" == \?* || "$seg" == \[* || "$seg" == \{* ]] && return 0
+          [[ "$seg" == *",."* || "$seg" == *"{."* ]] && return 0
+          [[ "$seg" =~ (npmrc|netrc|pypirc|cred|secret|id_rsa|id_ed25519|^id_) ]] && return 0
+          if [[ "$seg" == *[\*\?\[\]\{\}]* ]]; then
+            [[ "$seg" == *env* ]] && return 0
+            [[ "$seg" == *.* ]] || return 0
+            ext="${seg##*.}"
+            [[ "$ext" =~ ^[a-z0-9_+-]+$ ]] || return 0
+            [[ "$ext" =~ ^(env|envrc|pem|p12|pfx|key)$ ]] && return 0
+          fi
+        done
         return 1
       }
       if [[ "$tool" == Glob ]]; then
         pattern="$(jq -r '.tool_input.pattern // ""' <<<"$payload" 2>/dev/null || true)"
         [[ "$pattern" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in Glob pattern"
         [[ "$pattern" != /* && "$pattern" != "~"* ]] || sm_hook_deny "second-mate sandbox: absolute or home-relative Glob pattern is not allowed"
-        if sm_secret_target "$pattern"; then
+        if sm_secret_glob "$pattern"; then
           sm_hook_deny "second-mate sandbox: globbing secret/env files is denied"
         fi
       elif [[ "$tool" == Grep ]]; then
@@ -872,7 +892,7 @@ second_mate_hook_cmd() {
         gglob="$(jq -r '.tool_input.glob // ""' <<<"$payload" 2>/dev/null || true)"
         [[ "$gglob" != *".."* ]] || sm_hook_deny "second-mate sandbox: '..' is not allowed in Grep glob"
         [[ "$gglob" != /* && "$gglob" != "~"* ]] || sm_hook_deny "second-mate sandbox: absolute or home-relative Grep glob is not allowed"
-        if [[ -n "$gglob" ]] && sm_secret_target "$gglob"; then
+        if [[ -n "$gglob" ]] && sm_secret_glob "$gglob"; then
           sm_hook_deny "second-mate sandbox: grepping secret/env files is denied"
         fi
         gtype="$(jq -r '.tool_input.type // ""' <<<"$payload" 2>/dev/null || true)"
@@ -885,7 +905,7 @@ second_mate_hook_cmd() {
       if [[ "$rpath" == "$permits" || "$rpath" == "$permits"/* ]]; then
         sm_hook_deny "second-mate sandbox: direct reads of permits/ are denied (use chartroom permit show)"
       fi
-      if sm_secret_target "$path" || sm_secret_target "$rpath"; then
+      if sm_secret_path "$path" || sm_secret_path "$rpath"; then
         sm_hook_deny "second-mate sandbox: reading secret/env files is denied"
       fi
       local ok=0 root rroot

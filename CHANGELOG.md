@@ -6,6 +6,14 @@ are stable from 0.1.0.
 
 ## [Unreleased]
 
+### Fixed
+- **Second mate Stage 2 follow-ups and flap mitigation:**
+  - Retry-card answers (`permit_tell_worker`) now reach busy workers without `--if-unchanged` preemption once `permit_write_once` wins, escalate to the XO if steer delivery fails, and routine policy-allowed calls no longer falsely abort normal `--if-unchanged` steers.
+  - Steered `command`/`headless` workers and `review_kick` cold-review launches spawn detached (`setsid` + double-fork), with `AbandonProcessGroup=true` (LaunchAgent) and `KillMode=process` (systemd) so service stops, timeouts, and watch restarts do not kill workers or in-flight cold reviews.
+  - Hardened the second-mate mechanical fence (`exec_env_var` covers `GIT_*`/`LD_*`/`DYLD_*`/`HOME`/`XDG_CONFIG_HOME` across `export`, `declare`, `printf -v`, `read`, `mapfile`, `readarray`, and `set -a`/`set -o allexport`; write-target protection includes `~/.bash_aliases`/`~/.zsh_aliases`/`~/.shrc`; sandbox hook denies dotfile/secret globs, `*.env` reads, and mismatched `chartroom` binaries on `PATH`).
+  - Replaced check-then-remove stale-lock recovery for symlink locks (`.sm-state.lock`, `.committed.lock`, `.audit.lock`, `.sm-lock`) with `flock`-serialized atomic `rename(2)` takeover (including reused PIDs owned by another user).
+  - Reduced loaded-host flapping: raised default `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` to `180` s (with mid-round `[@tick]` heartbeats) and added `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` (default `120` s) so `watch --once` holds transient `[second-mate down]` flaps that recover within ~2 min without double-waking the XO.
+
 ### Added
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
