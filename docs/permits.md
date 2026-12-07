@@ -106,6 +106,7 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   (`env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `xargs`, `arch`, `flock`, `script`,
   `watch`, `parallel`, `noglob`, `stdbuf`, ...), and any `outward`, `production` (including
   production reads) or `flags` call not covered by an explicit structured ruling rule.
+  One kind of card is answerable beyond that list. Take a Bash line the policy cannot fully read (a heredoc, `$(...)`, an unresolved `cd` or variable). If every path it can place stays in the task's worktree, task folder or scratchpad, it writes nothing in chartroom's home outside the task's folder, and no push, publish, deploy, delete, HTTP write or remote shell appears anywhere on it (read or unread), it is the second mate's to judge (`second_mate_may_judge` in `lib/permit.jq`; see [second-mate.md](second-mate.md)). The worker's own verdict for such a line is unchanged.
   `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
   cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
   Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always
