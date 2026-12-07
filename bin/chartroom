@@ -2524,6 +2524,15 @@ watch_sm_check() {
       [[ "${WATCH_SM_SINCE:-0}" -gt 0 ]] || WATCH_SM_SINCE=$now_s
       since=$WATCH_SM_SINCE
     fi
+    # (a sleep since this round began, before this check: this round's own jump, counted at once)
+    if (( ${WATCH_TOP:-0} > 0 )); then
+      local now_ms="${EPOCHREALTIME:-}"; now_ms="${now_ms//[!0-9]/}"
+      if [[ ${#now_ms} -gt 3 ]]; then now_ms=$((10#${now_ms:0:${#now_ms}-3})); else now_ms=$((now_s * 1000)); fi
+      if (( now_ms - WATCH_TOP > CR_SECOND_MATE_STALE * 1000 )); then
+        WATCH_JUMPS+=$'\n'"$((WATCH_TOP / 1000)) $((now_ms / 1000))"
+        second_mate_note_sleep "$((WATCH_TOP / 1000))" "$((now_ms / 1000))"
+      fi
+    fi
     # (only the time the machine was asleep is not counted: the part of every known sleep since the
     # service was last heard from, this watch's own clock jumps included; a wake alone restarts nothing)
     slept="$(second_mate_slept "$since" "$now_s" "${WATCH_JUMPS:-}")"

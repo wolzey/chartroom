@@ -138,6 +138,7 @@ sm_is() { # <state> [note...]
   sleep 2
   beat_until_gone "$w"
   wait "$w" || rc=$?
+  echo "rc=$rc"; cat "$out" # (shown if the test fails)
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
   [ -s "$CHARTROOM_HOME/.watch-woke-at" ]
@@ -206,6 +207,7 @@ sm_is() { # <state> [note...]
   sleep 3
   beat_until_gone "$w"
   wait "$w" || rc=$?
+  echo "rc=$rc"; cat "$out" # (shown if the test fails)
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
 }
@@ -229,6 +231,7 @@ sm_is() { # <state> [note...]
   sleep 3
   beat_until_gone "$w"
   wait "$w" || rc=$?
+  echo "rc=$rc"; cat "$out" # (shown if the test fails)
   [ "$rc" -eq 124 ]
   [ "$(grep -cF -- "[second-mate" "$out")" -eq 0 ]
 }
@@ -660,12 +663,13 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
   [ "$(count "[second-mate $b1]")" -eq 1 ]
   run as_commander second-mate ack "$b1"
   [ "$status" -eq 0 ]
-  # The same state again: held back, with the other state (a2) the last open one before it.
+  # The same state again: held back, with the other state (a2) the last open one before it, and
+  # acked, as the XO acked the one it repeats.
   b2="$(escalate --task "$id" --reason stuck --summary "the test machine has not been heard from for 19 min")"
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "$b2")" -eq 0 ]
-  [ "$(open_es "$id" stuck)" = "[\"$a2\",\"$b2\"]" ]
+  [ "$(open_es "$id" stuck)" = "[\"$a2\"]" ]
   # And the watch goes on giving what comes next.
   d="$(escalate --task "$id" --reason decision --summary "ship the importer tonight or wait for the DBA?")"
   run cr watch --once --timeout 3
