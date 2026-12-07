@@ -455,6 +455,27 @@ All the rules live in one file. **First match wins:**
     own script that holds it (`npx -c`, `mise exec -c`, `nix-shell --run`) is unread too.
   - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
     `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
+  - **npm config keys that run a command or shell** card `commander:elsewhere` on both hooks:
+    `npm_config_call` (any case npm accepts: `npm_config_call`, `NPM_CONFIG_CALL`, prefix, `env`,
+    `export`, `declare`, `for`, `${...:=}`), `script-shell`, `shell`, `git`, `init-module`,
+    `node-gyp`, `editor`, `userconfig`, `globalconfig`, and `node-options` when it carries a
+    code-loading flag (`-r`, `--require`, `--import`, `--loader`, `--experimental-loader`), an
+    expansion, or no visible value (harmless values like `--max-old-space-size=4096` stay local).
+    The CLI flags `--script-shell`, `--shell`, `--git`, `--init-module`, `--node-gyp` and
+    code-loading `--node-options` (including npm's unique long-option prefixes such as
+    `--script-s` and `--node-opt`) card the same way before `--`.
+  - **`go` `-exec` and `-toolexec`** (both `-flag` and `--flag`, space or `=value`, before `--`,
+    as well as `GOFLAGS` carrying `-exec`/`-toolexec` or an unreadable word before `--`) card
+    `commander:elsewhere` on both hooks. Ordinary `go run ./cmd/x` and `go test ./...` stay local.
+  - **A nested repository's git config.** Writing any nested `.git/config`, `.git/hooks/*`, or
+    `.git` pointer file cards `commander:controls` on both hooks. In addition, when a Bash `git`
+    or `hub` command targets another directory (`git -C sub`, `cd sub && git ...`, or a hook `cwd`
+    inside a subdirectory), `lib/permit.sh` inspects the target repository's `.git` config and
+    hooks on disk without invoking `git`; if a repository other than the worktree's own sets any
+    non-inert config key (such as `core.fsmonitor`, `core.hooksPath`, `core.pager`, `pager.*`,
+    `diff.external`, or `include.path`) or holds an active hook, the call cards
+    `commander:elsewhere` on both hooks. Ordinary `git status` in the worktree and `git -C sub log`
+    in a plain subdirectory or clean nested repo stay local.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
     is read as `npm publish`, and npm's own `node_modules/npm/bin/npx-cli.js` as `npx`, by its
     file name first (`node .../npx-cli.js --call '...'` is `npx --call '...'`).

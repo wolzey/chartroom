@@ -259,6 +259,29 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- Three live permission holes where a local-looking command ran another command with no card
+  (`lib/permit.jq`, `lib/permit.sh`, `docs/permits.md`):
+  - **`npm_config_call` and program-running npm config keys.** Setting `npm_config_call` (in any
+    case, as a prefix, via `env`, `export`, `declare`, `read`, `for`, or `${...:=}`) made `npx`
+    and `npm exec` run arbitrary shell commands with no card. That and other npm config keys that
+    run a command, shell, binary or preload module (`script-shell`, `shell`, `git`, `init-module`,
+    `node-gyp`, `editor`, `userconfig`, `globalconfig`, and `node-options` with `-r`/`--require`/
+    `--import`/`--loader`) now card `commander:elsewhere` on both hooks, as do the matching CLI
+    flags (`--script-shell`, `--shell`, `--git`, `--init-module`, `--node-gyp`, and code-loading
+    `--node-options`, including npm's unique prefixes). Harmless values like
+    `--node-options=--max-old-space-size=4096` and ordinary `npm exec jest` stay local.
+  - **`go` `-exec` and `-toolexec`.** `go run`, `go test` and `go build` with `-exec` or
+    `-toolexec` (single or double dash, space or `=value`, before or after packages in `go test`,
+    via `GOFLAGS`, or hidden behind a substitution/variable) now card `commander:elsewhere` on
+    both hooks. Ordinary `go run ./cmd/x` and `go test ./...` stay local.
+  - **A nested repository's git config.** Writing any nested `.git/config`, `.git/hooks/*`, or
+    `.git` pointer file now cards `commander:controls` on both hooks. For `git`/`hub` calls
+    targeting a directory other than the worktree root (`git -C sub`, `cd sub && git ...`, or a
+    `cwd` inside a subdirectory), `lib/permit.sh` inspects any nested or external repo's config
+    and hooks on disk without running `git` and cards `commander:elsewhere` if it sets any
+    non-inert key (`core.fsmonitor`, `core.hooksPath`, `core.pager`, `pager.*`, `diff.external`,
+    `include.path`, ...) or has active hooks. Ordinary `git status` in the worktree and
+    `git -C sub log` in a normal subdirectory or clean nested repo stay local.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare

@@ -145,13 +145,329 @@ permit_desc() { # <tool> <input json>
     else $t end' <<<"$2" 2>/dev/null || printf '%s' "$1"
 }
 
+# Inspect any nested (or external) git repository that a Bash git/hub command may enter, without
+# running git itself (which would execute core.fsmonitor, core.pager, diff.external, etc.).
+# Prints a short reason when a target repo outside the worktree's own .git has a non-inert config
+# key, an unreadable/unparseable config, or an active hook; prints nothing otherwise.
+permit_nested_git_config() { # <wt> <cwd> <cmd>
+  local wt="$1" cwd="$2" cmd="$3"
+  [[ -n "$cwd" ]] || cwd="$wt"
+  # Fast path: in the worktree itself with no directory-changing or git-dir token on the line, git
+  # only reads the worktree's own config.
+  if [[ "$cwd" == "$wt" ]] && [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(-C|(cd|pushd|--chdir|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|--prefix|--cwd|--directory|--dir)([^A-Za-z0-9_]|$)) ]]; then
+    return 0
+  fi
+  PERMIT_NG_WT="$wt" PERMIT_NG_CWD="$cwd" PERMIT_NG_CMD="$cmd" perl -MCwd=realpath -e '
+    use strict;
+    use warnings;
+    my $wt  = $ENV{PERMIT_NG_WT} // "";
+    my $cwd = $ENV{PERMIT_NG_CWD} // $wt;
+    my $cmd = $ENV{PERMIT_NG_CMD} // "";
+    my $home = $ENV{HOME} // "";
+
+    my %inert = map { $_ => 1 } qw(
+      core.repositoryformatversion core.filemode core.bare core.logallrefupdates
+      core.ignorecase core.precomposeunicode core.worktree core.symlinks
+      core.autocrlf core.safecrlf core.eol core.quotepath core.longpaths
+      core.protecthfs core.protectntfs core.fscache core.untrackedcache
+      core.splitindex core.sparsecheckout core.sparsecheckoutcone core.commitgraph
+      core.abbrev core.excludesfile
+      user.name user.email user.signingkey
+      init.defaultbranch
+      branch.remote branch.merge branch.rebase branch.description
+      branch.autosetupmerge branch.autosetuprebase branch.vscode-merge-base branch.gh-merge-base
+      remote.url remote.fetch remote.pushurl remote.tagopt remote.mirror remote.prune remote.prunetags
+      fetch.prune fetch.prunetags fetch.recursesubmodules
+      pull.rebase pull.ff
+      push.default push.autosetupremote
+      merge.ff merge.conflictstyle
+      rebase.autosquash rebase.autostash
+      status.showuntrackedfiles status.submodulesummary
+      log.date log.decorate log.abbrevcommit
+      format.pretty
+      extensions.objectformat extensions.refstorage
+      submodule.active submodule.url submodule.branch submodule.ignore submodule.recurse
+    );
+
+    sub norm_rel {
+      my ($base, $p) = @_;
+      return "" if !defined($p) || $p eq "";
+      if ($p eq "~") { $p = $home; }
+      elsif ($p =~ m{^~/(.*)$}) { $p = "$home/$1"; }
+      return $p if $p =~ m{^/};
+      return "$base/$p";
+    }
+
+    sub gitdir_of_root {
+      my ($dir) = @_;
+      if (-d "$dir/.git") {
+        my $r = realpath("$dir/.git");
+        return defined($r) ? $r : "__UNREADABLE__";
+      }
+      if (-f "$dir/.git") {
+        open my $fh, "<", "$dir/.git" or return "__UNREADABLE__";
+        my $line = <$fh>;
+        close $fh;
+        return undef unless defined($line) && $line =~ /^gitdir:\s*(.+?)\s*$/;
+        my $t = norm_rel($dir, $1);
+        my $r = realpath($t);
+        return defined($r) ? $r : "__UNREADABLE__";
+      }
+      if (-f "$dir/HEAD" && -f "$dir/config" && -d "$dir/objects") {
+        my $r = realpath($dir);
+        return defined($r) ? $r : "__UNREADABLE__";
+      }
+      return undef;
+    }
+
+    my $wt_real = ($wt ne "" && -d $wt) ? realpath($wt) : undef;
+    my $wt_gd   = defined($wt_real) ? gitdir_of_root($wt_real) : undef;
+
+    sub check_cfg_file {
+      my ($cfg) = @_;
+      return undef unless -e $cfg;
+      open my $fh, "<", $cfg or return "$cfg: unreadable";
+      my ($sec, $cont) = ("", 0);
+      while (my $line = <$fh>) {
+        $line =~ s/\r?\n$//;
+        if ($cont) {
+          $cont = ($line =~ /((?:^|[^\\])(?:\\\\)*)\\$/) ? 1 : 0;
+          next;
+        }
+        $line =~ s/^\s+//;
+        next if $line eq "" || $line =~ /^[#;]/;
+        while ($line =~ /^\[/) {
+          if ($line =~ s/^\[([A-Za-z0-9.-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*\]\s*//) {
+            $sec = lc($1);
+            $sec =~ s/\..*$//;
+          } else {
+            close $fh;
+            return "$cfg: unparseable section";
+          }
+        }
+        next if $line eq "" || $line =~ /^[#;]/;
+        if ($line =~ /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=|\s*$|\s*[#;])/) {
+          my $key = lc($1);
+          my $full = "$sec.$key";
+          unless ($inert{$full} || $sec eq "color" || $sec eq "advice") {
+            close $fh;
+            return "$cfg: $full";
+          }
+          $cont = ($line =~ /((?:^|[^\\])(?:\\\\)*)\\$/) ? 1 : 0;
+        } else {
+          close $fh;
+          return "$cfg: unparseable line";
+        }
+      }
+      close $fh;
+      return undef;
+    }
+
+    sub check_gitdir {
+      my ($gd) = @_;
+      return "unreadable gitdir" if $gd eq "__UNREADABLE__";
+      for my $cf ("$gd/config", "$gd/config.worktree") {
+        my $r = check_cfg_file($cf);
+        return $r if defined $r;
+      }
+      if (-f "$gd/commondir") {
+        if (open my $fh, "<", "$gd/commondir") {
+          my $c = <$fh>;
+          close $fh;
+          if (defined($c)) {
+            $c =~ s/^\s+|\s+$//g;
+            my $cd = realpath(norm_rel($gd, $c));
+            return "$gd/commondir: unreadable" unless defined $cd;
+            if (!defined($wt_gd) || $cd ne $wt_gd) {
+              my $r = check_cfg_file("$cd/config");
+              return $r if defined $r;
+            }
+          }
+        } else {
+          return "$gd/commondir: unreadable";
+        }
+      }
+      my $hooks = "$gd/hooks";
+      if (-l $hooks) { return "$hooks: symlink"; }
+      if (-d $hooks) {
+        opendir my $dh, $hooks or return "$hooks: unreadable";
+        while (my $e = readdir($dh)) {
+          next if $e eq "." || $e eq ".." || $e =~ /\.sample$/;
+          closedir $dh;
+          return "$hooks/$e";
+        }
+        closedir $dh;
+      }
+      return undef;
+    }
+
+    sub check_dir {
+      my ($d) = @_;
+      return undef if !defined($d) || $d eq "" || !-e $d;
+      if (-f $d) {
+        $d =~ s|/[^/]+$||;
+        $d = "/" if $d eq "";
+      }
+      my $p = realpath($d);
+      return undef unless defined $p;
+      while (1) {
+        return undef if defined($wt_real) && $p eq $wt_real;
+        my $gd = gitdir_of_root($p);
+        if (defined $gd) {
+          return undef if defined($wt_gd) && $gd eq $wt_gd;
+          return check_gitdir($gd);
+        }
+        last if $p eq "/";
+        $p =~ s|/[^/]+$||;
+        $p = "/" if $p eq "";
+      }
+      return undef;
+    }
+
+    sub tokenize {
+      my ($s) = @_;
+      my @toks;
+      while ($s =~ /\G(?:[ \t\r]+|(&&|\|\||[;|&()\n])|((?:[^\s;&|()\n'\''"\\]|\\.|'\''[^'\'']*'\''|"(?:[^"\\]|\\.)*")+)|(\S+))/gc) {
+        if (defined $1) { push @toks, $1; }
+        elsif (defined $2) { push @toks, $2; }
+        elsif (defined $3) { push @toks, $3; }
+      }
+      return @toks;
+    }
+
+    sub unq {
+      my ($t) = @_;
+      my $out = "";
+      while ($t =~ /\G(?:'\''([^'\'']*)'\''|"((?:[^"\\]|\\.)*)"|\\(.)|([^'\''"\\]+))/gcs) {
+        if (defined $1) { $out .= $1; }
+        elsif (defined $2) { my $x = $2; $x =~ s/\\(["\$`\\])/$1/g; $out .= $x; }
+        elsif (defined $3) { $out .= $3; }
+        else { $out .= $4; }
+      }
+      return $out;
+    }
+
+    my @cands = ($cwd);
+    my $unresolved = 0;
+    my %vars = (HOME => $home, PWD => $cwd);
+
+    sub expand_v {
+      my ($v) = @_;
+      $v =~ s/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/exists($vars{$1}) ? $vars{$1} : "\${$1}"/ge;
+      $v =~ s/\$([A-Za-z_][A-Za-z0-9_]*)/exists($vars{$1}) ? $vars{$1} : "\$$1"/ge;
+      return $v;
+    }
+
+    sub scan_cmd {
+      my ($text, $depth) = @_;
+      return if $depth > 4;
+      my @toks = tokenize($text);
+      my $cur = $cwd;
+      my $git_base = $cur;
+      for (my $i = 0; $i < @toks; $i++) {
+        my $raw = $toks[$i];
+        if ($raw =~ /^(?:&&|\|\||[;|&()\n])$/) {
+          $git_base = $cur;
+          next;
+        }
+        my $w = unq($raw);
+        if ($w =~ /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s && $1 ne "GIT_DIR" && $1 ne "GIT_WORK_TREE") {
+          my ($k, $v) = ($1, expand_v($2));
+          $vars{$k} = $v unless $v =~ /[\$`]/;
+          next;
+        }
+        if ($w eq "cd" || $w eq "pushd") {
+          my $j = $i + 1;
+          while ($j < @toks && $toks[$j] =~ /^-(?:[LPep@]+|-)$/) { $j++; }
+          if ($j < @toks && $toks[$j] !~ /^(?:&&|\|\||[;|&()\n])$/) {
+            my $d = expand_v(unq($toks[$j]));
+            if ($d =~ /[\$`*?\[]/) { $unresolved = 1; }
+            else {
+              my $r = norm_rel($cur, $d);
+              push @cands, $r, norm_rel($cwd, $d);
+              $cur = (-d $r) ? $r : $cwd; $git_base = $cur; $vars{PWD} = $cur;
+            }
+          }
+          next;
+        }
+        if ($w eq "-C" && $i + 1 < @toks) {
+          my $d = expand_v(unq($toks[++$i]));
+          if ($d =~ /[\$`*?\[]/) { $unresolved = 1; }
+          else {
+            my $r = norm_rel($git_base, $d);
+            push @cands, $r, norm_rel($cur, $d);
+            $git_base = $r;
+          }
+          next;
+        }
+        if ($w =~ /^-C(.+)$/) {
+          my $d = expand_v($1);
+          if ($d =~ /[\$`*?\[]/) { $unresolved = 1; }
+          else {
+            my $r = norm_rel($git_base, $d);
+            push @cands, $r, norm_rel($cur, $d);
+            $git_base = $r;
+          }
+          next;
+        }
+        if ($w =~ /^--(?:chdir|git-dir|work-tree|prefix|cwd|directory|dir)=(.+)$/ || $w =~ /^(?:GIT_DIR|GIT_WORK_TREE)=(.+)$/) {
+          my $d = expand_v($1);
+          if ($d =~ /[\$`*?\[]/) { $unresolved = 1; }
+          else { push @cands, norm_rel($cur, $d), norm_rel($git_base, $d); }
+          next;
+        }
+        if ($w =~ /^--(?:chdir|git-dir|work-tree|prefix|cwd|directory|dir)$/ && $i + 1 < @toks) {
+          my $d = expand_v(unq($toks[++$i]));
+          if ($d =~ /[\$`*?\[]/) { $unresolved = 1; }
+          else { push @cands, norm_rel($cur, $d), norm_rel($git_base, $d); }
+          next;
+        }
+        if ($raw =~ /^['\''"]/ && $w =~ /(?:^|[^A-Za-z0-9_-])(cd|pushd|-C|--chdir|--git-dir|GIT_DIR|git|hub)(?:[^A-Za-z0-9_]|$)/) {
+          scan_cmd($w, $depth + 1);
+        }
+      }
+    }
+
+    scan_cmd($cmd, 0);
+
+    my %seen;
+    for my $c (@cands) {
+      next if !defined($c) || $c eq "" || $seen{$c}++;
+      my $hit = check_dir($c);
+      if (defined $hit) { print $hit; exit 0; }
+    }
+
+    if ($unresolved && defined($wt_real)) {
+      my @q = ([$wt_real, 0]);
+      while (@q) {
+        my ($dir, $d) = @{shift @q};
+        next if $d >= 4;
+        opendir my $dh, $dir or next;
+        while (my $e = readdir($dh)) {
+          next if $e eq "." || $e eq ".." || $e eq "node_modules" || $e eq ".git";
+          my $sub = "$dir/$e";
+          next unless -d $sub && !-l $sub;
+          my $gd = gitdir_of_root($sub);
+          if (defined $gd && (!defined($wt_gd) || $gd ne $wt_gd)) {
+            my $hit = check_gitdir($gd);
+            if (defined $hit) { closedir $dh; print $hit; exit 0; }
+          } else {
+            push @q, [$sub, $d + 1];
+          }
+        }
+        closedir $dh;
+      }
+    }
+  '
+}
+
 # The policy's input for one hook payload (lib/permit.jq's header says what each field is). It runs
 # before every tool call of every worker, so it reads the payload and the task's record once each, and the
 # call's signature only when a pre-approval or an "always" record could need it.
 permit_query() { # <id> <event> <payload>
-  local id="$1" ev="$2" payload="$3" tool cmd cur="" wt branch sig="" pre="" pd
+  local id="$1" ev="$2" payload="$3" tool cmd pcwd="" cur="" wt branch sig="" pre="" pd nested_git=""
   pd="$(permit_tdir "$id")"
-  { IFS= read -r tool; IFS= read -r cmd; } < <(jq -r '(.tool_name // ""), ((.tool_input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$payload") || return 1
+  { IFS= read -r tool; IFS= read -r cmd; IFS= read -r pcwd; } < <(jq -r '(.tool_name // ""), ((.tool_input.command | strings) // "" | gsub("\n"; " ") | .[0:4000]), ((.cwd | strings) // "")' <<<"$payload") || return 1
   [[ -n "$tool" ]] || return 1
   meta_path "$id"; [[ -n "$META_PATH" ]] || return 1
   store_uid_of # STORE_DB: the database the home's records went into (the policy guards it)
@@ -160,6 +476,16 @@ permit_query() { # <id> <event> <payload>
   task_project="${project%/}"; task_project="${task_project##*/}"
   [[ -n "$review_of" ]] && is_review=true
   rr="$(permit_ruling_rules_json)"
+  # A nested (or external) repo's git config (core.fsmonitor, core.hooksPath, core.pager,
+  # diff.external, ...) runs a program on `git -C sub status` or `cd sub && git status` with no
+  # command-line flag. Inspect target repo configs on disk without invoking git.
+  if [[ "$tool" == Bash && ( "$cmd" =~ (^|[^A-Za-z0-9_-])(git|hub)([^A-Za-z0-9_-]|$) || ${#cmd} -ge 4000 || "$cmd" == *"\$'"* ) ]]; then
+    local full_cmd="$cmd"
+    if (( ${#cmd} >= 4000 )); then
+      full_cmd="$(jq -r '(.tool_input.command | strings) // ""' <<<"$payload" 2>/dev/null || printf '%s' "$cmd")"
+    fi
+    nested_git="$(permit_nested_git_config "$wt" "${pcwd:-$wt}" "$full_cmd" 2>/dev/null || true)"
+  fi
   # The worktree's branch, only when a grant (or a ruling-backed non-null grant) could need it; and what a push's grant measures against.
   if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
     cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
@@ -186,12 +512,14 @@ permit_query() { # <id> <event> <payload>
     --arg branch "$branch" --arg cur "$cur" --argjson grants "$(permit_grants_json "$id")" \
     --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
     --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
-    --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" '
+    --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" \
+    --arg nested_git "$nested_git" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
-     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}' <<<"$payload"
+     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules,
+     nested_git_config: (if $nested_git == "" then false else $nested_git end)}' <<<"$payload"
 }
 
 # The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,
