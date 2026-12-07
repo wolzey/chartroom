@@ -7,6 +7,7 @@ are stable from 0.1.0.
 ## [Unreleased]
 
 ### Fixed
+- A guest task on an enrolled node keeps its own folder. The card records the worker's worktree, task dir, scratch, and home. The second mate uses that pair only when it is one guest id under `*/chartroom/node/guests/<home>/{tasks,worktrees}/<id>` (the directory may sit under `.local/state`). Bare `~/.local` and `~/.local/bin` stay protected, and a ruling root of the guest folder is accepted.
 - **Second mate Stage 2 follow-ups and flap mitigation:**
   - Retry-card answers (`permit_tell_worker`) now reach busy workers without `--if-unchanged` preemption once `permit_write_once` wins, escalate to the XO if steer delivery fails, and routine policy-allowed calls no longer falsely abort normal `--if-unchanged` steers.
   - Steered `command`/`headless` workers and `review_kick` cold-review launches spawn detached (`setsid` + double-fork), with `AbandonProcessGroup=true` (LaunchAgent) and `KillMode=process` (systemd) so service stops, timeouts, and watch restarts do not kill workers or in-flight cold reviews.
@@ -15,6 +16,11 @@ are stable from 0.1.0.
   - Reduced loaded-host flapping: raised default `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` to `180` s (with mid-round `[@tick]` heartbeats) and added `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` (default `120` s) so `watch --once` holds transient `[second-mate down]` flaps that recover within ~2 min without double-waking the XO.
 
 ### Added
+- `push-branch` allows `--force-with-lease` and `--force-if-includes` on the task's own branches. `--force`, `-f`, `--tags`, `--mirror`, a `+` refspec, and a delete stay cards.
+- A read-only `gh api graphql` call, including a shorthand `{ ... }` query, is local. A mutation, `--input`, or `-X` stays outward.
+- `open-pr` covers a pull-request number from the task's record, a `--body-file` inside the task's read roots, and a `gh` call pinned to the task's own repository from a work root such as the task dir's `work` copy.
+- `comment-pr` covers POST comments and reviews, a PATCH of that pull request, and `resolveReviewThread` with an inline id or a bound variable. `open-pr` covers those REST writes and not `resolveReviewThread`.
+- `chartroom steer <id> --allow-merge <pr>:<sha>` mints a 15-minute single-use token so `gh pr merge <pr> --squash --match-head-commit <sha>` can pass once. Only the coordinator can mint it. The token syncs to a node and is consumed in place.
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
   - `status_rows` carries a cached `landed` flag (per-task `.landed.json`) for ship tasks in

@@ -66,6 +66,8 @@ def in_ci($xs): lc as $p | any($xs[]; lc == $p);
 
 def tmp_roots: ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 def work_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(select(. != null and . != ""));
+# Where a grant may read an input file (a body file, an @body). Not write targets.
+def read_roots($R): [$R.worktree, $R.task_dir, $R.scratch, $R.guest_task_dir, $R.agent_brain_dir] + tmp_roots | map(select(. != null and . != ""));
 def dev_roots: ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd"];
 
 def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-settings.json", $R.task_dir + "/launch.sh",
@@ -1794,6 +1796,54 @@ def gh_api_write_word: "^-[A-Za-z]*[fFX]|^--(field|raw-field|input|method)";
 # its words as written, any word with a $ or `).
 def gh_api_hidden:
   if .rargs != null and (.rargs | length) == (.args | length) then any(.rargs[]; exp_word) else any(.args[]; test("[$`]")) end;
+# A GraphQL document that only reads: an explicit query, or the shorthand `{ ... }`.
+# mutation and subscription are refused even inside a comment. The letters of a method
+# inside the document are not an HTTP method.
+def gh_graphql_query_ok:
+  (test("(?<![A-Za-z0-9_])(mutation|subscription)(?![A-Za-z0-9_])") | not)
+  and test("^\\s*(query(\\s+[A-Za-z_][A-Za-z0-9_]*)?(\\s*\\([^()]*\\))?\\s*)?\\{[\\s\\S]*\\}\\s*$");
+# gh api graphql whose only query field is a read, with variables, --jq or --silent and nothing
+# else: no -X, no --input, no @file. A mutation stays a write. Hidden words stay hidden.
+def gh_graphql_readonly:
+  if gh_api_hidden then false
+  else .args as $a
+    | if ($a[0] // "") != "api" or ($a[1] // "") != "graphql" then false
+      else
+        reduce range(0; $a | length) as $i ({ok: true, skip: false, nq: 0};
+          if (.ok | not) then .
+          elif .skip then .skip = false
+          else
+            $a[$i] as $w
+            | if ($w | IN("api", "graphql", "--silent")) then .
+              elif ($w | IN("-q", "--jq")) then
+                if ($a[$i + 1] // "") == "" then .ok = false else .skip = true end
+              elif ($w | startswith("--jq=")) then .
+              elif ($w | IN("-f", "-F", "--field", "--raw-field")) then
+                ($a[$i + 1] // "") as $v
+                | if $v == "" or ($v | test("@")) then .ok = false
+                  elif ($v | startswith("query=")) then
+                    if ($v | sub("^query="; "") | gh_graphql_query_ok) then .nq += 1 | .skip = true
+                    else .ok = false end
+                  else .skip = true end
+              elif ($w | test("^--(field|raw-field)=")) then
+                ($w | sub("^--(?:field|raw-field)="; "")) as $v
+                | if ($v | test("@")) then .ok = false
+                  elif ($v | startswith("query=")) then
+                    if ($v | sub("^query="; "") | gh_graphql_query_ok) then .nq += 1
+                    else .ok = false end
+                  else . end
+              elif ($w | test("^-[fF]")) then
+                ($w | sub("^-[fF]"; "")) as $v
+                | if $v == "" or ($v | test("@")) then .ok = false
+                  elif ($v | startswith("query=")) then
+                    if ($v | sub("^query="; "") | gh_graphql_query_ok) then .nq += 1
+                    else .ok = false end
+                  else . end
+              else .ok = false end
+          end)
+        | .ok and .nq == 1
+      end
+  end;
 # A line that may set a variable some way line_vars does not follow, from its read form and its
 # groups (<gs>): a group, subshell or compound command (if E=x is in a branch, E may be unset), a
 # builtin that assigns a name it is given or computes (read, export, printf -v, getopts, wait -p,
@@ -2166,6 +2216,7 @@ def seg_classes:
         elif $a0 == "auth" and (($a1 | test("^(token|login|refresh|setup-git|switch)$")) or ($line | test("--show-token"))) then {class: "secrets", kind: "gh auth"}
         # (a word the policy cannot read may be the method: --method "$(echo DELETE)")
         elif $a0 == "api" and ($s | gh_api_hidden) then {class: "outward", kind: "gh api with a word the policy cannot read"}
+        elif $a0 == "api" and ($s | gh_graphql_readonly) then empty
         elif $a0 == "api" and (($line | test("(^|[[:space:]])(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)"; "i")) or ($s.args | any(test(gh_api_write_word)))) then {class: "outward", kind: "gh api write"}
         else empty end else empty end),
       (if $s | pm_publishes then {class: "outward", kind: "\($h) \([$s | verb_at[] | $s.args[.] | select(. != null and test(publish_verbs))] + [$a0] | first)"} else empty end),
@@ -2250,8 +2301,50 @@ def positionals: reduce .[] as $w ({out: [], skip: false};
   else .out += [$w] end) | .out;
 # A repository flag, if any, names only the task's own repo: a grant never reaches another one.
 def own_repo_only($repo): gh_repos | all(repo_norm as $r | $r != "" and $r == ($repo // "" | repo_norm));
-# gh pr <verb> [<the task's branch>] on the task's own repo: no target means the current branch's PR.
-def gh_target_ok($b; $cur; $repo): (gh_words[2:] | positionals | first // "") as $t | own_repo_only($repo) and $b != "" and (($t == "" and $cur == $b) or $t == $b);
+# gh pr <verb> [<the task's branch or one of its PR numbers>] on the task's own repo.
+# No target means the current branch's PR. A number may carry a leading #.
+def gh_target_ok($b; $cur; $repo; $prs):
+  (gh_words[2:] | positionals | first // "") as $t
+  | own_repo_only($repo)
+    and ((($b != "") and (($t == "" and $cur == $b) or $t == $b))
+         or (($t | test("^#?[0-9]+$")) and ((($prs // []) | index($t | ltrimstr("#"))) != null)));
+# True when this gh call names a repository and every one of them is the task's own.
+def gh_repo_pinned($repo): (gh_repos | length) > 0 and own_repo_only($repo);
+# Body files of gh pr edit / gh pr create (-F, --body-file). Other verbs have none to check.
+def gh_body_files:
+  .args as $a
+  | [range(0; $a | length) as $i | $a[$i] as $w
+     | if ($w | IN("-F", "--body-file")) then ($a[$i + 1] // "")
+       elif ($w | startswith("--body-file=")) then ($w | sub("^--body-file="; ""))
+       elif ($w | test("^-F.")) then ($w | sub("^-F"; ""))
+       else empty end];
+def gh_body_files_ok($R):
+  if ((gh_words[1] // "") | IN("edit", "create") | not) then true
+  else (gh_body_files) as $fs
+    | $fs | all(. as $p
+        | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not)
+          and ($p | resolve($R.cwd // $R.worktree // "/"; $R.user_home) | under_any(read_roots($R))))
+  end;
+# Field values gh api was given (-f/-F/--field/--raw-field, glued or separate).
+def gh_field_vals:
+  .args as $a
+  | [range(0; $a | length) as $i | $a[$i] as $w
+     | if ($w | IN("-f", "-F", "--field", "--raw-field")) then ($a[$i + 1] // "")
+       elif ($w | test("^--(field|raw-field)=")) then ($w | sub("^--(?:field|raw-field)="; ""))
+       elif ($w | test("^-[fF]")) and ($w | IN("-f", "-F") | not) then ($w | sub("^-[fF]"; ""))
+       else empty end];
+# body=@file reads a file. It is allowed only inside the read roots, never @- or another @ upload.
+def gh_at_body_ok($R):
+  (gh_field_vals) as $fs
+  | if ($fs | any(test("@"))) | not then true
+    else $fs | all(
+      if test("@") | not then true
+      elif ((test("^body=@") | not) or test("^body=@-")) then false
+      else (sub("^body=@"; "")) as $p
+        | $p != "" and ($p | test("[$`]") | not)
+          and ($p | resolve($R.cwd // $R.worktree // "/"; $R.user_home) | under_any(read_roots($R)))
+      end)
+    end;
 
 # A branch the task may push with push-branch: its own, one stacked on it (<branch>-2, <branch>/part), or
 # any other it made, but never a shared one (main, master, develop, staging, production, trunk, release*,
@@ -2267,7 +2360,7 @@ def push_ok($R):
   .g.sargs as $a | ($R.current_branch // "") as $cur
   | [$a[] | select(startswith("-"))] as $flags | [$a[] | select(startswith("-") | not)] as $pos
   | ((.seg.args[0] // "") == "push") # nothing before the subcommand: no -C, -c, --git-dir
-    and ($flags | all(test("^(-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|-n|--dry-run|--no-verify|--progress)$")))
+    and ($flags | all(test("^(-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|-n|--dry-run|--no-verify|--progress)$|^--force-with-lease(=.+)?$|^--force-if-includes$")))
     and (($pos[0] // "origin") | test("^[A-Za-z0-9._-]+$"))
     and (if ($pos | length) < 2 then ($cur != "" and ($cur | branch_ok($R)))
          # each refspec: [<src>:]<dst>, never a force (+), a delete (:dst) or a pattern
@@ -2279,26 +2372,46 @@ def positionals_api: reduce .[] as $w ({out: [], skip: false};
   elif ($w | test("^(-X|--method|-f|-F|--field|--raw-field|--jq|-q|-H|--header|--input|-t|--template|--cache|-p|--preview|--hostname)$")) then .skip = true
   elif ($w | startswith("-")) then .
   else .out += [$w] end) | .out;
-# A reply on a review thread of one of the task's own pull requests, or a comment on its conversation: the
-# GitHub API, the task's repo, a PR its record names (events, report, links), POST, a body and nothing else.
+# A reply, a review comment, a review, or a PATCH of one of the task's own pull requests: the
+# GitHub API, the task's repo, a PR its record names, one method, a body and nothing else.
+# The exact pulls/<n> path is a PATCH and needs the method written out. The others are POST
+# (or gh's own default, when no method is written).
 def api_reply_ok($R):
-  (.args[1:]) as $a
+  . as $s | (.args[1:]) as $a
   | ($a | [range(0; length) as $i | select($a[$i] | test("^(-X|--method)$")) | $a[$i + 1] // ""] + [$a[] | select(startswith("--method=") or test("^-X.")) | sub("^(--method=|-X)"; "")]) as $methods
   | ($a | positionals_api) as $pos
-  | ($R.repo // "") as $repo | ($R.prs // []) as $prs
+  | ($R.repo // "" | ascii_downcase) as $repo | ($R.prs // []) as $prs
   | (($pos[0] // "") | ltrimstr("/") | ascii_downcase) as $p
-  # every binding above, none inside the `and` chain: jq versions differ on how far `X and Y as $v | Z` reaches
-  | ($methods | all(ascii_upcase == "POST")) and ($pos | length) == 1
-    and ($a | all(. == $pos[0] or test("^(-X|--method|POST|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=POST|-XPOST|--field=|--raw-field=|--jq=)") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
-    and ($repo != "")
-    and (((($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/comments/[0-9]+/replies$")) // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/issues/(?<n>[0-9]+)/comments$")) // null) as $m
-       | $m != null and $m.r == $repo and ($prs | index($m.n)) != null));
-# resolveReviewThread, on its own: a thread's id cannot be told from here, and resolving says nothing outward.
+  | (($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/comments/[0-9]+/replies$"))
+     // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/issues/(?<n>[0-9]+)/comments$"))
+     // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/comments$"))
+     // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/reviews$"))
+     // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)$"))
+     // null) as $m
+  | ($m != null) and $repo != "" and $m.r == $repo and (($prs | index($m.n)) != null) and ($pos | length) == 1
+    and (if ($p | test("/pulls/[0-9]+$")) then ($methods | length) > 0 and ($methods | all(ascii_upcase == "PATCH"))
+         else ($methods | all(ascii_upcase == "POST")) end)
+    and ($a | all(. == $pos[0] or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--field=|--raw-field=|--jq=)") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
+    and ($s | gh_at_body_ok($R));
+# resolveReviewThread, on its own: an inline thread id, or threadId:$var with that variable bound
+# by -f/-F/--field/--raw-field. Another mutation in the same document is not this.
+def api_resolve_query_ok:
+  test("^\\s*mutation(\\s+[A-Za-z_][A-Za-z0-9_]*)?(\\s*\\([^()]*\\))?\\s*\\{\\s*resolveReviewThread\\s*\\(\\s*input\\s*:\\s*\\{\\s*threadId\\s*:\\s*(\"[A-Za-z0-9_=+/-]+\"|[A-Za-z0-9_=+/-]+|\\$[A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\s*\\)\\s*\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*\\}\\s*$");
+def gh_field_bound($name):
+  gh_field_vals | any(. as $v | ($v | startswith($name + "=")) and ($v | sub("^[^=]*="; "") | test("^$|^@|[$`]") | not));
 def api_resolve_ok:
-  (.args[1:]) as $a
+  . as $s | (.args[1:]) as $a
   | ($a | positionals_api) == ["graphql"]
-    and ($a | all(. == "graphql" or test("^(-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^[.\\[]") or test("^query=")))
-    and ([$a[] | select(startswith("query="))] | length == 1 and (.[0] | sub("^query="; "") | test("^\\s*mutation\\s*[A-Za-z_]*\\s*\\{\\s*resolveReviewThread\\s*\\(\\s*input\\s*:\\s*\\{\\s*threadId\\s*:\\s*\"?[A-Za-z0-9_=+/-]+\"?\\s*\\}\\s*\\)\\s*\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*\\}\\s*$")));
+    and ($a | any(test("@")) | not)
+    and ($a | all(. == "graphql" or test("^(-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^--(jq|field|raw-field)=") or test("^-[fF]") or test("^[.\\[]") or test("^[A-Za-z_][A-Za-z0-9_]*=")))
+    and (
+      ([$a[] | select(startswith("query="))]
+       + [$a[] | select(test("^--(field|raw-field)=query=")) | sub("^--(?:field|raw-field)="; "")]
+       + [$a[] | select(test("^-[fF]query=")) | sub("^-[fF]"; "")]) as $qs
+      | ($qs | length) == 1 and ($qs[0] | sub("^query="; "") | api_resolve_query_ok)
+        and (($qs[0] | sub("^query="; "")) as $q
+             | [$q | match("threadId\\s*:\\s*\\$([A-Za-z_][A-Za-z0-9_]*)"; "g") | .captures[0].string] as $vars
+             | ($vars | unique | all(. as $n | $s | gh_field_bound($n)))));
 # A command's environment prefix that changes nothing a grant cares about: the ssh command git uses.
 def env_ok: (.env // []) | all(test("^GIT_SSH_COMMAND="));
 # A command that sets a variable that can point gh or git at another repository, host, account or
@@ -2327,15 +2440,20 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) or ($s.xargs // false) or ($s.ng // false) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
-    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo)) then "open-pr"
+    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "open-pr"
     elif $m.kind == "gh-pr-create" and ($grants | index("open-pr")) and ($s | own_repo_only($R.repo)) and $b != ""
          and (($s.args | join(" ")) as $l | if ($l | test("(^|[[:space:]])(-H|--head)([[:space:]=]|$)")) then ($l | test("(^|[[:space:]])(-H|--head)[[:space:]=]+" + ($b | esc) + "([[:space:]]|$)")) else $cur == $b end)
+         and ($s | gh_body_files_ok($R))
       then "open-pr"
     elif $m.kind == "gh-pr-merge" and ($grants | index("merge-auto")) and ($s.args | index("--auto")) and ($s.args | any(IN("--squash", "-s")))
-         and ($s.args | any(test("^(--admin|--merge|-m|--rebase|-r|--delete-branch|-d|--body|-b|--body-file|-F|--subject|-t)(=|$)")) | not) and ($s | gh_target_ok($b; $cur; $R.repo))
+         and ($s.args | any(test("^(--admin|--merge|-m|--rebase|-r|--delete-branch|-d|--body|-b|--body-file|-F|--subject|-t)(=|$)")) | not)
+         and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs))
+         and ((($s | gh_words)[2:] | positionals | first // "") | test("^#?[0-9]+$") | not)
       then "merge-auto"
-    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo)) then "comment-pr"
-    elif $m.kind == "gh api write" and ($grants | index("comment-pr")) and (($s | api_reply_ok($R)) or ($s | api_resolve_ok)) then "comment-pr"
+    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) then "comment-pr"
+    elif $m.kind == "gh api write" and ($s | api_reply_ok($R)) and (($grants | index("comment-pr")) or ($grants | index("open-pr")))
+      then (if ($grants | index("comment-pr")) then "comment-pr" else "open-pr" end)
+    elif $m.kind == "gh api write" and ($grants | index("comment-pr")) and ($s | api_resolve_ok) then "comment-pr"
     else null end;
 
 # ---------------------------------------------------------------- prod-read: calls that only read
@@ -2444,7 +2562,7 @@ def seg_readonly:
        | (($a0 | test("^(pr|issue|run|release|repo|workflow|search|status|label|cache|ruleset|project|gist)$")) and ($a1 | test("^(view|list|checks|diff|status|watch|download|ls)$")))
          # (api: no word that may set a field, an input or the method, which pflag reads in a
          # cluster or with its value glued on, -iX DELETE, -fquery=..., -XPUT: gh_api_write_word)
-         or ($a0 == "api" and (.args | any(test(gh_api_write_word)) | not) and (gh_api_hidden | not))
+         or ($a0 == "api" and (((.args | any(test(gh_api_write_word)) | not) and (gh_api_hidden | not)) or gh_graphql_readonly))
          or ($a0 == "auth" and $a1 == "status" and ((.args | join(" ")) | test("--show-token") | not))))
   and (.head != "chartroom" or ((.args[0] // "") | test("^(event|status|ls|show|peek|board|todo|version|help|resolve|doctor)$")))
   # (todo only lists: done, drop, keep and add tick, drop, keep or add the commander's asks)
@@ -2878,12 +2996,13 @@ def bash_local_wr($R; $covered; $wr):
         elif (($s.redirs | map(expand_vars($vars))) + ($s | seg_vars($vars; $wok; $sure) | ro_writes)
               | any(. as $p | ($p | test("[$`]")) or ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots)) | not))) then .ok = false
         elif $s.head == "" or $s.head == "export" then .
-        # A command a grant covers runs where the task works, from every directory it may run in:
-        # git and gh act on the repository there (push-branch, open-pr, merge-auto, comment-pr), so
-        # only in the task's worktree; a production read in the work roots. Then only the files it
-        # writes are still checked (curl -o).
+        # A command a grant covers runs where the task works, from every directory it may run in.
+        # git, and a gh call that does not name the task's own repository, only in the worktree.
+        # A gh call that passes -R/--repo for that repository may run anywhere in the work roots
+        # (the task dir's work copy). A production read runs in the work roots. Then only the
+        # files it writes are still checked (curl -o).
         elif any($covered[]; . == $s) then
-          (if (($s.head | IN("git", "gh")) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
+          (if (($s.head == "git" or ($s.head == "gh" and ($s | gh_repo_pinned($R.repo) | not))) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
            elif ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
           ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $s
@@ -3002,6 +3121,10 @@ def always_who($by):
 def ruling_has_forbidden($m):
   $m | any((.class | IN("secrets", "money", "controls", "production", "flags", "outward"))
            or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)));
+# A guest task or worktree on an enrolled node lives under ~/.local/state. That one directory
+# is the task's own files. The rest of .local, and every other dotted directory, stays unsafe.
+def guest_scope:
+  test("^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/(tasks|worktrees)/[a-z][a-z0-9_-]{0,31}(/|$)");
 def unsafe_root($R):
   . as $r | cr_home($R) as $ch
   | $r == "" or $r == "/" or $r == ($R.user_home // "")
@@ -3010,7 +3133,8 @@ def unsafe_root($R):
   or ($r | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"))
   or ($r | test("^/(var|Users|home|private|private/var)$"))
   or ($r | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"))
-  or ($r | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"))
+  or ($r | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config)(/|$)"))
+  or (($r | guest_scope | not) and ($r | test("/\\.local(/|$)")))
   or (($R.user_home // "") != "" and ($r | under($R.user_home + "/Library")));
 def safe_allow_roots($roots; $R):
   [$roots[]? | strings | select(. != "" and (contains("..") | not) and (test("[*?\\[]") | not))
@@ -3300,6 +3424,43 @@ def bash_tracked_writes($segs; $R):
      cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
      exec_paths: (.exec_paths | unique), outside_exec, unresolved_cwd};
 
+# A steer-minted merge: gh pr merge <pr> --squash --match-head-commit <sha>, optional
+# --delete-branch and -R of the task's own repo. Returns the token id, or null.
+# --force is not a prefix here: only the flags written below are accepted.
+def steer_merge_hit($R; $tokens):
+  . as $s
+  | if $s.head != "gh" then null
+    elif ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
+    else ($s.args) as $a
+      | reduce range(0; $a | length) as $i (
+          {ok: true, skip: false, pr: "", sha: "", squash: false, nsha: 0, npr: 0};
+          if (.ok | not) then .
+          elif .skip then .skip = false
+          else
+            $a[$i] as $w
+            | if ($w | IN("pr", "merge", "--squash")) then (if $w == "--squash" then .squash = true else . end)
+              elif $w == "--delete-branch" then .
+              elif $w == "--match-head-commit" then
+                ($a[$i + 1] // "") as $v
+                | if ($v | test("^[0-9a-fA-F]{7,40}$")) then .sha = ($v | ascii_downcase) | .nsha += 1 | .skip = true
+                  else .ok = false end
+              elif ($w | startswith("--match-head-commit=")) then
+                ($w | sub("^--match-head-commit="; "")) as $v
+                | if ($v | test("^[0-9a-fA-F]{7,40}$")) then .sha = ($v | ascii_downcase) | .nsha += 1
+                  else .ok = false end
+              elif ($w | IN("-R", "--repo")) then .skip = true
+              elif ($w | test("^(--repo=|-R.)")) then .
+              elif ($w | startswith("-")) then .ok = false
+              elif ($w | test("^[0-9]+$")) then .pr = $w | .npr += 1
+              else .ok = false end
+          end)
+      | if .ok and .squash and .nsha == 1 and .npr == 1 and (.pr != "") and ($s | own_repo_only($R.repo))
+        then . as $hit
+          | [($tokens // [])[] | select(type == "object" and .pr == $hit.pr and ((.sha // "") | ascii_downcase) == $hit.sha and ((.exp // 0) | tonumber) > now and ((.consumed // false) | not))]
+          | first // null | if . == null then null else .id end
+        else null end
+    end;
+
 # ---------------------------------------------------------------- the decision
 
 def decide:
@@ -3391,6 +3552,10 @@ def decide:
                 else {g: null} end] as $c
               | if ($c | all(.g != null)) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $prodread then cloud_reads($segs) else [] end))))
                   then {verdict: "allow", rule: "grant:\([$c[].g] | unique | join(","))", why: "the task's grant covers it"}
+                elif ($m | length) == 1 and $m[0].class == "outward" and $m[0].kind == "gh-pr-merge"
+                     and (($m[0].seg | steer_merge_hit($R; ($q.steer_tokens // []))) != null)
+                     and ($tool != "Bash" or ($q | bash_local($R; [$m[0].seg])))
+                  then {verdict: "allow", rule: "steer:\($m[0].seg | steer_merge_hit($R; ($q.steer_tokens // [])))", why: "a steer token covers this merge"}
                 else ([$m[] | select(.class != "outward")] + [$m[] | select(.class == "outward")] | first) as $f
                   | {verdict: "card", rule: "commander:\($f.class)", why: $f.kind}
                 end

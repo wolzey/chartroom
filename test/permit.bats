@@ -1162,13 +1162,17 @@ pv() {
 @test "grants: push-branch covers each branch the task pushes, never a shared one, its base or another task's; comment-pr covers replies on its own PRs" {
   P='["push-branch"]'
   for c in "git push origin cap/x-ab12" "git push -u origin cap/x-ab12-part2" "git push origin HEAD:refs/heads/cap/x-ab12/stack" "git push origin fix/login-copy" \
-           "git push origin HEAD:fix-the-header" "git push origin a:b c:d" "GIT_SSH_COMMAND='ssh -i k' git push origin cap/x-ab12"; do
+           "git push origin HEAD:fix-the-header" "git push origin a:b c:d" "GIT_SSH_COMMAND='ssh -i k' git push origin cap/x-ab12" \
+           "git push --force-with-lease origin cap/x-ab12" "git push --force-with-lease=refs/heads/cap/x-ab12 origin cap/x-ab12" \
+           "git push --force-if-includes origin cap/x-ab12"; do
     [ "$(pv "$P" "$c")" = "allow grant:push-branch" ] || { echo "not allowed: $c"; false; }
   done
   [ "$(pv "$P" "git push" "fix/login-copy")" = "allow grant:push-branch" ]
   for c in "git push origin main" "git push origin HEAD:master" "git push origin develop" "git push origin release/1.2" "git push origin staging" \
            "git push origin cap/other-cd34" "git push origin +fix/x" "git push origin :fix/x" "git push --force origin fix/x" "git push origin 'refs/heads/*'" \
-           "git push origin fix/x main" "NODE_OPTIONS=--require=./x.js git push origin cap/x-ab12" "git push --delete origin fix/x"; do
+           "git push origin fix/x main" "NODE_OPTIONS=--require=./x.js git push origin cap/x-ab12" "git push --delete origin fix/x" \
+           "git push -f origin cap/x-ab12" "git push --tags origin cap/x-ab12" "git push --mirror origin cap/x-ab12" \
+           "git push --force-with-lease origin main" "git push --force-with-lease="; do
     [ "$(pv "$P" "$c")" = "card commander:outward" ] || { echo "not a card: $c -> $(pv "$P" "$c")"; false; }
   done
   [ "$(pv "$P" "git push" "main")" = "card commander:outward" ]
@@ -1176,17 +1180,23 @@ pv() {
   C='["comment-pr"]'
   for c in "gh api repos/acme/proj/pulls/42/comments/987/replies -f body='Fixed in the next commit'" \
            "gh api -X POST repos/Acme/Proj/pulls/42/comments/987/replies -f body=ok" "gh api repos/acme/proj/issues/42/comments -f body=thanks" \
+           "gh api -X POST repos/acme/proj/pulls/42/comments -f body=hi" "gh api -X POST repos/acme/proj/pulls/42/reviews -f body=hi" \
+           "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x" \
            "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_kw1\"}) { thread { isResolved } } }'"; do
     [ "$(pv "$C" "$c")" = "allow grant:comment-pr" ] || { echo "not allowed: $c -> $(pv "$C" "$c")"; false; }
   done
   for c in "gh api repos/acme/proj/pulls/43/comments/987/replies -f body=x" "gh api repos/other/proj/pulls/42/comments/987/replies -f body=x" \
-           "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x" "gh api -X DELETE repos/acme/proj/pulls/42/comments/987" \
+           "gh api -X PATCH repos/acme/proj/pulls/43 -f body=x" "gh api -X DELETE repos/acme/proj/pulls/42/comments/987" \
            "gh api repos/acme/proj/pulls/42/comments/987/replies -f body=x -f commit_id=abc" "gh api repos/acme/proj/pulls/42/merge -X PUT" \
            "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'" \
            "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"a\"}) { thread { id } } mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"; do
     [ "$(pv "$C" "$c")" = "card commander:outward" ] || { echo "not a card: $c -> $(pv "$C" "$c")"; false; }
   done
   [ "$(pv '["push-branch"]' "gh api repos/acme/proj/pulls/42/comments/987/replies -f body=x")" = "card commander:outward" ]
+  # A number that is this task's PR is still not merge-auto: that grant is the branch, with --auto.
+  [ "$(pv '["merge-auto"]' "gh pr merge 42 --squash --auto")" = "card commander:outward" ]
+  [ "$(pv '["open-pr"]' "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x")" = "allow grant:open-pr" ]
+  [ "$(pv '["open-pr"]' "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_kw1\"}) { thread { isResolved } } }'")" = "card commander:outward" ]
 }
 
 @test "grants: a ship task gets push-branch, open-pr and comment-pr by default; --grant names its own; a scout gets none; the hook finds its PRs" {
@@ -5287,4 +5297,238 @@ EOF
   ' bash "$REPO_ROOT" "$CHARTROOM_HOME" "$dir"
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
+}
+
+# One verdict for a gh call whose cwd, repo and pull requests are not the pv fixture.
+editq() { # <grants json> <cwd> <command> <repo> <prs json>
+  jq -n --argjson g "$1" --arg cwd "$2" --arg c "$3" --arg repo "$4" --argjson prs "$5" \
+    '{event:"pre-tool", tool:"Bash", input:{command:$c}, sig:"s", cwd:$cwd,
+      roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/u/me", db:"/u/me/db"},
+      branch:"cap/x-ab12", current_branch:"cap/x-ab12", grants:$g, always:[], pre:null,
+      branch_prefix:"cap/", base_branch:"develop", repo:$repo, prs:$prs}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
+
+@test "grants: read-only graphql, body files, pinned gh, and a bound resolveReviewThread" {
+  local c ev got
+  for c in \
+    "gh api graphql -f query='query { viewer { login } }'" \
+    "gh api graphql -f query='{ viewer { login } }'" \
+    "gh api graphql -fquery='{ viewer { login } }'" \
+    "gh api graphql -f query='{ repository(owner: \"acme\", name: \"proj\") { pullRequest(number: 376) { reviewThreads(first: 1) { nodes { id } } } } }'" \
+    "gh api graphql -f query='{ repository(name: \"POST\") { id } }'" \
+    "gh api graphql -f query='{ mutationCount }'"; do
+    for ev in permission pre-tool; do
+      got="$(verdict "$ev" '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+      if [[ "$ev" == permission ]]; then
+        [ "$got" = "allow local:bash" ] || { echo "not local: $c -> $got"; false; }
+      else
+        [ "$got" = "none none" ] || { echo "not quiet: $c -> $got"; false; }
+      fi
+    done
+  done
+  for c in \
+    "gh api graphql -f query='mutation { x }'" \
+    "gh api graphql -f query='{ viewer { login } # mutation }'" \
+    "gh api graphql -X POST -f query='{ viewer { login } }'" \
+    "gh api graphql --input q.json" \
+    'gh api graphql -f query="$Q"' \
+    "gh api graphql -f query='{ viewer { login } }' -H Accept:application/json"; do
+    got="$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [ "$got" = "card commander:outward" ] || { echo "not a card: $c -> $got"; false; }
+  done
+  c="gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \$id}) { thread { isResolved } } }' -f id=PRRT_kw1"
+  [ "$(pv '["comment-pr"]' "$c")" = "allow grant:comment-pr" ]
+  [ "$(pv '["open-pr"]' "$c")" = "card commander:outward" ]
+  [ "$(pv '["comment-pr"]' "gh api -F body=@/tmp/scr/body.md repos/acme/proj/pulls/42/comments")" = "allow grant:comment-pr" ]
+  [ "$(pv '["comment-pr"]' "gh api -F body=@/etc/passwd repos/acme/proj/pulls/42/comments")" = "card commander:outward" ]
+  [ "$(pv '["comment-pr"]' "gh api -F body=@- repos/acme/proj/pulls/42/comments")" = "card commander:outward" ]
+  [ "$(editq '["open-pr"]' /h/tasks/x/work "gh pr edit 376 --repo org/repo --body-file /tmp/scr/body.md" org/repo '["376"]')" = "allow grant:open-pr" ]
+  [ "$(editq '["open-pr"]' /h/tasks/x/work "gh pr edit 377 --repo org/repo --body-file /tmp/scr/body.md" org/repo '["376"]')" = "card commander:outward" ]
+  [ "$(editq '["open-pr"]' /h/tasks/x/work "gh pr edit 376 --repo other/repo --body-file /tmp/scr/body.md" org/repo '["376"]')" = "card commander:outward" ]
+  [ "$(editq '["open-pr"]' /h/tasks/x/work "gh pr edit 376 --repo org/repo --body-file /etc/passwd" org/repo '["376"]')" = "card commander:outward" ]
+  [ "$(editq '["open-pr"]' /h/tasks/x/work "gh pr edit 376 --body-file /tmp/scr/body.md" org/repo '["376"]')" = "card commander:outward" ]
+}
+
+@test "guest task folders are task-local, and .local/bin stays protected" {
+  local gbase gwt gtd cmd got r f
+  gbase=/srv/node/.local/state/chartroom/node/guests/myhome
+  gwt="$gbase/worktrees/t1"
+  gtd="$gbase/tasks/t1"
+  got="$(jq -n --arg wt "$gwt" --arg td "$gtd" --arg c "mkdir -p $gtd/sub" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$wt,
+    roots:{worktree:$wt, task_dir:$td, scratch:"/tmp/scr", permits:"/h/permits", user_home:"/srv/node", db:""},
+    branch:"cap/t1", current_branch:"cap/t1", grants:[], always:[], pre:null}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+  [ "$got" = "allow local:bash" ] || { echo "guest mkdir not local: $got"; false; }
+  got="$(jq -n --arg c "mkdir -p /srv/node/.local/bin/evil" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:"/w/wt",
+    roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/srv/node", db:""},
+    branch:"cap/t1", current_branch:"cap/t1", grants:[], always:[], pre:null}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r .verdict)"
+  [ "$got" = card ]
+  got="$(jq -n --arg wt "$gwt" --arg td "$gtd" --arg c "mkdir -p /srv/node/.local/bin/evil" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:$wt,
+    roots:{worktree:$wt, task_dir:$td, scratch:"/tmp/scr", permits:"/h/permits", user_home:"/srv/node", db:""},
+    branch:"cap/t1", current_branch:"cap/t1", grants:[], always:[], pre:null}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r .verdict)"
+  [ "$got" = card ]
+
+  cr init >/dev/null
+  r="$(as_commander rule add --topic guest-files "node guest task files")"
+  run as_commander rule permit "$r" --root "$gtd"
+  [ "$status" -eq 0 ]
+  run as_commander rule permit "$r" --root /srv/node/.local
+  [ "$status" -ne 0 ]
+  run as_commander rule permit "$r" --root /srv/node/.local/bin
+  [ "$status" -ne 0 ]
+  run as_commander rule permit "$r" --root "$HOME/.local"
+  [ "$status" -ne 0 ]
+  task_with_worktree --kind ship
+  [ "$(hook pre-tool Write "$(jq -cn --arg p "$gtd/note.txt" '{file_path:$p, content:"ok"}')" | decision)" = allow ]
+  events "$id" | grep -q "by policy (ruling:$r)"
+  [ "$(hook pre-tool Bash "$(bash_in "mkdir -p $gtd/sub")" | decision)" = allow ]
+  [ "$(hook pre-tool Write "$(jq -cn --arg p /srv/node/.local/bin/evil '{file_path:$p, content:"no"}')" | decision)" = ask ]
+  # A hand-built root of .local/bin is dropped by the policy, so the write stays a card.
+  got="$(jq -n --arg r "$r" '{event:"permission",tool:"Write",input:{file_path:"/srv/node/.local/bin/evil", content:"no"},sig:"s",cwd:"/w/wt",
+    roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"", permits:"/h/permits", user_home:"/srv/node", db:""},
+    branch:"cap/t1", current_branch:"cap/t1", grants:[], always:[], pre:null,
+    ruling_rules:[{ruling:$r, match:{tool:"Write", task_kind:[], project:[], rule_class:null, allow_roots:["/srv/node/.local/bin"], cmd_words:[], grant:null}}]}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r .verdict)"
+  [ "$got" = card ]
+
+  # Inside this home, the guest pair is what lets the second mate see the folder as the task's.
+  # Without it, the same path is chartroom's home and stays refused.
+  local inbase inwt intd cid
+  inbase="$CHARTROOM_HOME/node/guests/myhome"
+  inwt="$inbase/worktrees/t1"
+  intd="$inbase/tasks/t1"
+  cmd="mkdir -p $intd/sub"
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  # Earlier allows raised no card, so the permits directory does not exist yet.
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$inwt" --arg td "$intd" --argjson now "$(date +%s)" \
+    '{id:$id, task:$task, created:($now|todate), created_epoch:$now, expires_epoch:($now+600),
+      event:"permission", blocking:true, tool:"Bash", input:{command:$cmd}, sig:"s",
+      desc:("Bash \""+$cmd+"\""), cwd:$wt, why:"", rule:"commander:elsewhere", reason:"", pattern:$cmd,
+      roots:{worktree:$wt, task_dir:$td, scratch:"/tmp/scr", user_home:"/srv/node", is_guest:true}}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r"
+  [ "$status" -eq 0 ] || { echo "guest pair refused: $output"; false; }
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --arg gwt "$inwt" --arg gtd "$intd" --argjson now "$(date +%s)" \
+    '{id:$id, task:$task, created:($now|todate), created_epoch:$now, expires_epoch:($now+600),
+      event:"permission", blocking:true, tool:"Bash", input:{command:$cmd}, sig:"s",
+      desc:("Bash \""+$cmd+"\""), cwd:$wt, why:"", rule:"commander:elsewhere", reason:"", pattern:$cmd,
+      roots:{worktree:$gwt, task_dir:$gtd, scratch:"/tmp/scr", user_home:"/srv/node", is_guest:false}}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  # A forged root of / is not the guest pair.
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id:$id, task:$task, created:($now|todate), created_epoch:$now, expires_epoch:($now+600),
+      event:"permission", blocking:true, tool:"Bash", input:{command:$cmd}, sig:"s",
+      desc:("Bash \""+$cmd+"\""), cwd:$wt, why:"", rule:"commander:elsewhere", reason:"", pattern:$cmd,
+      roots:{worktree:"/", task_dir:"/", scratch:"/", user_home:"/", is_guest:true}}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r"
+  [ "$status" -ne 0 ]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  # .local/bin stays refused on a real guest card.
+  cmd="mkdir -p /srv/node/.local/bin/evil"
+  cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$gwt" --arg td "$gtd" --argjson now "$(date +%s)" \
+    '{id:$id, task:$task, created:($now|todate), created_epoch:$now, expires_epoch:($now+600),
+      event:"permission", blocking:true, tool:"Bash", input:{command:$cmd}, sig:"s",
+      desc:("Bash \""+$cmd+"\""), cwd:$wt, why:"", rule:"commander:elsewhere", reason:"", pattern:$cmd,
+      roots:{worktree:$wt, task_dir:$td, scratch:"/tmp/scr", user_home:"/srv/node", is_guest:true}}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  run answer "$id/$cid" once --by second-mate --ruling "$r"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  # A real card records the worker's roots. A guest flag marks it even in this home.
+  # Hand-written cards are already in this directory, so wait for one this hook creates.
+  local known newc i
+  known="$(find "$CHARTROOM_HOME/permits/$id" -name 'p-*.json' ! -name '*.answer.json' ! -name '*.late.json' -exec basename {} \; | sort)"
+  payload Bash "$(bash_in 'git push origin HEAD')" | jq --arg s /tmp/scr '. + {scratchpad_dir:$s}' \
+    | CHARTROOM_GUEST=1 cr hook "$id" permission >"$BATS_TEST_TMPDIR/gout" &
+  newc=""
+  for i in $(seq 1 40); do
+    newc="$(find "$CHARTROOM_HOME/permits/$id" -name 'p-*.json' ! -name '*.answer.json' ! -name '*.late.json' -exec basename {} \; | sort | comm -13 <(printf '%s\n' "$known") - | head -n 1)"
+    [[ -n "$newc" ]] && break
+    sleep 0.25
+  done
+  [ -n "$newc" ]
+  f="$CHARTROOM_HOME/permits/$id/$newc"
+  jq -e --arg wt "$WT" --arg td "$CHARTROOM_HOME/tasks/$id" --arg s /tmp/scr --arg uh "$HOME" \
+    '.roots.worktree == $wt and .roots.task_dir == $td and .roots.scratch == $s and .roots.user_home == $uh and .roots.is_guest == true' "$f"
+  answer "${newc%.json}" deny >/dev/null
+  wait
+}
+
+@test "steer --allow-merge is a single-use merge of one commit, and only the coordinator mints it" {
+  local f exp out sha
+  task_with_worktree --backend command --command "$STUB {id}"
+  f="$CHARTROOM_HOME/tasks/$id/meta.json"
+  jq --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.dispatched = $t' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  run cr steer "$id" --allow-merge 42:abc1234
+  [ "$status" -eq 0 ]
+  [[ "$output" == minted\ merge\ token\ m-* ]]
+  events "$id" | grep -q "permit: minted steer token"
+  sha="$(printf '%s\n' "$output" | sed -n 's/^minted merge token \(m-[0-9a-f]\{8\}\).*/\1/p')"
+  [ -f "$CHARTROOM_HOME/permits/$id/tokens/$sha.json" ]
+  [ "$(jq -r '.pr + " " + .sha + " " + .id' "$CHARTROOM_HOME/permits/$id/tokens/$sha.json")" = "42 abc1234 $sha" ]
+  exp="$(jq -r .exp "$CHARTROOM_HOME/permits/$id/tokens/$sha.json")"
+  [ "$(( exp - $(date +%s) ))" -le 900 ]
+  [ "$(( exp - $(date +%s) ))" -gt 800 ]
+  run cr steer "$id" --allow-merge 42:abc1234 extra words
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"takes no message"* ]]
+  CHARTROOM_TASK="$id" run cr steer "$id" --allow-merge 7:abc1234
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only the coordinator"* ]]
+  [ ! -e "$CHARTROOM_HOME/permits/$id/tokens/m-"*7* ] || true
+  # no second token
+  [ "$(find "$CHARTROOM_HOME/permits/$id/tokens" -name 'm-*.json' | wc -l | tr -d ' ')" = 1 ]
+  CHARTROOM_SECOND_MATE=on CHARTROOM_SECOND_MATE_RUN=1 run cr steer "$id" --allow-merge 7:abcdef0
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only the coordinator"* ]]
+  [ "$(find "$CHARTROOM_HOME/permits/$id/tokens" -name 'm-*.json' | wc -l | tr -d ' ')" = 1 ]
+  run cr steer "$id" --allow-merge zz:abc1234
+  [ "$status" -ne 0 ]
+
+  out="$(hook permission Bash "$(bash_in 'gh pr merge 42 --squash --match-head-commit abc1234')")"
+  [ "$(decision <<<"$out")" = allow ]
+  events "$id" | grep -q "by steer token"
+  [ -f "$CHARTROOM_HOME/permits/$id/tokens/$sha.consumed" ]
+  [ -f "$CHARTROOM_HOME/permits/$id/tokens/$sha.json" ]
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 42 --squash --match-head-commit abc1234')")"
+  [ "$(decision <<<"$out")" = ask ]
+
+  # A second token: delete-branch passes once; -d, --admin, --auto and a mismatched sha do not.
+  # --by is a flag only while the second mate is on. It is not a second-mate run, so a coordinator may mint.
+  CHARTROOM_SECOND_MATE=on run cr steer "$id" --by commander --allow-merge 42:ABC1234
+  [ "$status" -eq 0 ]
+  local sha2; sha2="$(printf '%s\n' "$output" | sed -n 's/^minted merge token \(m-[0-9a-f]\{8\}\).*/\1/p')"
+  [ "$(jq -r .sha "$CHARTROOM_HOME/permits/$id/tokens/$sha2.json")" = abc1234 ]
+  out="$(hook permission Bash "$(bash_in 'gh pr merge 42 --squash --delete-branch --match-head-commit abc1234')")"
+  [ "$(decision <<<"$out")" = allow ]
+  [ -f "$CHARTROOM_HOME/permits/$id/tokens/$sha2.consumed" ]
+  run cr steer "$id" --allow-merge 42:def5678
+  [ "$status" -eq 0 ]
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 42 --squash -d --match-head-commit def5678')")"
+  [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 42 --squash --admin --match-head-commit def5678')")"
+  [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 42 --squash --auto --match-head-commit def5678')")"
+  [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 99 --squash --match-head-commit def5678')")"
+  [ "$(decision <<<"$out")" = ask ]
+  # expired
+  local old="$CHARTROOM_HOME/permits/$id/tokens/m-aabbccdd.json"
+  jq -n '{id:"m-aabbccdd", pr:"42", sha:"abc1234", exp:1, by:"xo", minted:"2020-01-01T00:00:00Z"}' >"$old"
+  out="$(hook pre-tool Bash "$(bash_in 'gh pr merge 42 --squash --match-head-commit abc1234')")"
+  [ "$(decision <<<"$out")" = ask ]
+  [ ! -e "$CHARTROOM_HOME/permits/$id/tokens/m-aabbccdd.consumed" ]
 }

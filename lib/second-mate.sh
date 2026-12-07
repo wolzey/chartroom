@@ -820,6 +820,9 @@ second_mate_fence() { # <cmd> [args...]
           --if-unchanged)
             [[ $# -ge 2 ]] || die "second-mate authority fence: 'steer --if-unchanged' requires a byte offset"
             has_if_unchanged=1; if_val="$2"; shift 2 ;;
+          --allow-merge)
+            # A merge token is the coordinator's. Refuse before the message and --if-unchanged checks.
+            die "steer: only the coordinator may mint a merge token" ;;
           --) shift; break ;;
           *) break ;;
         esac
