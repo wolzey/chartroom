@@ -666,6 +666,43 @@ EOF
   [[ "$(verdict permission '[]' Bash "$(jq -cn '{command: "sed -n '"'"':a$a\nta$a w /u/me/.zshrc'"'"' /tmp/scr/payload"}')")" == "card commander:elsewhere"* ]]
 }
 
+@test "read-only tools: tree's -L with glued digits, and a digit flag in yq's or fd's cluster (cold review 5)" {
+  local ev want c got bad=0
+  while IFS='|' read -r ev want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(verdict "$ev" '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want' ($ev), got '$got': $c"; bad=1; }
+  done <<'EOF'
+# P1-1: tree's -L takes the digits glued to it, so in -L1o FILE the -o file is FILE, the next word
+permission|card commander:elsewhere|tree -L1o /u/me/.zshrc .
+permission|card commander:elsewhere|tree -dL1o /u/me/.zshrc d
+permission|card commander:elsewhere|tree -L10o /u/me/.zshrc d
+permission|card commander:elsewhere|tree -PL1o x /u/me/.zshrc .
+pre-tool|card commander:elsewhere|tree -L1o /u/me/.zshrc .
+pre-tool|card commander:elsewhere|tree -PL1o x /u/me/.zshrc .
+# (in the worktree, and with no -o, it stays a read)
+permission|allow local:bash|tree -L1o /w/wt/out.txt .
+permission|allow local:bash|tree -L1o out.txt .
+permission|allow local:bash|tree -L2 /u/me
+# P1-2: a digit flag (yq -0, fd -1) before i, s, x or X in a cluster
+permission|card commander:elsewhere|yq -0i '.a = 1' /u/me/.config/gh/hosts.yml
+permission|card commander:elsewhere|yq -P0i '.a = 1' /u/me/.config/gh/hosts.yml
+permission|card commander:elsewhere|yq -0s '"/u/me/.config/gh/hosts"' x.yml
+permission|card commander:elsewhere|fd -1x rm . /u/me/x
+permission|card commander:elsewhere|fd -H1x rm '^\.zshrc$' /u/me
+permission|card commander:elsewhere|fd -1X rm . /u/me/x
+pre-tool|card commander:elsewhere|yq -0i '.a = 1' /u/me/.config/gh/hosts.yml
+pre-tool|card commander:elsewhere|yq -0s '"/u/me/.config/gh/hosts"' x.yml
+pre-tool|card commander:elsewhere|fd -1x rm . /u/me/x
+# (reads with the digit flag stay reads)
+permission|allow local:bash|yq -0i '.a = 1' /w/wt/x.yml
+permission|allow local:bash|yq -0 '.a' /u/me/x.yml
+permission|allow local:bash|fd -1 foo /u/me
+permission|allow local:bash|fd -H1 foo .
+EOF
+  [ "$bad" -eq 0 ]
+}
+
 @test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
   local want c got bad=0
   while IFS='|' read -r want c; do

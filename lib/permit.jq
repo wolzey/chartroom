@@ -2202,11 +2202,11 @@ def git_readonly:
 def find_writes: "^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$";
 # sed editing in place: -i (in a cluster too), macOS's -I, and --in-place or any prefix getopt
 # takes for it (--in, --i).
-def sed_in_place: "^-[a-zA-Z]*[iI]|^--i(n(-(p(l(a(c(e)?)?)?)?)?)?)?(=|$)";
+def sed_in_place: "^-[a-zA-Z0-9]*[iI]|^--i(n(-(p(l(a(c(e)?)?)?)?)?)?)?(=|$)";
 def seg_readonly:
   .head as $h | (ro_heads | index($h)) != null
   and (.head != "find" or (.args | any(test(find_writes)) | not))
-  and (.head != "fd" or (.args | any(test("^-[A-Za-z]*[xX]|^--exec")) | not))
+  and (.head != "fd" or (.args | any(test("^-[A-Za-z0-9]*[xX]|^--exec")) | not))
   and (.head != "sed" or (.args | any(test(sed_in_place)) | not))
   and (((.head | IN("awk", "gawk")) | not) or (.args | any(test("inplace|system")) | not))
   and (.head != "git" or git_readonly)
@@ -2347,7 +2347,8 @@ def ro_writes_named:
     elif $h == "tree" then
       # Each letter of a cluster that takes a value takes the next word not yet taken (-oL f 2), and
       # a long option that takes one, without its =, the next word (--charset -L: -L is the charset;
-      # tree reads the name from the start of the word, so --charsetX is --charset too).
+      # tree reads the name from the start of the word, so --charsetX is --charset too). -L takes
+      # digits glued to it and then no word, and the cluster goes on after them (-L1o f: f is -o's).
       reduce range(0; $a | length) as $i ({skip: 0, end: false, out: []};
         $a[$i] as $w
         | if .skip > 0 then .skip -= 1
@@ -2356,15 +2357,15 @@ def ro_writes_named:
             .skip = (first(("charset", "filelimit", "timefmt", "sort", "compress", "gitfile", "infofile", "hintro", "houtro", "scheme", "authority") as $n
                        | select($w[2:] | startswith($n)) | if $w[(2 + ($n | length)):(3 + ($n | length))] == "=" then 0 else 1 end) // 0)
           elif $w == "--" then .end = true
-          else ($w[1:] | split("")) as $cs | [$cs[] | select(IN("P", "I", "L", "o", "H", "T"))] as $vl
+          else [$w[1:] | scan("L[0-9]+|.")] as $cs | [$cs[] | select(IN("P", "I", "L", "o", "H", "T"))] as $vl
             | .out += [range(0; $vl | length) as $k | select($vl[$k] == "o") | ($a[$i + 1 + $k] // "")]
               + (if ($cs | index("R")) != null then [$unk] else [] end)
             | .skip = ($vl | length) end)
       | .out
     elif $h == "yq" then
       (($a | index("--")) // ($a | length)) as $dd
-      | if ($a[:$dd] | any(test("^-[A-Za-z]*s|^--split-exp"))) then [$unk]
-        elif ($a[:$dd] | any(test("^-[A-Za-z]*i|^--(inplace|in-)"))) then
+      | if ($a[:$dd] | any(test("^-[A-Za-z0-9]*s|^--split-exp"))) then [$unk]
+        elif ($a[:$dd] | any(test("^-[A-Za-z0-9]*i|^--(inplace|in-)"))) then
           [$a[:$dd][] | select(startswith("-") | not)] + $a[($dd + 1):] + (if .xargs then [$flag] else [] end)
         else [] end
     elif $h == "sed" or $h == "awk" or $h == "gawk" then
@@ -2379,7 +2380,7 @@ def ro_writes_named:
       (reduce range(0; $a | length) as $i ({in: false, hit: false};
          if .in then (if $a[$i] == ";" then .in = false else . end)
          elif ($a[$i] | IN("-x", "-X", "--exec", "--exec-batch")) then .in = true
-         elif ($a[$i] | test("^-[A-Za-z]*[xX]|^--exec")) then .hit = true
+         elif ($a[$i] | test("^-[A-Za-z0-9]*[xX]|^--exec")) then .hit = true
          else . end)).hit as $hit
       | if $hit then [$run] else [] end
     elif $h == "ag" then
@@ -2412,7 +2413,7 @@ def ro_writes_named:
       [range(0; $a | length) as $i | $a[$i]
        | if test("^--(dir|output)$") then ($a[$i + 1] // "")
          elif test("^--(dir|output)=") then sub("^--[a-z]+="; "")
-         elif test("^-[A-Za-z]*[DO]") then (sub("^-[A-Za-z]*?[DO]=?"; "") as $g | if $g == "" then ($a[$i + 1] // "") else $g end)
+         elif test("^-[A-Za-z0-9]*[DO]") then (sub("^-[A-Za-z0-9]*?[DO]=?"; "") as $g | if $g == "" then ($a[$i + 1] // "") else $g end)
          else empty end]
     else [] end;
 # git's subcommands that take --output, and grep's -O (with ro_flag_heads, above, and gh only to
@@ -2990,7 +2991,7 @@ def bash_tracked_writes($segs; $R):
             or ($s.head == "sed" and ($s.args | any(test(sed_in_place))))
             or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
             or ($s.head == "find" and ($s.args | any(test(find_writes))))
-            or ($s.head == "fd" and ($s.args | any(test("^-[A-Za-z]*[xX]|^--exec"))))
+            or ($s.head == "fd" and ($s.args | any(test("^-[A-Za-z0-9]*[xX]|^--exec"))))
          then
            [($sx | path_args[]), ($sx.args[] | select((startswith("-") or test("[[:space:]/]")) | not))]
            | unique
