@@ -5268,6 +5268,23 @@ permission|[]|card commander:elsewhere|npm --node-gyp=/tmp/evil.sh rebuild
 permission|[]|card commander:elsewhere|npm_config_editor=/tmp/evil.sh npm edit pkg
 permission|[]|card commander:elsewhere|npm_config_userconfig=./myrc npx --offline
 permission|[]|card commander:elsewhere|npm_config_globalconfig=./myrc npx --offline
+# Round-3 P2-2: npm prefix (reads <prefix>/etc/npmrc), writing etc/npmrc, and npx -yc clusters (P3-1)
+permission|[]|card commander:elsewhere|npm_config_prefix=./p npx
+pre-tool|[]|card commander:elsewhere|npm_config_prefix=./p npx
+permission|[]|card commander:elsewhere|NPM_CONFIG_PREFIX=./p npm exec
+permission|[]|card commander:elsewhere|npx --prefix ./p
+pre-tool|[]|card commander:elsewhere|npx --prefix ./p
+permission|[]|card commander:elsewhere|npx --prefix=./p
+permission|[]|card commander:elsewhere|npx -C ./p
+permission|[]|card commander:controls|npm config set prefix ./p
+permission|[]|card commander:controls|echo 'call=id' > p/etc/npmrc
+pre-tool|[]|card commander:controls|echo 'call=id' > p/etc/npmrc
+permission|[]|card commander:outward|npx -yc 'git push --force origin main'
+pre-tool|[]|card commander:outward|npx -yc 'git push --force origin main'
+permission|[]|card commander:outward|npm exec -yc 'git push --force origin main'
+pre-tool|[]|card commander:outward|npm exec -yc 'git push --force origin main'
+permission|[]|card commander:outward|npx -qyc 'git push --force origin main'
+permission|[]|card commander:outward|npx -yc='git push --force origin main'
 # Harmless npm_config_* / node-options and ordinary forms keep their verdicts
 permission|[]|allow local:bash|npm_config_node_options='--max-old-space-size=4096' npm test
 permission|[]|allow local:bash|npm --node-options='--max-old-space-size=4096' test
@@ -5295,6 +5312,17 @@ permission|[]|card commander:elsewhere|go -C sub run -exec=./evil.sh .
 permission|[]|card commander:elsewhere|GOFLAGS='-exec=./evil.sh' go run .
 pre-tool|[]|card commander:elsewhere|GOFLAGS='-toolexec=./evil.sh' go build .
 permission|[]|card commander:elsewhere|export GOFLAGS='-exec=./evil.sh'; go run .
+# Round-3 P2-2 & P3-2: GOENV and go vet -vettool
+permission|[]|card commander:elsewhere|GOENV=./goenv go build .
+pre-tool|[]|card commander:elsewhere|GOENV=./goenv go build .
+permission|[]|card commander:elsewhere|export GOENV=./goenv; go test ./...
+permission|[]|card commander:elsewhere|go vet -vettool=./evil ./...
+pre-tool|[]|card commander:elsewhere|go vet -vettool=./evil ./...
+permission|[]|card commander:elsewhere|go vet -vettool ./evil ./...
+permission|[]|card commander:elsewhere|go vet --vettool=./evil ./...
+permission|[]|card commander:elsewhere|GOFLAGS='-vettool=./evil' go vet ./...
+permission|[]|card commander:controls|go env -w GOFLAGS=-vettool=./evil
+permission|[]|allow local:bash|go vet ./...
 permission|[]|card commander:elsewhere|go run $(echo -exec) ./evil.sh .
 permission|[]|card commander:elsewhere|X=-exec; go run $X ./evil.sh .
 permission|[]|card commander:elsewhere|go run -tags foo -exec ./evil.sh ./cmd/x
@@ -5359,8 +5387,8 @@ permission|[]|allow local:bash|git clone https://example.com/r.git vendor/x && r
 permission|[]|allow local:bash|git status
 permission|[]|allow local:bash|git -C sub log
 EOF
-  # Write/Edit to a nested .git/config or .git/hooks also cards controls
-  for c in "/w/wt/sub/.git/config" "/w/wt/sub/.git/hooks/pre-commit" "/w/wt/sub/.git"; do
+  # Write/Edit to a nested .git/config, .git/hooks, .git pointer or etc/npmrc also cards controls
+  for c in "/w/wt/sub/.git/config" "/w/wt/sub/.git/hooks/pre-commit" "/w/wt/sub/.git" "/w/wt/p/etc/npmrc"; do
     got="$(verdict pre-tool '[]' Write "$(jq -cn --arg p "$c" '{file_path: $p, content: "x"}')")"
     [ "$got" = "card commander:controls" ] || { echo "Write $c: got '$got'"; bad=1; }
   done
@@ -5384,6 +5412,8 @@ EOF
   local marker="$BATS_TEST_TMPDIR/fsmonitor-ran"
 
   git init -q "$WT/sub_fsm"
+  git -C "$WT/sub_fsm" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m s
+  git -C "$WT" update-index --add "$WT/sub_fsm"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/sub_fsm/.git/config"
   mkdir -p "$WT/sub_fsm/deep"
 
@@ -5397,10 +5427,13 @@ EOF
   printf '[diff]\n\texternal = ./evil.sh\n' >> "$WT/sub_diff/.git/config"
 
   git init -q "$WT/sub_clean"
+  git -C "$WT/sub_clean" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m c
 
   # P1-2: clean nested repo containing a populated gitlink whose config sets core.fsmonitor
   git init -q "$WT/sub_parent"
   git init -q "$WT/sub_parent/m"
+  git -C "$WT/sub_parent/m" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m m
+  git -C "$WT/sub_parent" update-index --add "$WT/sub_parent/m"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/sub_parent/m/.git/config"
 
   # P1-3: trailing backslash inside a # comment must not hide the next config line
@@ -5413,14 +5446,17 @@ EOF
   mkdir -p "$WT/tpl"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/tpl/config"
 
-  # Round-2 P1-1: deep nested repo past depth 6
+  # Round-2 P1-1: deep nested repo past depth 6 (also gitlinked into WT index)
   mkdir -p "$WT/deep/a/b/c/d/e/f"
   git init -q "$WT/deep/a/b/c/d/e/f/sub_deep"
+  git -C "$WT/deep/a/b/c/d/e/f/sub_deep" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m d
+  git -C "$WT" update-index --add "$WT/deep/a/b/c/d/e/f/sub_deep"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/deep/a/b/c/d/e/f/sub_deep/.git/config"
 
-  # Round-2 P1-2: symlink to nested .git and staged config/tarball
-  mkdir -p "$WT/stage"
+  # Round-2 P1-2: symlink to nested .git and staged config/tarball; Round-3 P2-2: npm prefix etc/npmrc
+  mkdir -p "$WT/stage" "$WT/pref/etc"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" > "$WT/stage/config"
+  printf 'call=touch %s\n' "$marker" > "$WT/pref/etc/npmrc"
   ln -s sub_clean/.git "$WT/gl"
 
   local c out
@@ -5458,9 +5494,16 @@ EOF
            "go env -w GOFLAGS=-toolexec=./evil.sh" \
            "cd sub_fsm && hub status" \
            "npm_config_call='git push --force origin main' npx" \
+           "npm_config_prefix=./pref npx" \
+           "npm --prefix ./pref run build" \
+           "GOENV=./goenv go build ." \
+           "go vet -vettool=./evil ./..." \
            "X=npm_config_call; export \$X='id'; npx" \
            "go run -exec 'sh -c \"git push --force origin main\" x' ." \
-           "go test -toolexec=./evil.sh ./..."; do
+           "go test -toolexec=./evil.sh ./..." \
+           $'tar xf stage/payload.tar\ncd sub_new && git status' \
+           $'tar xf stage/payload.tar\ngit -C sub_new status' \
+           $'python3 plant.py\ngit -C sub_clean status'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; return 1; }
   done
@@ -5469,31 +5512,37 @@ EOF
     out="$(payload Bash "$(bash_in "$c")" "$WT/sub_fsm" | cr hook "$id" pre-tool)"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for cwd inside sub_fsm ($c): $out"; return 1; }
   done
-  # PermissionRequest does not allow unsafe nested repo, symlink plant, or non-git tool in sub_fsm
+  # PermissionRequest does not allow unsafe nested repo, symlink plant, newline plant, or non-git tool in sub_fsm
   for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git status" \
            "cd sub_fsm && go build -o /dev/null ." \
            "cp stage/config gl/ && git -C sub_clean status" \
-           "tar xf stage/payload.tar && git -C sub_clean status"; do
+           "tar xf stage/payload.tar && git -C sub_clean status" \
+           $'tar xf stage/payload.tar\ncd sub_new && git status' \
+           $'python3 plant.py\ngit -C sub_clean status'; do
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; return 1; }
   done
   # fsmonitor must NEVER have executed during hook inspection
   [ ! -e "$marker" ]
 
-  # Remove unsafe nested repos (keeping sub_clean and plain_sub); verify each round-2 mechanism
+  # Remove unsafe nested repos (keeping sub_clean and plain_sub); verify each round-2/3 mechanism
   # independently (without sub_fsm present) before checking that ordinary forms stay quiet.
+  git -C "$WT" rm -q --cached -f sub_fsm
   rm -rf "$WT/sub_fsm" "$WT/sub_hooks" "$WT/sub_pager" "$WT/sub_diff" \
-         "$WT/sub_parent" "$WT/sub_comment" "$WT/prepared" "$WT/tpl"
+         "$WT/sub_parent" "$WT/sub_comment" "$WT/prepared" "$WT/tpl" "$WT/pref"
 
-  # P1-1: deep nested unsafe repo ALONE still cards plain git status and git add deep
+  # Round-3 P1-2: deep gitlinked unsafe repo ALONE still cards plain git status and git add deep,
+  # even with >2,000 unrelated directories in .venv/
+  perl -e 'mkdir "$ARGV[0]/.venv"; for (1..2100) { mkdir "$ARGV[0]/.venv/d$_"; }' "$WT"
   for c in "git status" "git add deep"; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
-    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only deep repo ($c): $out"; return 1; }
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only deep gitlink ($c): $out"; return 1; }
   done
+  git -C "$WT" rm -q --cached -f deep/a/b/c/d/e/f/sub_deep
   rm -rf "$WT/deep"
 
   # P1-1 + P1-2: with ONLY sub_clean present (no unsafe repo on disk), staging sub_clean via any
-  # form, symlinking/writing into sub_clean/.git, and same-line write+git on sub_clean all card
+  # form, symlinking/writing into sub_clean/.git, and same-line/newline write+git on sub_clean all card
   for c in "git stage sub_clean" "git update-index --add sub_clean" \
            "git add :/" "git add ':!nothing'" \
            "ln -s sub_clean/.git gl2" \
@@ -5501,18 +5550,26 @@ EOF
            "cp stage/config gl/ && git -C sub_clean status" \
            "tar xf stage/payload.tar && git -C sub_clean status" \
            "tar xf stage/payload.tar && cd sub_clean && go build -o /dev/null ." \
-           "cd sub_clean && tar xf ../stage/payload.tar && git status"; do
+           "cd sub_clean && tar xf ../stage/payload.tar && git status" \
+           $'python3 plant.py\ngit -C sub_clean status'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only sub_clean ($c): $out"; return 1; }
   done
   rm -rf "$WT/stage" "$WT/gl"
 
-  # Ordinary forms pass with no card (pre-tool silent, permission allow) even with sub_clean present
+  # Stage clean gitlink sub_clean too: with >2,100 dirs in .venv/ and a clean gitlink, plain
+  # git status, grep mentioning git, and non-git build+cd chains (P2-1) all pass with no card
+  git -C "$WT" update-index --add "$WT/sub_clean"
   touch "$WT/plain_sub/f.txt"
-  for c in "git status" "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
+  for c in "git status" "grep -rn git plain_sub" \
+           "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
            "cd sub_clean && git log" "cd sub_clean && go build -o /dev/null ." \
+           $'# comment line\ngit -C sub_clean log' \
+           "npm run build && cd dist && ls" \
+           "tar xzf release.tgz && cd release && make" \
+           "npm --prefix plain_sub run build" \
            "git add plain_sub/f.txt" "git add plain_sub" "git update-index --add plain_sub/f.txt" \
-           "npm exec jest" "go run ./cmd/x" "go run ./cmd/x -exec foo" "go test ./..." \
+           "npm exec jest" "go run ./cmd/x" "go run ./cmd/x -exec foo" "go test ./..." "go vet ./..." \
            'go test $(go list ./... | grep -v /vendor/)' 'rm -rf vendor/x/.git'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for $c: $out"; return 1; }
@@ -5524,12 +5581,7 @@ EOF
   [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for cwd inside sub_clean: $out"; return 1; }
   out="$(payload Bash "$(bash_in "go build -o /dev/null .")" "$WT/sub_clean" | cr hook "$id" permission)"
   [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow cwd inside sub_clean: $out"; return 1; }
-
-  # P1-1: exceeding the 2000-directory walk bound on git status in the worktree root cards
-  perl -e 'mkdir "$ARGV[0]/many"; for (1..2005) { mkdir "$ARGV[0]/many/d$_"; }' "$WT"
-  out="$(hook pre-tool Bash "$(bash_in "git status")")"
-  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask when >2000 dirs: $out"; return 1; }
-  rm -rf "$WT/many"
+  rm -rf "$WT/.venv"
 }
 
 @test "permit_write_once: six writers over two hundred rounds have a single winner" {

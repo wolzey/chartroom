@@ -73,9 +73,9 @@ def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-setti
   + (if $R.agy then [$R.task_dir + "/.agents/hooks.json"] else [] end)
   + (if ($R.db // "") != "" then [$R.db, $R.db + "-wal", $R.db + "-journal"] else [] end);
 def control_tree($R): (if $R.agy then [$R.worktree + "/.agents", $R.worktree + "/.gemini"] else [] end) + [$R.worktree + "/.claude", $R.worktree + "/.mcp.json", $R.worktree + "/.git/config", $R.worktree + "/.git/hooks"];
-# Any nested repository's git config, hooks directory or .git pointer file: writing one lets
-# a later `git -C sub status` run a program from core.fsmonitor, core.hooksPath or diff.external.
-def is_git_control: test("/\\.git(/(config|hooks(/|$))|$)"; "i");
+# Any nested repository's git config, hooks directory or .git pointer file, or an npm prefix's
+# etc/npmrc: writing one lets a later `git -C sub status` or `npm --prefix p` run a program.
+def is_git_control: test("/\\.git(/(config|hooks(/|$))|$)|/etc/npmrc$"; "i");
 
 # ---------------------------------------------------------------- reading Bash
 
@@ -1233,9 +1233,10 @@ def runner_sh:
           elif .sk then .sk = false
           elif $x == "--" then .stop = true
           # (npm's nopt strips any number of leading dashes and expands unique prefixes:
-          # -c, --c, ---c, -cal, -call, --cal, --call, ---call, with space or =value)
-          elif ($x | test("^-+(c|cal(l)?)$")) then .r //= {at: ($j + 1), eq: false, rest: false} | .sk = true
-          elif ($x | test("^-+(c|cal(l)?)=")) then .r //= {at: $j, eq: true, rest: false}
+          # -c, --c, ---c, -cal, -call, --cal, --call, ---call, and single-dash short clusters
+          # ending in c such as -yc, -qyc, with space or =value)
+          elif ($x | test("^-+(c|cal(l)?)$|^-[A-Za-z]*c$")) then .r //= {at: ($j + 1), eq: false, rest: false} | .sk = true
+          elif ($x | test("^-+(c|cal(l)?)=|^-[A-Za-z]*c=")) then .r //= {at: $j, eq: true, rest: false}
           elif ($x | startswith("-")) then .sk = (($x | contains("=") | not) and (($x | IN($o.v[])) or (($x | sub("^-+"; "--")) | IN($o.v[]))))
           elif $h == "npm" and ($x | IN("exec", "x")) and (.ex | not) then .ex = true
           elif $h == "npm" and .ex then .
@@ -1258,7 +1259,7 @@ def runner_sh:
 # That script from [command] + args, given their values <v>.
 def runner_script($v):
   runner_sh as $r
-  | if $r.rest then $v[$r.at:] | join(" ") elif $r.eq then $v[$r.at] | sub("^-+(c|cal(l)?)="; "") else $v[$r.at] end;
+  | if $r.rest then $v[$r.at:] | join(" ") elif $r.eq then $v[$r.at] | sub("^(-+(c|cal(l)?)|-[A-Za-z]*c)="; "") else $v[$r.at] end;
 # The package manager a script names when node runs it (node node_modules/npm/bin/npm-cli.js,
 # node .yarn/releases/yarn-4.1.0.cjs): npm, npx, pnpm, pnpx or yarn; or null. The file's own
 # name comes first: npm's package holds npx too (node_modules/npm/bin/npx-cli.js is npx).
@@ -2145,7 +2146,7 @@ def npm_node_opts_bad:
 def npm_env_key_bad:
   (if contains("=") then {k: (sub("=[\\s\\S]*$"; "") | sub("\\+$"; "") | ascii_downcase), v: sub("^[^=]*="; ""), has: true}
    else {k: ascii_downcase, v: "", has: false} end) as $p
-  | if ($p.k | test("^npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig)$")) then true
+  | if ($p.k | test("^npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|prefix)$")) then true
     elif ($p.k | test("^npm_config_node[_-]options$")) then (if $p.has then ($p.v | npm_node_opts_bad) else true end)
     else false end;
 def npm_env_cfg($line):
@@ -2159,17 +2160,18 @@ def npm_env_cfg($line):
                 + (if (.path // "") | ascii_downcase | startswith("npm_config_") then [.path] else [] end)
                 + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
                | any(npm_env_key_bad))
-              or ($all | any(ascii_downcase | test("\\$\\{npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|node[_-]options):{0,2}=")))));
+              or ($all | any(ascii_downcase | test("\\$\\{npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|prefix|node[_-]options):{0,2}=")))));
 # npm/npx CLI options before -- (and before the command word for npx) that name a shell, binary,
 # config file, editor or code-loading node-options (npm's nopt expands unique prefixes: --scr..
 # --script-shell, --she..--shell, --node-o..--node-options, --node-g..--node-gyp, --init-m..
 # --init-module, --init.m..--init.module, --userc..--userconfig, --globalc..--globalconfig,
-# --ed..--editor). When the same command is already a publish (npm --editor vi publish, npm
-# --userconfig x publish), --editor/--userconfig/--globalconfig defer to the outward publish class.
+# --ed..--editor; plus --prefix / -C on npx, which reads <prefix>/etc/npmrc). When the same
+# command is already a publish (npm --editor vi publish, npm --userconfig x publish),
+# --editor/--userconfig/--globalconfig defer to the outward publish class.
 def npm_cli_cfg($line):
   (.head | IN("npm", "npx"))
   and ($line | contains("-"))
-  and ($line | test("-(scr|she|git|init|node-|userc|globalc|ed)"))
+  and ($line | test("-(scr|she|git|init|node-|userc|globalc|ed|pref|C)"))
   and (. as $s | .args as $a | .head as $h
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $dd
        | (if $h == "npx" then
@@ -2179,12 +2181,13 @@ def npm_cli_cfg($line):
                elif ($a[$i] | startswith("-")) then
                  if ($a[$i] | contains("=")) then .
                  elif ($a[$i] | IN("-p", "--package", "-c", "--call", "--git", "--cache", "--registry", "--prefix", "-C", "-w", "--workspace", "--loglevel"))
-                      or ($a[$i] | test("^-+(p|package|c|cal(l)?|git|scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?|userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)$"))
+                      or ($a[$i] | test("^-+(p|package|c|cal(l)?|git|pref(i(x)?)?|C|scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?|userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)$"))
                  then .sk = true else . end
                else .end = $i | .done = true end)).end
           else $dd end) as $end
        | any(range(0; $end) as $i | $a[$i] as $w
            | if ($w | test("^-+(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|git|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)(=|$)")) then true
+             elif $h == "npx" and ($w | test("^-+(pref(i(x)?)?|C)(=|$)")) then true
              elif ($w | test("^-+(userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)(=|$)"))
                   and (($s | pm_publishes) | not) and (($s | (publish_kind // publish_kind_extra)) == null) then true
              elif ($w | test("^-+node-o(p(t(i(o(n(s)?)?)?)?)?)?=")) then ($w | sub("^[^=]*="; "") | npm_node_opts_bad)
@@ -2192,12 +2195,12 @@ def npm_cli_cfg($line):
              else false end));
 # npm config set / npm set (any --location/-L/--global): persistent setter for npm config keys
 # that run a command, shell, binary, config file or Node preload module (call, script-shell,
-# shell, git, init-module/init.module, node-gyp, editor, userconfig, globalconfig, code-loading
-# node-options). npm_canon has already expanded npm's command prefixes/aliases (c -> config).
+# shell, git, init-module/init.module, node-gyp, editor, userconfig, globalconfig, prefix,
+# code-loading node-options). npm_canon has already expanded npm's command prefixes/aliases (c -> config).
 def npm_set_key_bad($val; $has_val):
   ascii_downcase as $k
   | if ($k | test("[$`]")) then true
-    elif ($k | test("^(call|script-shell|shell|git|init[-.]module|node-gyp|editor|userconfig|globalconfig)$")) then true
+    elif ($k | test("^(call|script-shell|shell|git|init[-.]module|node-gyp|editor|userconfig|globalconfig|prefix)$")) then true
     elif $k == "node-options" then (if $has_val then ($val | npm_node_opts_bad) else true end)
     else false end;
 def npm_config_set_cfg($line):
@@ -2292,36 +2295,37 @@ def git_clone_cfg($line):
                     elif $w == "-c" then (($sa[$i + 1] // "") | git_clone_cfg_kv_bad)
                     elif ($w | test("^-c.")) then ($w[2:] | git_clone_cfg_kv_bad)
                     else false end)));
-# go's -exec and -toolexec flags (both -flag and --flag, space or =value, before --), and
-# GOFLAGS carrying -exec or -toolexec (or unreadable / bare export). For `go run`, flags end at
-# the first literal package argument (words after it belong to the program, e.g. `go run ./cmd/x -exec foo`).
+# go's -exec, -toolexec and -vettool flags (both -flag and --flag, space or =value, before --),
+# GOFLAGS carrying -exec/-toolexec/-vettool (or unreadable / bare export), and GOENV pointing go
+# at an arbitrary env file. For `go run`, flags end at the first literal package argument (words
+# after it belong to the program, e.g. `go run ./cmd/x -exec foo`).
 def go_exec_flag:
   .head == "go"
-  and ((.args // []) | any(contains("exec")))
+  and ((.args // []) | any(contains("exec") or contains("vettool")))
   and (.args as $a
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $end
        | if ($a[0] // "") == "run" then
            (reduce range(1; $end) as $i ({hit: false, sk: false, done: false};
               if .hit or .done then .
               elif .sk then .sk = false
-              elif ($a[$i] | test("^--?(tool)?exec(=|$)")) then .hit = true
+              elif ($a[$i] | test("^--?((tool)?exec|vettool)(=|$)")) then .hit = true
               elif ($a[$i] | test("^--?(C|p|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|ldflags|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = true
               elif ($a[$i] | startswith("-")) then .
               elif ($a[$i] | test("[$`*?[\\{]")) then .
               else .done = true end)).hit
          else
-           any(range(0; $end); $a[.] | test("^--?(tool)?exec(=|$)"))
+           any(range(0; $end); $a[.] | test("^--?((tool)?exec|vettool)(=|$)"))
          end);
 def go_flags_bad:
-  if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?(tool)?exec([[:space:]=]|$)|[$`]")) else true end;
+  if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?((tool)?exec|vettool)([[:space:]=]|$)|[$`]")) else true end;
 def go_env_exec($line):
-  (((.env | length) > 0) or ($line | contains("GOFLAGS")))
+  (((.env | length) > 0) or (.head | IN(assign_heads[])) or ($line | contains("GOFLAGS") or contains("GOENV")))
   and (((.env // []) + (.args // [])) as $all
-       | ($all | any(contains("GOFLAGS")))
-         and ((((.env // [])
-                + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
-               | any(test("^GOFLAGS([+]?=|$)") and go_flags_bad))
-              or ($all | any(test("\\$\\{GOFLAGS:{0,2}=")))));
+       | ($all | any(contains("GOFLAGS") or contains("GOENV")))
+         and (any(set_words;
+                  (test("^GOFLAGS([+]?=|$)") and go_flags_bad)
+                  or names_var("GOENV"))
+              or ($all | any(test("\\$\\{(GOFLAGS|GOENV):{0,2}=")))));
 # go env -w GOFLAGS=... carrying -exec/-toolexec (or an expansion) persists into go's env file.
 def go_env_write:
   .head == "go"

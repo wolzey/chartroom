@@ -278,36 +278,40 @@ are stable from 0.1.0.
   - **`npm_config_call` and program-running npm config keys.** Setting `npm_config_call` (in any
     case, as a prefix, via `env`, `export`, `declare`, `read`, `for`, or `${...:=}`) made `npx`
     and `npm exec` run arbitrary shell commands with no card. That and other npm config keys that
-    run a command, shell, binary or preload module (`script-shell`, `shell`, `git`, `init-module`,
-    `node-gyp`, `editor`, `userconfig`, `globalconfig`, and `node-options` with `-r`/`--require`/
-    `--import`/`--loader`) now card `commander:elsewhere` on both hooks, as do the matching CLI
-    flags (`--script-shell`, `--shell`, `--git`, `--init-module`/`--init.module`, `--node-gyp`,
-    `--userconfig`, `--globalconfig`, `--editor`, and code-loading `--node-options`, with any
-    number of leading dashes npm strips and npm's unique prefixes such as `--scr`, `--userc`,
-    `--ed`, `--node-opt`). `npx` and `npm exec` also read `--call` / `-c` with any number of
-    leading dashes (`---call=`, `-call=`, `--c=`, `-c=` and space-separated forms). Persistent setters
-    (`npm config set` / `npm set` at any location) for those keys card `commander:controls`. Harmless
-    values like `--node-options=--max-old-space-size=4096` and ordinary `npm exec jest` stay local.
-  - **`go` `-exec` and `-toolexec`.** `go run`, `go test` and `go build` with `-exec` or
-    `-toolexec` (single or double dash, space or `=value`, before the package argument in `go run`,
-    before or after packages in `go test`, via `GOFLAGS`, persistent `go env -w GOFLAGS=...`, or
-    hidden behind a substitution/variable) now card on both hooks. Ordinary `go run ./cmd/x`,
-    `go run ./cmd/x -exec foo` (program flags after the package), `go test ./...`, and plain
-    `$(go list ...)` substitutions stay local.
+    run a command, shell, binary, config file, or preload module (`script-shell`, `shell`, `git`,
+    `init-module`, `node-gyp`, `editor`, `userconfig`, `globalconfig`, `prefix`, and `node-options`
+    with `-r`/`--require`/`--import`/`--loader`) now card `commander:elsewhere` on both hooks, as
+    do the matching CLI flags (`--script-shell`, `--shell`, `--git`, `--init-module`/`--init.module`,
+    `--node-gyp`, `--userconfig`, `--globalconfig`, `--editor`, `--prefix`/`-C` on `npx` or when
+    `<prefix>/etc/npmrc` exists on disk, and code-loading `--node-options`, with any number of
+    leading dashes npm strips and npm's unique prefixes such as `--scr`, `--userc`, `--ed`,
+    `--pref`, `--node-opt`). `npx` and `npm exec` also read `--call` / `-c` with any number of
+    leading dashes (`---call=`, `-call=`, `--c=`, `-c=`) and single-dash short clusters ending in
+    `c` (`-yc`, `-qyc`). Persistent setters (`npm config set` / `npm set` at any location) and
+    writes to `etc/npmrc` card `commander:controls`. Harmless values like
+    `--node-options=--max-old-space-size=4096` and ordinary `npm exec jest` stay local.
+  - **`go` `-exec`, `-toolexec`, `-vettool`, and `GOENV`.** `go run`, `go test`, `go build`, and
+    `go vet` with `-exec`, `-toolexec`, or `-vettool` (single or double dash, space or `=value`,
+    before the package argument in `go run`, before or after packages in `go test`, via `GOFLAGS`,
+    `GOENV`, persistent `go env -w GOFLAGS=...`, or hidden behind a substitution/variable) now card
+    on both hooks. Ordinary `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flags after the
+    package), `go test ./...`, `go vet ./...`, and plain `$(go list ...)` substitutions stay local.
   - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
-    or `.git` pointer file (writes, redirects, or copy/move destinations — including destinations
-    resolving through symlinks into `.git` — not `rm` or moving a `.git` away) now cards on both
-    hooks; `git init`/`git clone --template`, `git clone --config`/`-c` with non-inert keys,
-    `GIT_TEMPLATE_DIR`, and gitlink creation (`git update-index --cacheinfo 160000...`,
-    `git update-index --index-info`, `git update-index --add <nested repo>`, `git submodule add`,
-    and `git add`/`git stage` staging a nested repo, including pathspec magic) card
-    `commander:elsewhere`. `lib/permit.sh` inspects nested and external repos on disk without
-    running `git`: any Bash command (not only `git`/`hub`, covering tools like `go build` VCS
-    stamping) cards when `cwd` or a `cd`/target directory enters a repo with a non-inert key or
-    active hook; `git`/`hub` running in the worktree performs a bounded walk (2000 directories,
-    carding when the bound is exceeded) over nested repos under the worktree and `.git/modules`;
-    and missing or nested-repo targets used after an earlier real command on the same line fail
-    closed. Ordinary `git status` in a worktree with clean nested repos and `git -C sub log` or
+    `.git` pointer file, or `etc/npmrc` (writes, redirects, or copy/move destinations — including
+    destinations resolving through symlinks into `.git` or `etc/npmrc` — not `rm` or moving a
+    `.git` away) now cards on both hooks; `git init`/`git clone --template`, `git clone
+    --config`/`-c` with non-inert keys, `GIT_TEMPLATE_DIR`, and gitlink creation (`git update-index
+    --cacheinfo 160000...`, `git update-index --index-info`, `git update-index --add <nested repo>`,
+    `git submodule add`, and `git add`/`git stage` staging a nested repo, including pathspec magic)
+    card `commander:elsewhere`. `lib/permit.sh` inspects nested and external repos on disk (with
+    raw multi-line commands preserved) without running `git`: any Bash command (not only `git`/`hub`,
+    covering tools like `go build` VCS stamping) cards when `cwd` or a `cd`/target directory enters
+    a repo with a non-inert key or active hook; `git`/`hub` running in the worktree inspects only
+    gitlinked paths (mode-160000 entries in `.git/index` and `sharedindex.*`, `.gitmodules`, and
+    `.git/modules`) so large worktrees never card on a directory count; and missing or nested-repo
+    targets entered by git/hub or a git-running tool after an earlier real command on the same or
+    an earlier line fail closed (while non-git commands like `npm run build && cd dist && ls` stay
+    local). Ordinary `git status` in large worktrees with clean gitlinks and `git -C sub log` or
     `cd sub && go build` in a normal subdirectory or clean nested repo stay local.
 - Three more ways a worker could run a push, publish or a fetched package with no card, all live on main
   (docs/permits.md):
