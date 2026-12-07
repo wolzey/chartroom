@@ -37,10 +37,12 @@ fake_second_mate() {
 # Its heartbeat, written <age> seconds ago (and in <mode>, on by default).
 heartbeat() { # <age seconds> [mode]
   # (a temp file moved into place, as the service writes it: a watch never reads half of one)
-  local now f="$CHARTROOM_HOME/second-mate/heartbeat.json"; now="$(date +%s)"; mkdir -p "$CHARTROOM_HOME/second-mate"
+  # (named for the shell that writes it, taken here: a redirect's words are expanded in the child)
+  local now f="$CHARTROOM_HOME/second-mate/heartbeat.json" t; now="$(date +%s)"; t="$f.tmp.$BASHPID"
+  mkdir -p "$CHARTROOM_HOME/second-mate"
   jq -cn --argjson pid "$SMPID" --argjson e "$((now - $1))" --arg m "${2:-on}" \
     '{schema: 1, pid: $pid, started: "2026-12-01T00:00:00Z", at: "2026-12-01T00:00:00Z", epoch: $e,
-      version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
+      version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$t" && mv -f "$t" "$f"
 }
 # The machine last woke <ago> seconds ago, after sleeping <slept> (none by default), as macOS's
 # kern.waketime and kern.sleeptime say.
@@ -71,6 +73,20 @@ first_round() { # <the inode before the watch started>: waits until it has done 
   local i
   for i in $(seq 1 200); do [[ "$(cursor_ino)" != "$1" ]] && return 0; sleep 0.1; done
   echo "the watch did no round in 20 s" >&2; return 1
+}
+# Starts `watch --once --timeout <seconds>` in the background (its pid in W), the service beating
+# until the watch has done its first round: a loaded machine can take seconds to start one, and a
+# first round that finds the heartbeat stale past the threshold gives a down before the test begins.
+watch_bg() { # <out file> <seconds>
+  local ino stop="$BATS_TEST_TMPDIR/beat.stop" b rc=0
+  ino="$(cursor_ino)"; rm -f "$stop"
+  ( while [[ ! -f "$stop" ]]; do heartbeat 0; sleep 0.5; done ) 3>&- &
+  b=$!
+  "$CHARTROOM" watch --once --timeout "$2" >"$1" 2>&1 3>&- &
+  W=$!
+  first_round "$ino" || rc=$?
+  touch "$stop"; wait "$b" 2>/dev/null || true
+  return "$rc"
 }
 beat_until_gone() { # <watch pid>: the service beats every second until that watch has exited
   local i
@@ -127,10 +143,8 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
-  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
-  w=$!
-  first_round "$ino" # (so the next round has one before it to measure from)
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
+  watch_bg "$out" 20; w=$W # (a round done, so the next has one before it to measure from)
   # The machine sleeps 10 s (the watch stops); the service last beat just before.
   kill -STOP "$w"
   heartbeat 1
@@ -192,10 +206,8 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
-  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
-  w=$!
-  first_round "$ino"
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
+  watch_bg "$out" 20; w=$W
   # The machine sleeps 10 s (the watch stops; no kernel time); the service last beat just before.
   kill -STOP "$w"
   heartbeat 1
@@ -218,10 +230,8 @@ sm_is() { # <state> [note...]
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
-  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0 ino; ino="$(cursor_ino)"
-  "$CHARTROOM" watch --once --timeout 20 >"$out" 2>&1 3>&- &
-  w=$!
-  first_round "$ino"
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
+  watch_bg "$out" 20; w=$W
   # The machine sleeps 12 s (the watch stops; no kernel times), and the service beats once 2 s in
   # (a dark wake): the jump the watch measures, from when its wait would have ended, begins before it.
   kill -STOP "$w"
