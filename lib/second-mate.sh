@@ -13,9 +13,10 @@
 #   - Writes escalations (`es-xxxx`) to the home's mailbox so the First Mate wakes immediately
 #     (including client homes over brain_watch1 and SQLite store homes).
 #   - Heartbeats every CHARTROOM_SECOND_MATE_HEARTBEAT (15 s) to second-mate/heartbeat.json; if
-#     it stops or goes stale (>45 s), the XO's watch detects [second-mate down], rewinds its
-#     cursor to .watch-cursor.second-mate.committed, rescans open permits, and falls back to the
-#     full stream with zero silent drops.
+#     it stays stopped or stale (>45 s) for CHARTROOM_SECOND_MATE_DOWN_SECONDS (300), sleep not
+#     counted, the XO's watch wakes with [second-mate down], rewinds its cursor to
+#     .watch-cursor.second-mate.committed, rescans open permits, and falls back to the full stream
+#     with zero silent drops.
 
 second_mate_dir() { printf '%s/second-mate' "$CR_HOME"; }
 second_mate_heartbeat_file() { printf '%s/heartbeat.json' "$(second_mate_dir)"; }
@@ -26,6 +27,13 @@ second_mate_logfile() { printf '%s/service.log' "$(second_mate_dir)"; }
 second_mate_cursor_file() { printf '%s/.watch-cursor.second-mate' "$CR_HOME"; }
 second_mate_committed_file() { printf '%s/.watch-cursor.second-mate.committed' "$CR_HOME"; }
 second_mate_sm_state_file() { printf '%s/.watch-sm-state' "$CR_HOME"; }
+# The XO's watch's own notes on the service (bin/chartroom watch_sm_check): when it first saw the
+# service gone with no heartbeat to date it by, that it told the XO "[second-mate down]", where
+# its full stream stood when it went filtered, and when the machine last woke from sleep.
+second_mate_suspect_file() { printf '%s/.watch-sm-suspect' "$CR_HOME"; }
+second_mate_told_file() { printf '%s/.watch-sm-told' "$CR_HOME"; }
+second_mate_handoff_file() { printf '%s/.watch-sm-handoff' "$CR_HOME"; }
+second_mate_woke_file() { printf '%s/.watch-woke-at' "$CR_HOME"; }
 second_mate_state_file() { printf '%s/second-mate-state.json' "$(tdir "$1")"; }
 second_mate_memory_file() { printf '%s/second-mate.md' "$(tdir "$1")"; }
 
@@ -103,6 +111,41 @@ second_mate_heartbeat_age() {
   else printf '%dh%dm' $((age / 3600)) $((age % 3600 / 60)); fi
 }
 
+second_mate_heartbeat_epoch() {
+  local f e; f="$(second_mate_heartbeat_file)"
+  [[ -s "$f" ]] || return 0
+  e="$(jq -r '.epoch // empty' "$f" 2>/dev/null || true)"
+  [[ "$e" =~ ^[0-9]+$ ]] && printf '%s' "$e"
+  return 0
+}
+
+# When this machine last woke from sleep, as epoch seconds (0: not known): the kernel's wake time
+# (macOS kern.waketime) or a clock jump a watch saw across its own wait (bin/chartroom cmd_watch).
+second_mate_woke_at() {
+  local w=0 k f
+  k="$(sysctl -n kern.waketime 2>/dev/null || true)"
+  [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
+  f="$(second_mate_woke_file)"
+  if [[ -s "$f" ]]; then k="$(head -c 32 "$f" 2>/dev/null || true)"; k="${k//[!0-9]/}"; [[ -n "$k" ]] && (( 10#$k > w )) && w=$((10#$k)); fi
+  printf '%s' "$w"
+}
+
+# Since when the service counts as down, sleep not counted: its last heartbeat (else the time a watch
+# first saw it gone), or the machine's last wake if that came later. A heartbeat that went stale
+# while the machine slept dates its silence from the wake, not from before the sleep.
+second_mate_down_since() { # <now-epoch>
+  local since w f
+  since="$(second_mate_heartbeat_epoch)"
+  if [[ -z "$since" ]]; then
+    f="$(second_mate_suspect_file)"
+    since="$(head -c 32 "$f" 2>/dev/null || true)"; since="${since//[!0-9]/}"
+    if [[ -z "$since" ]]; then since="$1"; printf '%s\n' "$since" >"$f"; fi
+  fi
+  w="$(second_mate_woke_at)"
+  (( 10#$w > 10#$since )) && since=$((10#$w))
+  printf '%s' "$((10#$since))"
+}
+
 # ---------------------------------------------------------------- escalations (es-xxxx)
 
 escalations_json() { # [--all]
@@ -128,18 +171,23 @@ watch_unread_escalations() {
   local rows out
   rows="$(escalations_json)"
   [[ "$(jq length <<<"$rows")" -gt 0 ]] || return 0
+  # (as watch_mailbox gives them to escalation_lines, bin/chartroom: a stale one, or the same one
+  # twice, is acked rather than replayed)
   out="$(jq -r --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def one: gsub("[[:cntrl:]]+"; " ");
+    def f: if type == "string" and . != "" then one | gsub("\t"; " ") else "-" end;
     .[]
     | (($focus != null) and (.breaking != true)
         and ({project: (.project // ""), id: (.task // ""), text: (.summary // "")} | focus_item($focus) | not)) as $held
-    | "[second-mate \(.id)]"
+    | ([(.id | f), (.task | f), (.reason | tostring | f), (.at | f), (.summary | f)] | join("\t")) + "\t"
+    + "[second-mate \(.id)]"
       + (if (.project | type) == "string" and .project != "" then " [\(.project | one)]" else "" end)
       + (if (.task | type) == "string" and .task != "" then " [\(.task | one)]" else "" end)
       + (if $held then " [held]" else "" end)
       + " (\((.reason // "decision") | tostring | one)) "
       + (.summary | one)
       + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)' <<<"$rows")"
+  [[ -z "$out" ]] || out="$(escalation_lines fresh <<<"$out")"
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
 }
 

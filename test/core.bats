@@ -428,6 +428,11 @@ EOF
   # and how to write an event: a headline first, the labelled parts, the rest in report.md
   grep -q "How to write one: a headline first, at most ~140 characters" "$b"
   grep -q 'Options: (1) ... (2) ...' "$b"
+  # and the one-script habit: shell work in one scratch script, run by the same fixed line, so
+  # one "always" answer covers every later run; reading code with the file tools
+  grep -qF "S=/tmp/scratch-$id; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt" "$b"
+  grep -qF "Change the script between runs, never the line" "$b"
+  grep -qF "Prefer the Read, Grep and Glob tools over" "$b"
 }
 
 @test "dispatch returns at once even when its output is captured (worker detached)" {

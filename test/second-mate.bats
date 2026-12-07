@@ -11,6 +11,8 @@ setup() {
   export CHARTROOM_SECOND_MATE_COALESCE=0
   export CHARTROOM_SECOND_MATE_HEARTBEAT=2
   export CHARTROOM_SECOND_MATE_STALE_SECONDS=6
+  # These tests take a down at once; test/xo-wakes.bats holds the grace and sleep cases.
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=0
   export CHARTROOM_SECOND_MATE_TIMEOUT=15
   export CHARTROOM_WATCH_INTERVAL=1
   cr init --name test-home >/dev/null

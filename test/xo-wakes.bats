@@ -1,0 +1,307 @@
+#!/usr/bin/env bats
+# Wakes the XO no longer gets: a second mate that sleeps with the machine, or is gone for less than
+# CHARTROOM_SECOND_MATE_DOWN_SECONDS, wakes no one; a state the XO was already told of, with
+# nothing new since, is told once; a stale escalation of an agent's error is acked, not told; and
+# a worker's one-script habit asks the commander once.
+#
+# The second mate here is a fake: a process that reads as `second-mate run`, with a heartbeat
+# this test writes at the age it wants. The machine's last wake is the fake sysctl's
+# kern.waketime (macOS reports it; CI's Linux has none, so a run without the file has none).
+
+load test_helper
+
+setup() {
+  common_setup
+  export CHARTROOM_SECOND_MATE=on
+  export CHARTROOM_SECOND_MATE_HEARTBEAT=2
+  export CHARTROOM_SECOND_MATE_STALE_SECONDS=6
+  export CHARTROOM_WATCH_INTERVAL=1
+  use_fake sysctl
+  export FAKE_NODE_DIR="$BATS_TEST_TMPDIR/node"; mkdir -p "$FAKE_NODE_DIR/sysctl"
+  cr init --name test-home >/dev/null
+  SMPID=""
+}
+
+teardown() {
+  [[ -z "$SMPID" ]] || kill "$SMPID" 2>/dev/null || true
+}
+
+# A process that reads as the second mate's daemon (second_mate_daemon_alive checks its argv).
+fake_second_mate() {
+  ( exec -a "chartroom second-mate run" sleep 600 ) >/dev/null 2>&1 3>&- &
+  SMPID=$!
+}
+# Its heartbeat, written <age> seconds ago (and in <mode>, on by default).
+heartbeat() { # <age seconds> [mode]
+  local now; now="$(date +%s)"; mkdir -p "$CHARTROOM_HOME/second-mate"
+  jq -cn --argjson pid "$SMPID" --argjson e "$((now - $1))" --arg m "${2:-on}" \
+    '{schema: 1, pid: $pid, started: "2026-12-01T00:00:00Z", at: "2026-12-01T00:00:00Z", epoch: $e,
+      version: "test", mode: $m, in_flight: 0, last_wake_at: null}' >"$CHARTROOM_HOME/second-mate/heartbeat.json"
+}
+# The machine last woke from sleep <seconds> ago, as macOS's kern.waketime says it.
+woke() { echo "{ sec = $(( $(date +%s) - $1 )), usec = 0 } Mon Dec  7 00:00:00 2026" >"$FAKE_NODE_DIR/sysctl/kern.waketime"; }
+# A dispatched task that probes nothing (its wakes come from its log alone).
+quiet_task() {
+  local id; id="$(new_task --backend subagent)"
+  set_meta "$id" '.dispatched = "2026-12-01T00:00:00Z"'
+  printf '%s' "$id"
+}
+count() { grep -cF -- "$1" <<<"$output" || true; } # <text>: lines of the last run's output holding it
+# Run outside this process tree, as the second mate's daemon or the commander's terminal would (a
+# test run inside a crew worker would otherwise be refused as that worker).
+as_commander() {
+  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
+  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
+  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+}
+escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
+
+@test "a 3-minute sleep wakes no one: no down, no back, and the stream stays filtered meanwhile" {
+  fake_second_mate; heartbeat 0
+  local id; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = up ]
+  # The machine slept 3 minutes and just woke: the heartbeat is 3 minutes old.
+  heartbeat 180; woke 2
+  cr event "$id" decision "routine formatting choice?" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  [ "$(count "routine formatting choice?")" -eq 0 ]
+  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = up ]
+  # The second mate beats again: nothing to say.
+  heartbeat 0
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+}
+
+@test "a heartbeat hours old is the sleep's when the machine woke just now: no down, then no back" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  heartbeat $((3 * 3600)); woke 3
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate down]")" -eq 0 ]
+  heartbeat 0
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate back]")" -eq 0 ]
+  [ ! -e "$CHARTROOM_HOME/.watch-sm-told" ]
+}
+
+@test "without a kernel wake time, a watch whose own wait jumped past the heartbeat's staleness reads it as a sleep" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
+  "$CHARTROOM" watch --once --timeout 16 >"$out" 2>&1 3>&- &
+  w=$!
+  sleep 3 # (a few rounds in, so the next round has one before it to measure from)
+  # The machine sleeps (the watch stops), and the heartbeat ages past anything stale meanwhile.
+  kill -STOP "$w"
+  heartbeat 600
+  sleep 8
+  kill -CONT "$w"
+  sleep 2
+  heartbeat 0
+  wait "$w" || rc=$?
+  [ "$rc" -eq 124 ]
+  ! grep -qF "[second-mate" "$out"
+  [ -s "$CHARTROOM_HOME/.watch-woke-at" ]
+}
+
+@test "a 6-minute outage gives one down and one back; the threshold is configurable; a daemon in another mode drops the filter at once" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  # Down for 6 minutes, the machine awake throughout (its last wake 2 hours ago).
+  heartbeat 360; woke 7200
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(cat "$CHARTROOM_HOME/.watch-sm-state")" = down ]
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate down]")" -eq 0 ]
+  heartbeat 0
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  # A 3-minute outage is a down under a 2-minute threshold.
+  heartbeat 180
+  CHARTROOM_SECOND_MATE_DOWN_SECONDS=120 run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  heartbeat 0
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  # A daemon beating in shadow mode handles nothing: the XO takes the full stream at once.
+  heartbeat 0 shadow
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+}
+
+@test "the fall-back stream replays what no one was given, not what the XO already had or what was settled" {
+  local id es card="$CHARTROOM_HOME/permits"
+  id="$(quiet_task)"
+  # No second mate yet: the XO's full stream gives it the first question.
+  run cr watch --once --timeout 1
+  cr event "$id" decision "old question the XO answered" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 0 ]
+  [ "$(count "old question the XO answered")" -eq 1 ]
+  # The second mate comes up; the XO goes filtered (no back: it was never told of a down).
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate back]")" -eq 0 ]
+  # While filtered: a breaking report (the XO gets it), a card answered since, a card the second
+  # mate handed the XO, and a question no one has handled yet.
+  cr event "$id" blocked --breaking "the shared database is down" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 0 ]
+  [ "$(count "the shared database is down")" -eq 1 ]
+  mkdir -p "$card/$id"
+  local p now; now="$(date +%s)"
+  for p in p-aa000001 p-aa000002; do
+    jq -n --arg id "$p" --arg task "$id" --argjson now "$now" '{id: $id, task: $task, created: ($now | todate),
+      created_epoch: $now, expires_epoch: ($now + 900), event: "permission", blocking: true, tool: "Bash",
+      input: {command: "ls /srv/x"}, sig: ("sig-" + $id), desc: "Bash \"ls /srv/x\"", cwd: "/tmp", why: "test call",
+      rule: "commander:elsewhere", reason: "outside-worktree", pattern: "ls /srv/x", offer: null}' >"$card/$id/$p.json"
+    printf '%s permit: asks %s: Bash "ls /srv/x" (commander:elsewhere, outside-worktree); waits 15m, then denies.\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$p" >>"$(log_of "$id")"
+  done
+  jq -n '{answer: "once", by: "commander", at: "2026-12-07T00:00:00Z"}' >"$card/$id/p-aa000001.answer.json"
+  es="$(escalate --task "$id" --reason permit --ref p-aa000002 --summary "a read outside the worktree")"
+  cr event "$id" decision "routine question no one handled" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es]")" -eq 1 ]
+  [ "$(count "routine question no one handled")" -eq 0 ]
+  # The second mate stays down past the threshold: the fall-back replays only the unhandled question.
+  heartbeat 400; woke 7200
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  [ "$(count "routine question no one handled")" -eq 1 ]
+  [ "$(count "old question the XO answered")" -eq 0 ]
+  [ "$(count "the shared database is down")" -eq 0 ]
+  [ "$(count "p-aa000001")" -eq 0 ]
+  [ "$(count "p-aa000002")" -eq 0 ]
+}
+
+@test "a repeated identical machine-down wakes once, until something new happens" {
+  fake_second_mate; heartbeat 0
+  local id es1 es2 es3 es4
+  id="$(quiet_task)"
+  cr event "$id" progress "started on the remote machine" >/dev/null
+  run cr watch --once --timeout 1
+  es1="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min; the worker carries on when it is back")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es1]")" -eq 1 ]
+  # The same state again, the minutes moved on: not given again, and acked so it is not left open.
+  es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min; the worker carries on when it is back")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "$es2")" -eq 0 ]
+  [ "$(cr second-mate escalations --json | jq --arg e "$es2" '[.[] | select(.id == $e)] | length')" -eq 0 ]
+  # Something new (the worker reported): the same words are news again.
+  cr event "$id" progress "back on the remote machine" >/dev/null
+  es3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 31 min; the worker carries on when it is back")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es3]")" -eq 1 ]
+  # Other words for the same task are their own news.
+  es4="$(escalate --task "$id" --reason stuck --summary "the build machine needs a login")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $es4]")" -eq 1 ]
+}
+
+@test "a repeated identical state wake on the full stream wakes once; a steer makes it news again" {
+  local id
+  id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  printf '%s steered: (by xo) carry on\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  # Worker reports are never held back, however alike.
+  cr event "$id" decision "ship it now?" >/dev/null
+  run cr watch --once --timeout 3
+  cr event "$id" decision "ship it now?" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "ship it now?")" -eq 1 ]
+}
+
+@test "a stale escalation of an agent's error, for a task resumed or finished since, is acked and not given" {
+  fake_second_mate; heartbeat 0
+  local a b esa esb
+  a="$(quiet_task)"; b="$(quiet_task)"
+  run cr watch --once --timeout 1
+  # a: finished (its done put it in review) before the escalation reached the XO.
+  cr event "$a" done "the parser is fixed" >/dev/null
+  run cr watch --once --timeout 1
+  esa="$(escalate --task "$a" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — hc: agent reported an error; read its screen")"
+  # b: still in trouble, nothing since: given.
+  esb="$(escalate --task "$b" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — hc: agent reported an error; read its screen")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "$esa")" -eq 0 ]
+  [ "$(count "[second-mate $esb]")" -eq 1 ]
+  [ "$(cr second-mate escalations --json | jq --arg e "$esa" '[.[] | select(.id == $e)] | length')" -eq 0 ]
+  # A fresh watch start replays the open ones: still only b's, once.
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 2
+  [ "$(count "$esa")" -eq 0 ]
+  [ "$(count "[second-mate $esb]")" -eq 1 ]
+  # b resumed (the XO steered it) after the escalation: a replay of it is stale too.
+  sleep 1
+  printf '%s steered: (by xo) the API is back; carry on\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$b")"
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 2
+  [ "$(count "$esb")" -eq 0 ]
+}
+
+@test "an always answer on the brief's fixed script line covers every later run, whatever the script holds" {
+  local wt s line out p
+  id="$(new_task --backend command --command "$STUB {id}")"
+  wt="$(cr worktree "$id")"
+  s="$BATS_TEST_TMPDIR/scratch"; mkdir -p "$s"
+  line="S=$s; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt"
+  printf 'git status\n' >"$s/job.sh"
+  ( jq -cn --arg c "$line" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run the scratch script"}, cwd: $cwd, session_id: "s-1"}' \
+      | "$CHARTROOM" hook "$id" permission >"$BATS_TEST_TMPDIR/hook.out" 3>&- ) &
+  for _ in $(seq 1 40); do p="$(ls "$CHARTROOM_HOME/permits/$id" 2>/dev/null | grep -E '^p-[0-9a-f]+\.json$' | head -1)"; [[ -n "$p" ]] && break; sleep 0.25; done
+  p="${p%.json}"; [ -n "$p" ]
+  # The card offers the line itself, exactly.
+  jq -e --arg l "$line" '.pattern == $l' "$CHARTROOM_HOME/permits/$id/$p.json"
+  as_commander permit answer "$p" always >/dev/null
+  wait
+  [ "$(jq -r '.hookSpecificOutput.decision.behavior' "$BATS_TEST_TMPDIR/hook.out")" = allow ]
+  # The script changes; the line does not: allowed by that always record, with no new card.
+  printf 'bats test/core.bats\nrm -f /tmp/elsewhere\n' >"$s/job.sh"
+  out="$(jq -cn --arg c "$line" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run the scratch script"}, cwd: $cwd, session_id: "s-1"}' | cr hook "$id" pre-tool)"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = allow ]
+  events "$id" | grep -qF "by the commander's always rule ($p)"
+  # Another line is not covered.
+  out="$(jq -cn --arg c "S=$s; bash \$S/other.sh" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run another script"}, cwd: $cwd, session_id: "s-1"}' | cr hook "$id" pre-tool)"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision // "none"' <<<"$out")" != allow ]
+}

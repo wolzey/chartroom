@@ -273,11 +273,15 @@ load_config() {
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
   cfg_set CR_SECOND_MATE_HEARTBEAT SECOND_MATE_HEARTBEAT '' 15
   cfg_set CR_SECOND_MATE_STALE SECOND_MATE_STALE_SECONDS '' 45
+  # How long the second mate must stay down or stale, sleep not counted, before the XO's watch
+  # falls back to the full stream and wakes with [second-mate down]. 0: at once.
+  cfg_set CR_SECOND_MATE_DOWN SECOND_MATE_DOWN_SECONDS '' 300
   cfg_set CR_SECOND_MATE_TIMEOUT SECOND_MATE_TIMEOUT '' 90
   cfg_set CR_SECOND_MATE_MAX_CONCURRENT SECOND_MATE_MAX_CONCURRENT '' 3
   cfg_set CR_SECOND_MATE_MAX_RETRIES SECOND_MATE_MAX_RETRIES '' 2
   [[ "$CR_SECOND_MATE_HEARTBEAT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_HEARTBEAT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_HEARTBEAT must be whole seconds >= 1"
   [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ && "$CR_SECOND_MATE_STALE" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_DOWN" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_DOWN_SECONDS must be whole seconds >= 0"
   [[ "$CR_SECOND_MATE_TIMEOUT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_TIMEOUT" -ge 5 ]] || die "CHARTROOM_SECOND_MATE_TIMEOUT must be whole seconds >= 5"
   [[ "$CR_SECOND_MATE_MAX_CONCURRENT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_MAX_CONCURRENT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_MAX_CONCURRENT must be a whole number >= 1"
   [[ "$CR_SECOND_MATE_MAX_RETRIES" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_MAX_RETRIES must be a whole number >= 0"
