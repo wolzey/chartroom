@@ -493,6 +493,22 @@ are stable from 0.1.0.
     `usage --json` and `nodes --json` carry it as `hit_state` (`active`, `cleared`, `stale`) and
     `hit_note`, and the app's Usage card says it in words. Nothing is said of a cleared stop on a
     row that is out, and a row that is not known keeps its reason first.
+  - A node whose reads keep failing is judged by the other machines. Its heartbeat carries the
+    error and when that failed read was recorded; a failure from before the stop does not count.
+    A stop written where that machine has no reading yet is judged the same way, including one
+    the node wrote itself: the heartbeat marks that placeholder.
+  - A Claude statusline names no sample time, so a reading piped from it never clears its own
+    stop. It keeps the record clock for age and is marked undated. One written with the bare
+    label does not hand that stop to another account: the stop stands. A reading that names an
+    account is still cleared by that account. A payload time is kept only when it parses and is
+    at most two minutes ahead; a number at or above 1e12 is epoch milliseconds. A time from
+    before the stop does not clear it; one from after, with room, does. While an undated reading
+    still holds a live stop, the next routine refresh still reads the dated API.
+  - A heartbeat flag this chartroom does not know is ignored. A failed read whose recorded time
+    is missing does not let the other machines judge that node.
+  - Codex readings are labeled by the rate-limit payload's accountId, the ChatGPT workspace
+    (personal or team). Seats of one workspace share that label.
+  - The app's Usage card no longer puts a cleared stop on a machine that never had one.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy
