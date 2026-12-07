@@ -433,6 +433,10 @@ EOF
   grep -qF "S=/tmp/scratch-$id; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt" "$b"
   grep -qF "Change the script between runs, never the line" "$b"
   grep -qF "Prefer the Read, Grep and Glob tools over" "$b"
+  # (outward-facing, destructive or granted commands stay out of the script, each on its own line)
+  grep -qF "Never put anything outward-facing, destructive or needing a grant in the script: git push," "$b"
+  grep -qF "gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad." "$b"
+  grep -qF "Run each such command on its own command line, so its card shows the commander what it does." "$b"
 }
 
 @test "dispatch returns at once even when its output is captured (worker detached)" {

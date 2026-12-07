@@ -227,7 +227,10 @@ are stable from 0.1.0.
   - A worker's brief teaches it to batch shell work: multi-step work goes in one script in its
     scratchpad, run by the same fixed line each time (`S=<dir>; bash $S/job.sh > $S/job.txt 2>&1;
     cat $S/job.txt`), so one "always" answer on that line covers every later run, and code is read
-    with the Read, Grep and Glob tools rather than Bash.
+    with the Read, Grep and Glob tools rather than Bash. Anything outward-facing, destructive or
+    needing a grant (a push, a PR command, a merge, a deploy, a message, a secret, a write outside
+    the worktree and scratchpad) never goes in the script: it runs on its own line, with its own
+    card.
   - `chartroom watch` wakes with `[second-mate down]` only once the service has stayed stopped or
     stale for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (new, 300; `0` is the old behaviour). Until
     then the stream stays filtered, and a service back within that window picks up from its
@@ -245,9 +248,12 @@ are stable from 0.1.0.
   - A state wake (stall, lost worker, machine not heard from, prompt up, usage-limit stop, failed
     revive, waiting window run out) or a second-mate escalation of a state (`stuck`, `blocked`),
     matching the last one the XO was given for the same task, with no other wake for the task and
-    nothing new in its log since, is not given again; a held-back escalation is acked. Worker
-    reports, turn ends, agent errors, cards, escalations of a card, decision, review or verified
-    done, breaking lines, the commander's words and relays are never held back.
+    nothing new in its log since, is not given again; a held-back escalation is skipped and stays
+    open, never acked. Worker reports, turn ends, hc's own error wake, cards, escalations of a
+    card, decision, review or verified done, breaking lines, the commander's words and relays are
+    never held back; an agent's error the second mate escalates is `blocked`, and held back like
+    any other. The record is kept in the watch's cursor (`@said:` lines), so it commits with it:
+    a client home's gate round never acked gives the same wakes again, and each cursor has its own.
   - An escalation of an agent's error for a task since resumed or finished is acked, not given.
   - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a
     resume after sleep, a flap) or one that changes nothing for the commander ends the turn with no
