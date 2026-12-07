@@ -3210,7 +3210,7 @@ def sm_record_name:
   or test("(^|/)\\.(committed\\.lock|lock|reap\\.lock|landed\\.json|park-check|review-lock|sm-state\\.lock|started-epoch|store-stamp|usage-limit|watch-refresh\\.pid)$"; "i")
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
   or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local|radar)(/|$)"; "i")
-  or test("(^|/)\\.(changed|dashboard\\.log|dashboard\\.pid|home-id|park-ref|push|brain|migrating|watch-sm-state|watch-cursor[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
+  or test("(^|/)\\.(changed|dashboard\\.log|dashboard\\.pid|home-id|park-ref|push|brain|migrating|watch-[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
   or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i")
   or test("(^|/)hooks/(applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|update|proc-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|sendemail-validate|fsmonitor-watchman|p4-[a-z-]+)$"; "i");
 # One command of a line the second mate may judge, by its kind alone (where its paths lead is
