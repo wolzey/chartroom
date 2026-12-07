@@ -461,21 +461,33 @@ All the rules live in one file. **First match wins:**
     `node-gyp`, `editor`, `userconfig`, `globalconfig`, and `node-options` when it carries a
     code-loading flag (`-r`, `--require`, `--import`, `--loader`, `--experimental-loader`), an
     expansion, or no visible value (harmless values like `--max-old-space-size=4096` stay local).
-    The CLI flags `--script-shell`, `--shell`, `--git`, `--init-module`, `--node-gyp` and
-    code-loading `--node-options` (including npm's unique long-option prefixes such as
-    `--script-s` and `--node-opt`) card the same way before `--`.
+    The CLI flags `--script-shell`, `--shell`, `--git`, `--init-module` / `--init.module`,
+    `--node-gyp`, `--userconfig`, `--globalconfig`, `--editor`, and code-loading `--node-options`
+    (including npm's unique long-option prefixes such as `--scr`, `--she`, `--userc`, `--globalc`,
+    `--ed`, and `--node-opt`) card the same way before `--` (with `--editor`/`--userconfig`/
+    `--globalconfig` deferring to the outward class on publish commands). Persistent setters for
+    those keys (`npm config set` / `npm set` at any `--location`) card `commander:controls`. An
+    `export`, `declare`, `typeset` or `readonly` argument whose variable-name part holds an
+    expansion (`export $X=...`, `export $(...)=...`) is unreadable and cards `commander:elsewhere`
+    (and drops grants).
   - **`go` `-exec` and `-toolexec`** (both `-flag` and `--flag`, space or `=value`, before `--`,
-    as well as `GOFLAGS` carrying `-exec`/`-toolexec` or an unreadable word before `--`) card
-    `commander:elsewhere` on both hooks. Ordinary `go run ./cmd/x` and `go test ./...` stay local.
-  - **A nested repository's git config.** Writing any nested `.git/config`, `.git/hooks/*`, or
-    `.git` pointer file cards `commander:controls` on both hooks. In addition, when a Bash `git`
-    or `hub` command targets another directory (`git -C sub`, `cd sub && git ...`, or a hook `cwd`
-    inside a subdirectory), `lib/permit.sh` inspects the target repository's `.git` config and
-    hooks on disk without invoking `git`; if a repository other than the worktree's own sets any
-    non-inert config key (such as `core.fsmonitor`, `core.hooksPath`, `core.pager`, `pager.*`,
-    `diff.external`, or `include.path`) or holds an active hook, the call cards
-    `commander:elsewhere` on both hooks. Ordinary `git status` in the worktree and `git -C sub log`
-    in a plain subdirectory or clean nested repo stay local.
+    as well as `GOFLAGS` carrying `-exec`/`-toolexec`, `go env -w GOFLAGS=...` carrying
+    `-exec`/`-toolexec`, or an unreadable word before `--`) card `commander:elsewhere` (or
+    `commander:controls` for `go env -w`) on both hooks. Ordinary `go run ./cmd/x`, `go test ./...`,
+    and plain `$(go list ...)` package-list substitutions (without format flags) stay local.
+  - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
+    or `.git` pointer file (writes, redirects, or copy/move destinations — not `rm` or moving a
+    `.git` away) cards `commander:controls` on both hooks; `git init`/`git clone --template`,
+    `GIT_TEMPLATE_DIR`, and creating a gitlink in the worktree (`git update-index --cacheinfo
+    160000...`, `git update-index --index-info`, `git submodule add`, or `git add` staging a
+    nested repo) card `commander:elsewhere`. In addition, when a Bash `git` or `hub`
+    command targets another directory (`git -C sub`, `cd sub && git ...`, or a hook `cwd` inside
+    a subdirectory — matched on unquoted words so `g\it`, `c''d`, and `-"C"` cannot skip it),
+    `lib/permit.sh` inspects target repositories' `.git` config, hooks, `.git/modules`, and
+    populated gitlinks on disk without invoking `git`, failing closed on errors or on a target
+    directory that does not yet exist at hook time when an earlier command ran on the same line.
+    Ordinary `git status` in the worktree and `git -C sub log` in a plain subdirectory or clean
+    nested repo stay local.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
     is read as `npm publish`, and npm's own `node_modules/npm/bin/npx-cli.js` as `npx`, by its
     file name first (`node .../npx-cli.js --call '...'` is `npx --call '...'`).

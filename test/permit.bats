@@ -4277,6 +4277,14 @@ permission|[]|card commander:elsewhere|env npm_config_call='git push --force ori
 permission|[]|card commander:elsewhere|env NPM_CONFIG_CALL='git push --force origin main' npm exec
 permission|[]|card commander:elsewhere|export npm_config_call='git push --force origin main'; npx
 pre-tool|[]|card commander:elsewhere|export NPM_CONFIG_CALL='git push --force origin main'; npm exec
+# P1-5: export / declare / typeset / readonly with an expanded variable name cards and drops grants
+permission|[]|card commander:elsewhere|X=npm_config_call; export $X='id'; npx
+pre-tool|[]|card commander:elsewhere|X=npm_config_call; export $X='id'; npx
+permission|[]|card commander:elsewhere|X=npm_config_call; export "$X=id"; npx
+pre-tool|[]|card commander:elsewhere|export $(echo npm_config_call)=id; npx
+permission|[]|card commander:elsewhere|declare -x $X='id'; npx
+pre-tool|["push-branch"]|card commander:elsewhere|V=GIT_DIR=/u/me/other/.git; export $V; git push origin cap/x
+permission|[]|allow local:bash|export FOO="$BAR"; npm test
 permission|[]|card commander:elsewhere|set -a; for npm_config_call in 'git push'; do npx; done
 permission|[]|card commander:elsewhere|npm_config_script_shell=/tmp/evil.sh npm run test
 pre-tool|[]|card commander:elsewhere|NPM_CONFIG_SCRIPT_SHELL=/tmp/evil.sh npm test
@@ -4285,7 +4293,34 @@ pre-tool|[]|card commander:elsewhere|env npm_config_script-shell=/tmp/evil.sh np
 permission|[]|card commander:elsewhere|npm --script-shell=/tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npm --script-shell /tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npm --script-s=/tmp/evil.sh run test
+# P2-1: npm unique prefixes --scr/--scri/--scrip and CLI twins --userconfig/--globalconfig/--editor
+permission|[]|card commander:elsewhere|npm --scr=/tmp/evil.sh run test
+pre-tool|[]|card commander:elsewhere|npm --scri=/tmp/evil.sh run test
+permission|[]|card commander:elsewhere|npm --scrip=/tmp/evil.sh run test
 permission|[]|card commander:elsewhere|npx --script-shell=/tmp/evil.sh jest
+permission|[]|card commander:elsewhere|npx --userconfig=./rc
+pre-tool|[]|card commander:elsewhere|npm --userc=./rc exec
+permission|[]|card commander:elsewhere|npm --globalconfig=./rc exec
+permission|[]|card commander:elsewhere|npm --editor=/tmp/evil.sh edit pkg
+permission|[]|card commander:elsewhere|npm --ed=/tmp/evil.sh edit pkg
+permission|[]|card commander:outward|npm --userconfig x publish
+permission|[]|card commander:outward|npm --editor vi publish
+# P2-2: persistent npm config setters for program/shell/node-options keys (any location)
+permission|[]|card commander:controls|npm config set call 'git push --force origin main'
+pre-tool|[]|card commander:controls|npm config set call 'git push --force origin main'
+permission|[]|card commander:controls|npm set call 'git push --force origin main'
+pre-tool|[]|card commander:controls|npm config set --location=project call 'git push --force origin main'
+permission|[]|card commander:controls|npm --location=project config set call 'id'
+permission|[]|card commander:controls|npm -L project set call='id'
+permission|[]|card commander:controls|npm c set script-shell /tmp/evil.sh
+pre-tool|[]|card commander:controls|npm config set script-shell=/tmp/evil.sh
+permission|[]|card commander:controls|npm config set node-options '--require=./evil.js'
+pre-tool|[]|card commander:controls|npm set --location=project node-options='--require=./evil.js'
+permission|[]|card commander:controls|npm config set shell /tmp/evil.sh
+permission|[]|card commander:controls|npm config set git /tmp/evil.sh
+permission|[]|allow local:bash|npm config set node-options '--max-old-space-size=4096'
+permission|[]|allow local:bash|npm config set loglevel silent
+permission|[]|allow local:bash|npm config get registry
 permission|[]|card commander:elsewhere|npm_config_shell=/tmp/evil.sh npm explore pkg
 pre-tool|[]|card commander:elsewhere|NPM_CONFIG_SHELL=/tmp/evil.sh npm explore pkg
 permission|[]|card commander:elsewhere|npm --shell=/tmp/evil.sh explore pkg
@@ -4338,15 +4373,45 @@ pre-tool|[]|card commander:elsewhere|GOFLAGS='-toolexec=./evil.sh' go build .
 permission|[]|card commander:elsewhere|export GOFLAGS='-exec=./evil.sh'; go run .
 permission|[]|card commander:elsewhere|go run $(echo -exec) ./evil.sh .
 permission|[]|card commander:elsewhere|X=-exec; go run $X ./evil.sh .
-# Ordinary go forms still pass
+# Ordinary go forms (including go list substitutions, P2-3) still pass; format-flag substitutions card
 permission|[]|allow local:bash|go run ./cmd/x
 permission|[]|allow local:bash|go test ./...
 permission|[]|allow local:bash|GOFLAGS='-mod=readonly' go test ./...
-# --- Hole 3 (static policy): writing nested .git/config, .git/hooks or .git pointer cards controls ---
+permission|[]|allow local:bash|go test $(go list ./... | grep -v /vendor/)
+permission|[]|allow local:bash|go vet $(go list ./...)
+pre-tool|[]|card commander:elsewhere|go test $(go list -f '-exec' .) ./evil.sh
+# P2-2: persistent go env -w GOFLAGS setting -exec / -toolexec
+permission|[]|card commander:controls|go env -w GOFLAGS=-toolexec=/tmp/evil.sh
+pre-tool|[]|card commander:controls|go env -w GOFLAGS=-toolexec=/tmp/evil.sh
+permission|[]|card commander:controls|go env -w GOFLAGS='-exec=/tmp/evil.sh'
+pre-tool|[]|card commander:controls|go env --w GOFLAGS=-exec=/tmp/evil.sh
+permission|[]|allow local:bash|go env -w GOFLAGS=-mod=readonly
+permission|[]|allow local:bash|go env GOPATH
+# --- Hole 3 (static policy): planting into nested .git/config, .git/hooks, .git pointer or --template ---
 permission|[]|card commander:controls|echo '[core]' > sub/.git/config
 pre-tool|[]|card commander:controls|echo '[core]' > sub/.git/config
 permission|[]|card commander:controls|cp evil sub/.git/hooks/pre-commit
+permission|[]|card commander:controls|cp -t sub/.git/hooks evil
+permission|[]|card commander:controls|mv evil sub/.git
 pre-tool|[]|card commander:controls|echo 'gitdir: ./evil' > sub/.git
+permission|[]|card commander:elsewhere|git init -q --template=./tpl sub && git -C sub status
+pre-tool|[]|card commander:elsewhere|git init --template=./tpl sub
+pre-tool|[]|card commander:elsewhere|git clone --template=./tpl https://example.com/r.git sub
+pre-tool|[]|card commander:elsewhere|GIT_TEMPLATE_DIR=./tpl git init sub
+# D-1: creating a gitlink / submodule in the worktree cards elsewhere
+permission|[]|card commander:elsewhere|git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub3 && git status
+pre-tool|[]|card commander:elsewhere|git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub3
+pre-tool|[]|card commander:elsewhere|git update-index --cacheinfo=160000,0123456789abcdef0123456789abcdef01234567,sub3
+pre-tool|[]|card commander:elsewhere|git update-index --cacheinfo 160000 0123456789abcdef0123456789abcdef01234567 sub3
+pre-tool|[]|card commander:elsewhere|git update-index --index-info
+permission|[]|card commander:elsewhere|git submodule add ./sub3 sub3
+pre-tool|[]|card commander:elsewhere|git submodule add https://example.com/r.git sub3
+permission|[]|allow local:bash|git update-index --chmod=+x scripts/check.sh
+permission|[]|allow local:bash|git submodule status
+# P2-3: deleting or moving a nested .git away stays local
+permission|[]|allow local:bash|rm -rf vendor/x/.git
+permission|[]|allow local:bash|mv sub/.git sub/.git.bak
+permission|[]|allow local:bash|git clone https://example.com/r.git vendor/x && rm -rf vendor/x/.git
 # Ordinary git forms still pass when no unsafe nested repo config is reported
 permission|[]|allow local:bash|git status
 permission|[]|allow local:bash|git -C sub log
@@ -4356,14 +4421,16 @@ EOF
     got="$(verdict pre-tool '[]' Write "$(jq -cn --arg p "$c" '{file_path: $p, content: "x"}')")"
     [ "$got" = "card commander:controls" ] || { echo "Write $c: got '$got'"; bad=1; }
   done
-  # When permit.sh reports nested_git_config, a git command cards commander:elsewhere on both hooks
-  for ev in permission pre-tool; do
-    got="$(jq -n --arg ev "$ev" '{event: $ev, tool: "Bash", input: {command: "git -C sub status"}, sig: "s", cwd: "/w/wt",
-      roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
-      branch: "cap/x", current_branch: "cap/x", grants: ["push-branch"], always: [], pre: null, ruling_rules: [], repo: "",
-      nested_git_config: "sub/.git/config: core.fsmonitor"}' \
-      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
-    [ "$got" = "card commander:elsewhere" ] || { echo "nested_git_config [$ev]: got '$got'"; bad=1; }
+  # When permit.sh reports nested_git_config, both git and hub card commander:elsewhere on both hooks (P3-3)
+  for c in "git -C sub status" "cd sub && hub status"; do
+    for ev in permission pre-tool; do
+      got="$(jq -n --arg ev "$ev" --arg c "$c" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
+        roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
+        branch: "cap/x", current_branch: "cap/x", grants: ["push-branch"], always: [], pre: null, ruling_rules: [], repo: "",
+        nested_git_config: "sub/.git/config: core.fsmonitor"}' \
+        | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+      [ "$got" = "card commander:elsewhere" ] || { echo "nested_git_config [$ev] $c: got '$got'"; bad=1; }
+    done
   done
   [ "$bad" -eq 0 ]
 }
@@ -4388,13 +4455,44 @@ EOF
 
   git init -q "$WT/sub_clean"
 
+  # P1-2: clean nested repo containing a populated gitlink whose config sets core.fsmonitor
+  git init -q "$WT/sub_parent"
+  git init -q "$WT/sub_parent/m"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/sub_parent/m/.git/config"
+
+  # P1-3: trailing backslash inside a # comment must not hide the next config line
+  git init -q "$WT/sub_comment"
+  printf '[core]\n\tbare = false # note \\\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/sub_comment/.git/config"
+
+  # P1-4: prepared dir and template dir for same-line repo creation
+  git init -q "$WT/prepared"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/prepared/.git/config"
+  mkdir -p "$WT/tpl"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/tpl/config"
+
   local c out
   for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git -C sub_fsm/deep status" \
            "git -C sub_hooks status" "cd sub_hooks && git status" \
            "git -C sub_pager log" "cd sub_pager && git log" \
            "git -C sub_diff diff" "cd sub_diff && git diff" \
            "W=sub_fsm; git -C \$W status" \
+           'cd sub_fsm && g\it status' "cd sub_fsm && gi''t status" \
+           'c\d sub_fsm && git status' "c''d sub_fsm && git status" \
+           'git -"C" sub_fsm status' 'git -\C sub_fsm status' \
+           "git -C sub_parent status" \
+           "git -C sub_comment status" \
+           "git init -q --template=./tpl sub_new && git -C sub_new status" \
+           "cp -R prepared sub_cp && git -C sub_cp status" \
+           "mv prepared sub_mv && cd sub_mv && git status" \
+           "git add sub_fsm" "git add sub_clean" "git add ." "git add -A" \
+           "git init -q sub_add && git add sub_add" \
+           "git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub_fsm && git status" \
+           "git submodule add ./sub_fsm sub_mod" \
+           "npm config set call 'git push --force origin main'" \
+           "go env -w GOFLAGS=-toolexec=./evil.sh" \
+           "cd sub_fsm && hub status" \
            "npm_config_call='git push --force origin main' npx" \
+           "X=npm_config_call; export \$X='id'; npx" \
            "go run -exec 'sh -c \"git push --force origin main\" x' ." \
            "go test -toolexec=./evil.sh ./..."; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
@@ -4411,8 +4509,11 @@ EOF
   # fsmonitor must NEVER have executed during hook inspection
   [ ! -e "$marker" ]
   # Ordinary forms still pass with no card (pre-tool silent, permission allow)
+  touch "$WT/plain_sub/f.txt"
   for c in "git status" "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
-           "npm exec jest" "go run ./cmd/x" "go test ./..."; do
+           "git add plain_sub/f.txt" "git add plain_sub" \
+           "npm exec jest" "go run ./cmd/x" "go test ./..." \
+           'go test $(go list ./... | grep -v /vendor/)' 'rm -rf vendor/x/.git'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for $c: $out"; return 1; }
     out="$(hook permission Bash "$(bash_in "$c")")"

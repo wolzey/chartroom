@@ -814,7 +814,7 @@ def later_at:
          | if ($sub | IN("stash", "worktree", "submodule", "bisect", "remote")) then [range($si + 1; [$si + 2, ($a | length)] | min)]
            # (and the subcommands that carry a command, git_carriers: an option there that comes from
            # a substitution, a variable or a glob may be the carrier, git rebase $(echo -x) '...')
-           elif ($sub | IN("branch", "tag", "config", "rebase", "difftool", "fetch", "pull", "clone", "ls-remote", "archive", "grep")) then [range($si + 1; $a | length)]
+           elif ($sub | IN("branch", "tag", "config", "rebase", "difftool", "fetch", "pull", "clone", "ls-remote", "archive", "grep", "init", "update-index")) then [range($si + 1; $a | length)]
            else [] end end) as $at
       | {at: $at, vals: [], open: false, split: false}
     # (find's -exec and fd's -x, likewise: find . $(echo -exec) git push \;)
@@ -830,12 +830,20 @@ def later_at:
       | (($p[0] // null) as $i0 | $i0 != null and $a[$i0] == "api") as $api
       | {at: ($p[1:2] + (if $api then [range(0; $a | length) | select($a[.] | IN("-X", "--method")) | . + 1] else [] end)),
          vals: [], open: false, split: $api}
-    # (go's -exec and -toolexec: an unresolved word before -- may name the flag, e.g. go run $(echo -exec) ...)
+    # (go's -exec and -toolexec: an unresolved word before -- may name the flag, e.g. go run $(echo -exec) ...;
+    # a plain $(go list ...) package-list substitution with no format flag stays allowed: go test $(go list ./... | grep -v /vendor/))
     elif $h == "go" then
+      def go_list_sub:
+        startswith("$(") and endswith(")")
+        and (.[2:-1] as $body
+             | ($body | test("^[[:space:]]*go[[:space:]]+list([[:space:]]|$)"))
+               and ($body | test("\\$\\(|`|;|\n|&&|\\|\\||(^|[[:space:]])--?(f|format|json)([[:space:]=]|$)") | not)
+               and ($body | split("|") | .[1:] | all(sub("^[[:space:]]+"; "") | test("^(e?grep|fgrep|sort|uniq|head|tail|wc)([[:space:]]|$)"))));
       (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $end
       | (reduce range(0; $end) as $i ({at: [], vals: [], sk: false};
            if .sk then .sk = false | .vals += [$i]
            elif ($a[$i] | test("^--?(C|p|o|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|ldflags|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|run|bench|benchtime|cpu|count|timeout|outputdir|cpuprofile|memprofile|blockprofile|mutexprofile|trace|fuzz|fuzztime|fuzzminimizetime|skip|shuffle|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = true
+           elif ($a[$i] | go_list_sub) then .
            else .at += [$i] end)) as $g
       | {at: $g.at, vals: $g.vals, open: false, split: false}
     else {at: [], vals: [], open: false, split: false} end;
@@ -1836,12 +1844,17 @@ def npm_env_cfg:
            + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
           | any(npm_env_key_bad))
          or ($all | any(ascii_downcase | test("\\$\\{npm_config_(call|script[_-]shell|shell|git|init[_-]module|node[_-]gyp|editor|userconfig|globalconfig|node[_-]options):{0,2}="))));
-# npm/npx CLI options before -- (and before the command word for npx) that name a shell, binary or
-# code-loading node-options (npm's nopt expands unique prefixes: --script-s, --node-opt).
+# npm/npx CLI options before -- (and before the command word for npx) that name a shell, binary,
+# config file, editor or code-loading node-options (npm's nopt expands unique prefixes: --scr..
+# --script-shell, --she..--shell, --node-o..--node-options, --node-g..--node-gyp, --init-m..
+# --init-module, --init.m..--init.module, --userc..--userconfig, --globalc..--globalconfig,
+# --ed..--editor). When the same command is already a publish (npm --editor vi publish, npm
+# --userconfig x publish), --editor/--userconfig/--globalconfig defer to the outward publish class.
 def npm_cli_cfg:
   (.head | IN("npm", "npx"))
   and ((.args // []) | any(startswith("--")))
   and (.args as $a | .head as $h
+       | ((pm_publishes) or ((publish_kind // publish_kind_extra) != null)) as $pub
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $dd
        | (if $h == "npx" then
             (reduce range(0; $dd) as $i ({end: $dd, sk: false, done: false};
@@ -1849,16 +1862,83 @@ def npm_cli_cfg:
                elif .sk then .sk = false
                elif ($a[$i] | startswith("-")) then
                  if ($a[$i] | contains("=")) then .
-                 elif ($a[$i] | IN("-p", "--package", "-c", "--call", "--script-shell", "--shell", "--git", "--node-options", "--init-module", "--node-gyp", "--userconfig", "--cache", "--registry", "--prefix", "-C", "-w", "--workspace", "--loglevel"))
-                      or ($a[$i] | test("^--(script(-s(h(e(l(l)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init-m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)$"))
+                 elif ($a[$i] | IN("-p", "--package", "-c", "--call", "--git", "--cache", "--registry", "--prefix", "-C", "-w", "--workspace", "--loglevel"))
+                      or ($a[$i] | test("^--(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|node-o(p(t(i(o(n(s)?)?)?)?)?)?|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?|userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)$"))
                  then .sk = true else . end
                else .end = $i | .done = true end)).end
           else $dd end) as $end
        | any(range(0; $end) as $i | $a[$i] as $w
-           | if ($w | test("^--(script(-s(h(e(l(l)?)?)?)?)?|she(l(l)?)?|git|init-m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)(=|$)")) then true
+           | if ($w | test("^--(scr(i(p(t(-s(h(e(l(l)?)?)?)?)?)?)?)?|she(l(l)?)?|git|init[-.]m(o(d(u(l(e)?)?)?)?)?|node-g(y(p)?)?)(=|$)")) then true
+             elif ($pub | not) and ($w | test("^--(userc(o(n(f(i(g)?)?)?)?)?|globalc(o(n(f(i(g)?)?)?)?)?|ed(i(t(o(r)?)?)?)?)(=|$)")) then true
              elif ($w | test("^--node-o(p(t(i(o(n(s)?)?)?)?)?)?=")) then ($w | sub("^[^=]*="; "") | npm_node_opts_bad)
              elif ($w | test("^--node-o(p(t(i(o(n(s)?)?)?)?)?)?$")) then (($a[$i + 1] // "") | . == "" or npm_node_opts_bad)
              else false end));
+# An export, declare, typeset or readonly argument whose variable-name part holds an expansion
+# (export $X='...', export "$X=...", export $(echo npm_config_call)=...): could set any env var.
+def export_indirect_name:
+  (.head | IN("export", "declare", "typeset", "readonly"))
+  and (.args as $a
+       | (reduce range(0; $a | length) as $i ({out: [], dd: false};
+            if .dd then .out += [$a[$i]]
+            elif $a[$i] == "--" then .dd = true
+            elif ($a[$i] | test("^-[A-Za-z0-9]+$")) then .
+            else .out += [$a[$i]] end)).out
+       | any(sub("[+]?=[\\s\\S]*$"; "") | test("[$`]")));
+# npm config set / npm set (any --location/-L/--global): persistent setter for npm config keys
+# that run a command, shell, binary, config file or Node preload module (call, script-shell,
+# shell, git, init-module/init.module, node-gyp, editor, userconfig, globalconfig, code-loading
+# node-options). npm_canon has already expanded npm's command prefixes/aliases (c -> config).
+def npm_set_key_bad($val; $has_val):
+  ascii_downcase as $k
+  | if ($k | test("[$`]")) then true
+    elif ($k | test("^(call|script-shell|shell|git|init[-.]module|node-gyp|editor|userconfig|globalconfig)$")) then true
+    elif $k == "node-options" then (if $has_val then ($val | npm_node_opts_bad) else true end)
+    else false end;
+def npm_config_set_cfg:
+  .head == "npm"
+  and ((.args // []) | any(. == "set"))
+  and (.args as $a
+       | (first(range(0; $a | length) | select($a[.] == "set")) // null) as $si
+       | $si != null
+       # Verify this is `npm [opts] set ...` or `npm [opts] config [opts] set ...` (not e.g. `npm run set`)
+       and ((reduce range(0; $si) as $i ({pos: [], sk: false};
+               if .sk then .sk = false
+               elif ($a[$i] | IN("-L", "--location", "-w", "--workspace", "-C", "--prefix", "--userconfig", "--globalconfig", "--cache", "--registry", "--loglevel")) then .sk = true
+               elif ($a[$i] | startswith("-")) then .
+               else .pos += [$a[$i]] end)).pos as $pre_pos
+            | (($pre_pos | length) == 0 or $pre_pos == ["config"]))
+       and ((reduce range($si + 1; $a | length) as $i ({pos: [], sk: false, kv: false, dd: false};
+               if .sk then .sk = false
+               elif .kv then .kv = false | .pos += [$a[$i]]
+               elif .dd then .pos += [$a[$i]]
+               elif $a[$i] == "--" then .dd = true
+               elif ($a[$i] | IN("-L", "--location", "-w", "--workspace", "-C", "--prefix", "--userconfig", "--globalconfig", "--cache", "--registry", "--loglevel")) then .sk = true
+               elif ($a[$i] | startswith("-")) then .
+               else .pos += [$a[$i]] | (if (.pos | length) == 1 and ($a[$i] | contains("=") | not) then .kv = true else . end) end)).pos as $p
+            | any(range(0; $p | length) as $j | $p[$j] as $w
+                | if ($w | contains("=")) then
+                    ($w | sub("=[\\s\\S]*$"; "")) as $k | ($w | sub("^[^=]*="; "")) as $v
+                    | ($k | npm_set_key_bad($v; true))
+                  elif $j == 0 then
+                    ($w | npm_set_key_bad(($p[1] // ""); ($p | length) > 1))
+                  else false end)));
+# Creating a gitlink / submodule in the worktree (git update-index --cacheinfo 160000...,
+# git update-index --index-info, git submodule add): once recorded as a gitlink, plain `git status`
+# in the worktree root executes the child repo's core.fsmonitor.
+def git_gitlink_cmd:
+  .head == "git"
+  and (git_sub as $g
+       | ($g.sub == "update-index" and ($g.sargs | any(test("^(--cacheinfo=160000(,|$)|160000(,|$)|--index-info$)"))))
+         or ($g.sub == "submodule" and ((first($g.sargs[] | select(startswith("-") | not)) // "") == "add")));
+# git init / git clone --template (or GIT_TEMPLATE_DIR) copies template config and hooks into a
+# newly created repo, which a later git command in that repo would execute.
+def git_template_cfg:
+  (.head == "git" and (git_sub as $g | ($g.sub | IN("init", "clone")) and ($g.sargs | any(test("^--te(m(p(l(a(t(e)?)?)?)?)?)?(=|$)")))))
+  or (((.env // []) + (.args // [])) as $all
+      | ($all | any(contains("GIT_TEMPLATE_DIR")))
+        and ((((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
+              | any(test("^GIT_TEMPLATE_DIR([+]?=|$)")))
+             or ($all | any(test("\\$\\{GIT_TEMPLATE_DIR:{0,2}=")))));
 # go's -exec and -toolexec flags (both -flag and --flag, space or =value, before --), and
 # GOFLAGS carrying -exec or -toolexec (or unreadable / bare export).
 def go_exec_flag:
@@ -1876,6 +1956,15 @@ def go_env_exec:
            + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
           | any(test("^GOFLAGS([+]?=|$)") and go_flags_bad))
          or ($all | any(test("\\$\\{GOFLAGS:{0,2}="))));
+# go env -w GOFLAGS=... carrying -exec/-toolexec (or an expansion) persists into go's env file.
+def go_env_write:
+  .head == "go"
+  and ((.args // []) | any(. == "env"))
+  and ((.args // []) | any(test("^--?w$")))
+  and (.args as $a
+       | (first(range(0; $a | length) | select($a[.] | test("^--?w$"))) // null) as $wi
+       | $wi != null
+       and any(range($wi + 1; $a | length); $a[.] | test("^GOFLAGS=") and go_flags_bad));
 
 # Each commander match of one command, as {class, kind, seg}.
 # gh's words past its repository flag (-R/--repo <[HOST/]OWNER/REPO>, anywhere on the line: gh
@@ -1933,8 +2022,13 @@ def seg_classes:
       ($s | (publish_kind // publish_kind_extra) | if . == "__unread__" then {class: "elsewhere", kind: "a command line the policy cannot read"} elif . != null then {class: "outward", kind: .} else empty end),
       (if $s | npm_env_cfg then {class: "elsewhere", kind: "npm config set by the environment that may run a command"} else empty end),
       (if $s | npm_cli_cfg then {class: "elsewhere", kind: "npm told a config that may run a command"} else empty end),
+      (if $s | npm_config_set_cfg then {class: "controls", kind: "npm config set that may run a command"} else empty end),
+      (if $s | export_indirect_name then {class: "elsewhere", kind: "export or declare with an expanded variable name"} else empty end),
+      (if $s | git_template_cfg then {class: "elsewhere", kind: "git template that may plant config or hooks"} else empty end),
+      (if $s | git_gitlink_cmd then {class: "elsewhere", kind: "git creating a gitlink or submodule"} else empty end),
       (if $s | go_exec_flag then {class: "elsewhere", kind: "go told a program to execute"} else empty end),
       (if $s | go_env_exec then {class: "elsewhere", kind: "GOFLAGS told go a program to execute"} else empty end),
+      (if $s | go_env_write then {class: "controls", kind: "go env -w setting GOFLAGS to execute a program"} else empty end),
       (if ($h | test("^(docker|podman|nerdctl|skopeo|crane|buildah)$")) and (($a0 | test("^(push|login|logout|copy)$")) or ($line | test("(^|[[:space:]])--push([[:space:]=]|$)"))) then {class: "outward", kind: "\($h) \($a0)"} else empty end),
       (if ($h | test("^(vercel|netlify|fly|flyctl|heroku|firebase|wrangler|railway|render|serverless|sls|eb|cdk|sam|amplify|supabase|fastlane|sentry-cli|eas|kamal|modal|sst|cap|caprover)$")) then {class: "outward", kind: "deploy (\($h))"} else empty end),
       (if ($h == "rclone" and ($a0 | test("^(copy|copyto|sync|move|moveto|delete|deletefile|purge|mkdir|rmdir|rmdirs|bisync)$")))
@@ -2071,9 +2165,10 @@ def env_ok: (.env // []) | all(test("^GIT_SSH_COMMAND="));
 # after it: `export GH_REPO=o/r &&`, `GIT_DIR=/o/.git; export GIT_DIR;`, `read GH_REPO`,
 # `printf -v GH_REPO`, or under `set -a`. Pagers, editors, tracing and the author's name are not.
 def sets_repo_env:
-  ((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray")) then .args else [] end))
-  | any(test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([+]?=|$)")
-        and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)([+]?=|$)") | not));
+  export_indirect_name
+  or (((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "unset", "printf", "mapfile", "readarray")) then .args else [] end))
+      | any(test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([+]?=|$)")
+            and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)([+]?=|$)") | not)));
 
 def grant_for($R; $grants; $segs): # one outward match -> the grant that covers it, or null
   . as $m | $R.branch as $b | $R.current_branch as $cur | .seg as $s
@@ -2584,7 +2679,7 @@ def bash_tracked_writes($segs; $R):
   | (if ($R.cwd // "") != "" then [$R.cwd] else [] end) as $init
   | reduce range(0; $segs | length) as $i (
       {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
-       v: init_vars($R), redirs: [], wpaths: [], non_ro_paths: [], all_paths: $init,
+       v: init_vars($R), redirs: [], wpaths: [], git_plant: [], non_ro_paths: [], all_paths: $init,
        cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
@@ -2623,8 +2718,38 @@ def bash_tracked_writes($segs; $R):
                 elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
                 else "/__unresolved__/" + $wp end]
          else [] end) as $seg_wpaths
+      # Paths where a command can plant (write/copy/move into) a nested .git/config, .git/hooks or
+      # .git pointer file: redirects, direct writers, and ONLY the destination(s) of cp/mv/ln/install/
+      # rsync — never rm/rmdir and never the source of mv/cp/ln (so `rm -rf vendor/x/.git` and
+      # `mv sub/.git sub/.git.bak` stay allowed).
+      | (if ($s.head | IN("chmod", "chown", "tee", "touch", "mkdir", "patch", "truncate", "dd", "tar", "unzip"))
+            or ($s.head == "sed" and ($s.args | any(test("^-[a-zA-Z]*i|^--in-place"))))
+            or ($s.head == "perl" and ($s.args | any(test("^-[a-zA-Z]*i"))))
+            or ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir|fprint|fprintf|fls)$"))))
+            or ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$"))))
+         then $seg_wpaths
+         elif ($s.head | IN("cp", "mv", "ln", "install", "rsync")) then
+           ($sx.args as $sa
+            | (reduce range(0; $sa | length) as $k ({pos: [], td: [], sk: false, dd: false};
+                 $sa[$k] as $w
+                 | if .sk then .sk = false | .td += [$w]
+                   elif .dd then .pos += [$w]
+                   elif $w == "--" then .dd = true
+                   elif ($w | IN("-t", "--target-directory")) then .sk = true
+                   elif ($w | startswith("--target-directory=")) then .td += [$w | ltrimstr("--target-directory=")]
+                   elif ($w | test("^-t.")) then .td += [$w | ltrimstr("-t")]
+                   elif ($w | startswith("-")) then .
+                   else .pos += [$w] end)) as $cm
+            | (if ($cm.td | length) > 0 then $cm.td elif ($cm.pos | length) >= 2 then [$cm.pos[-1]] else $cm.pos end)
+            | [.[] | . as $wp
+               | if ($wp | test("[$`]")) then "/__unresolved__/" + $wp
+                 elif ($wp | startswith("/") or startswith("~/") or . == "~") then ($wp | resolve("/"; $R.user_home))
+                 elif $okc and ($cs | length) > 0 then ($cs[] | . as $c | $wp | resolve($c; $R.user_home))
+                 else "/__unresolved__/" + $wp end])
+         else [] end) as $seg_gplant
       | .redirs += $seg_redirs
       | .wpaths += $seg_wpaths
+      | .git_plant += $seg_gplant
       | .exec_paths += $seg_epaths
       | .cd_arg_paths += (
           if $okc and ($cs | length) > 0 and ($cs | any(. != ($R.cwd // "")))
@@ -2675,6 +2800,7 @@ def bash_tracked_writes($segs; $R):
         else . end
   )
   | {redirs: (.redirs | unique), wpaths: ((.redirs + .wpaths) | unique),
+     git_plant: ((.redirs + .git_plant) | unique),
      non_ro_paths: ((.redirs + .wpaths + .non_ro_paths) | unique),
      all_paths: ((.redirs + .wpaths + .all_paths + .cd_dirs) | unique),
      cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
@@ -2690,7 +2816,7 @@ def decide:
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
   | (if $tool == "Bash" then (._bash.segs // ($cmd | segments)) else [] end) as $segs
-  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: [], non_ro_paths: [], all_paths: [], cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false} end) as $tw
+  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: [], git_plant: [], non_ro_paths: [], all_paths: [], cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false} end) as $tw
   | $tw.redirs as $redir
   | $tw.wpaths as $wpaths
   # What the text checks (secrets, flags, money) read: for Bash the commands, their words,
@@ -2739,7 +2865,7 @@ def decide:
         + text_classes($text; $utext)
         + (if ($tool | startswith("mcp__")) then ($q | mcp_classes) else [] end)
         + (if (write_tools | index($tool)) and ($paths | any(under_any_ci(control_tree($R)) or is_git_control)) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
-        + (if ($wpaths | any(under_any_ci(control_tree($R)) or is_git_control)) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
+        + (if ($wpaths | any(under_any_ci(control_tree($R)))) or (($tw.git_plant // []) | any(is_git_control)) then [{class: "controls", kind: "the worker's own settings or hooks"}] else [] end)
         + (if $interp and (control_files($R) | any(. as $f | $cmd | lc | contains($f | lc))) and ($cmd | test(">|write|dump|open\\([^)]*[\"']w")) then [{class: "controls", kind: "a script that may rewrite the task's control files"}] else [] end)
         # The machine's task store (lib/store.sh), which holds a store task's record.
         # (Its own path, or that path under ~: never the bare name, which code and tests use.)
@@ -2758,7 +2884,7 @@ def decide:
         # A nested (or external) repository whose git config sets a non-inert key (core.fsmonitor,
         # core.hooksPath, core.pager, diff.external, include.path, ...) or has active hooks, checked
         # on disk by lib/permit.sh without running git.
-        + (if $tool == "Bash" and (($q.nested_git_config // false) != false) and (($q.nested_git_config // null) != null) and ($segs | any(.head == "git"))
+        + (if $tool == "Bash" and (($q.nested_git_config // false) != false) and (($q.nested_git_config // null) != null) and ($segs | any(.head | IN("git", "hub")))
            then [{class: "elsewhere", kind: "nested repo git config that may run a program"}] else [] end)
       ) as $m
       | (
