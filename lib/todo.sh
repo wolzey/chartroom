@@ -25,7 +25,8 @@ todo_attach() { # <artifacts json> <drops json> <snoozes json> <answers json>
 
 # {task id: the time of its open ask's line}, for each task of the board waiting on a decision, a
 # blocker or a failure: the line lib/app.sh app_last_ask finds, as the app's snapshot dates the
-# same item (a later progress line moves the task's last event, never its ask).
+# same item (a later progress line moves the task's last event, never its ask, until a
+# later awaiting-input line takes the row).
 todo_asked_json() { # <board json>
   local id off line out='{}'
   while IFS= read -r id; do

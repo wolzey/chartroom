@@ -120,6 +120,7 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     A withdraw recorded via done is cleared when the link moves onto the done that note names.
     A progress report or a waiting line leaves the question and
     the one folded card on the row while the task is still decision, blocked or failed.
+    A later awaiting-input prompt takes that row, and the card stays its own item.
   - Answering the last open card on a live row marks that row sent. Answering one while another
     card on the same ask is still open leaves the row on the card that is still open. Answering
     the card on a task in review records that card and leaves the review row up until the task
@@ -132,7 +133,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     An untyped blocked or failed line stays a do and stays guessed, including an explicit
     human needs flag. A report that says Need: is a guessed do on
     the review row only when no declared card is linked to that done. When one is linked,
-    the review row does not show a guessed type, and the card stays its own item. A decision
+    the review row uses that card's type and does not guess, answered or not, and the
+    card stays its own item. A decision
     that says Need:, and has no options, is not.
   - Only an explicit marker recommends an option: `(1) RECOMMENDED: ...`, `(1, recommended)`,
     or a trailing `RECOMMENDED`, one per question at most. An ask with several questions is a

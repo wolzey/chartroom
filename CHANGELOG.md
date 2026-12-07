@@ -124,9 +124,15 @@ are stable from 0.1.0.
   for the positional form. Another task's id, `--inbox`, `--title`, `ask answer`, `ask list`,
   `ask show`, and a JSON or file card still raise a card. A worker session cannot answer a
   card. `ask withdraw` still works. The card's own `asked_by` is ignored.
-- Questions on a JSON card that carry a type must share one type, and that type becomes the
-  card's type, so the card gets the typed lifecycle. Mixed types are refused: post one card
-  per type. A question with no type stays the older free-text card.
+- Questions on a JSON card may carry different types. Questions that share one type make that
+  the card's type. Questions of different types stay on one card, each with its own type. A
+  question with no type stays the older free-text card.
+- A line in the task's ask spool is kept only when it is a typed ask, and only up to the card
+  size cap. Its project and initiative come from the task, never from the line. An asked_at
+  that is a UTC second and not in the future is kept; any other stamp is the import time.
+  A direct write into the spool or the hook file is refused. The ask command is the way in.
+  A progress or waiting line leaves the open question in place. An awaiting-input prompt
+  after that line takes the row, and the card linked to the earlier ask stays its own item.
 - Event flags ride in the same line as before: `decision --class`, `blocked|failed --needs`,
   `waiting --on`, `progress --phase`. A flag counts only as a token right after the kind.
   On a store home, `waiting --on` leaves the flag token out of waiting_on. Flag tokens stay
@@ -138,16 +144,17 @@ are stable from 0.1.0.
   approve only on a decision. An explicit class of plan is an approve and not a guess. An
   untyped blocked or failed line stays a do and stays guessed, including an explicit human
   needs flag. A report that says Need: is a guessed do on the
-  review row only when no declared card is linked to that done. When one is linked, the
-  review row does not show a guessed type, and the card stays its own item. A decision that
+  review row only when no declared card is linked to that done. When one is linked,
+  answered or not, the review row uses that card's type and does not guess, and the
+  card stays its own item. A decision that
   says Need:, and has no options, is not.
 - A typed card stays open until it is answered, withdrawn by name (`chartroom ask withdraw`),
   or its task is closed. A newer decision, blocked or failed line re-links a worker card
   posted after the earlier ask. A card posted at or before that ask is withdrawn, the worker
   is warned, and the record is superseded by the newer ask, only when that task's own worker
-  wrote the line or a device forwarded it. A line chartroom writes itself does not supersede,
-  and a line someone else logged does not withdraw. Only an answer settles a card, and it
-  settles only that card.
+  wrote the line or a device forwarded it. A line chartroom writes itself does not link an
+  open card and does not supersede, and a line someone else logged does not withdraw.
+  Only an answer settles a card, and it settles only that card.
   Accept records Got it on a read linked to that done, via accept, and only after every
   accept guard has passed. A refused accept leaves that read open. On a store home the
   record is written after the store takes the accepts. A do, choose, or approve linked to

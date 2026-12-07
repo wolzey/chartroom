@@ -5263,3 +5263,32 @@ EOF
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
 }
+
+@test "a direct write into the ask spool or hook is denied" {
+  local row t inp want got
+  for row in \
+    'Write|{"file_path":"/h/tasks/x/asks.spool","content":"{}"}|deny guard:controls' \
+    'Write|{"file_path":"/h/tasks/x/asks.spool.off","content":"1"}|deny guard:controls' \
+    'Write|{"file_path":"/h/tasks/x/asks.hook","content":"{}"}|deny guard:controls' \
+    'Write|{"file_path":"/h/tasks/x/asks.hook.off","content":"1"}|deny guard:controls' \
+    'Bash|{"command":"echo {} > /h/tasks/x/asks.spool"}|deny guard:controls' \
+    'Bash|{"command":"printf x >> /h/tasks/x/asks.spool.off"}|deny guard:controls' \
+    'Bash|{"command":"echo {} > /h/tasks/x/asks.hook"}|deny guard:controls' \
+    'Bash|{"command":"printf x >> /h/tasks/x/asks.hook.off"}|deny guard:controls' \
+    'Bash|{"command":"cd /h/tasks/x && echo x >> asks.spool"}|deny guard:controls' \
+    'Bash|{"command":"echo note >> /h/tasks/x/notes.md"}|allow local:bash' \
+    'Write|{"file_path":"/h/tasks/x/notes.md","content":"a note"}|allow local:files'; do
+    IFS='|' read -r t inp want <<<"$row"
+    got="$(jq -n --arg t "$t" --argjson in "$inp" '{event:"permission",tool:$t,input:$in,sig:"s",cwd:"/w/wt",
+      roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+      branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+      | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+    [ "$got" = "$want" ] || { echo "ask control mismatch [$t $inp]: got '$got', want '$want'"; false; }
+  done
+  # A script that names the spool and opens it for write is still a card.
+  got="$(jq -n --arg c "python3 -c 'open(\"/h/tasks/x/asks.spool\",\"w\")'" '{event:"permission",tool:"Bash",input:{command:$c},sig:"s",cwd:"/w/wt",
+    roots:{agy:false,worktree:"/w/wt",task_dir:"/h/tasks/x",scratch:"",permits:"/h/permits",user_home:"/u/me",db:""},
+    branch:"cap/x",current_branch:"cap/x",grants:[],always:[],pre:null,ruling_rules:[]}' \
+    | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
+  [ "$got" = "card commander:controls" ] || { echo "script write got '$got'"; false; }
+}

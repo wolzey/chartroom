@@ -229,14 +229,23 @@ ask_import_kept() { # <card json>
 
 # 0 move past this line. 1 leave it, so the next read tries the write again.
 # The line is untrusted: the task folder's worker can append it with no card. The task is
-# the folder the spool is in. A line that names another task, the inbox, or a poster other
-# than that task's worker is skipped and logged. A line that is kept is rebuilt the way
-# `chartroom ask` builds a worker's card: inbox, for, asked_by and log_off come off the
-# line, normalize and the worker fence run as that worker, and for and log_off are stamped
-# from the log, not from the file. A check that fails is skipped and logged. A write that
-# fails stays, so the next read tries it again.
+# the folder the spool is in. A line over the card size cap, a line that is not a typed
+# ask, a line that names another task, the inbox, or a poster other than that task's
+# worker is skipped and logged. A line that is kept is rebuilt the way `chartroom ask`
+# builds a worker's card: inbox, for, asked_by, log_off, project and initiative come off
+# the line. Project and initiative are the task's. An asked_at that is a UTC second and
+# not in the future is kept; any other stamp is this import. Normalize and the worker
+# fence run as that worker, and for and log_off are stamped from the log, not from the
+# file. A check that fails is skipped and logged. A write that fails stays, so the next
+# read tries it again.
 ask_import_line() { # <spool task> <json line>
   local task="$1" line="$2" id posted rc=0 card at rebuilt msg claim by kind end=0
+  local bytes proj init import_at
+  bytes="$(printf '%s' "$line" | wc -c | tr -d ' ')"
+  if [[ "$bytes" =~ ^[0-9]+$ ]] && (( bytes > CR_ASK_MAX )); then
+    warn "ask spool: skipped a line over ${CR_ASK_MAX} bytes"
+    return 0
+  fi
   if ! jq -e 'type == "object" and (.id | type) == "string"' >/dev/null 2>&1 <<<"$line"; then
     warn "ask spool: skipped a line that is not a card"
     return 0
@@ -260,9 +269,20 @@ ask_import_line() { # <spool task> <json line>
     warn "ask spool: skipped $id; it is not this task's worker"
     return 0
   fi
+  import_at="$(now)"
   at="$(jq -r '.asked_at // empty' <<<"$line")"
-  [[ -n "$at" ]] || at="$(now)"
-  rebuilt="$(jq -c --arg task "$task" 'del(.inbox, .for, .asked_by, .log_off) | .task = $task' <<<"$line" 2>/dev/null)" || {
+  # A UTC second that is not later than this import is kept, including a past date.
+  # A fraction, a future stamp, or any other shape is the import time.
+  if [[ "$at" != ????-??-??T??:??:??Z ]] || ( LC_ALL=C; [[ "$at" > "$import_at" ]] ); then
+    at="$import_at"
+  fi
+  proj="$(project_label "$task")"
+  init="$(meta "$task" initiative 2>/dev/null || true)"
+  rebuilt="$(jq -c --arg task "$task" --arg proj "$proj" --arg init "$init" '
+    del(.inbox, .for, .asked_by, .log_off, .project, .initiative)
+    | .task = $task
+    | .project = (if $proj == "" then null else $proj end)
+    | .initiative = (if $init == "" then null else $init end)' <<<"$line" 2>/dev/null)" || {
     warn "ask spool: skipped $id; it is not a card"
     return 0
   }
@@ -282,6 +302,10 @@ ask_import_line() { # <spool task> <json line>
   }
   if kind="$(relay_secret_kind "$card")"; then
     warn "ask spool: skipped $id; it looks like it holds $kind"
+    return 0
+  fi
+  if ! ask_is_typed "$card"; then
+    warn "ask spool: skipped $id; not a typed ask"
     return 0
   fi
   card="$(ask_stamp_for "$card")"
@@ -450,7 +474,7 @@ ask_hook_log_text() { # <task> <offset> <kind>
 # the event it names is skipped. A line past the end of the log stays, so a render
 # that has not caught up is tried again.
 ask_hook_apply_line() { # <task> <json line>
-  local task="$1" line="$2" kind off evid got end
+  local task="$1" line="$2" kind off evid got end text=""
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$line" || return 0
   kind="$(jq -r '.kind // empty' <<<"$line" 2>/dev/null || true)"
   case "$kind" in
@@ -472,16 +496,18 @@ ask_hook_apply_line() { # <task> <json line>
         return 0
       }
       evid="ev-${task}-${off}"
+      # A decision, blocked or failed line chartroom wrote does not link a card. Done still does.
+      if [[ "$kind" != "done" ]]; then
+        text="$(ask_hook_log_text "$task" "$off" "$kind" || true)"
+        if ask_line_is_chartroom "$text"; then
+          return 0
+        fi
+      fi
       ask_bind_open "$task" "$evid" || return 1
       if [[ "$kind" == "done" ]]; then
         ask_supersede_on_done "$task" "$evid" || return 1
       else
-        # The watch retries a worker line. A line chartroom wrote is not one of those.
-        local text=""
-        text="$(ask_hook_log_text "$task" "$off" "$kind" || true)"
-        if ! ask_line_is_chartroom "$text"; then
-          ask_supersede_on_ask "$task" "$evid" || return 1
-        fi
+        ask_supersede_on_ask "$task" "$evid" || return 1
       fi
       ;;
     note)
@@ -1211,19 +1237,28 @@ ask_log_end() { # <file>
 }
 
 # Byte offset of the ask line before this event, or empty when this is the first.
-# 0 is a real offset: the first line.
+# 0 is a real offset: the first line. A line chartroom wrote did not take a card, so
+# it is not the previous ask: the next line can still bind a card posted before it.
 ask_prev_ask_off() { # <task> <ev-id>
-  local f off="${2##*-}"
+  local f off="${2##*-}" prev kind text
   events_path "$1" || return 0
   f="$EVENTS_PATH"
   [[ -f "$f" && "$off" =~ ^[0-9]+$ ]] || return 0
-  LC_ALL=C awk -v target="$off" '
+  prev="$(LC_ALL=C awk -v target="$off" '
     {
       if ($2 ~ /^(decision|blocked|failed|done):$/ && pos + 0 < target + 0) { prev = pos; seen = 1 }
       pos += length($0) + 1
     }
     END { if (seen) print prev + 0 }
-  ' "$f"
+  ' "$f")"
+  [[ -n "$prev" ]] || return 0
+  kind="$(ask_hook_log_kind "$1" "$prev" 2>/dev/null || true)"
+  text="$(ask_hook_log_text "$1" "$prev" "$kind" 2>/dev/null || true)"
+  if [[ -n "$text" ]] && ask_line_is_chartroom "$text"; then
+    ask_prev_ask_off "$1" "ev-${1}-${prev}"
+    return
+  fi
+  printf '%s\n' "$prev"
 }
 
 # The row's current ask: the newest decision, blocked, failed or done after the last steer
@@ -1619,7 +1654,8 @@ ask_event_from_chartroom() {
 # A newer ask the task's own worker wrote, or that its device forwarded, re-links a
 # worker card posted after the earlier ask, and withdraws one posted at or before it.
 # Any other decision, blocked or failed line may re-link and does not withdraw. A line
-# chartroom writes itself does neither. A done re-links the same way onto that done, and
+# chartroom writes itself does not bind an open card and does not withdraw. Done still
+# binds. A done re-links the same way onto that done, and
 # withdraws the rest (posted at or before the ask, no recorded place, or no link) with a
 # warning, recorded via done. A note does not settle a card: accept and close do, and the
 # record names that command. A steer withdraws a worker's typed card linked to a strictly
@@ -1633,10 +1669,14 @@ ask_on_event() { # <task> <kind> <text>
       events_path_fresh "$id" || return 0
       IFS=$'\t' read -r off line < <(app_last_ask "$id") || return 0
       [[ -n "$off" ]] || return 0
+      # A line chartroom writes does not link a card. Done still does, then retires the rest.
+      if [[ "$kind" != "done" ]] && { ask_line_is_chartroom "$text" || [[ "${ASK_EVENT_FROM:-}" == chartroom ]]; }; then
+        return 0
+      fi
       ask_bind_open "$id" "ev-${id}-${off}" || return 1
       if [[ "$kind" == "done" ]]; then
         ask_supersede_on_done "$id" "ev-${id}-${off}"
-      elif ! ask_line_is_chartroom "$text" && [[ "${ASK_EVENT_FROM:-}" != chartroom ]]; then
+      else
         if [[ "${ASK_EVENT_FROM:-}" == device ]] || { ask_from_worker && [[ "${CHARTROOM_TASK:-}" == "$id" ]]; }; then
           mode=full
         fi

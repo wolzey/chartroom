@@ -125,7 +125,8 @@ board_json() { # [pr-states-file]
   [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
   # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
   # A review is snoozed under the task id, so it gets no ask id. The ask's own time is
-  # what a drop is compared with: a later progress line is not a newer ask.
+  # what a drop is compared with: a later progress line is not a newer ask. A later
+  # awaiting-input line after that progress takes the row.
   local asks='{}' asked='{}' aid aoff aline packed drops='{}' snoozes='{}' answers='{}' row_need=0
   for row in "${rows[@]+"${rows[@]}"}"; do
     if [[ "$row" == *'"state":"decision"'* || "$row" == *'"state":"blocked"'* || "$row" == *'"state":"failed"'* || "$row" == *'"state":"awaiting-input"'* ]]; then

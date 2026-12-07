@@ -277,8 +277,8 @@ def fold_questions:
 # card's type unset. The row's answer is that card's first question, and each question
 # carries its own controls, whether that card returns output, and its options with the
 # recommended one first. An untyped review row still guesses. When a declared card is
-# linked to that done, the review row does not show a guessed type, and the card stays
-# its own item so Accept stays. Answering a live
+# linked to that done, answered or not, the review row uses that card's type and does
+# not guess, and the card stays its own item so Accept stays. Answering a live
 # row marks it sent. An open card linked to a different ask is its own item.
 # An inbox card is its own item even
 # when it names a task. A card linked to the current ask of a task whose row is not on
@@ -335,7 +335,10 @@ def fold_questions:
             answer: (declared_answer($decl.card) | with_answered($decl.card)),
             card: $decl.card.id}
        elif $t.status == "review" and ($linked | length) > 0 then
-         $it + {answer: {type: null, options: [], returns: false, guessed: false, why: null, controls: []}}
+         ($linked | primary_card) as $card
+         | $it + {answer: {type: ($card.questions[0].type // $card.type),
+                           options: [], returns: false, guessed: false,
+                           why: null, controls: []}}
        else $it + {answer: guess_answer(if $t.status == "review" then "review" else ($ask.kind // $t.state) end; $raw)}
          | if .answer.type == "approve" and .kind == "decide" then .kind = "approve" | .group = "approve" else . end end) as $it
     | {row: ($it + {id: $it.ref, type: "task", task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,

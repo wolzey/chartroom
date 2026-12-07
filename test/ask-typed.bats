@@ -1021,7 +1021,7 @@ JSON
   [ "$(jq 'length' <<<"$(card_hits "$s" "$q")")" -eq 1 ]
   open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
   [ "$(jq 'length' <<<"$open")" -eq 2 ]
-  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card}]' <<<"$open")" = '[{"kind":"review","type":null,"guessed":false,"card":null}]' ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card}]' <<<"$open")" = '[{"kind":"review","type":"do","guessed":false,"card":null}]' ]
   [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card" and .id == $q) | {type: .answer.type, guessed: .answer.guessed, controls: .answer.controls}]' <<<"$open")" = '[{"type":"do","guessed":false,"controls":["Done it","Couldn'"'"'t do it"]}]' ]
   run cr accept "$id"
   [ "$status" -ne 0 ]
@@ -2896,4 +2896,120 @@ PY
   run cr ask "$id" choose "Which window?" --option --recommended --option today
   [ "$status" -ne 0 ]
   [[ "$output" == *"--option needs a label"* ]]
+}
+
+@test "an answered card linked to a review row keeps that card's type" {
+  id="$(TITLE="Read the note" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" read "Read the east note")"
+  unset CHARTROOM_TASK
+  cr event "$id" done "Shipped the bins. Need: turn the flag on in the console"
+  printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$id/report.md"
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  run cr ask answer "$q" --note "Got it"
+  [ "$status" -eq 0 ]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, type: .answer.type, guessed: .answer.guessed, card}]' <<<"$open")" = '[{"kind":"review","type":"read","guessed":false,"card":null}]' ]
+  [ "$(jq --arg q "$q" '[.needs[] | select(.type == "card" and .id == $q)] | length' <<<"$s")" -eq 1 ]
+}
+
+@test "an awaiting-input line after progress takes the row and leaves the card" {
+  id="$(TITLE="The lead is out" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Plug the lead back in")"
+  unset CHARTROOM_TASK
+  cr event "$id" blocked --needs human "The lead is out."
+  forid="$(cr ask show "$q" --json | jq -r .for)"
+  [[ "$forid" == ev-"$id"-* ]]
+  cr event "$id" progress "Got past it myself."
+  printf '%s agent: awaiting-input: hc: agent is waiting on an approval or question prompt\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" = blocked ]
+  [ "$(cr ask show "$q" --json | jq -r .for)" = "$forid" ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  s="$(cr app snapshot --json)"
+  open="$(jq -c --arg id "$id" '[.needs[] | select(.task == $id and .sent == null)]' <<<"$s")"
+  [ "$(jq 'length' <<<"$open")" -eq 2 ]
+  [ "$(jq -c '[.[] | select(.type == "task") | {kind, state}]' <<<"$open")" = '[{"kind":"input","state":"blocked"}]' ]
+  rowid="$(jq -r '[.[] | select(.type == "task")][0].id' <<<"$open")"
+  [[ "$rowid" == ev-"$id"-* ]]
+  [ "$rowid" != "$forid" ]
+  [ "$(jq -c --arg q "$q" '[.[] | select(.type == "card" and .id == $q) | .id]' <<<"$open")" = "[\"$q\"]" ]
+}
+
+@test "a breaking blocked line chartroom writes does not bind an unlinked worker card" {
+  id="$(TITLE="Spare lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  export CHARTROOM_TASK="$id"
+  q="$(cr ask "$id" do "Replug the lead")"
+  unset CHARTROOM_TASK
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  line='[breaking] second-mate failed to deliver escalation for wake batch (exit 1); inspect second-mate/service.log'
+  run cr event "$id" blocked "$line"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"superseded"* ]]
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+  off="$(awk -v needle='[breaking] second-mate failed' '
+    index($0, needle) { at = pos }
+    { pos += length($0) + 1 }
+    END { print at + 0 }
+  ' "$(log_of "$id")")"
+  [[ "$off" =~ ^[0-9]+$ ]]
+  jq -nc --argjson o "$off" '{kind:"blocked", off:$o}' >>"$CHARTROOM_HOME/tasks/$id/asks.hook"
+  cr ask list >/dev/null
+  [ "$(cr ask show "$q" --json | jq -r '.for // "none"')" = none ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn // false')" = false ]
+  export CHARTROOM_TASK="$id"
+  run cr event "$id" blocked --needs human "The lead is out."
+  unset CHARTROOM_TASK
+  [ "$status" -eq 0 ]
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  [ "$(cr ask show "$q" --json | jq -r .for)" != "ev-$id-$off" ]
+  [ "$(cr ask show "$q" --json | jq -r '.answer')" = null ]
+}
+
+@test "a spool line takes the task's project and initiative, and drops what is not a typed ask" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  set_meta "$id" '.initiative = "in-0b45"'
+  cr event "$id" blocked --needs human "The lead is out."
+  pad="$(head -c 70000 /dev/zero | tr '\0' x)"
+  jq -nc --arg id "$id" --arg pad "$pad" '
+    {id:"q-0b45", task:$id, asked_by:"worker", type:"do", project:"west-bin", initiative:"in-0b99",
+     asked_at:"2026-06-01T00:00:00.123Z", context:"the east bin", round:{n:1, of:2},
+     title:"Plug the lead back in", questions:[{text:"Plug the lead back in", type:"do"}]},
+    {id:"q-0b46", task:$id, asked_by:"worker", title:"Plug the lead back in",
+     questions:[{text:"Plug the lead back in"}]},
+    {id:"q-0b48", task:$id, asked_by:"worker", type:"do", asked_at:"2099-01-01T00:00:00Z",
+     title:"Replug the lead", questions:[{text:"Replug the lead", type:"do"}]},
+    {id:"q-0b49", task:$id, asked_by:"worker", type:"read", asked_at:"2020-01-01T00:00:00Z",
+     title:"Read the east note", questions:[{text:"Read the east note", type:"read"}]},
+    {id:"q-0b47", task:$id, asked_by:"worker", type:"do", title:"Plug the lead back in",
+     context:$pad, questions:[{text:"Plug the lead back in", type:"do"}]}
+  ' >"$CHARTROOM_HOME/tasks/$id/asks.spool"
+  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  run cr watch --once --timeout 3
+  after="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ "$status" -eq 0 || "$status" -eq 124 ]]
+  [[ "$output" == *"q-0b46"* && "$output" == *"not a typed ask"* ]]
+  [[ "$output" == *"over 65536 bytes"* ]]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b46.json" ]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b47.json" ]
+  got="$(cr ask show q-0b45 --json)"
+  [ "$(jq -r .project <<<"$got")" = proj ]
+  [ "$(jq -r .initiative <<<"$got")" = in-0b45 ]
+  [ "$(jq -r .context <<<"$got")" = "the east bin" ]
+  [ "$(jq -c .round <<<"$got")" = '{"n":1,"of":2}' ]
+  [ "$(jq -r .asked_at <<<"$got")" != "2026-06-01T00:00:00.123Z" ]
+  at45="$(jq -r .asked_at <<<"$got")"
+  LC_ALL=C [[ ! "$at45" < "$before" && ! "$at45" > "$after" ]]
+  [ "$(cr ask show q-0b48 --json | jq -r .asked_at)" != "2099-01-01T00:00:00Z" ]
+  at48="$(cr ask show q-0b48 --json | jq -r .asked_at)"
+  LC_ALL=C [[ ! "$at48" < "$before" && ! "$at48" > "$after" ]]
+  [ "$(cr ask show q-0b49 --json | jq -r .asked_at)" = "2020-01-01T00:00:00Z" ]
+  [ "$(cr ask show q-0b49 --json | jq -r .project)" = proj ]
+  [ "$(cr ask show q-0b49 --json | jq -r .initiative)" = in-0b45 ]
 }

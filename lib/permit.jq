@@ -69,7 +69,8 @@ def work_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(sel
 def dev_roots: ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd"];
 
 def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-settings.json", $R.task_dir + "/launch.sh",
-    $R.task_dir + "/second-mate-state.json", $R.task_dir + "/second-mate.md", $R.task_dir + "/.sm-lock"]
+    $R.task_dir + "/second-mate-state.json", $R.task_dir + "/second-mate.md", $R.task_dir + "/.sm-lock",
+    $R.task_dir + "/asks.spool", $R.task_dir + "/asks.spool.off", $R.task_dir + "/asks.hook", $R.task_dir + "/asks.hook.off"]
   + (if $R.agy then [$R.task_dir + "/.agents/hooks.json"] else [] end)
   + (if ($R.db // "") != "" then [$R.db, $R.db + "-wal", $R.db + "-journal"] else [] end);
 def control_tree($R): (if $R.agy then [$R.worktree + "/.agents", $R.worktree + "/.gemini"] else [] end) + [$R.worktree + "/.claude", $R.worktree + "/.mcp.json", $R.worktree + "/.git/config", $R.worktree + "/.git/hooks"];
