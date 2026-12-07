@@ -252,6 +252,10 @@ are stable from 0.1.0.
     controls, network clients, protected write targets, wrappers, command runners, production
     variables, remote database URIs, shells running a file, inline code, scripts run by path,
     `git -c` and `GIT_*` overrides, and deletes of a path the line cannot place still escalate.
+    So does a write to a target with a variable in it (even `/tmp/$OUT`) on a line that also
+    names a path outside those places.
+  - It fails closed: an error inside the predicate only refuses the widening, and the fence
+    refuses a Bash verdict that carries no classes (the policy's fallback for an error it caught).
 - The XO skill now states plainly that a turn handling only routine wakes ends with no chat text
   at all. Cards answered under a ruling or standing word are silent, and unasked sweep summaries
   that freed something are silent too. It speaks only for commander decisions, finished work
