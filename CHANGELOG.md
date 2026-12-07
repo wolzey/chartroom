@@ -222,18 +222,20 @@ are stable from 0.1.0.
 
 ### Changed
 - **The second mate judges a card it cannot fully read when the card stays in the task's own
-  places.** A Bash card for a heredoc, a `$(...)`, an unresolved `cd` or variable, or inline code
-  on the line used to fast-escalate to the XO. Now it goes to a judgment run when every path the
-  policy can place is inside the task's worktree, task folder or scratchpad (or is a plain read of
-  a system directory). The card must also write nothing in chartroom's home outside the task's
-  folder, and name no push, publish, deploy, delete, HTTP write, gh write or remote shell anywhere
-  on the line, read or unread. The second mate answers it `once` under a live ruling or escalates
-  it.
+  places.** A Bash card for a heredoc, a `$(...)`, or an unresolved `cd` or variable used to
+  fast-escalate to the XO. Now it goes to a judgment run when every program on it is on the second
+  mate's safe allowlist (or is a `gh` read) and every path the policy can place is inside the task's
+  worktree, task folder or scratchpad (or is a plain read of a system directory). The card must
+  also write nothing in chartroom's home outside the task's folder, and name no push, publish,
+  deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread. The
+  second mate answers it `once` under a live ruling or escalates it.
   - The rule is one predicate, `second_mate_may_judge` in `lib/permit.jq`. The fence reads it
     through its inspect output only, so the worker hook's allow, card and deny verdicts do not
     change.
-  - The hard denies, secrets, money, controls, wrappers, shells running a file, `git -c` and
-    `GIT_*` overrides, and deletes of a path the line cannot place still escalate.
+  - Only the fence's refusals of an unread line give way. The hard denies, secrets, money,
+    controls, network clients, protected write targets, wrappers, command runners, production
+    variables, remote database URIs, shells running a file, inline code, scripts run by path,
+    `git -c` and `GIT_*` overrides, and deletes of a path the line cannot place still escalate.
 - The XO skill now states plainly that a turn handling only routine wakes ends with no chat text
   at all. Cards answered under a ruling or standing word are silent, and unasked sweep summaries
   that freed something are silent too. It speaks only for commander decisions, finished work
