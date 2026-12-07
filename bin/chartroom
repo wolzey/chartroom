@@ -2370,12 +2370,12 @@ watch_sm_check() {
     WATCH_SM_QUIET=1 # (no service on record: a down no one is told of)
   fi
 }
-# The cursor's @sm line: the state, then `quiet` and `since=<epoch>` when set (watch_sm_check).
+# The cursor's @sm line, into SM_LINE (no subshell: it runs every round): the state, then
+# `quiet` and `since=<epoch>` when set (watch_sm_check).
 watch_sm_line() {
-  local l="@sm"$'\t'"$WATCH_SM_STATE"
-  [[ "$WATCH_SM_STATE" != down || "${WATCH_SM_QUIET:-0}" -ne 1 ]] || l+=$'\t'"quiet"
-  [[ "$WATCH_SM_STATE" != up || "${WATCH_SM_SINCE:-0}" -le 0 ]] || l+=$'\t'"since=$WATCH_SM_SINCE"
-  printf '%s' "$l"
+  SM_LINE="@sm"$'\t'"$WATCH_SM_STATE"
+  [[ "$WATCH_SM_STATE" != down || "${WATCH_SM_QUIET:-0}" -ne 1 ]] || SM_LINE+=$'\t'"quiet"
+  [[ "$WATCH_SM_STATE" != up || "${WATCH_SM_SINCE:-0}" -le 0 ]] || SM_LINE+=$'\t'"since=$WATCH_SM_SINCE"
 }
 
 cmd_watch() {
@@ -2416,7 +2416,7 @@ cmd_watch() {
   shopt -s nullglob
   local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now; clock_ms; start=$NOW_MS
   mkdir -p "$CR_HOME/tasks"
-  WATCH_SM_STATE="" WATCH_SM_QUIET=0 WATCH_SM_SINCE=0
+  WATCH_SM_STATE="" WATCH_SM_QUIET=0 WATCH_SM_SINCE=0 SM_LINE=""
   if [[ $once -eq 1 && -z "$cursor" ]]; then cursor="$CURSOR_FILE"; [[ -f "$CURSOR_FILE" ]] || new_cursor=1; ensure_cursor; fi
   if [[ -n "$cursor" && -f "$cursor" ]]; then
     fresh=0
@@ -2617,7 +2617,7 @@ cmd_watch() {
       done
       for id in "${!SAID[@]}"; do cur+="@said:$id"$'\t'"${SAID[$id]}"$'\n'; done
       if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_STATE" ]]; then
-        cur+="$(watch_sm_line)"$'\n'
+        watch_sm_line; cur+="$SM_LINE"$'\n'
       elif [[ "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ]]; then
         cur+="@sm"$'\t'"off"$'\n'
       fi
