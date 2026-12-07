@@ -74,7 +74,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
   ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
-| [$b.lanes.needs_you[] | select(.type == "task")] + ($b.dropped_tasks // []) as $desk_tasks
+| ([$b.lanes.needs_you[] | select(.type == "task")] + ($b.dropped_tasks // [])) as $desk_tasks
 | [$b.lanes.needs_you[] | select(.type == "inbox") | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] as $desk_inboxes
 | [$b.lanes.needs_you[] | select(.type == "card")] as $posted
 | task_asks($desk_tasks; $desk_inboxes; $posted) as $task_asks

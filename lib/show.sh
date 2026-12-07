@@ -130,7 +130,7 @@ show_initiative_json() { # <stories-in-id>
     {type: "initiative", id: $sid, short_id: $sid, initiative: $init,
      title: ("Approve the stories of " + (.name // $init)),
      state: "initiative", lane: null, reason: "stories",
-     text: ((.progress.proposed // 0) | tostring) + " proposed",
+     text: (((.progress.proposed // 0) | tostring) + " proposed"),
      decision: null,
      page_cmd: ("chartroom initiative show " + $init),
      intent: null, events: [], artifacts: [], prs: []}'
