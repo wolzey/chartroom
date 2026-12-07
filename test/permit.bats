@@ -2436,6 +2436,12 @@ EOF
     'APP_ENV=production bats test/permit.bats > "$(mktemp /tmp/sm-scratch/b.XXXXXX)"'
     $'cat > /tmp/sm-scratch/repo/.git/hooks/pre-commit <<\'EOF\'\necho hi\nEOF'
     'echo "alias ls=rm" >> /tmp/sm-scratch/.zshrc; echo "$(date)"'
+    # code kept as data that the shell still runs: zsh's (e) flag, an arithmetic's subscript,
+    # bash's prompt expansion, a quoted heredoc's body fed to an arithmetic
+    "X='\$(rm -rf ~)'; gh run view \${(e)X}"
+    "X='a[\$(rm -rf ~)]'; echo \$((X)) > /tmp/sm-scratch/n.txt"
+    'echo ${X@P} > /tmp/sm-scratch/p.txt'
+    $'X=$(cat <<\'EOF\'\na[$(rm -rf ~)]\nEOF\n); echo $((X)) > /tmp/sm-scratch/n.txt'
   )
   for c in "${refuse[@]}"; do
     cid="$(write_card "$c")"
