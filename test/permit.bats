@@ -25,11 +25,14 @@ card_file() { ls "$CHARTROOM_HOME/permits/$id"/p-*.json 2>/dev/null | grep -v -e
 wait_card() { local i; for i in $(seq 1 40); do [[ -n "$(card_file)" ]] && return 0; sleep 0.25; done; echo "no card" >&2; return 1; }
 card_id() { basename "$(card_file)" .json; }
 # The commander's answer, from a process outside this one's tree, as their own terminal is: a test
-# run by a chartroom worker would otherwise be (rightly) refused as that worker.
+# run by a chartroom worker would otherwise be (rightly) refused as that worker. Each call gets its
+# own file (a $RANDOM name repeats within a test of a hundred answers, and the repeat would read the
+# earlier call's exit code), and waits up to 30s for a slow, loaded machine.
 as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
+  local o i
+  o="$(mktemp "$BATS_TEST_TMPDIR/commander.XXXXXX")"
   ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
+  for i in $(seq 1 300); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 answer() { as_commander permit answer "$@"; }
@@ -2938,6 +2941,7 @@ unread_card() {
     # one: nothing on the line runs them
     "card commander:elsewhere" $'S=$(mktemp -d)\ncat > "$S/probe.sh" <<\'EOF\'\n#!/usr/bin/env bash\nnow="$(date +%s)"\necho "started at $now"\nEOF\nbats test/permit.bats > "$S/bats.log" 2>&1; tail -5 "$S/bats.log"'
     "card commander:elsewhere" "grep -n '\$(mktemp' lib/*.sh > \"\$(mktemp /tmp/sm-scratch/g.XXXXXX)\""
+    "card commander:elsewhere" "grep -rn '\`' docs/second-mate.md > \"\$(mktemp)\""
     # a gh read in a fresh temp directory
     "card commander:unlisted" 'cd "$(mktemp -d /tmp/sm-scratch/d.XXXXXX)" && gh run view 12345 --log'
   )
@@ -3011,6 +3015,19 @@ unread_card() {
     # (the worker's hook passes these three with no card today, a separate gap; carded, they stay refused)
     "holds escaped or decoded text" "printf '\\033[1mbold\\033[0m\\n' > \"\$(mktemp)\""
     "program not on second-mate safe allowlist (gh)" 'GH_BROWSER="git push" gh run view 1 --web'
+    "names .git/info/exclude where" 'cd "$X"; echo '"'*.log'"' >> .git/info/exclude'
+    "names \$(echo ~)/.config/gh/hosts.yml where" 'cat "$(echo ~)/.config/gh/hosts.yml" > /tmp/sm-scratch/k'
+    # (a write operand holding a substitution with blanks counts as a write the line cannot place)
+    "writes a target the policy cannot place on a line that also names /etc/hosts" 'cat /etc/hosts > /tmp/sm-scratch/h; cp /tmp/sm-scratch/h "$(dirname "$PWD")/hosts"'
+    "writes a target the policy cannot place on a line that also names /etc/hosts" 'cat /etc/hosts > /tmp/sm-scratch/h; mktemp "$(dirname "$PWD")/t.XXXXXX"'
+    # (where the shell runs a value: a positional slice in bash; a read timeout in zsh; and trap and
+    # an array's compound assignment, which stay off the safe list)
+    "(a substring offset that holds a name)" 'n=$(cat /tmp/sm-scratch/p); set -- a b; echo ${@:$n} > "$(mktemp)"'
+    "(a substring offset that holds a name)" 'n=$(cat /tmp/sm-scratch/p); set -- a b; echo ${*:1:$n} > "$(mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'n=$(cat /tmp/sm-scratch/p); read -t "$n" z < /dev/null; echo > "$(mktemp)"'
+    "runs 'trap', which is not on the second mate's safe list" 'n=$(cat /tmp/sm-scratch/p); trap "$n" EXIT; echo > "$(mktemp)"'
+    "runs 'let', which is not on the second mate's safe list" 'n=$(cat /tmp/sm-scratch/p); let "y=$n"; echo > "$(mktemp)"'
+    "which is not on the second mate's safe list" 'n=$(cat /tmp/sm-scratch/p); declare -a a=([$n]=1); echo > "$(mktemp)"'
     "names \$(git rev-parse --git-common-dir)/hooks/pre-commit where" 'cp /tmp/sm-scratch/h "$(git rev-parse --git-common-dir)/hooks/pre-commit"'
     "names \$(echo ~)/.aws/credentials where" 'cat "$(echo ~)/.aws/credentials"'
     "names \$(dirname \$PWD)/permits/t/p-1.answer.json where" 'cp /tmp/sm-scratch/a "$(dirname "$PWD")/permits/t/p-1.answer.json"'
@@ -3064,7 +3081,7 @@ unread_card() {
     cid="$(unread_card "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_live"
     [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
-    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]] || { echo "[$c] failed, but not as a second-mate refusal: $output"; false; }
     [[ "$output" == *"$why"* ]] || { echo "[$c] was refused, but not for [$why]: $output"; false; }
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
