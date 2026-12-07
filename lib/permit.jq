@@ -2500,7 +2500,7 @@ def sm_seg_ok($q; $R):
 # publish, deploy or delete; an HTTP write (a method, or a data or upload flag); a gh write; another
 # machine.
 def sm_outward_text:
-  gsub("[\"'\\\\]"; "")
+  explode | map(select(. != 34 and . != 39 and . != 92)) | implode
   | test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
     or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
     or test("(^|[[:space:]])(-X|--request|--method)[[:space:]=]*(post|put|patch|delete)"; "i")
@@ -2554,7 +2554,8 @@ def sm_unplaced_delete($segs; $tw; $R):
 #   - every path it can place (sm_place) is inside the worktree, the task folder or the scratchpad
 #     (the temp roots), or for a plain read a system directory; nothing in chartroom's home outside
 #     the task's own folder and worktree; a cd or a script it runs inside the roots; once a write
-#     target is one it cannot place, every path it can place inside the roots; no path it cannot
+#     target holds a variable or substitution (even /tmp/$OUT), every path it can place inside the
+#     roots; no path it cannot
 #     place that names chartroom's records, a worker's controls or a protected file
 #     (sm_record_name); and no delete or move of a path it cannot place (sm_unplaced_delete). A path
 #     it cannot place does not by itself stop the card: that is the point.
@@ -2593,7 +2594,9 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$c[] | select(under_any($roots) | not)] | first) as $bad_cd
   | ([$e[] | sm_place | if .s == "known" then (.p | select(under_any($roots) | not)) else "a script the policy cannot place" end] | first) as $bad_exec
   | ([$w[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots) | not)] | first) as $bad_write
-  | ($w | any(sm_place | .s != "known")) as $unplaced_write
+  # (a write target that holds a variable or substitution is unplaced here, even after a fixed
+  # prefix: /tmp/$OUT could be /tmp/../etc/x)
+  | ($w | any(startswith("/__unresolved__/"))) as $unplaced_write
   | ([$a[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots) | not)] | first) as $beyond
   | ([$r[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots + sm_system_roots) | not)] | first) as $bad_read
   | sm_unplaced_delete($segs; $tw; $R) as $bad_delete
@@ -2913,7 +2916,10 @@ def decide:
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
       | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
-      | if $q.inspect_classes == true and $tool == "Bash" then . + {may_judge: second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R)} else . end
+      # (an error in the predicate never drops the inspect fields: it only refuses the widening)
+      | if $q.inspect_classes == true and $tool == "Bash"
+        then . + {may_judge: (try second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R) catch {ok: false, why: "the second mate check failed"})}
+        else . end
     end;
 
 # The guards a Bash line meets by its text alone, for a line the policy failed to read: its
