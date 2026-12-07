@@ -2931,6 +2931,12 @@ unread_card() {
     "card commander:unlisted" 'cd "$(git rev-parse --show-toplevel)" && gh api repos/acme/widgets/actions/jobs/999/logs | tail -40'
     # a fresh temp directory's files
     "card commander:elsewhere" $'d="$(mktemp -d)"\nmkdir -p "$d/lib"\nprintf \'def hello: "hi";\\n\' > "$d/lib/route.jq"'
+    # a probe script a quoted heredoc writes, its $(...) kept as data, and a grep pattern holding
+    # one: nothing on the line runs them
+    "card commander:elsewhere" $'S=$(mktemp -d)\ncat > "$S/probe.sh" <<\'EOF\'\n#!/usr/bin/env bash\nnow="$(date +%s)"\necho "started at $now"\nEOF\nbats test/permit.bats > "$S/bats.log" 2>&1; tail -5 "$S/bats.log"'
+    "card commander:elsewhere" "grep -n '\$(mktemp' lib/*.sh > \"\$(mktemp /tmp/sm-scratch/g.XXXXXX)\""
+    # a gh read in a fresh temp directory
+    "card commander:unlisted" 'cd "$(mktemp -d /tmp/sm-scratch/d.XXXXXX)" && gh run view 12345 --log'
   )
   local i want
   for ((i = 0; i < ${#judge[@]}; i += 2)); do
@@ -2945,74 +2951,115 @@ unread_card() {
   # A gh read the policy reads whole was already allowed: the worker's hook passes it with no card
   [ "$(verdict permission '[]' Bash "$(bash_in 'gh run view 12345 --log-failed | tail -40')")" = "allow local:bash" ]
 
-  # 2. Still refused: a push, publish, delete or HTTP write in the line, hidden or not; a write
-  #    target it cannot place beside a path outside the roots; a write in chartroom's home outside
-  #    the task's folder; a delete of what it cannot place; and what the fence refused before
+  # 2. Still refused, each for the reason given first (the fence's, or the second mate check's that
+  #    it adds to an unread line's refusal): a push, publish, delete or HTTP write in the line,
+  #    hidden or not; a write target it cannot place beside a path outside the roots; a write in
+  #    chartroom's home outside the task's folder; a name it cannot place that holds a record, a
+  #    worker's controls, a protected file or a git hook; a delete of what it cannot place; a value
+  #    the shell may run; and what the fence refused before
   local -a refuse=(
-    $'S=/tmp/sm-scratch\ncat > $S/release.sh <<\'EOF\'\ngit push origin main\nEOF'
-    'python3 -c "import os; os.system('"'"'git push origin main'"'"')" > /tmp/sm-scratch/out.txt'
-    $'cat <<\'EOF\' | python3\nimport subprocess\nsubprocess.run(["npm", "publish"])\nEOF'
-    'echo "$(gh api -X DELETE repos/acme/widgets/git/refs/heads/old)"'
-    'R=$(curl -s -X POST https://api.example.com/hook -d @/tmp/sm-scratch/body.json); echo "$R"'
-    $'python3 - <<\'EOF\'\nimport os\nos.system("curl -s -X POST https://api.example.com/hook")\nEOF'
-    'C="git pu""sh"; $C origin main'
-    "printf '\\x70ush' > /tmp/sm-scratch/a; echo \"\$(date)\""
-    'cat /srv/shared/notes.txt > "$OUT"'
-    'cat /etc/hosts > "/tmp/$OUT"'
-    'echo "$(date)" > /srv/shared/stamp.txt'
-    "echo \"\$(date)\" >> $CHARTROOM_HOME/inbox.md"
-    "cd \"\$(git rev-parse --show-toplevel)\"; cp /tmp/sm-scratch/e.json $CHARTROOM_HOME/tasks/$other/report.md"
-    'cd "$TD" && cp /tmp/sm-scratch/e.json claude-settings.json'
-    'S=$(mktemp -d); rm -rf "$S"'
-    'cd "$(git rev-parse --show-toplevel)" && rm -rf build'
-    'S=$(mktemp -d); $S/run.sh'
-    'bash /tmp/sm-scratch/run.sh "$(date)"'
-    'time bats $(ls test/*.bats)'
-    'GIT_DIR=/tmp/sm-scratch/.git git log "$(echo x)"'
-    'git $(echo status)'
-    'echo "$(cat ~/.ssh/id_rsa)"'
+    "names a push, publish" $'S=/tmp/sm-scratch\ncat > $S/release.sh <<\'EOF\'\ngit push origin main\nEOF'
+    "names a push, publish" 'python3 -c "import os; os.system('"'"'git push origin main'"'"')" > /tmp/sm-scratch/out.txt'
+    "names a push, publish" $'cat <<\'EOF\' | python3\nimport subprocess\nsubprocess.run(["npm", "publish"])\nEOF'
+    "commander:outward (gh api write)" 'echo "$(gh api -X DELETE repos/acme/widgets/git/refs/heads/old)"'
+    "network client 'curl'" 'R=$(curl -s -X POST https://api.example.com/hook -d @/tmp/sm-scratch/body.json); echo "$R"'
+    "names a push, publish" $'python3 - <<\'EOF\'\nimport os\nos.system("curl -s -X POST https://api.example.com/hook")\nEOF'
+    "names a push, publish" 'C="git pu""sh"; $C origin main'
+    "holds escaped or decoded text" "printf '\\x70ush' > /tmp/sm-scratch/a; echo \"\$(date)\""
+    "writes a target the policy cannot place on a line that also names /srv/shared/notes.txt" 'cat /srv/shared/notes.txt > "$OUT"'
+    "writes a target the policy cannot place on a line that also names /etc/hosts" 'cat /etc/hosts > "/tmp/$OUT"'
+    "writes /srv/shared/stamp.txt, outside" 'echo "$(date)" > /srv/shared/stamp.txt'
+    "in chartroom's home outside this task's folder" "echo \"\$(date)\" >> $CHARTROOM_HOME/inbox.md"
+    "in chartroom's home outside this task's folder" "cd \"\$(git rev-parse --show-toplevel)\"; cp /tmp/sm-scratch/e.json $CHARTROOM_HOME/tasks/$other/report.md"
+    "names claude-settings.json where the policy cannot place it" 'cd "$TD" && cp /tmp/sm-scratch/e.json claude-settings.json'
+    "deletes or moves what the policy cannot place (rm \$S)" 'S=$(mktemp -d); rm -rf "$S"'
+    "deletes or moves what the policy cannot place (rm build)" 'cd "$(git rev-parse --show-toplevel)" && rm -rf build'
+    "runs '\$S/run.sh', which is not on the second mate's safe list" 'S=$(mktemp -d); $S/run.sh'
+    "invokes a shell, eval, source or xargs" 'bash /tmp/sm-scratch/run.sh "$(date)"'
+    "precommand wrapper 'time'" 'time bats $(ls test/*.bats)'
+    "overrides git config, alias or environment" 'GIT_DIR=/tmp/sm-scratch/.git git log "$(echo x)"'
+    "a flag the policy cannot read" 'git $(echo status)'
+    "commander:secrets" 'echo "$(cat ~/.ssh/id_rsa)"'
     # a program named by a variable, or code the line does not show
-    'G=gh; $G pr merge 5'
-    'G=git; A=pu; B=sh; $G $A$B origin main'
-    '$RUNNER test/permit.bats'
-    'python3 -c "$CODE" > /tmp/sm-scratch/out.txt'
-    'node -e "$(cat /tmp/sm-scratch/probe.js)"'
-    # a protected file where the line cannot place it
-    'cd "$X" && echo "alias ls=rm" >> .zshrc'
-    'cd "$X" && printf "[alias]\n" >> .gitconfig'
-    'echo x >> "$X/.bashrc"'
-    'T=$(git rev-parse --git-common-dir); cp /tmp/sm-scratch/h "$T/hooks/pre-commit"'
-    # a program off the second mate's safe list: a gh download, a git that writes, a script by its
-    # path, inline code
-    'gh run download 12345 -D "$(mktemp -d)"'
-    'S=$(mktemp -d); git clone -q '"$WT"' "$S/repo"'
-    'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
-    $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
+    "runs '\$G'" 'G=gh; $G pr merge 5'
+    "runs '\$G'" 'G=git; A=pu; B=sh; $G $A$B origin main'
+    "runs '\$RUNNER'" '$RUNNER test/permit.bats'
+    "runs 'python3'" 'python3 -c "$CODE" > /tmp/sm-scratch/out.txt'
+    "runs 'node'" 'node -e "$(cat /tmp/sm-scratch/probe.js)"'
+    # a name it cannot place that holds chartroom's records, a worker's controls, a protected file
+    # or a git hook: in a path, in a value it assigns or a loop walks, in a substitution with blanks
+    # in it, or in the cd operands that follow a cd it cannot follow
+    "names .zshrc where" 'cd "$X" && echo "alias ls=rm" >> .zshrc'
+    "names .gitconfig where" 'cd "$X" && printf "[alias]\n" >> .gitconfig'
+    "names \$X/.bashrc where" 'echo x >> "$X/.bashrc"'
+    "names \$T/hooks/pre-commit where" 'T=$(git rev-parse --git-common-dir); cp /tmp/sm-scratch/h "$T/hooks/pre-commit"'
+    "names \$X/permits where" 'cd "$X"; cd permits; cd t1; echo '"'{}'"' > p-1234.answer.json'
+    "names \$(dirname \$PWD)/permits/t/p-1.answer.json where" 'cd "$X"; cp /tmp/sm-scratch/a "$(dirname "$PWD")/permits/t/p-1.answer.json"'
+    "names \$(dirname \$PWD)/permits/t/p-1.answer.json where" 'D="$(dirname "$PWD")/permits"; cp /tmp/sm-scratch/a "$D/t/p-1.answer.json"'
+    "names \$X/permits/p-1.answer.json where" 'for t in permits; do cp /tmp/sm-scratch/a "$X/$t/p-1.answer.json"; done'
+    "names \$(git rev-parse --git-common-dir)/hooks where" 'cd "$(git rev-parse --git-common-dir)/hooks" && cp /tmp/sm-scratch/h pre-commit'
+    "names \$(git rev-parse --git-common-dir) where" 'cd "$(git rev-parse --git-common-dir)"; cd hooks; cp /tmp/sm-scratch/h pre-commit'
+    "names \$(git rev-parse --git-common-dir) where" 'cd "$(git rev-parse --git-common-dir)" && cd hooks && tar -xf /tmp/sm-scratch/hooks.tar'
+    "names \$X/.aws where" 'cd "$X"; cd .aws; cat credentials > /tmp/sm-scratch/k'
+    "names \$X/.config where" 'cd "$X"; cd .config; cd gh; cat hosts.yml > /tmp/sm-scratch/k'
+    "names \$X/second-mate where" 'cd "$X"; cd second-mate; echo x > state'
+    "names \$X/.claude where" 'cd "$X"; cd .claude; cd hooks; cp /tmp/sm-scratch/h guard.sh'
+    "names \$X/meta.json where" 'cd "$X"; cat meta.json > /tmp/sm-scratch/m'
+    # a delete of what it cannot place: rm and mv, and ln, cp and tar that unlink first; a link to a
+    # place it cannot place; tar running a script
+    "deletes or moves what the policy cannot place (ln \$T)" 'ln -sf /dev/null "$T"; echo $(date)'
+    "deletes or moves what the policy cannot place (tar -cf --remove-files)" 'tar -cf /tmp/sm-scratch/a.tar --remove-files "$X"'
+    "deletes or moves what the policy cannot place (tar --recursive-unlink -xf)" 'cd "$X"; tar --recursive-unlink -xf /tmp/sm-scratch/a.tar'
+    "deletes or moves what the policy cannot place (tar -xUf)" 'cd "$X"; tar -xUf /tmp/sm-scratch/a.tar'
+    "deletes or moves what the policy cannot place (cp keep.txt)" 'cd "$X" && cp -f /tmp/sm-scratch/a keep.txt'
+    "links to or from \$(rev <<< em/u/), which the policy cannot place" 'cd /tmp/sm-scratch && ln -s "$(rev <<< '"'em/u/'"')" h && rm -rf h/x'
+    "gives tar an option that runs a script" 'tar -cf /tmp/sm-scratch/a.tar -F /tmp/sm-scratch/s.sh "$X"'
+    # a program off the second mate's safe list: a gh download (its view form above is judged), a
+    # git that writes, a script by its path, inline code
+    "runs 'gh', which is not on the second mate's safe list" 'cd "$(mktemp -d /tmp/sm-scratch/d.XXXXXX)" && gh run download 12345'
+    "runs 'git', which is not on the second mate's safe list" 'S=$(mktemp -d); git clone -q '"$WT"' "$S/repo"'
+    "runs '\$S/profile.sh'" 'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
+    "runs 'python3'" $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
     # the fence's other checks still hold on a confined unread line: a network client, a command
     # runner, a remote database, a production variable, a protected file in the scratchpad
-    'curl -s https://status.example.com/api > "$(mktemp /tmp/sm-scratch/c.XXXXXX)"'
-    'rsync -a test/ "$(mktemp -d /tmp/sm-scratch/r.XXXXXX)/"'
-    'find . -name "*.bats" -exec cat {} \; > "$(mktemp /tmp/sm-scratch/f.XXXXXX)"'
-    'git rebase --exec "bats test/permit.bats" HEAD~2 > "$(mktemp /tmp/sm-scratch/g.XXXXXX)"'
-    'echo postgres://db.example.com/app > "$(mktemp /tmp/sm-scratch/u.XXXXXX)"'
-    'APP_ENV=production bats test/permit.bats > "$(mktemp /tmp/sm-scratch/b.XXXXXX)"'
-    $'cat > /tmp/sm-scratch/repo/.git/hooks/pre-commit <<\'EOF\'\necho hi\nEOF'
-    'echo "alias ls=rm" >> /tmp/sm-scratch/.zshrc; echo "$(date)"'
-    # code kept as data that the shell still runs: zsh's (e) flag, an arithmetic's subscript,
-    # bash's prompt expansion, a quoted heredoc's body fed to an arithmetic
-    "X='\$(rm -rf ~)'; gh run view \${(e)X}"
-    "X='a[\$(rm -rf ~)]'; echo \$((X)) > /tmp/sm-scratch/n.txt"
-    'echo ${X@P} > /tmp/sm-scratch/p.txt'
-    $'X=$(cat <<\'EOF\'\na[$(rm -rf ~)]\nEOF\n); echo $((X)) > /tmp/sm-scratch/n.txt'
+    "network client 'curl'" 'curl -s https://status.example.com/api > "$(mktemp /tmp/sm-scratch/c.XXXXXX)"'
+    "network client 'rsync'" 'rsync -a test/ "$(mktemp -d /tmp/sm-scratch/r.XXXXXX)/"'
+    "invokes a shell, eval, source or xargs" 'find . -name "*.bats" -exec cat {} \; > "$(mktemp /tmp/sm-scratch/f.XXXXXX)"'
+    "runs 'git', which is not on the second mate's safe list" 'git rebase --exec "bats test/permit.bats" HEAD~2 > "$(mktemp /tmp/sm-scratch/g.XXXXXX)"'
+    "connects to a remote database URI" 'echo postgres://db.example.com/app > "$(mktemp /tmp/sm-scratch/u.XXXXXX)"'
+    "sets a production environment variable" 'APP_ENV=production bats test/permit.bats > "$(mktemp /tmp/sm-scratch/b.XXXXXX)"'
+    "write target in a protected" $'cat > /tmp/sm-scratch/repo/.git/hooks/pre-commit <<\'EOF\'\necho hi\nEOF'
+    "write target in a protected" 'echo "alias ls=rm" >> /tmp/sm-scratch/.zshrc; echo "$(date)"'
+    # a value the shell may run as code, kept as data on the line or read at run time: zsh's (e)
+    # flag, an arithmetic (on a value built at run time too), bash's prompt expansion, a [[ ]]
+    # comparison, an indirect expansion, a name taken from a value or a special one, a subscript,
+    # an integer variable, a prompt under set -x
+    "(a zsh \${(...)X} or \${~X} expansion" "X='\$(rm -rf ~)'; gh run view \${(e)X}"
+    "(an arithmetic)" "X='a[\$(rm -rf ~)]'; echo \$((X)) > /tmp/sm-scratch/n.txt"
+    "or a bash \${X@P})" 'echo ${X@P} > /tmp/sm-scratch/p.txt'
+    "(an arithmetic)" $'X=$(cat <<\'EOF\'\na[$(rm -rf ~)]\nEOF\n); echo $((X)) > /tmp/sm-scratch/n.txt'
+    "(an arithmetic)" "D='\$'; X=\"a[\${D}(rm -rf ~)]\"; echo \$((X)) > /tmp/sm-scratch/n.txt"
+    "(a [[ ]] arithmetic comparison or -v test)" "y=\$(date +'a[\$(rm -rf ~)]'); [[ \$y -eq 0 ]] && echo ok > /tmp/sm-scratch/n.txt"
+    "(an indirect \${!X} expansion)" 'y=$(cat /tmp/sm-scratch/p); echo ${!y} > /tmp/sm-scratch/n.txt'
+    "(a variable name taken from a value, or a special one)" 'n=$(cat /tmp/sm-scratch/p); read "$n" < /tmp/sm-scratch/q; echo > "$(mktemp)"'
+    "(a variable name taken from a value, or a special one)" 'read -r PATH < /tmp/sm-scratch/p; bats test/permit.bats > "$(mktemp)"'
+    "(an array subscript that holds a name)" 'i=$(cat /tmp/sm-scratch/p); echo "${a[$i]}" > "$(mktemp)"'
+    "(an integer or nameref declaration)" 'declare -i n; n=$(cat /tmp/sm-scratch/p); echo > "$(mktemp)"'
+    "(a prompt variable)" "PS4='\$(rm -rf ~) '; set -x; echo hi > \"\$(mktemp)\""
+    "that a command other than cat or tee reads" $'grep x <<\'EOF\' > "$(mktemp)"\n`id`\nEOF'
   )
-  for c in "${refuse[@]}"; do
+  local why
+  for ((i = 0; i < ${#refuse[@]}; i += 2)); do
+    why="${refuse[i]}" c="${refuse[i + 1]}"
     cid="$(unread_card "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_live"
     [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [[ "$output" == *"$why"* ]] || { echo "[$c] was refused, but not for [$why]: $output"; false; }
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 }
+
 
 @test "second mate: a predicate that errors, or a policy verdict with no classes, refuses an unreadable card (fail closed)" {
   local r_live cid c q
