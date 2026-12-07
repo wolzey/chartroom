@@ -2966,27 +2966,122 @@ def sm_outward_text:
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
 def sm_encoded_text:
   test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
-# Code kept as data that the shell can still run: a $(...) or `...` in single quotes, after a
-# backslash or in a quoted heredoc's body (an arithmetic, an array subscript or a prompt may run
-# it: X='a[$(cmd)]'; echo $((X))), or an expansion that runs or globs a variable's value (zsh's
-# ${(e)X} and its other flags, ${~X} and $~X; bash's ${X@P}).
-def sm_data_code:
-  test("'[^']*(\\$\\(|`)[^']*'|\\\\(\\$\\(|`)|\\$\\{\\(|\\$\\{?~|@P\\}")
-  or ([scan("<<-?[ \\t]*(?:'([A-Za-z0-9_]+)'|\"([A-Za-z0-9_]+)\"|\\\\([A-Za-z0-9_]+))[^\\n]*\\n([\\s\\S]*?)(?:\\n[ \\t]*(?:\\1|\\2|\\3)[ \\t]*(?:\\n|$)|$)")]
-      | any(.[3] // "" | test("\\$\\(|`")));
+# A word's text from its first unresolved part ($X, $(...) or `...`) on: what a path the line cannot
+# place names by its own words (/tmp/s/$f/meta.json names /$f/meta.json; a relative word all of it).
+def sm_unplaced_text:
+  if startswith("/") then (sub("[$`][\\s\\S]*$"; "") | sub("/[^/]*$"; "") | length) as $n | .[$n:] else . end;
+# A name that holds chartroom's records, a worker's controls, a protected file or git's own files:
+# sm_record_name, any hooks directory, or git's directory as git or its environment prints it
+# (git rev-parse --git-dir, --git-common-dir or --git-path; $GIT_DIR).
+def sm_record_dir:
+  sm_record_name
+  or test("(^|/)hooks(/|$)"; "i")
+  or test("rev-parse[^)`]*--(absolute-)?git-(dir|common-dir|path)|\\$\\{?GIT_(DIR|COMMON_DIR)([^A-Za-z0-9_]|$)");
+# What a line names by its own words where the policy cannot place it, for sm_record_dir to read:
+#   - every word holding a $X, $(...) or `...`, blanks inside too, from its first unresolved part on
+#     (cp a "$(dirname "$PWD")/permits/t/p-1.answer.json" names .../permits/...);
+#   - once a cd leaves the directory the policy can follow, the chain of later cd operands (cd "$X";
+#     cd permits; cd t1 names $X/permits/t1), alone and joined with each relative word the later
+#     commands name (cd "$X"; cd .aws; cat credentials names $X/.aws/credentials);
+#   - each of those again with the values the line itself gives its variables put in, by an
+#     assignment or a for loop (D="$(dirname "$PWD")/permits"; cp a "$D/x" names .../permits/x;
+#     for t in permits; do cp a "$X/$t/x" names $X/permits/x, where test/$t.bats with t=second-mate
+#     names only test/second-mate.bats).
+def sm_unplaced_names($segs):
+  def words: (.args[]? | select(startswith("<<") | not) | sub("^--?[A-Za-z0-9_-]+="; "")), (.redirs[]?), (.ins[]?);
+  def rel: . != "" and ((startswith("/") or startswith("~") or startswith("-") or test("://")) | not);
+  # (name -> the values the line gives it, at most 20 each)
+  (reduce ($segs[] | (.env[]?, (if (.head | IN("export", "declare", "typeset", "local", "readonly")) then .args[] else empty end))
+                   | select(test("^[A-Za-z_][A-Za-z0-9_]*\\+?=")) | capture("^(?<n>[A-Za-z_][A-Za-z0-9_]*)\\+?=(?<v>[\\s\\S]*)$")) as $kv
+     ({}; .[$kv.n] = ((.[$kv.n] // []) + [$kv.v]))
+   | reduce ($segs[] | select(.head == "for" and (.args[1] // "") == "in") | {n: .args[0], v: .args[2:]}) as $f
+       (.; .[$f.n] = ((.[$f.n] // []) + $f.v))
+   | map_values(unique | .[0:20])) as $vals
+  | def expand:
+      reduce ($vals | to_entries[]) as $e ([.];
+        [.[] as $w | if ($w | test("\\$(\\{" + $e.key + "\\}|" + $e.key + "([^A-Za-z0-9_]|$))"))
+                     then $w, ($e.value[] as $v | $w | gsub("\\$(\\{" + $e.key + "\\}|" + $e.key + "(?=[^A-Za-z0-9_]|$))"; $v))
+                     else $w end]) | .[];
+  reduce $segs[] as $s ({lost: false, chain: "", names: []};
+    .names += [$s | words | select(test("[$`]")) | sm_unplaced_text]
+    | if ($s.head | IN("cd", "pushd")) then
+        ([$s.args[]? | select(startswith("-") | not)] | first) as $op
+        | if $s.unread == true or $op == "-" then .lost = true | .chain = ""
+          elif $op == null then .lost = false | .chain = ""
+          elif ($op | test("[$`]")) then .lost = true | .chain = ($op | sm_unplaced_text)
+          elif ($op | startswith("/") or startswith("~")) then .lost = false | .chain = ""
+          elif .lost then .chain = (if .chain == "" then $op else .chain + "/" + $op end)
+          else . end
+        | if .lost and .chain != "" then .names += [.chain] else . end
+      elif $s.head == "popd" then .lost = true | .chain = ""
+      elif .lost and .chain != "" then .chain as $c | .names += [$s | words | select(rel) | $c + "/" + .]
+      else . end)
+  | [.names | unique[] | expand] | unique;
+# A variable that changes how programs run, where the line's paths lead, or what a prompt runs.
+def sm_special_name:
+  test("^(PATH|IFS|CDPATH|BASH_ENV|ENV|HOME|PWD|OLDPWD|TMPDIR|FPATH|SHELLOPTS|BASHOPTS|GLOBIGNORE|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|PYTHONPATH|PYTHONSTARTUP|NODE_OPTIONS|RUBYOPT|PERL5OPT|PS[0-9]|PROMPT[A-Za-z0-9_]*|RPROMPT[0-9]?|RPS[0-9]|SPROMPT|path|cdpath|fpath|module_path)$");
+# Where the shell still runs code that a value holds, so that nothing the policy cannot read can
+# hide there: the first such place as a short phrase, or null. A value may be code kept as data
+# (X='a[$(cmd)]') or text read at run time (a file, or a command's output: date +'a[$(cmd)]'), so
+# each of these refuses the line whatever the values are:
+#   - an arithmetic ($((...)), ((...)) or $[...]), an array subscript or a substring offset that
+#     holds a name, or a [[ ]] comparison: bash evaluates the value, and a[$(cmd)] in it runs cmd;
+#   - an indirect ${!X}; a -v test; a name the line takes from a value (read "$n", declare "$n=1",
+#     printf -v "$n", unset "$n") or a special one (read PATH, for PS4 in ...); an integer or
+#     nameref declaration (declare -i, declare -n);
+#   - a prompt variable (PS4 runs its $(...) under set -x); zsh's ${(e)X} and other flags, ${~X}
+#     and $~X; bash's ${X@P};
+#   - a quoted heredoc holding a $(...) or `...` that a command other than cat or tee reads.
+# A $(...) kept as data that nothing runs (a probe script a quoted heredoc writes with cat, a grep
+# pattern in single quotes) does not refuse the line.
+def sm_runs_data($cmd; $segs):
+  def name_ops:
+    if (.head | IN("read", "unset")) then .args[] | select(startswith("-") | not)
+    elif (.head | IN("declare", "typeset", "local", "readonly", "export")) then .args[] | select(startswith("-") | not) | sub("\\+?=[\\s\\S]*$"; "")
+    elif .head == "printf" then (.args | to_entries[] | select(.value == "-v") | .key + 1) as $k | .args[$k] // empty
+    elif .head == "wait" then (.args | to_entries[] | select(.value == "-p") | .key + 1) as $k | .args[$k] // empty
+    elif .head == "for" then .args[0] // empty
+    else empty end;
+  ([$cmd | scan("<<-?[ \\t]*(?:'([A-Za-z0-9_]+)'|\"([A-Za-z0-9_]+)\"|\\\\([A-Za-z0-9_]+))[^\\n]*\\n([\\s\\S]*?)(?:\\n[ \\t]*(?:\\1|\\2|\\3)[ \\t]*(?:\\n|$)|$)")]
+   | any(.[3] // "" | test("\\$\\(|`"))) as $heredoc_code
+  | if ($cmd | test("\\$\\{\\(|\\$\\{?~|@P\\}")) then "a zsh ${(...)X} or ${~X} expansion or a bash ${X@P}"
+    elif ($cmd | test("\\$\\{!")) then "an indirect ${!X} expansion"
+    elif ($cmd | test("\\(\\(|\\$\\[")) then "an arithmetic"
+    elif ($cmd | test("\\$\\{?[#!]?[A-Za-z_][A-Za-z0-9_]*\\[[^]}]*[A-Za-z_$`]")
+                 or test("(^|[^A-Za-z0-9_$])[A-Za-z_][A-Za-z0-9_]*\\[[^]]*[A-Za-z_$`][^]]*\\]\\+?="))
+      then "an array subscript that holds a name"
+    elif ($cmd | test("\\$\\{[A-Za-z_][A-Za-z0-9_]*:[^-=?+}][^}]*[A-Za-z_$`]")) then "a substring offset that holds a name"
+    elif ($cmd | test("(^|[^A-Za-z0-9_])(PS[0-9]|PROMPT[A-Za-z0-9_]*|RPROMPT[0-9]?|RPS[0-9]|SPROMPT)([^A-Za-z0-9_]|$)")) then "a prompt variable"
+    elif ($segs | any(.head == "[[" and (.args | any(IN("-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-v", "-R"))))) then "a [[ ]] arithmetic comparison or -v test"
+    elif ($segs | any((.head | IN("test", "[")) and (.args | any(IN("-v", "-R"))))) then "a -v test"
+    elif ($segs | any((.head | IN("declare", "typeset", "local", "readonly", "export")) and (.args | any(test("^[-+][A-Za-z]*[in]"))))) then "an integer or nameref declaration"
+    elif ($segs | any((name_ops | test("[$`\\[]") or sm_special_name) or (.env[]? | sub("\\+?=[\\s\\S]*$"; "") | sm_special_name)))
+      then "a variable name taken from a value, or a special one"
+    elif $heredoc_code and ($segs | any((.args | any(startswith("<<") and (startswith("<<<") | not))) and ((.head | IN("cat", "tee")) | not)))
+      then "a quoted heredoc holding a $(...) or backtick that a command other than cat or tee reads"
+    else null end;
 # The first delete or move whose target the line cannot place (rm, rmdir, mv, unlink or shred given a
-# $X or $(...) it does not resolve, or a relative path once its directory is lost), or git cleaning,
-# resetting or checking out where its directory is lost; null when there is none.
+# $X or $(...) it does not resolve, or a relative path once its directory is lost; so ln and cp
+# forced onto such a target, which unlink it first: ln -f, ln -sf, cp -f, cp --remove-destination),
+# tar unlinking or removing files (--remove-files, --recursive-unlink, --unlink-first or -U, --delete)
+# given such a word or where its directory is lost, or git cleaning, resetting or checking out where
+# its directory is lost; null when there is none.
 def sm_unplaced_delete($segs; $tw; $R):
   reduce $segs[] as $s ({v: init_vars($R), bad: null};
     if .bad != null then .
     else
       reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | .v as $vars
-      | if ($s.head | IN("rm", "rmdir", "mv", "unlink", "shred")) then
+      | ($s.args // []) as $sa
+      | (($s.head | IN("ln", "cp")) and ($sa | any(test("^-[A-Za-z]*f[A-Za-z]*$") or IN("--force", "--remove-destination")))) as $forced
+      | (($s.head == "tar") and ($sa | any(test("^--(remove-files|recursive-unlink|unlink-first|delete)$") or test("^-[A-Za-z]*U"))
+                                  or ((($sa[0] // "") | test("^[A-Za-z]*U[A-Za-z]*$"))))) as $tar_unlink
+      | if ($s.head | IN("rm", "rmdir", "mv", "unlink", "shred")) or $forced then
           ([$s.args[] | select(startswith("-") | not) | expand_vars($vars)
             | select(test("[$`]") or ($tw.unresolved_cwd and ((startswith("/") or startswith("~")) | not)))] | first) as $t
           | if $t != null then .bad = "\($s.head) \($t)" else . end
+        elif $tar_unlink and ($tw.unresolved_cwd or ($sa | any(test("[$`]")))) then
+          .bad = "tar \([$sa[] | select(test("^-|^[A-Za-z]*U[A-Za-z]*$"))] | join(" "))"
         elif $s.head == "git" and $tw.unresolved_cwd and (($s | git_sub | .sub) | IN("clean", "reset", "restore", "checkout", "switch", "stash", "rm", "mv")) then
           .bad = "git \($s | git_sub | .sub)"
         else . end
@@ -3003,18 +3098,22 @@ def sm_unplaced_delete($segs; $tw; $R):
 #     policy cannot read, a write outside the worktree), and no command runs behind a wrapper;
 #   - every program is on the second mate's safe list (sm_safe_seg) or is a gh read (seg_readonly,
 #     never a download), and each command passes the local rule (sm_seg_ok): never a program named
-#     by a variable, a script by its path, inline code or one whose verb is substituted;
+#     by a variable, a script by its path, inline code or one whose verb is substituted; and no tar
+#     option runs a script;
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
-#     machine (sm_outward_text), holds no escaped or decoded text, and keeps no code as data the
-#     shell could still run (sm_data_code), so none can hide in what the policy cannot read;
+#     machine (sm_outward_text) and holds no escaped or decoded text, so none can hide in what the
+#     policy cannot read; and no place on it runs a value as code (sm_runs_data), since a value may
+#     hold code kept as data on the line or read at run time;
 #   - every path it can place (sm_place) is inside the worktree, the task folder or the scratchpad
 #     (the temp roots), or for a plain read a system directory; nothing in chartroom's home outside
 #     the task's own folder and worktree; a cd or a script it runs inside the roots; once a write
-#     target holds a variable or substitution (even /tmp/$OUT), every path it can place inside the
-#     roots; no path it cannot
-#     place that names chartroom's records, a worker's controls or a protected file
-#     (sm_record_name); and no delete or move of a path it cannot place (sm_unplaced_delete). A path
-#     it cannot place does not by itself stop the card: that is the point.
+#     target holds a variable or substitution (even /tmp/$OUT, or one with blanks in it), every
+#     path it can place inside the roots; nothing it names where it cannot place it (a path, a
+#     substitution, a cd chain after a lost directory, with the line's own values put in:
+#     sm_unplaced_names) holds chartroom's records, a worker's controls, a protected file or git's
+#     own files (sm_record_dir); no delete, move or unlink of a path it cannot place
+#     (sm_unplaced_delete: rm, mv, ln -f, cp -f, tar's unlink flags); and no link to or from one. A
+#     path it cannot place does not by itself stop the card: that is the point.
 # {ok: true, why} when the second mate may judge it; {ok: false, why} when the usual fence decides.
 # (The fence, permit_second_mate_forbidden, still runs its other checks on such a card: network
 # clients, chartroom's home, protected write targets, wrappers and sm_risky.)
@@ -3023,7 +3122,11 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   second_mate_unreadable_all($cmd; $segs; $tw; $R) as $ur
   | ([$R.worktree, $R.task_dir] + tmp_roots | map(select(. != null and . != ""))) as $roots
   | cr_home($R) as $home
-  | (($tw.non_ro_paths + $tw.wpaths) | unique) as $w
+  # (the write operands that hold a substitution with blanks in it, which the reader's path list
+  # leaves out: cp a "$(dirname "$PWD")/x" writes a target the line cannot place)
+  | [$segs[] | select(.head | IN("rm", "mv", "cp", "ln", "chmod", "tee", "touch", "mkdir", "rmdir", "tar"))
+     | .args[] | select(test("[$`]") and test("[[:space:]]") and (startswith("-") | not)) | "/__unresolved__/" + .] as $sub_w
+  | (($tw.non_ro_paths + $tw.wpaths + $sub_w) | unique) as $w
   | ($tw.cd_dirs // []) as $c
   | ($tw.exec_paths // []) as $e
   # (the files it reads with <, where the line can place them)
@@ -3044,6 +3147,13 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$segs[] | select((sm_safe_seg or (.head == "gh" and seg_readonly and (gh_words as $gw | ($gw[1] // "") != "download"))) | not)]
      | first) as $unsafe_prog
   | ([$segs[] | select(sm_seg_ok($q; $R) | not)] | first) as $bad_seg
+  # (tar's options that run a script: GNU tar's info and new-volume scripts and its remote tape command)
+  | ([$segs[] | select(.head == "tar" and ((.args | any(test("^(-[A-Za-z]*F|--info-script|--new-volume-script|--rmt-command)")))
+                                           or ((.args[0] // "") | test("^[A-Za-z]*F[A-Za-z]*$"))))] | first) as $tar_script
+  # (a link to or from a place the line cannot place: later paths through it lead anywhere)
+  | ([$segs[] | select(.head == "ln") | .args[] | select((startswith("-") | not)
+       and (test("[$`]") or ($tw.unresolved_cwd and ((startswith("/") or startswith("~")) | not))))] | first) as $unplaced_link
+  | sm_runs_data($cmd; $segs) as $runs_data
   | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
   | ([$a[] | sm_place | select(.s == "known") | .p
       | select($home != "" and under($home) and ((under($R.worktree // "") or under($R.task_dir // "")) | not))] | first) as $in_home
@@ -3056,21 +3166,20 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$a[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots) | not)] | first) as $beyond
   | ([$r[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots + sm_system_roots) | not)] | first) as $bad_read
   | sm_unplaced_delete($segs; $tw; $R) as $bad_delete
-  # (what a path it cannot place, or a cd it cannot follow, names by its own words from its first
-  # unresolved word on: /tmp/s/$f/meta.json names $f/meta.json, $D/x and a relative path all of it)
-  | ([($a[] | select(startswith("/__unresolved__/")) | .[16:]),
-      ($segs[] | select(.head | IN("cd", "pushd")) | .args[] | select(test("[$`]")))]
-     | map(if startswith("/") then (sub("[$`][\\s\\S]*$"; "") | sub("/[^/]*$"; "") | length) as $n | .[$n:] else . end
-           | select(sm_record_name)) | first) as $record
+  # (what a path it cannot place, a value it assigns or a cd it cannot follow names by its own words:
+  # /tmp/s/$f/meta.json names /$f/meta.json; cd "$X"; cd .aws; cat credentials names $X/.aws/credentials)
+  | ([($a[] | select(startswith("/__unresolved__/")) | .[16:] | sm_unplaced_text), sm_unplaced_names($segs)[]]
+     | map(select(sm_record_dir)) | first) as $record
   | if ($unread | not) then no("the policy reads the whole line")
     elif $bad_reason != null then no($bad_reason.why)
     elif $bad_class != null then no("commander:\($bad_class.class) (\($bad_class.kind))")
     elif $wrapped != null then no("runs a command behind the precommand wrapper '\($wrapped)'")
     elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
     elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
-    elif ($cmd | sm_data_code) then no("keeps code as data that the shell can still run (a $(...) or backtick quoted or escaped, or a ${(e)X}, ${~X} or ${X@P} expansion)")
+    elif $runs_data != null then no("runs code a value may hold (\($runs_data)), which the part the policy cannot read may carry")
     elif $unsafe_prog != null then no("runs '\(if ($unsafe_prog.path // "") != "" then $unsafe_prog.path else $unsafe_prog.head end)', which is not on the second mate's safe list of programs")
     elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work the policy passes")
+    elif $tar_script != null then no("gives tar an option that runs a script")
     elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
     elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
@@ -3080,6 +3189,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $unplaced_write and $beyond != null then no("writes a target the policy cannot place on a line that also names \($beyond), outside the task's roots")
     elif $bad_read != null then no("reads \($bad_read), outside the task's roots and the system's directories")
     elif $bad_delete != null then no("deletes or moves what the policy cannot place (\($bad_delete))")
+    elif $unplaced_link != null then no("links to or from \($unplaced_link), which the policy cannot place")
     else {ok: true, why: "unreadable, but confined to the task's worktree, task folder and scratchpad, with nothing outward or destructive in it"} end;
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
