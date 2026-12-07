@@ -558,6 +558,7 @@ are stable from 0.1.0.
   `sed "s'a'b'w f"` (an `s` with `'` for its delimiter) is a card too. An awk program with print or printf to a file or command,
   getline from a command, `system`, `|&` or `@`, or gawk's `-f`, `-E`, `-i` (but `-i inplace`), `-l`, `-o`, `-p`, `-d`
   or `-D`, is a card; `awk '$3 > 100'` and `awk '{print $1}'` stay reads.
+- A sed label is read as GNU reads it, so `ta$a w FILE` and `ta$a e CMD` (a branch to the label `a$a`, then a write or a command) card. Right after a label only `}`s and then a blank, `;` or the end may come, since seds differ on whether `}` and `#` end it. A git read's `--output` is resolved in a `-C` given after `--attr-source <value>` too.
 - `git remote -v set-url ...` was a read, as were `add`, `remove`, `rename`, `prune` and `set-head` after `-v`, and a
   push grant carried a remote rewritten that way. `git remote` is now a read only with `-v` or `--verbose` alone, `show`
   or `get-url`, and its outward card reads its first word that is not a flag. `git reflog expire` and `git reflog

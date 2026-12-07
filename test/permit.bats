@@ -616,6 +616,56 @@ EOF
   [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "git commit -m \"$W\"" '{command: $c}')")" = "allow local:bash" ]
 }
 
+@test "read-only tools: git's -C after a value such as --attr-source's, and GNU sed's labels (cold review 4)" {
+  local ev want c got bad=0
+  while IFS='|' read -r ev want c; do
+    [[ -z "$ev" || "$ev" == \#* ]] && continue
+    got="$(verdict "$ev" '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")"
+    [[ "$got" == "$want"* ]] || { echo "want '$want' ($ev), got '$got': $c"; bad=1; }
+  done <<'EOF'
+# P1-1: git reads --attr-source's value and still runs in a later -C, so a relative --output is there
+permission|card commander:elsewhere|git --attr-source HEAD -C /u/me diff --output=.zshrc
+permission|card commander:elsewhere|git --attr-source HEAD -C /u/me diff --output .zshrc
+permission|card commander:elsewhere|git --attr-source HEAD -C /u/me log -p --output .zshrc
+permission|card commander:elsewhere|git --attr-source HEAD -C /u/me --git-dir=/w/wt/.git log -1 --format=%B --output=.zshrc
+permission|card commander:elsewhere|git --attr-source=HEAD -C /u/me diff --output=.zshrc
+permission|card commander:elsewhere|git --namespace x --attr-source HEAD -C /u/me -C sub diff --output=.zshrc
+permission|card commander|git --config-env X=Y -C /u/me diff --output=.zshrc
+pre-tool|card commander:elsewhere|git --attr-source HEAD -C /u/me diff --output=.zshrc
+# (in the worktree, and with no --output, they stay reads)
+permission|allow local:bash|git --attr-source HEAD -C /w/wt diff --output=x.diff
+permission|allow local:bash|git --attr-source HEAD -C sub diff --output=x.diff
+permission|allow local:bash|git --attr-source HEAD -C /u/me diff
+# P1-2: GNU sed reads a label to a blank, ; or newline, keeping $, /, = and #, and runs what follows
+permission|card commander:elsewhere|sed -n -e ':a$a' -e 'ta$a w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a/x/a' -e 'ta/x/a w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a$a' -e 'ta$a e git push --force origin main' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a=' -e 'ta= w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a$a' -e 'Ta$a w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a$a' -e 'ba$a w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a' -e 'ta#x w /u/me/.zshrc' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n ':a$a;ta$a;w /u/me/.zshrc' /tmp/scr/payload
+pre-tool|card commander:elsewhere|sed -n -e ':a$a' -e 'ta$a w /u/me/.zshrc' /tmp/scr/payload
+# (GNU 4.10 ends a label at } or #, another sed may keep them: either way these may write)
+permission|card commander:elsewhere|sed -n -e ':a' -e '/x/{ba}w /x/p' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a}$a' -e '/x/{ta}$a w /u/me/.zshrc' -e '}' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e '/x/{b }$a w /u/me/.zshrc' -e '}' /tmp/scr/payload
+permission|card commander:elsewhere|sed -n -e ':a#x' -e 'ta#x w /u/me/.zshrc' /tmp/scr/payload
+# (labels and branches that only read stay reads)
+permission|allow local:bash|sed ':a;N;$!ba;s/\n/ /g' /tmp/scr/x
+permission|allow local:bash|sed -n '/x/{:a;N;/y/!ba;p}' /tmp/scr/x
+permission|allow local:bash|sed -n '/x/{:a;N;/y/!ba}' /tmp/scr/x
+permission|allow local:bash|sed '/x/{s/a/b/;b};s/c/d/' /tmp/scr/x
+permission|allow local:bash|sed -n '/x/{ s/a/b/; b end }; :end p' /tmp/scr/x
+permission|allow local:bash|sed -e ':a$a' -e 'ta$a' /tmp/scr/x
+permission|allow local:bash|sed -n -e ':top' -e 's/a/b/' -e 't top' -e 'p' /tmp/scr/x
+permission|allow local:bash|sed -e :a -e '$!N;s/\n//;ta' /tmp/scr/x
+EOF
+  [ "$bad" -eq 0 ]
+  # the label and the w on two lines of one script
+  [[ "$(verdict permission '[]' Bash "$(jq -cn '{command: "sed -n '"'"':a$a\nta$a w /u/me/.zshrc'"'"' /tmp/scr/payload"}')")" == "card commander:elsewhere"* ]]
+}
+
 @test "read-only tools: a sed script or awk program that may write or run something is a card; one that only reads is not" {
   local want c got bad=0
   while IFS='|' read -r want c; do

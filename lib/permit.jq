@@ -2274,6 +2274,11 @@ def sed_scripts:
 # $, /re/, first~step, a range, !). Never w, W, e, r, R, a, i, c, y or an s flag w or e, which write,
 # run or read a file. A bracket in a regex holds no delimiter, backslash or nested bracket but
 # [:class:], so GNU's sed and macOS's (which reads [/] as one) end the regex at the same place.
+# A label (after :, b, t or T, past blanks) is read as GNU's read_label reads it: $, /, = and the
+# like stay in it, so GNU runs the w in ta$a w FILE. GNU 4.10 ends it at a blank, ;, newline, } or
+# #; another sed may keep } or # in it, and macOS's reads to the end of the line. So the label
+# stops at any of them, and only }s and then a blank, ; or the end may come right after it: every
+# reading then sees the same next command (ta}$a w FILE, ba}w /x/p and ta#x w FILE are cards).
 def sed_reads:
   ("(?:\\\\[^\\n]|\\[\\^?\\]?(?:\\[:[a-z]+:\\]|[^\\]\\[\\\\\\n/])*\\]|[^\\\\\\[\\n/])*") as $re
   | ("(?:[0-9]+(?:~[0-9]+)?|\\$|/" + $re + "/[IM]*)") as $a1
@@ -2284,8 +2289,8 @@ def sed_reads:
   # y/abc/xyz/, and a, i or c's text, which runs to a newline without a \ before it
   | ("y(?<e>[^\\\\\\n])(?:\\\\[^\\n]|(?!\\k<e>)[^\\\\\\n])*\\k<e>(?:\\\\[^\\n]|(?!\\k<e>)[^\\\\\\n])*\\k<e>") as $y
   | ("[aic](?:[^\\\\\\n]|\\\\[\\s\\S])*") as $text
-  | ("(?:#[^\\n]*|\\}|:[ \\t]*[A-Za-z0-9_.]+|(?:" + $a1 + "(?:[ \\t]*,[ \\t]*" + $a2 + ")?)?(?:[ \\t]*!)?[ \\t]*"
-     + "(?:" + $s + "|" + $y + "|" + $text + "|[pPdDnNgGhHxzF=]|[qQl](?:[ \\t]*[0-9]+)?|[btT](?:[ \\t]*[A-Za-z0-9_.]+)?|\\{))") as $cmd
+  | ("(?:#[^\\n]*|\\}|:[ \\t]*+[^\\s;}#]++(?=\\}*+(?:[\\s;]|\\z))|(?:" + $a1 + "(?:[ \\t]*,[ \\t]*" + $a2 + ")?)?(?:[ \\t]*!)?[ \\t]*"
+     + "(?:" + $s + "|" + $y + "|" + $text + "|[pPdDnNgGhHxzF=]|[qQl](?:[ \\t]*[0-9]+)?|[btT][ \\t]*+[^\\s;}#]*+(?=\\}*+(?:[\\s;]|\\z))|\\{))") as $cmd
   # (each command atomic and each separator possessive: no backtracking to try on a long script)
   | test("\\A[ \\t\\n;]*+(?:(?>" + $cmd + ")[ \\t\\n;]*+)*\\z");
 # An awk program that may write or run something: print or printf to a file (>) or a command (|),
@@ -2380,10 +2385,12 @@ def ro_writes_named:
     elif $h == "ag" then
       if any($a[]; test("^--pag(e(r)?)?(=|$)")) then [$run] else [] end
     elif $h == "git" then
-      # (after git's own -C <dir>, which it runs in, a relative --output is in <dir>)
+      # (after git's own -C <dir>, which it runs in, a relative --output is in <dir>. The options
+      # before the subcommand are walked as git_sub_at walks them, with git_vopts, so a value such
+      # as --attr-source's never ends the walk before a later -C)
       ({i: 0, d: null} | until(.i >= ($a | length) or ($a[.i] | startswith("-") | not);
           if $a[.i] == "-C" then (($a[.i + 1] // "") as $c | .d = (if $c == "" then .d elif .d == null or ($c | test("\\A[/~]")) then $c else .d + "/" + $c end)) | .i += 2
-          elif ($a[.i] | IN("-c", "--git-dir", "--work-tree", "--namespace")) then .i += 2 else .i += 1 end) | .d) as $cd
+          elif ($a[.i] | IN(git_vopts[])) then .i += 2 else .i += 1 end) | .d) as $cd
       | [range(0; $a | length) as $i | $a[$i]
          | if . == "--output" then ($a[$i + 1] // "") elif startswith("--output=") then ltrimstr("--output=") else empty end
          | if $cd == null or test("\\A[/~]") then . else $cd + "/" + . end]
