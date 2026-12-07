@@ -3282,7 +3282,7 @@ def sm_runs_data($cmd; $segs):
     elif ($cmd | test("\\$\\{?[#!]?[A-Za-z_][A-Za-z0-9_]*\\[[^]}]*[A-Za-z_$`]")
                  or test("(^|[^A-Za-z0-9_$])[A-Za-z_][A-Za-z0-9_]*\\[[^]]*[A-Za-z_$`][^]]*\\]\\+?="))
       then "an array subscript that holds a name"
-    elif ($cmd | test("\\$\\{[A-Za-z_][A-Za-z0-9_]*:[^-=?+}][^}]*[A-Za-z_$`]")) then "a substring offset that holds a name"
+    elif ($cmd | test("\\$\\{([A-Za-z_][A-Za-z0-9_]*(\\[[^]}]*\\])?|[0-9]+|[@*]):[^-=?+}][^}]*[A-Za-z_$`]")) then "a substring offset that holds a name"
     elif ($cmd | test("(^|[^A-Za-z0-9_])(PS[0-9]|PROMPT[A-Za-z0-9_]*|RPROMPT[0-9]?|RPS[0-9]|SPROMPT)([^A-Za-z0-9_]|$)")) then "a prompt variable"
     elif ($segs | any(.head == "[[" and (.args | any(IN("-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-v", "-R"))))) then "a [[ ]] arithmetic comparison or -v test"
     elif ($segs | any((.head | IN("test", "[")) and (.args | any(IN("-v", "-R"))))) then "a -v test"
@@ -3354,10 +3354,11 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   second_mate_unreadable_all($cmd; $segs; $tw; $R) as $ur
   | ([$R.worktree, $R.task_dir] + tmp_roots | map(select(. != null and . != ""))) as $roots
   | cr_home($R) as $home
-  # (the write operands that hold a substitution with blanks in it, which the reader's path list
-  # leaves out: cp a "$(dirname "$PWD")/x" writes a target the line cannot place)
-  | [$segs[] | select(.head | IN("rm", "mv", "cp", "ln", "chmod", "tee", "touch", "mkdir", "rmdir", "tar"))
-     | .args[] | select(test("[$`]") and test("[[:space:]]") and (startswith("-") | not)) | "/__unresolved__/" + .] as $sub_w
+  # (the operands holding a substitution with blanks in it, which the reader's path list leaves out,
+  # of every command whose operands bash_tracked_writes counts as written (not seg_readonly):
+  # cp a "$(dirname "$PWD")/x", black "$(dirname "$PWD")", mktemp "$(dirname "$PWD")/t.XXXX")
+  | [$segs[] | select((seg_readonly | not) and ((.head | IN("", "export", "cd", "pushd", "popd")) | not))
+     | .args[]? | select(test("[$`]") and test("[[:space:]]") and (startswith("-") | not)) | "/__unresolved__/" + .] as $sub_w
   | (($tw.non_ro_paths + $tw.wpaths + $sub_w) | unique) as $w
   | ($tw.cd_dirs // []) as $c
   | ($tw.exec_paths // []) as $e
