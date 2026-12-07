@@ -98,11 +98,11 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     has a link. A newer ask re-links a worker card posted after the earlier ask.
     A card with no recorded place is not bound by the clock. With no ask open, a card posted
     from outside the worker is its own item.
-  - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
-    linked to that row's current ask, except a review row: a card linked to a done stays its
-    own item on the desk and in the ticket. The review row stays for Accept and does not
-    carry that card. The board and `chartroom todo` fold that same card, so it is one item
-    there too and not also a posted card.
+  - Every open, non-withdrawn card is on the desk once. A row folds every open card linked
+    to its current ask into that row's questions, except a review row: a card linked to a
+    done stays its own item on the desk and in the ticket. The review row stays for Accept
+    and does not carry that card. The board and `chartroom todo` fold those same cards, so
+    each is one item there too and not also a posted card.
   - Questions on one JSON card may carry different types. Each question keeps its own type.
     When every typed question shares one type, that type is the card's type. A question with
     no type stays the older free-text card. The snapshot carries each question's controls.
@@ -110,7 +110,7 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
     that hidden card does not block the parent's Accept. A card posted from outside the worker
     still shows and still blocks Accept. A cold review card that is its own desk item still
     blocks Accept. An inbox card is its own item even when it names a task. A listed
-    permission card carries the one folded card.
+    permission card carries every open card linked to that ask.
   - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
     links it. When a device card's link changes, the guest pushes it again, and the brain
     updates that card's link. A withdraw recorded via ask is cleared when that link moves.

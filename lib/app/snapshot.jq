@@ -164,6 +164,12 @@ def card_typed:
 def primary_card:
   (sort_by([.asked_at // "", .id // ""])) as $cs
   | ([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1];
+# Every card still open. When every card is answered, the last one, so the row can show sent.
+def folded_cards:
+  if length == 0 then []
+  else (map(select((.answer.at // null) == null))) as $open
+    | if ($open | length) > 0 then $open else [primary_card] end
+  end;
 def fold_questions:
   [.[] | . as $c | ($c.questions // [])[]
     | . + {card: $c.id, controls: controls(.type; ((.options // []) | opt_pub))}
@@ -261,17 +267,17 @@ def fold_questions:
 # to a done stays its own item on the desk and in the ticket. The review row stays kind
 # review, so Accept remains, and it does not carry that card's questions or controls.
 # pending names the open linked card that still blocks Accept all: the first open
-# non-read, or the first open card when every one is a read. A live row folds at most
-# one card, the one linked to its current ask (the oldest still open, or the last when
-# every one is answered). On that row the group, and kind where the app keys on it,
-# come from the declared type. Questions of different types leave the card's type unset.
-# The row's answer is the first question's, and each question carries its own controls.
-# An untyped review row still guesses. Answering a live
-# row marks it sent. Any other open, non-withdrawn card on that task is its own item,
-# so it keeps its own returns and its option order. An inbox card is its own item even
+# non-read, or the first open card when every one is a read. A live row folds every
+# open card linked to its current ask. The row's card is the oldest still open, or the
+# last when every one is answered. On that row the group, and kind where the app keys
+# on it, come from that card's declared type. Questions of different types leave the
+# card's type unset. The row's answer is that card's first question, and each question
+# carries its own controls. An untyped review row still guesses. Answering a live
+# row marks it sent. An open card linked to a different ask is its own item, so it
+# keeps its own returns and its option order. An inbox card is its own item even
 # when it names a task. A card linked to the current ask of a task whose row is not on
 # the desk stays off with that row. When a listed permission card replaces the task
-# row, it carries that same one card.
+# row, it carries every open card linked to that ask.
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
     | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
@@ -286,8 +292,9 @@ def fold_questions:
        end) as $linked
     | (if $t.status == "review" or ($linked | length) == 0 then {decl: false, card: null, cards: [], ty: null}
        else
-         ($linked | primary_card) as $card
-         | {decl: true, card: $card, cards: [$card], ty: ($card.questions[0].type // $card.type)}
+         ($linked | folded_cards) as $cards
+         | ($cards | primary_card) as $card
+         | {decl: true, card: $card, cards: $cards, ty: ($card.questions[0].type // $card.type)}
        end) as $decl
     # Accept all cannot see a card that is its own item. pending is only that signal.
     | (if $t.status != "review" then null
@@ -345,12 +352,13 @@ def fold_questions:
            end) as $linked
         | if ($linked | length) == 0 then {item: $p, fold: []}
           else
-            ($linked | primary_card) as $card
+            ($linked | folded_cards) as $cards
+            | ($cards | primary_card) as $card
             | {item: ($p
-                + {questions: ([$card] | fold_questions),
+                + {questions: ($cards | fold_questions),
                    answer: (declared_answer($card) | with_answered($card)),
                    card: $card.id}),
-               fold: [$card.id]}
+               fold: ($cards | map(.id))}
           end
       end] as $permit_built
 | [$permit_built[].item] as $permits

@@ -399,11 +399,9 @@ ask_hook_leave() { # <task> <kind> <text> <offset or empty>
       line="$(jq -nc --arg k "$kind" --argjson o "$off" '{kind:$k, off:$o}')" || return 1
       ;;
     note)
-      case "$text" in
-        accepted|closed|closed\ \(* ) ;;
-        *) return 0 ;;
-      esac
-      line="$(jq -nc --arg t "$text" '{kind:"note", text:$t}')" || return 1
+      # A note does not settle a card. Accept and close do that themselves, so a
+      # line left here would have nothing to replay.
+      return 0
       ;;
     steered)
       line="$(jq -nc '{kind:"steered"}')" || return 1
@@ -440,7 +438,7 @@ ask_hook_log_kind() { # <task> <offset>
 # the event it names is skipped. A line past the end of the log stays, so a render
 # that has not caught up is tried again.
 ask_hook_apply_line() { # <task> <json line>
-  local task="$1" line="$2" kind off text evid got end
+  local task="$1" line="$2" kind off evid got end
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$line" || return 0
   kind="$(jq -r '.kind // empty' <<<"$line" 2>/dev/null || true)"
   case "$kind" in
@@ -470,18 +468,10 @@ ask_hook_apply_line() { # <task> <json line>
       fi
       ;;
     note)
-      text="$(jq -r '.text // empty' <<<"$line")"
-      case "$text" in
-        accepted|closed|closed\ \(* ) ;;
-        *) return 0 ;;
-      esac
-      events_path_fresh "$task" || return 1
-      [[ -f "${EVENTS_PATH:-}" ]] || return 1
-      if ! grep -F -q " note: $text" "$EVENTS_PATH"; then
-        warn "ask hook: skipped a note on $task; the log has no such line"
-        return 0
-      fi
-      ask_release_open "$task" "settled" || return 1
+      # A note left in the task folder does not settle a card, including one whose
+      # text is accepted or closed. A progress line that merely contains those words
+      # does not either. Accept and close settle the open cards themselves.
+      return 0
       ;;
     steered)
       events_path_fresh "$task" || return 1
@@ -641,11 +631,11 @@ ask_typed() {
         for o in "${opt_json[@]}"; do
           [[ "$(jq -r .rec <<<"$o")" == true ]] && die "ask: only one option is --recommended"
         done
-        opt_json[-1]="$(jq -c '.rec = true' <<<"${opt_json[-1]}")"
+        opt_json[$((${#opt_json[@]} - 1))]="$(jq -c '.rec = true' <<<"${opt_json[$((${#opt_json[@]} - 1))]}")"
         shift ;;
       --note)
         (( ${#opt_json[@]} > 0 )) || die "ask: --note follows an --option"
-        opt_json[-1]="$(jq -c '.note = true' <<<"${opt_json[-1]}")"
+        opt_json[$((${#opt_json[@]} - 1))]="$(jq -c '.note = true' <<<"${opt_json[$((${#opt_json[@]} - 1))]}")"
         shift ;;
       --returns)
         [[ $# -ge 2 && "$2" == output ]] || die "ask: --returns output is the only form"
@@ -1001,7 +991,8 @@ ask_answer() {
 ask_withdraw() {
   local id="${1:-}" via="xo" rec card task
   shift || true
-  # Supersede passes --via done, steer, ask, or dispatch. `ask withdraw` and close stay xo.
+  # Supersede passes --via done, steer, ask, or dispatch. A named `ask withdraw` stays xo.
+  # Accept and close pass accept or close.
   if [[ "${1:-}" == "--via" ]]; then
     via="${2:-}"
     [[ "$via" =~ ^[a-z][a-z0-9-]*$ ]] || die "ask withdraw: --via needs a short word"
@@ -1259,17 +1250,20 @@ ask_bind_open() { # <task> <ev-id>
   done < <(jq -c '.[]' <<<"$cards")
 }
 
-# Close withdraws every open typed card on the task. Accept records Got it on a read
-# linked to the done only after every accept guard has passed, so the accepted note
-# finds that read already answered. A steer, a dispatch by itself, a nudge, a comment
-# and a progress line do not withdraw every card. Only an answer settles a card, and
-# it settles only that card.
-ask_release_open() { # <task> <reason>
-  local cards id
-  cards="$(ask_open_typed "$1")" || return 1
+# Accept and close withdraw every open typed card still on the task, and the record
+# names that command. Call accept's only after ask_settle_done_reads, so a read linked
+# to the done is already answered and is not withdrawn. A note, a steer, a dispatch by
+# itself, a nudge, a comment and a progress line do not withdraw every card. Only an
+# answer settles a card, and it settles only that card.
+ask_release_open() { # <task> <reason> --via <word>
+  local task="$1" reason="$2" via="" cards id
+  shift 2 || return 1
+  [[ "${1:-}" == "--via" && "${2:-}" =~ ^[a-z][a-z0-9-]*$ ]] || return 1
+  via="$2"
+  cards="$(ask_open_typed "$task")" || return 1
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
-    ask_withdraw "$id" "$2" >/dev/null || return 1
+    ask_withdraw "$id" --via "$via" "$reason" >/dev/null || return 1
   done < <(jq -r '.[].id' <<<"$cards")
 }
 
@@ -1542,10 +1536,11 @@ ask_supersede_after_dispatch() { # <task> <new-id>
 # A newer ask re-links a worker card posted after the earlier ask, and withdraws one
 # posted at or before it. A done re-links the same way onto that done, and withdraws the
 # rest (posted at or before the ask, no recorded place, or no link) with a warning,
-# recorded via done. Close withdraws every open typed card. A steer withdraws a worker's
-# typed card linked to a strictly earlier ask, not a sibling on the answered card's ask,
-# and that withdraw is not an answer. A dispatch by itself, a nudge, a comment and a
-# progress line do not settle one. The hook writes no event.
+# recorded via done. A note does not settle a card: accept and close do, and the record
+# names that command. A steer withdraws a worker's typed card linked to a strictly
+# earlier ask, not a sibling on the answered card's ask, and that withdraw is not an
+# answer. A dispatch by itself, a nudge, a comment and a progress line do not settle
+# one. The hook writes no event.
 ask_on_event() { # <task> <kind> <text>
   local id="$1" kind="$2" text="$3" off="" line=""
   case "$kind" in
@@ -1560,10 +1555,7 @@ ask_on_event() { # <task> <kind> <text>
         ask_supersede_on_ask "$id" "ev-${id}-${off}"
       fi
       ;;
-    note)
-      case "$text" in
-        accepted|closed|closed\ \(* ) ask_release_open "$id" "settled" ;;
-      esac ;;
+    note) ;;
     steered) ask_supersede_on_steer "$id" ;;
   esac
 }

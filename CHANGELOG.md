@@ -173,10 +173,10 @@ are stable from 0.1.0.
   has a link. A newer ask re-links a worker card posted after the earlier ask.
   A card with no recorded place is not bound by the clock. With no ask open, a card posted
   from outside the worker is its own item.
-- Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
-  linked to that row's current ask. Any other open card on that task is its own item. A
-  card linked to a done stays its own item on the desk and in the ticket. The review row
-  stays for Accept and does not carry that card.
+- Every open, non-withdrawn card is on the desk once. A row folds every open card linked
+  to its current ask into that row's questions. An open card linked to a different ask is
+  its own item. A card linked to a done stays its own item on the desk and in the ticket.
+  The review row stays for Accept and does not carry that card.
 - A folded row takes its group from the declared type. Kind becomes approve when that type
   is approve. A review row stays kind review, and a blocked row stays kind blocked. A card
   on its own uses decide or approve as its kind. A cold review's card stays off the desk
@@ -353,6 +353,7 @@ are stable from 0.1.0.
   `CHARTROOM_DASHBOARD_RECENT_HOURS` stays, as the board's recent-lane window.
 
 ### Fixed
+- A note whose text is accepted or closed does not withdraw a typed card. Accept and close settle the cards that are still open, and the record names accept or close. A recommended option, and a note on an option, work on bash 4.0.
 - A card taken in before its event still links when the worker cannot write the questions folder. The failed update waits in the task folder, and the next read that can write applies it, including a later done. A card rewrite that does not land is reported, and a withdraw that cannot be written does not claim the card was already answered. A worker's event does not import another task's spooled card. A plan-gate brief logs the decision "plan ready for approval" with no class token, so that escalation is not prefixed with `[class:plan]`.
 - A device card pushed before its done stays open when a later push binds it to that same done. A withdraw recorded via done is cleared only when the new link is the event that note names. A device card is rebuilt as that task's worker before it is kept: another task, the inbox, another poster, a card that does not normalize, or a secret is refused. One JSON card may carry questions of different types, each with its own controls. A worker may withdraw a card only on its own task.
 - A line in `tasks/<id>/asks.spool` is rebuilt as that task's worker. A line that names another task, the inbox, or another poster is skipped and logged. A typed card linked to a row's current ask is one item on the board and in `chartroom todo`, as it is in the app. A plan-gate brief tells the worker to log a decision whose words are "plan ready for approval".

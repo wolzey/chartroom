@@ -197,14 +197,10 @@ now as $now
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}
     | select(snooze_hit(.id) | not)] as $desk_artifacts
-# The app folds one typed card into a desk row that is not a review: the card linked to
-# that row's current ask (oldest still open, or the last when every one is answered).
-# A listed permission card that replaced the row carries that same card. Either way the
-# card is not also its own Needs you item. A review row does not fold.
-| (def primary_id:
-     (sort_by([.asked_at // "", .id // ""])) as $cs
-     | (([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1]).id;
-   def linked($tid; $ask):
+# The app folds every open typed card linked to a desk row that is not a review into
+# that row. A listed permission card that replaced the row carries those same cards.
+# Either way none of them is also its own Needs you item. A review row does not fold.
+| (def linked($tid; $ask):
      [$inbox.cards[]?
        | select(.inbox != true and (.task // "") == $tid
            and (.type != null or any(.questions[]?; .type != null))
@@ -212,18 +208,16 @@ now as $now
    ([$tasks[]
       | select(.lane == "needs_you" and (app_task_status != "review") and ((.ask_id // "") != ""))
       | . as $t
-      | linked($t.id; $t.ask_id)
-      | select(length > 0)
-      | primary_id]
+      | linked($t.id; $t.ask_id)[]
+      | .id]
     + [$desk_permits[]
       | select(.blocking == true and (.missed | not))
       | . as $p
       | select([$tasks[] | select(.id == $p.task and .lane == "needs_you")] | length == 0)
       | ($asks[$p.task] // "") as $ask
       | select($ask != "")
-      | linked($p.task; $ask)
-      | select(length > 0)
-      | primary_id])
+      | linked($p.task; $ask)[]
+      | .id])
  ) as $folded
 | [$inbox.cards[]?
     | select(.answer == null)

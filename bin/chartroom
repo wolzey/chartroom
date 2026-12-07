@@ -1874,6 +1874,8 @@ cmd_close() {
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
   elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
   else log_event "$id" note "closed"; fi
+  # A note does not settle a card. Close does, and the record names close.
+  ( ask_release_open "$id" "settled" --via close ) || warn "could not settle open cards on $id"
   echo "closed $id"
   if [[ -n "$reviews" ]]; then
     if [[ -n "$parent_ask" ]]; then
@@ -1912,6 +1914,8 @@ cmd_accept() {
   fi
   review_ready "$id" || die "$(review_wait_reason "$id")"
   ask_settle_done_reads "$id" || die "cannot accept $id: the read card could not be settled"
+  # A note does not settle a card. Accept does, after the read is already answered.
+  ( ask_release_open "$id" "settled" --via accept ) || die "cannot accept $id: an open card could not be settled"
   log_event "$id" note "accepted"
   second_mate_auto_ack_task "$id" || true
   echo "accepted $id: done (chartroom close $id removes its worktree)"
@@ -1948,6 +1952,7 @@ accept_many() {
       accepted+=("$id")
     else
       ask_settle_done_reads "$id" || { echo "chartroom: $a: cannot accept $id: the read card could not be settled" >&2; rc=1; continue; }
+      ( ask_release_open "$id" "settled" --via accept ) || { echo "chartroom: $a: cannot accept $id: an open card could not be settled" >&2; rc=1; continue; }
       log_event "$id" note "accepted"
       accepted+=("$id")
     fi
@@ -1955,14 +1960,14 @@ accept_many() {
   if [[ -n "$lines" ]]; then
     printf '%s' "$lines" | store_py events-add "${STORE_HOME_ARGS[@]}" || die "the store did not take the accepts: none of the store tasks were accepted"
     store_reset; store_stamp; stamp_changed; bell_ring "" watch
-    # A single accept goes through log_event, which settles the read first. The store
-    # write above does not. Settle after it succeeds and before the accepted hook,
-    # which would withdraw a read that is still open. A settle that fails here is
-    # warned: the lines are already kept, and the hook may still withdraw that read.
+    # A single accept settles the read, then any card still open, before the note.
+    # The store write above does not. Settle after it succeeds. A note does not
+    # settle a card. A settle that fails here is warned: the lines are already kept.
     local sid skind stext
     while IFS=$'\t' read -r sid skind stext; do
       [[ -n "$sid" ]] || continue
       ask_settle_done_reads "$sid" || warn "could not settle the read on $sid"
+      ( ask_release_open "$sid" "settled" --via accept ) || warn "could not settle open cards on $sid"
       # The same subshell as log_event: a die in the hook cannot skip the rest of this loop.
       ( ask_on_event "$sid" "$skind" "$stext" ) || ask_hook_miss "$sid" "$skind" "$stext" ""
     done <<<"$lines"

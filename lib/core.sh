@@ -339,9 +339,10 @@ meta_set_json() { # <id> <key> <json value | "">
   else jq --arg k "$2" --argjson v "$3" '.[$k]=$v | .updated=(now|todate)' "$f" >"$f.tmp"; fi && mv "$f.tmp" "$f" && stamp_changed
 }
 # One line per event, always: newlines in the text become spaces. Rings the home's watches.
-# After the line is kept, an ask, a done, an accept, a close or a steer updates typed cards
-# (lib/ask.sh). A newer ask re-links a worker card posted after the earlier ask, and
-# withdraws one posted at or before it, with a warning, recorded via ask. A done
+# After the line is kept, an ask, a done, or a steer updates typed cards (lib/ask.sh).
+# A note does not: accept and close settle the open cards themselves. A newer ask
+# re-links a worker card posted after the earlier ask, and withdraws one posted at or
+# before it, with a warning, recorded via ask. A done
 # re-links a worker card posted after the ask it is on, and withdraws one posted at or
 # before that ask, one with no recorded place, and one with no link. The worker is warned,
 # and that record is superseded by the done, not via xo. A steer withdraws a worker's typed card
