@@ -243,8 +243,12 @@ are stable from 0.1.0.
   here means any temp directory (`/tmp`, `/var/folders`), which other tasks share. The card must
   also write nothing in chartroom's home outside the task's folder, and name no push, publish,
   deploy, delete, HTTP write, gh write or remote shell anywhere on the line, read or unread, and
-  keep no code as data the shell could still run (a quoted or escaped `$(...)`, zsh's `${(e)X}`,
-  bash's `${X@P}`). The second mate answers it `once` under a live ruling or escalates it.
+  have no place where the shell runs a value as code (an arithmetic, an array subscript or
+  substring offset holding a name, a `[[ ]]` comparison or `-v` test, `${!X}`, `read "$n"` or
+  `read PATH`, `declare -i`, a prompt variable such as `PS4`, zsh's `${(e)X}`, bash's `${X@P}`, a
+  quoted heredoc with a `$(...)` that a command other than `cat` or `tee` reads). A probe script
+  that a quoted heredoc writes with `cat` may hold `$(...)`. The second mate answers it `once`
+  under a live ruling or escalates it.
   - The rule is one predicate, `second_mate_may_judge` in `lib/permit.jq`. The fence reads it
     through its inspect output only, so the worker hook's allow, card and deny verdicts do not
     change.
@@ -253,9 +257,17 @@ are stable from 0.1.0.
     variables, remote database URIs, shells running a file, inline code, scripts run by path,
     `git -c` and `GIT_*` overrides, and deletes of a path the line cannot place still escalate.
     So does a write to a target with a variable in it (even `/tmp/$OUT`) on a line that also
-    names a path outside those places.
+    names a path outside those places; a name the line cannot place that holds a chartroom record,
+    a worker's controls, a protected file or git's own files, read through substitutions (blanks
+    inside too), the `cd` operands after a `cd` it cannot follow and the line's own variable values
+    (`cd "$X"; cd permits; ...`, `cd "$(git rev-parse --git-common-dir)/hooks"`, `cd "$X"; cd .aws;
+    cat credentials`); a delete or unlink of what it cannot place through `ln -f`, `cp -f` or
+    `tar --remove-files`/`--recursive-unlink`/`-U`; a link to a place it cannot place; and a `tar`
+    option that runs a script.
   - It fails closed: an error inside the predicate only refuses the widening, and the fence
     refuses a Bash verdict that carries no classes (the policy's fallback for an error it caught).
+    When the predicate leaves an unread line to the fence, the fence's refusal adds why
+    (`(second mate check: ...)`).
 - The XO skill now states plainly that a turn handling only routine wakes ends with no chat text
   at all. Cards answered under a ruling or standing word are silent, and unasked sweep summaries
   that freed something are silent too. It speaks only for commander decisions, finished work

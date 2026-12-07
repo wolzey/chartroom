@@ -111,8 +111,12 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   are `gh` reads), whose every path the policy can place stays in the task's worktree, task folder
   or scratchpad (here any temp directory, `/tmp` or `/var/folders`, shared with other tasks), that
   writes nothing in chartroom's home outside the task's folder, and on which no
-  push, publish, deploy, delete, HTTP write or remote shell appears anywhere (read or unread). It is
-  the second mate's to judge (`second_mate_may_judge` in `lib/permit.jq`; see
+  push, publish, deploy, delete, HTTP write or remote shell appears anywhere (read or unread). Nothing
+  it names where the policy cannot place it may hold a chartroom record, a worker's controls, a
+  protected file or git's own files (read through substitutions, a lost `cd` chain and the line's own
+  variable values), nothing deletes or unlinks what it cannot place (`rm`, `mv`, `ln -f`, `cp -f`,
+  `tar --remove-files`/`-U`), and no place on it runs a value as code (an arithmetic, a subscript, a
+  `[[ ]]` comparison, `read "$n"`, `PS4`, zsh's `${(e)X}`, ...). It is the second mate's to judge (`second_mate_may_judge` in `lib/permit.jq`; see
   [second-mate.md](second-mate.md)). Network clients, protected write targets, wrappers, command
   runners, production variables and remote database URIs still refuse it, and the worker's own
   verdict for such a line is unchanged.
