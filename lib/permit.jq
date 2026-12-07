@@ -3197,8 +3197,11 @@ def sm_seg_ok_pre($q; $R; $pre):
           (if ($s.head // null) | IN(sure_heads[]) then $pre.sure else [] end); $pre.cdpath)
     end;
 def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // ""));
-# A word, read with its quotes and backslashes taken out, for an outward or destructive act anywhere
-# on the line, the part the policy cannot read included (a heredoc's body, a script it writes):
+# A word for an outward or destructive act anywhere on the line, the part the policy cannot read
+# included (a heredoc's body, a script it writes, a printf format). The line is read twice: with its
+# quotes and backslashes taken out (p\ush and "pu""sh" are push), and with each backslash escape
+# read as a space (printf '@test x {\nrm -rf ~\n}' writes rm at the start of a line, which the first
+# reading glues to the n). The words:
 #   - push, publish, deploy or delete, and a delete by its program: rm, rmdir, unlink, shred,
 #     truncate, rmtree, rimraf, rmSync, rmdirSync, unlinkSync;
 #   - an HTTP write: a method (POST, PUT, PATCH, DELETE, or -X/--request/--method with one), a long
@@ -3210,9 +3213,8 @@ def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // "")
 #     ansible-playbook, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
 # (Not a word split or built at run time, "$(printf pu)sh", nor a library call such as
 # shutil.move: no word check reads those.)
-def sm_outward_text:
-  explode | map(select(. != 34 and . != 39 and . != 92)) | implode
-  | test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
+def sm_outward_words:
+  test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
     or test("(^|[^A-Za-z0-9_-])(rm|rmdir|unlink|shred|truncate|rmtree|rimraf|rmSync|rmdirSync|unlinkSync)([^A-Za-z0-9_.-]|$)")
     or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)")
     or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
@@ -3221,6 +3223,12 @@ def sm_outward_text:
     or (test("(^|[^A-Za-z0-9_.-])(curl|wget)([^A-Za-z0-9_.-]|$)") and test("(^|[[:space:]])-[A-Za-z]*[dFTK]"))
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)")
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)");
+def sm_outward_text:
+  (explode | map(select(. != 34 and . != 39 and . != 92)) | implode | sm_outward_words)
+  or (index("\\") != null
+      and (explode | map(select(. != 34 and . != 39)) | implode | split("\\")
+           | .[0] + " " + (.[1:] | map(if test("^[A-Za-z0-9]") then .[1:] else . end) | join(" "))
+           | sm_outward_words));
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
 def sm_encoded_text:
   test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
@@ -3284,14 +3292,16 @@ def sm_unplaced_names($segs):
       else . end)
   | [.names | unique[] | expand] | unique;
 # A name that climbs from where it starts: a .. (in a path, or a word of its own: cd .., realpath
-# ..), a $(dirname ...), a ${X%/...} that strips the last part of a path, or zsh's :h modifier.
+# ..), a $(dirname ...), a ${X%...} whose pattern holds a / (${PWD%/*}, ${PWD%"${PWD##*/}"}), a
+# substitution or substring of $PWD or $OLDPWD (${PWD/this/other}, ${PWD:0:20}), or zsh's :h.
 # From the worktree, ../../.. is chartroom's home and .. holds the other tasks' worktrees, so a
 # climb from a place the line cannot follow may reach either; sm_place stops it only after an
 # absolute start (/tmp/$X/..).
 def sm_climb_name:
   test("(^|[^A-Za-z0-9_.-])\\.\\.($|[^A-Za-z0-9_.-])")
   or test("(\\$\\(|`)[[:space:]]*dirname([^A-Za-z0-9_-]|$)")
-  or test("\\$\\{[A-Za-z_][A-Za-z0-9_]*%%?/")
+  or test("\\$\\{[A-Za-z_][A-Za-z0-9_]*%%?[^}]*/")
+  or test("\\$\\{(PWD|OLDPWD)(/|:[^-=?+])")
   or test("\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?:h");
 # A variable that changes how programs run, where the line's paths lead, or what a prompt runs.
 def sm_special_name:
@@ -3462,7 +3472,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
     elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
-    elif $climb != null then no("climbs from a place the policy cannot follow (\($climb)): a .., a dirname or a stripped path may reach chartroom's home or another task's worktree")
+    elif $climb != null then no("climbs from a place the policy cannot follow (\($climb)): a .., a dirname, or a path stripped or rewritten, may reach chartroom's home or another task's worktree")
     elif $bad_cd != null then no("moves into \($bad_cd), outside the task's worktree, task folder and scratchpad")
     elif $bad_exec != null then no("runs \($bad_exec), outside the task's worktree, task folder and scratchpad")
     elif $bad_write != null then no("writes \($bad_write), outside the task's worktree, task folder and scratchpad")
