@@ -4995,9 +4995,19 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/scripts/x.py; python3 $(git rev-parse --show-toplevel)/scripts/x.py
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/A.PY; python3 /tmp/scr/*.py
-# (a .. past the wild part may climb anywhere)
+# (a part that may climb out of the start, or join into a .. before the end, pins nothing: a . or
+# .. segment, an empty one, an expansion or brace past the start, bash 3.2's .* and .? matching ..)
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /w/wt/*/../../../tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /tmp/sc*/./a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 /tmp/sc*//a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.py; python3 $(echo /tmp/scr)/./a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/a.py; python3 $(echo /tmp/scr/.)./a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a.py; python3 sub/$(echo ..)/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a.py; python3 sub/.{,}./a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > a.py; python3 sub/.*/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a; python3 =(cat /tmp/scr/a)
 permission|[]|allow local:bash|node --test test/../*.js > /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log; node --test test/*.{js,mjs}
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|mkdir -p /tmp/scr/d && tar -xf x.tar -C /tmp/scr/d && python3 /tmp/scr/d/*/run.py
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash
 permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf x > /tmp/scr/a.sh; bash <(cat /tmp/scr/a.sh)
@@ -5009,6 +5019,10 @@ permission|[]|card commander:elsewhere [a program the line wrote or made executa
 permission|[]|allow local:bash|uv run a.py
 permission|[]|allow local:bash|uv run pytest -q > /tmp/scr/log
 permission|[]|allow local:bash|printf x > out.txt; uv run b.py out.txt
+# P1-1, braces: an export whose words brace-expand to F= sets F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export {G,F}=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export F{,}=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export {F=/tmp/scr/x,G=1}; echo hi > $F
 # P3-2: an append on its own is unlisted again, as on main (and the grant does not cover a line
 # that holds one: main granted PATH+=:/opt/x; git push)
 permission|[]|card commander:unlisted|HISTFILE+=x; ls

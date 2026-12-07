@@ -2422,10 +2422,10 @@ def env_ok: (.env // []) == [];
 # `printf -v GH_REPO`, a for loop's variable (`for GIT_DIR in ...`), a nameref to one,
 # `${GIT_DIR:=...}` or zsh's `${(L)GIT_DIR::=...}` (which set -a exports), or under `set -a`; or a
 # variable named by an expansion (`export $V`: name_unread). Pagers, editors, tracing and the
-# author's name are not.
+# author's name are not; git's ssh program is (GIT_SSH_COMMAND: exec_env_names cards it as well).
 def repo_env_name:
   test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)$")
-  and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)$") | not);
+  and (test("^(GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)$") | not);
 def sets_repo_env:
   any(set_words, (if .head == "unset" then (.args // [])[] else empty end);
       (sub("[+]?=[\\s\\S]*$"; "") | repo_env_name)
@@ -3421,16 +3421,25 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
 # with an expansion (so p is no directory)}, or null for a word with nothing wild. Wild: a glob or
 # brace character, a parenthesis, and an expansion, $NAME, ${...}, $(...), `...`.
 # (test/*.js: {p: "test/", t: ".js"}; $(git rev-parse --show-toplevel)/scripts/x.py: {lead, t:
-# "/scripts/x.py"}; a .. past its first wild part, /w/wt/*/../../tmp/x.py, may be anywhere)
+# "/scripts/x.py"})
+# Each pins the word only where nothing may move it, and fails closed to "" (anywhere) otherwise:
+# - p, only when what follows it cannot climb out of its directory: no . or .. segment, no
+#   expansion, brace or group (sub/$(echo ..)/a.py, .{,}., zsh's (..|x)), and no segment that starts
+#   with a . and is wild (bash 3.2's .* and .? match ..);
+# - t, only with no empty, . or .. segment (/tmp/sc*/./a.py, //a.py, */../a.py), and no leading part
+#   of dots alone, which the wild part before it may join into a .. ($(echo /tmp/scr/.)./a.py).
 def wild_pat:
   "[*?\\[\\]{}()<>$`\u0005\u0006]" as $w
   | gsub("\\$\\{[^}]*\\}?|\\$[A-Za-z_][A-Za-z0-9_]*|\\$[0-9#?@*!$-]|`[^`]*`?"; "\u0005")
   | until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; "\u0006"))
   | if test($w) | not then null
     else capture("\\A(?<p>[^*?\\[\\]{}()<>$`\u0005\u0006]*)(?<r>[\\s\\S]*)\\z") as $c
-      # (a .. past the first wild part may climb out of p, and t is no end: anywhere)
-      | if ($c.r | test("(^|/)\\.\\.(/|$)")) then {p: "", t: "", lead: true}
-        else {p: $c.p, t: capture("(?<t>[^*?\\[\\]{}()<>$`\u0005\u0006]*)\\z").t, lead: test("\\A[$`\u0005\u0006(]")} end end;
+      | capture("(?<t>[^*?\\[\\]{}()<>$`\u0005\u0006]*)\\z").t as $t
+      | (($c.r | test("(^|/)\\.\\.?(/|$)|[{}()<>$`\u0005\u0006]") | not)
+         and (test("(^|/)\\.[^/]*[*?\\[\\]{}()<>$`\u0005\u0006]") | not)) as $pok
+      | {p: (if $pok then $c.p else "" end),
+         t: (if $t | test("//|/\\.\\.?(/|$)|\\A\\.+(/|$)") then "" else $t end),
+         lead: (($pok | not) or test("\\A[$`\u0005\u0006(]"))} end;
 # The interpreters that run a script file their words name: python3 x.py, node x.js, ruby x.rb, and
 # the compilers that run a source file they are given (java A.java, swift a.swift, go run x.go).
 def interp_re: "^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|java|swift|go)$";

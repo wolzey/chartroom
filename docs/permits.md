@@ -369,7 +369,10 @@ All the rules live in one file. **First match wins:**
     - A script whose name the line does not pin down counts too, when a file the line wrote may
       be it: a glob, a brace, an unresolved `$X` or `$(...)` (each matched by where its path
       starts and how it ends: `printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` cards,
-      `node --test test/*.js > /tmp/scr/log` does not), and `<(...)` or a pipe into a shell, on a
+      `node --test test/*.js > /tmp/scr/log` does not; a start or end that a `.`, `..` or empty
+      part, an expansion past the start, a brace or a group may move pins nothing, nor does a
+      wild part that starts with a `.`, which bash 3.2 matches to `..`: `/tmp/sc*/./a.py`,
+      `sub/$(echo ..)/a.py` and `sub/.*/a.py` may be any file), and `<(...)` or a pipe into a shell, on a
       line that writes any file (`printf ... > /tmp/scr/a.sh; cat /tmp/scr/a.sh | bash`).
       `/dev/null` and the like are not files the line wrote (`node --test test/*.js 2>/dev/null`).
     - `uv run a.py` runs `a.py` (and `uv run --script a`, `a`), in `--directory dir` when given.

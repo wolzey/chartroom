@@ -174,8 +174,8 @@ are stable from 0.1.0.
   handoff note and start fresh (the chartroom skill's Context handoff).
 - A ship task gets `push-branch`, `open-pr` and `comment-pr` by default (`CHARTROOM_DEFAULT_GRANTS`; `new --grant none` for none).
   `push-branch` covers every branch the task pushes, its own and others it made, but never main, master, develop, staging,
-  production, trunk, release*, its base, or a branch named for another task; never a force or a delete; `GIT_SSH_COMMAND` may
-  prefix it, nothing else. `comment-pr` covers replies on review threads of the task's own pull requests (those its record
+  production, trunk, release*, its base, or a branch named for another task; never a force or a delete; no environment
+  prefix, `GIT_SSH_COMMAND` included. `comment-pr` covers replies on review threads of the task's own pull requests (those its record
   names) and resolving a thread.
 - No `awaiting-input` wake for a task whose permission card was answered in the last 5 minutes (`CHARTROOM_PERMIT_QUIET_SECONDS`).
 - What a brief names of the home goes along by prefix, pattern or folder too, read-only, and is brought up to date on each steer,
@@ -363,7 +363,9 @@ are stable from 0.1.0.
     as a command, by a shell or `source`, as a script, or on a shell's stdin:
     `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. So does a script named
     by a glob or `$(...)` that a file the line wrote may match, by where it starts and how it ends
-    (`printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` was allowed on main), or one piped into a
+    (`printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` was allowed on main); a start or end that
+    a `.` or `..` part, an expansion or a brace may move pins nothing (`/tmp/sc*/./a.py`,
+    `sub/$(echo ..)/a.py`, bash 3.2's `sub/.*/a.py`), so such a name may be any file; or one piped into a
     shell on a line that writes a file. `/dev/null` and the like are not files the line wrote, so
     `node --test test/*.js 2>/dev/null` and `python3 $(git rev-parse --show-toplevel)/scripts/x.py
     | tee /tmp/scr/out` stay local. An existing worktree or task-folder script runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one
@@ -581,7 +583,7 @@ are stable from 0.1.0.
   classified past `-R/--repo`, a flag before the command's words makes the call outward, a grant covers `-R/--repo`
   only when it names the task's own repository and never a gh PR call with bundled short flags, and a line that sets a
   `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or `XDG_CONFIG_HOME` gets no grant (a pager, editor, tracing,
-  author or `GIT_SSH_COMMAND` setting still does).
+  or author setting still does; `GIT_SSH_COMMAND` no longer does).
 - Publishing, deploying and merging through a package or forge tool was local work: `cargo publish`, `poetry`/`uv`
   `publish`, `mvn deploy`, `gradle publish`, `dotnet nuget push`, `make deploy`, `npm run deploy`, `twine upload`,
   `gem push`, `glab mr merge` and the like now card as outward calls, and `chartroom rule permit --cmd` refuses them.
