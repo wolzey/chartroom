@@ -2337,6 +2337,18 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+# A blocking card for a Bash <command> the policy could not read, in task $id's worktree; prints its id.
+unread_card() {
+  local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+  jq -n --arg id "$cid" --arg task "$id" --arg cmd "$1" --arg wt "$WT" --argjson now "$(date +%s)" \
+    '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+      event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+      desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:elsewhere",
+      reason: "a command line the policy cannot read", pattern: $cmd}' \
+    >"$CHARTROOM_HOME/permits/$id/$cid.json"
+  printf '%s' "$cid"
+}
+
 @test "second mate: an unreadable card that stays in the task's worktree, task folder and scratchpad is its to judge; one that may push, publish, delete or write elsewhere is not" {
   local r_live other cid c got
   cr init >/dev/null
@@ -2344,17 +2356,6 @@ EOF
   task_with_worktree --kind ship
   other="$(new_task --kind ship)"
   mkdir -p "$CHARTROOM_HOME/permits/$id"
-  # write_card <command>: a blocking card for a line the policy could not read, in the worktree
-  write_card() {
-    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
-    jq -n --arg id "$cid" --arg task "$id" --arg cmd "$1" --arg wt "$WT" --argjson now "$(date +%s)" \
-      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
-        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
-        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, why: "", rule: "commander:elsewhere",
-        reason: "a command line the policy cannot read", pattern: $cmd}' \
-      >"$CHARTROOM_HOME/permits/$id/$cid.json"
-    printf '%s' "$cid"
-  }
   # 1. The second mate's to judge (here it answers once under a live ruling): each row is the
   #    worker's own verdict at the permission prompt, which this does not change, then the line.
   local -a judge=(
@@ -2379,7 +2380,7 @@ EOF
     want="${judge[i]}" c="${judge[i + 1]}"
     got="$(verdict permission '[]' Bash "$(bash_in "$c")")"
     [ "$got" = "$want" ] || { echo "worker verdict for [$c]: got '$got', want '$want'"; false; }
-    cid="$(write_card "$c")"
+    cid="$(unread_card "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_live"
     [ "$status" -eq 0 ] || { echo "second-mate could not judge [$c]: $output"; false; }
     [ "$(jq -r '"\(.by) \(.ruling)"' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate $r_live" ]
@@ -2400,6 +2401,7 @@ EOF
     'C="git pu""sh"; $C origin main'
     "printf '\\x70ush' > /tmp/sm-scratch/a; echo \"\$(date)\""
     'cat /srv/shared/notes.txt > "$OUT"'
+    'cat /etc/hosts > "/tmp/$OUT"'
     'echo "$(date)" > /srv/shared/stamp.txt'
     "echo \"\$(date)\" >> $CHARTROOM_HOME/inbox.md"
     "cd \"\$(git rev-parse --show-toplevel)\"; cp /tmp/sm-scratch/e.json $CHARTROOM_HOME/tasks/$other/report.md"
@@ -2447,12 +2449,52 @@ EOF
     $'X=$(cat <<\'EOF\'\na[$(rm -rf ~)]\nEOF\n); echo $((X)) > /tmp/sm-scratch/n.txt'
   )
   for c in "${refuse[@]}"; do
-    cid="$(write_card "$c")"
+    cid="$(unread_card "$c")"
     run answer "$id/$cid" once --by second-mate --ruling "$r_live"
     [ "$status" -ne 0 ] || { echo "second-mate answered [$c]"; false; }
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
+}
+
+@test "second mate: a predicate that errors, or a policy verdict with no classes, refuses an unreadable card (fail closed)" {
+  local r_live cid c q
+  cr init >/dev/null
+  r_live="$(as_commander rule add --topic scratch-work "scratchpad probes and test runs are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  c='bats test/permit.bats > "$(mktemp /tmp/sm-scratch/bats.XXXXXX)" 2>&1'
+  # the real policy lets the second mate judge this line
+  cid="$(unread_card "$c")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -eq 0 ]
+
+  # 1. The predicate errors: its may_judge is a refusal, every inspect field is still there, and the
+  #    fence refuses the unreadable line as it did before the widening
+  stub_policy "$(sed 's/^def second_mate_may_judge(\$q; \$cmd; \$segs; \$tw; \$m; \$R):$/def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R): error("forced predicate failure");\
+def second_mate_may_judge_real($q; $cmd; $segs; $tw; $m; $R):/' "$REPO_ROOT/lib/permit.jq")"
+  grep -q 'forced predicate failure' "$STUB_ROOT/lib/permit.jq"
+  q="$(jq -cn --arg c "$c" --arg wt "$WT" '{event: "pre-tool", tool: "Bash", input: {command: $c}, sig: "s", cwd: $wt,
+    roots: {agy: false, worktree: $wt, task_dir: "/h/tasks/x", scratch: "", permits: "/h/permits", user_home: "/u/me", db: ""},
+    branch: "cap/x", current_branch: "", grants: [], always: [], pre: null, ruling_rules: [], inspect_classes: true}')"
+  jq -e '(.classes | type) == "array" and .may_judge == {ok: false, why: "the second mate check failed"} and (.unreadable | type) == "string"' \
+    <<<"$(jq -c -f "$STUB_ROOT/lib/permit.jq" <<<"$q")"
+  cid="$(unread_card "$c")"
+  CHARTROOM="$STUB_ROOT/bin/chartroom" run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+
+  # 2. A verdict with no classes (what the policy prints for an error it caught): the fence has
+  #    nothing to check, so it fails closed even with may_judge saying yes
+  stub_policy "$(sed 's/| if \$q.inspect_classes == true then \. + {classes:/| if false then . + {classes:/' "$REPO_ROOT/lib/permit.jq")"
+  jq -e 'has("classes") | not' <<<"$(jq -c -f "$STUB_ROOT/lib/permit.jq" <<<"$q")"
+  jq -e '.may_judge.ok == true' <<<"$(jq -c -f "$STUB_ROOT/lib/permit.jq" <<<"$q")"
+  cid="$(unread_card "$c")"
+  CHARTROOM="$STUB_ROOT/bin/chartroom" run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"carries no classes (fail-closed)"* ]]
+  [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
 }
 
 @test "policy: a substituted, globbed or = word naming the command or its verb is unread; a runner's inline code and npm run by node are read as if run directly" {
