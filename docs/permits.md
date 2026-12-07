@@ -514,8 +514,80 @@ All the rules live in one file. **First match wins:**
     (`ls | xargs -I{} sh -c 'wc -l {}'`). Pass the path as an argument instead
     (`find . -exec sh -c 'wc -l "$1"' _ {} \;`), which reads as before. A runner's or launcher's
     own script that holds it (`npx -c`, `mise exec -c`, `nix-shell --run`) is unread too.
-  - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`,
-    `pnpm exec -c ...`) gets the verdict of `sh -c` and of each command in it.
+  - **A runner's own shell script** (`npx -c '...'`, `npm exec -c|--call '...'`, including any
+    number of leading dashes npm strips such as `---call=`, `-call=`, `--c=` and `-c=`, and
+    single-dash short-flag clusters ending in `c` such as `-yc` and `-qyc`, `pnpm exec -c ...`)
+    gets the verdict of `sh -c` and of each command in it.
+  - **npm config keys that run a command or shell** card `commander:elsewhere` on both hooks:
+    `npm_config_call` (any case npm accepts: `npm_config_call`, `NPM_CONFIG_CALL`, prefix, `env`,
+    `export`, `declare`, `for`, `${...:=}`), `script-shell`, `shell`, `git`, `init-module`,
+    `node-gyp`, `editor`, `userconfig`, `globalconfig`, `prefix` (which reads `<prefix>/etc/npmrc`),
+    and `node-options` when it carries a
+    code-loading flag (`-r`, `--require`, `--import`, `--loader`, `--experimental-loader`), an
+    expansion, or no visible value (harmless values like `--max-old-space-size=4096` stay local).
+    The CLI flags `--script-shell`, `--shell`, `--git`, `--init-module` / `--init.module`,
+    `--node-gyp`, `--userconfig`, `--globalconfig`, `--editor`, `--prefix` / `-C` on `npx` (and
+    `npm --prefix` / `-C` when `<prefix>/etc/npmrc` exists on disk), and code-loading
+    `--node-options`
+    (with any number of leading dashes npm strips, and npm's unique long-option prefixes such as
+    `--scr`, `--she`, `--userc`, `--globalc`, `--ed`, `--pref`, and `--node-opt`) card the same way
+    before `--` (with `--editor`/`--userconfig`/`--globalconfig` deferring to the outward class on
+    publish commands). Persistent setters for those keys (`npm config set` / `npm set` at any
+    `--location`) and writing `etc/npmrc` (including copying `npmrc` into an `etc/` directory) card
+    `commander:controls`. Setting `HOME`, `PREFIX`, or `DESTDIR` on a line with `npm`, `npx`,
+    `pnpm`, or `yarn` also cards `commander:elsewhere` on both hooks.
+  - **`go` `-exec`, `-toolexec`, `-vettool`, `GOFLAGS`, `GOENV`, and `HOME`/`XDG_CONFIG_HOME`**
+    (both `-flag` and `--flag`, space or `=value`, before `--`, and before the first literal
+    package argument for `go run`, as well as `GOFLAGS` carrying `-exec`/`-toolexec`/`-vettool`,
+    `GOENV`, `HOME`, or `XDG_CONFIG_HOME` pointing go at an env file, `go env -w GOFLAGS=...`
+    carrying `-exec`/`-toolexec`/`-vettool`, or an unreadable word before `--`) card
+    `commander:elsewhere` (or `commander:controls` for `go env -w`) on both hooks. Ordinary
+    `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flag after the package), `go test ./...`,
+    `go vet ./...`, and plain `$(go list ...)` package-list substitutions (without format flags)
+    stay local.
+  - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
+    `.git` pointer file, or `etc/npmrc` (writes, redirects, or copy/move destinations — including
+    destinations resolving through a symlink into `.git` or `etc/npmrc` — not `rm` or moving a
+    `.git` away) cards on both hooks (`commander:controls` on literal paths, `commander:elsewhere`
+    via symlink resolution); `git init`/`git clone --template`, `git clone --config`/`-c` with any
+    non-inert key, `GIT_TEMPLATE_DIR`, and creating a gitlink in the worktree (`git update-index
+    --cacheinfo 160000...`, `git update-index --index-info`, `git update-index --add <nested repo>`,
+    `git submodule add`, or `git add`/`git stage` staging an untracked, unignored nested repo)
+    card `commander:elsewhere`. In addition, `lib/permit.sh` inspects repositories on disk (with
+    raw multi-line commands preserved, regular-file `-f` checks, and a fail-closed `alarm`
+    timeout matching `permit_eval_secs`) without running untrusted git configs:
+    - When `cwd` or a `cd`/target directory enters a nested or external repo with a non-inert
+      config key, active hook, or unsafe gitlink, **any** Bash command cards (not only `git`/`hub`,
+      since tools like `go build` run git for VCS stamping).
+    - Whenever any `git`, `hub`, or git-running tool appears anywhere on the line (including
+      `go build`, `git diff -C HEAD`, `if git status; then :; fi`, `! git status`, `{ git status; }`),
+      `lib/permit.sh` verifies the worktree's own `.git` pointer matches the recorded project
+      gitdir and inspects the worktree's gitlinked paths (mode-160000 entries read directly from
+      `.git/index` and `sharedindex.*`, `.gitmodules`, and `.git/modules`), never failing closed on
+      a directory count.
+    - When `git`, `hub`, or a git-running tool uses an unresolved directory target (glob, `$`,
+      `` ` ``, `~+`, `~-`, or `~user`), it fails closed and cards.
+    - When an earlier command that can plant files without running project code (`tar`, `unzip`,
+      `cp`, `mv`, `rsync`, `ln`, `install`, `mkdir`, `tee`, `dd`, `patch`, `touch`, `truncate`,
+      `sed -i`/`perl -i`, `git clone`/`init`/`apply`/`checkout`/`read-tree`, or a file redirect)
+      precedes a `git`, git-runner, or `npm --prefix` targeting any directory other than the
+      worktree root, it fails closed and cards; commands that already run project code (`cd web &&
+      npm ci && npm test`, `cd svc && go build ./... && go test ./...`, `cd tests && python3 -m
+      pytest -q a && python3 -m pytest -q b`, `npm ci && npm --prefix web test`) and non-git
+      commands (`npm run build && cd dist && ls`, `tar xzf release.tgz && cd release && make`)
+      stay local.
+    - When `git add` / `git stage` / `git update-index --add` runs, `lib/permit.sh` checks
+      untracked, unignored nested repos via `git ls-files --others --exclude-standard -z` (with
+      `core.fsmonitor=false`), so `git add -A && git commit` with gitignored `node_modules/` or
+      `.venv/` stays local while unignored nested repos card.
+    - When `npm` or `npx` runs, `lib/permit.sh` also inspects project `.npmrc` files (walking up
+      to the worktree root) and `$HOME/.npmrc` for the same program-running keys (`call`,
+      `script-shell`, `shell`, `git`, `init-module`, `node-gyp`, `editor`, `userconfig`,
+      `globalconfig`, `prefix`, and code-loading `node-options`); harmless `.npmrc` settings stay
+      local.
+    Ordinary `git status` in large worktrees (even with thousands of directories and clean
+    gitlinks), `git -C sub log`, and `cd sub && go build` in a plain subdirectory or clean nested
+    repo stay local.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
     is read as `npm publish`, and npm's own `node_modules/npm/bin/npx-cli.js` as `npx`, by its
     file name first (`node .../npx-cli.js --call '...'` is `npx --call '...'`).
@@ -555,10 +627,11 @@ All the rules live in one file. **First match wins:**
   of these, `GIT_DIR` or another: `export $V` or `export "$V"` (with `V=NAME=value`),
   `declare "${P}NAME=..."`, `read "$N"`, `printf -v "$N"`, bash's `${!N:=...}` and zsh's
   `${(P)N::=...}`. A line with one of these, or a loop over `GIT_DIR`, gets no grant either.
-  A config file the worker wrote and git finds by itself is not read: a nested repository's
-  own `.git/config` (`git -C sub status`), `HOME` or `XDG_CONFIG_HOME` pointed at the
-  worktree, or a file `source`d under `set -a`. Like the worktree's own code below, the
-  policy does not inspect files.
+  While `lib/permit.sh` inspects nested repositories' `.git/config`, hooks, gitlinks, and
+  project/prefix `.npmrc` files on disk before allowing a call (and `lib/permit.jq` cards `HOME`,
+  `XDG_CONFIG_HOME`, or `GIT_CONFIG_*` set on a line with `git`, `go`, or a git-running tool),
+  other files that a shell finds by itself — such as a file `source`d under `set -a` — remain
+  unread.
 - **What `local:bash` does allow: running the worktree's own code.** That covers `node x.js`,
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
