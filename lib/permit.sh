@@ -694,16 +694,18 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
     echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
   fi
-  # A Bash card the policy cannot fully read, confined to the task's worktree, task folder and
-  # scratchpad with nothing outward or destructive in it, read or unread: the second mate's to
-  # judge (lib/permit.jq's second_mate_may_judge holds the whole rule).
-  if [[ "$tool" == Bash ]] && jq -e '.may_judge.ok == true' >/dev/null 2>&1 <<<"$v"; then
-    return 1
-  fi
+  # A Bash card the policy cannot fully read but that stays in the task's worktree, task folder and
+  # scratchpad with nothing outward or destructive in it is the second mate's to judge
+  # (lib/permit.jq's second_mate_may_judge holds the whole rule). Only the refusals of an unread
+  # line give way for it: its unread class, its unresolved paths and its unreadable reason. Every
+  # other check below still applies to it.
+  local judge_unread=false
+  if [[ "$tool" == Bash ]] && jq -e '.may_judge.ok == true' >/dev/null 2>&1 <<<"$v"; then judge_unread=true; fi
   # Any match of secrets, money, controls, sudo or remote machine anywhere on the line is always forbidden.
-  bad="$(jq -r '
+  bad="$(jq -r --argjson ju "$judge_unread" '
     [.classes[]? | select((.class | IN("secrets", "money", "controls"))
-      or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)))]
+      or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)
+          and (($ju and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read"))) | not)))]
     | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
@@ -715,12 +717,13 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$net_cli" || "$tool" == WebFetch ]]; then
     echo "commander:outward (network client '${net_cli:-$tool}') requires the commander; escalate instead"; return 0
   fi
-  # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
-  # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
-  # shell rc/profile, global git/tool config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
+  # Fail closed on unresolved paths (unless second_mate_may_judge confines the line), any path
+  # inside chartroom's home outside this task's work roots (regardless of command), and non-readonly
+  # writes into unsafe system/agent-config/Library/secrets, shell rc/profile, global git/tool
+  # config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
   # Every protection check compares paths case-insensitively (macOS/APFS disks ignore capitals).
   local bad_write
-  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" --arg path_env "${PATH:-}" '
+  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" --arg path_env "${PATH:-}" --argjson ju "$judge_unread" '
     def lc: ascii_downcase;
     def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
     def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
@@ -740,7 +743,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     | ((.wpaths // []) + (.tool_write_paths // [])) as $wp
     | ((.non_ro_paths // []) + $wp) as $nrp
     | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
-    | if ($ap | any(startswith("/__unresolved__/"))) then
+    | if ($ju | not) and ($ap | any(startswith("/__unresolved__/"))) then
         "path or write target after an unresolved cd or variable requires the commander; escalate instead"
       elif $home != "" and ($ap | any(under_ci($home) and ((under_exact($wt) or under_exact($td)) | not))) then
         "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
@@ -751,10 +754,11 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "$bad_write"; return 0
   fi
   # Refuse any Bash card the policy could not read (inline code, git -c/GIT_*, shells/eval,
-  # substitutions/heredocs, or scripts/binaries outside the task's work roots).
+  # substitutions/heredocs, or scripts/binaries outside the task's work roots), unless
+  # second_mate_may_judge confines it.
   local unreadable
   unreadable="$(jq -r '.unreadable // empty' <<<"$v")"
-  if [[ -n "$unreadable" ]]; then
+  if [[ -n "$unreadable" && "$judge_unread" != true ]]; then
     echo "$unreadable; escalate instead"; return 0
   fi
   # A command behind a precommand wrapper or modifier (sudo, env, exec, command, builtin, nice,
@@ -772,6 +776,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$sm_risky" ]]; then
     echo "$sm_risky; escalate instead"; return 0
   fi
+  # An unread line second_mate_may_judge confines (its own safe-program check included) is eligible.
+  if [[ "$judge_unread" == true ]]; then return 1; fi
   # Eligibility check: re-evaluate the call as a permission prompt with no implicit grants and
   # only the cited ruling's own structured permit rules. Eligible when:
   #   1. chartroom's policy allows it as local work (local:*) or under the cited ruling's own

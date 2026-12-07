@@ -2470,24 +2470,11 @@ def sm_record_name:
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
   or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local)(/|$)"; "i")
   or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i");
-# An interpreter's code on the line itself: the string after -c or -e with no $X, $(...) or `...` in
-# it, or a heredoc's body, quoted ('EOF', "EOF", \EOF) or with none of them in the line.
-def sm_code_on_line($cmd):
-  ["-c", "-e", "-E", "--eval", "-p", "--print", "-pe", "-ne", "-lne", "-le"] as $flags
-  | .args as $a
-  | ([range(0; $a | length) | select($a[.] | IN($flags[])) | $a[. + 1] // ""]) as $code
-  | (($code | length) > 0 or ($a | any(startswith("<<"))))
-    and ($code | all(test("[$`]") | not))
-    and (if ($a | any(startswith("<<"))) then (($cmd | test("<<-?[ \t]*[A-Za-z0-9_]")) | not) or (($cmd | test("[$`]")) | not) else true end)
-    and ($a | any(IN("-r", "--require")) | not);
 # One command of a line the second mate may judge, by its kind alone (where its paths lead is
-# second_mate_may_judge's to check): inline code on the line; of the commands the reader could not
-# read, only a script named through its directory's variable ($S/probe.sh) whose name is no program
-# the policy knows (a program named by a variable, $G or $RUNNER, or one whose verb is substituted
-# could do anything); a cd, pushd or popd (where it leads is checked apart); otherwise one the local
-# rule passes, run in the worktree with every path, redirect, unresolved word ($X, $(...)) and script
-# it names taken as a place inside it.
-def sm_seg_ok($q; $cmd; $R):
+# second_mate_may_judge's to check): a cd, pushd or popd (where it leads is checked apart); otherwise
+# one the local rule passes, run in the worktree with every path, redirect, unresolved word ($X,
+# $(...)) and script it names taken as a place inside it. A command the reader could not read never is.
+def sm_seg_ok($q; $R):
   ((if ($R.worktree // "") != "" then $R.worktree else $R.task_dir end) // "") as $base
   | ($base + "/__second_mate__") as $ph
   # (a word as path_args reads it: a path, an --opt=<path> value, or an option-glued -C/dir)
@@ -2501,11 +2488,7 @@ def sm_seg_ok($q; $cmd; $R):
       elif pathy then $ph
       else . end;
     if (.head | IN("cd", "pushd", "popd")) and .unread != true then true
-    elif .unread == true then
-      (.path | test("[$`]")) and (.path | test("/")) and (.head | test("[$`/]") | not)
-      and (.head as $h | (ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null
-    elif (.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
-         and ((.args | any(inline_code_flag)) or (.args | length) == 0) then sm_code_on_line($cmd)
+    elif .unread == true then false
     elif $base == "" then false
     else
       (.args |= map(placed) | .redirs |= map($ph) | .ins |= map($ph)
@@ -2547,15 +2530,15 @@ def sm_unplaced_delete($segs; $tw; $R):
 # The second mate may judge a Bash card the policy cannot fully read, approving it or handing it to
 # the XO as it judges any card (the commander's ruling of 2026-12-06), when the line stays in the
 # task's own places and nothing outward or destructive can be in it, read or unread:
-#   - it is unreadable only by a $(...), `...`, heredoc or odd quoting, a script named through its
-#     directory's variable, inline code whose text is on the line, or a cd, variable or path it
-#     cannot resolve: never by a shell, source, eval or xargs (their script is not on the line), a
-#     wrapper's flags, git's config, alias or GIT_* overrides, or a variable that changes how
+#   - it is unreadable only by a $(...), `...`, heredoc or odd quoting, or a cd, variable or path
+#     it cannot resolve: never by a shell, source, eval or xargs (their script is not on the line),
+#     a wrapper's flags, git's config, alias or GIT_* overrides, or a variable that changes how
 #     programs run;
 #   - its classes are only the "elsewhere" ones that come of that (a command line or value the
 #     policy cannot read, a write outside the worktree), and no command runs behind a wrapper;
-#   - each command passes sm_seg_ok: the local rule, inline code on the line, or a script in a
-#     variable's directory; never a program named by a variable or one whose verb is substituted;
+#   - every program is on the second mate's safe list (sm_safe_seg), or is a gh read (seg_readonly),
+#     and each command passes the local rule (sm_seg_ok): never a program named by a variable, a
+#     script by its path, inline code or one whose verb is substituted;
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
 #     machine (sm_outward_text), and holds no escaped or decoded text, so none can hide in what
 #     the policy cannot read;
@@ -2567,6 +2550,8 @@ def sm_unplaced_delete($segs; $tw; $R):
 #     (sm_record_name); and no delete or move of a path it cannot place (sm_unplaced_delete). A path
 #     it cannot place does not by itself stop the card: that is the point.
 # {ok: true, why} when the second mate may judge it; {ok: false, why} when the usual fence decides.
+# (The fence, permit_second_mate_forbidden, still runs its other checks on such a card: network
+# clients, chartroom's home, protected write targets, wrappers and sm_risky.)
 def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   def no($w): {ok: false, why: $w};
   second_mate_unreadable_all($cmd; $segs; $tw; $R) as $ur
@@ -2588,7 +2573,9 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$m[] | select((.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read",
                                                                "a file outside the worktree", "a write outside the worktree"))) | not)] | first) as $bad_class
   | ([$segs[] | .wrappers[]?] | first) as $wrapped
-  | ([$segs[] | select(sm_seg_ok($q; $cmd; $R) | not)] | first) as $bad_seg
+  # (PR 39's safe list of programs holds here too; only a gh read, which the ruling names, is added)
+  | ([$segs[] | select((sm_safe_seg or (.head == "gh" and seg_readonly)) | not)] | first) as $unsafe_prog
+  | ([$segs[] | select(sm_seg_ok($q; $R) | not)] | first) as $bad_seg
   | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
   | ([$a[] | sm_place | select(.s == "known") | .p
       | select($home != "" and under($home) and ((under($R.worktree // "") or under($R.task_dir // "")) | not))] | first) as $in_home
@@ -2611,7 +2598,8 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $wrapped != null then no("runs a command behind the precommand wrapper '\($wrapped)'")
     elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
     elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
-    elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is neither local work the policy passes nor code shown on the line")
+    elif $unsafe_prog != null then no("runs '\(if ($unsafe_prog.path // "") != "" then $unsafe_prog.path else $unsafe_prog.head end)', which is not on the second mate's safe list of programs")
+    elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work the policy passes")
     elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
     elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
