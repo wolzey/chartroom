@@ -323,10 +323,16 @@ are stable from 0.1.0.
     assignments that always run in the line's own shell. On main,
     `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F`, `(F=/tmp/scr/x)`, an `if` or loop body, a
     pipe, `$(...)`, `F=x sh -c`, `${F::=x}`, `export F+=...`, `PWD=...` and `printf -v $X` were
-    trusted. Now they card `commander:elsewhere`, and so does a `cd` or path argument read that way.
-    So does a name a builtin sets anywhere on the line: in a loop, `printf -v F`, `read F` or
+    trusted. Now they card `commander:elsewhere`, and so does a redirect after a `cd` read that
+    way. A `cd` or a path argument read that way (`cp /tmp/scr/a $F`, `cd $D && ls`) cards
+    `commander:unlisted` at the prompt and has no opinion at `PreToolUse`, as any path the policy
+    cannot resolve does. So does a name a builtin sets anywhere on the line: in a loop, `printf -v F`, `read F` or
     `for F in` after the redirect set `F` for the next pass
     (`F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s ~/.zshrc; done` wrote `~/.zshrc`).
+    The count reads an assignment split by a line continuation as the shell does
+    (`false && F\`⏎`=/tmp/scr/x`, `${F\`⏎`::=...}` were not counted), and a `CDPATH` assigned that
+    way leaves a relative `cd` unresolved, so the redirect after it cards
+    (`CDPATH=~; false && CDPATH=/w/wt; cd .config && echo hi > x` had no opinion at `PreToolUse`).
   - **A variable that changes what runs** cards `commander:elsewhere`. That covers `LD_*`,
     `DYLD_*` and `BASH_ENV`, a name the line computes (`export $(cat f)`), and a `PATH` that puts
     another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`, `path=(...)`), macOS's
@@ -335,7 +341,11 @@ are stable from 0.1.0.
     grant no longer covers git or gh named by a path other than a system one (`./git push origin
     <task branch>` and `/tmp/scr/git push ...` were allowed by the grant). Appends and
     `/usr/bin`-style system directories first stay local (`PATH=$PATH:dir`,
-    `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`.
+    `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`. An append is read
+    from the word as written: a `$PATH` the shell does not expand (`"$"PATH`, `$\PATH`,
+    `$'\x24PATH'`, all a directory named `$PATH`) is no append, nor is zsh's `$PATH:tools`
+    (`:t` is a modifier: the value is `binools`) or `$PATH[1]`. `export PATH="$"PATH:/usr/bin;
+    git push origin <task branch>` was allowed by the push grant.
   - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
     means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
     as a command, by a shell or `source`, as a script, or on a shell's stdin:
@@ -348,7 +358,12 @@ are stable from 0.1.0.
     `/dev/stdin` as the script is the file fed on stdin. A runner's own file counts as run
     (`make -f mk`, a written `Makefile` then `make`, a written `package.json` then `npm run`, a
     test file given to `pytest`, `jest` and the like), and so does what `base64 -o`, `patch -o`,
-    `curl -o`, `dd of=` or `gunzip` writes.
+    `curl -o`, `dd of=` or `gunzip` writes. So do a file an interpreter loads by an option
+    (`node --require=x.js`, `--import=x.mjs`, `ruby -rx.rb`), the module `python3 -m evil` runs
+    (`evil.py`, a package's `__main__.py`, or a `pytest.py` for `-m pytest`), `java A.java`,
+    `swift a.swift`, `go run x.go`, make's makefiles in a cluster (`make -sf mk`, `-sC dir`), on
+    stdin (`make -f - < mk`) or in `MAKEFILES`, the `package.json` of `npm -w dir`, and the
+    `node_modules/.bin` program `npx`, `npm exec`, `pnpm exec` or `bunx` runs.
   - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
     main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
     command past one stays unlisted, as on main.

@@ -281,7 +281,12 @@ All the rules live in one file. **First match wins:**
   `${NAME::=}`, in a function's body, or in a nested script. Nor is a `readonly` name. `HOME`
   and `PWD` follow the same rule (`PWD=/elsewhere` before `> $PWD/x`). So
   `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F` and `F=~/.zshrc; (F=/tmp/scr/x); echo hi > $F`
-  card `commander:elsewhere`. A name a builtin sets anywhere on the line (`printf -v F`,
+  card `commander:elsewhere`. A `cd` or path argument read through such a name
+  (`cp /tmp/scr/a $F`) cards `commander:unlisted` at the prompt and has no opinion at
+  `PreToolUse`, as any path the policy cannot resolve does; a redirect after that `cd` cards
+  `commander:elsewhere`. An assignment split by a line continuation counts as the shell reads
+  it (`false && F\`⏎`=/tmp/scr/x`, `${F\`⏎`::=x}`). A `CDPATH` the line assigns that way leaves
+  a relative `cd` unresolved (`CDPATH=~; false && CDPATH=/w/wt; cd .config`). A name a builtin sets anywhere on the line (`printf -v F`,
   `read F`, `for F in`, `mapfile`, `getopts`, `wait -p`, `unset F`) is not read anywhere on it:
   a loop's next pass, or a function the line calls later, may run the builtin before a read the
   text puts first (`F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s ~/.zshrc; done`).
@@ -311,8 +316,10 @@ All the rules live in one file. **First match wins:**
     `env -i PATH=/usr/bin npm test`;
   - other variables: `NODE_ENV=test npm test`.
 
-  A `$PATH` the shell does not expand (`'$PATH'`, `\$PATH`) is a directory's name, not an
-  append. Not covered: `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `ENV`, `IFS`, a
+  An append is read from the word as written: a `$PATH` the shell does not expand (`'$PATH'`,
+  `\$PATH`, `"$"PATH`, `$\PATH`, `$'\x24PATH'`) is a directory's name, not an append, and so is
+  zsh's `$PATH:t...` or `$PATH:h...` (a modifier: zsh's `PATH=$PATH:tools` is `binools`) or
+  `$PATH[1]`; `${PATH}:tools` is an append. Not covered: `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `ENV`, `IFS`, a
   pager (git runs one only on a terminal), and npm's `npm_config_script_shell`.
 - **A program the line wrote or made executable** cards `commander:elsewhere` on both hooks:
   `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. Both halves must be on
@@ -330,11 +337,19 @@ All the rules live in one file. **First match wins:**
       before may take that one as its value: `python3 -W ignore x.py`, `perl -I lib x.pl`,
       `node --import tsx x.ts` run `x.*`. python's own options are known, so
       `python3 -u x.py out.txt` runs `x.py` alone. deno's permission flags take a value only
-      after `=`.
-    - A runner's own files count too: make's makefile (`make -f mk`, or a `Makefile` the line
-      wrote, then `make`), the `package.json` whose scripts `npm`, `pnpm`, `yarn` or `bun` run
-      (`npm run t`, `npm test`, `npm install`), and a test file a test runner is given
-      (`pytest x.py`, `python3 -m pytest x.py`, `npx jest x.test.js`).
+      after `=`. An option's value past its `=` or glued to a short one counts too: a file it
+      loads first (`node --require=x.js y.js`, `node --import=x.mjs y.js`, `ruby -rx.rb y.rb`).
+      So does the source file a compiler runs: `java A.java`, `swift a.swift`, and each `.go`
+      file of `go run`.
+    - A runner's own files count too: make's makefiles (`make -f mk`, `-sf mk` in a cluster,
+      `-f -` read on stdin, the ones `MAKEFILES` lists, or a `Makefile` the line wrote, then
+      `make`, in `-C dir` or `-sC dir`), the `package.json` whose scripts `npm`, `pnpm`, `yarn` or
+      `bun` run (`npm run t`, `npm test`, `npm install`, and `npm -w dir`'s), the program a
+      JavaScript launcher runs from `node_modules/.bin` (`npx eslint`, `npm exec`, `pnpm exec`,
+      `bunx`), the module `python3 -m` runs from the directory it runs in (`-m evil` runs
+      `evil.py`, or a package's `__main__.py` or `__init__.py`; `-m pytest` a `pytest.py` there),
+      and a test file a test runner is given (`pytest x.py`, `python3 -m pytest x.py`,
+      `npx jest x.test.js`).
     - A script whose name the line does not pin down counts too: a glob, a brace, an unresolved
       `$X` or `$(...)`, `<(...)`, or a pipe into a shell (`sh /tmp/scr/*.sh`,
       `cat x.sh | bash`).
@@ -348,7 +363,13 @@ All the rules live in one file. **First match wins:**
   - what a compiler, a package manager or `git checkout` writes;
   - a file a program writes by its own script (`awk`'s `print >`, `sed`'s `w`);
   - a file a runner finds by itself: a test runner's directory or glob operand, `conftest.py`, a
-    config file (`jest.config.js`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`);
+    config file (`jest.config.js`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`), a file a makefile
+    `include`s, the `node_modules/.bin` program a package script runs (`npm run lint` running
+    `eslint`) or one in a parent directory's `node_modules`, and the packages `npm --workspaces`,
+    `pnpm --filter` or `yarn workspace` pick;
+  - a package a compiler builds from its directory (`go run .`, `go test ./...`), and a module a
+    script imports from beside it (`python3 x.py` importing a `json.py` the line wrote);
+  - `yarn <bin>`, which runs a `node_modules/.bin` program as `npx` does;
   - another name for the same file through a symlink the line made (other than `/tmp`).
 - A command past a prefix that is not `NAME=value` (`A+=1 npm test`, or past `env`,
   `env 'x y=1' npm test`) is read as the command it is (`A+=1 git push` is a push), and is never

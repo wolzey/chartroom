@@ -1705,6 +1705,9 @@ def seg_cmd($vals; $cx):
      redirs: $redirs, ins: $ins}
     + (if $sw.cd // false then {ng: true} else {} end)
     + (if ($sw.altpath // []) != [] then {altpath: $sw.altpath} else {} end)
+    # (its words as written that set PATH or zsh's path, for exec_env_names: which $PATH in one the
+    # shell expands)
+    + ([$parts.rw[] | select(unq | test("\\A(PATH|path)\\+?="))] | if . != [] then {pathw: .} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
   # (one command read as more than seg_max commands, the many readings of a pathological chain,
   # keeps the first and is unread: it cards whatever the rest would add, and costs no more)
@@ -2164,12 +2167,31 @@ def sys_bin_dirs: ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 # system directory before them (sys_bin_dirs). Set as the command's prefix (past env too), on
 # their own, by export, declare, typeset, local, readonly, integer or float, or by a builtin that
 # gives a name any value (read, for, printf -v ...). A name an expansion gives (export $(cat f),
-# printf -v "$N", read $N) may be any of them. <cmd>, the line as written: the $PATH kept must be
-# one the shell expands, not '$PATH' or \$PATH, a directory's name.
+# printf -v "$N", read $N) may be any of them. The $PATH kept must be one the shell expands, read
+# from the word as written (path_shadow): not '$PATH', \$PATH, "$"PATH, $\PATH or $'\x24PATH', a
+# directory's name, nor zsh's $PATH:t or $PATH[1], a part of it.
+# A word as written (seg_cmd's pathw) that sets PATH, with each $PATH or ${PATH} the shell expands
+# to the PATH it had as \u0003: unquoted or in double quotes, and naming PATH alone, not zsh's
+# $PATH:t..., $PATH:h... (a modifier: zsh's PATH=$PATH:tools is PATH=binools) or $PATH[1]. Every
+# other character is itself, a quoted or escaped $ too, and a $'...' or $"..." string, whose text
+# the shell rewrites, is \u0004 and its text.
+def path_shadow:
+  def pexp: "\\$\\{PATH\\}|\\$PATH(?![A-Za-z0-9_\\[]|:[aAcefFghlpPqQrstuwWx&])";
+  [scan(pexp + "|\\$'(?:[^'\\\\]|\\\\[\\s\\S])*'|\\$\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|\\\\[\\s\\S]|[^\\\\'\"$]+|[\\s\\S]")
+   | if test("\\A(?:" + pexp + ")\\z") then "\u0003"
+     elif startswith("$'") or startswith("$\"") then "\u0004" + .
+     elif startswith("'") then .[1:-1]
+     elif startswith("\"") then
+       [.[1:-1] | scan(pexp + "|\\\\[$`\"\\\\\n]|[^\\\\$]+|[\\s\\S]")
+        | if test("\\A(?:" + pexp + ")\\z") then "\u0003" elif . == "\\\n" then "" elif startswith("\\") then .[1:] else . end] | add // ""
+     elif . == "\\\n" then ""
+     elif startswith("\\") then .[1:]
+     else . end]
+  | add // "";
 def exec_env_names($cmd):
-  .head as $h | .args as $a
+  .head as $h | .args as $a | (.pathw // []) as $pw
   | [ ((.env // [])[], (if ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then $a[] else empty end)
-       | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)(?<a>\\+?)=(?<v>[\\s\\S]*)\\z")),
+       | . as $w | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)(?<a>\\+?)=(?<v>[\\s\\S]*)\\z") | .w = $w),
       # (env -P dir, the directory macOS's env looks the command up in: as PATH=dir)
       ((.altpath // [])[] | {k: "PATH", a: "", v: .}),
       ((if ($h | IN("for", "select")) then ($a[0] // empty)
@@ -2191,13 +2213,13 @@ def exec_env_names($cmd):
       or ((.k | IN("PATH", "path"))
           and (.v == null
                or (.a == "+" and .v != "" and (.v | startswith(":") | not))
-               # (an empty entry, PATH= or PATH=:$PATH, is the directory the command runs in)
-               or (.a == "" and ((.v | if . == "" then [""] else split(":") end) as $e
-                   | (first(range(0; $e | length) as $j | select($e[$j] | IN("$PATH", "${PATH}")) | $j) // null) as $i
-                   | any($e[0:($i // ($e | length))][]; IN(sys_bin_dirs[]) | not)
-                     or ($i != null
-                         and (($cmd | test("\\\\\\$\\{?PATH"))
-                              or ([$cmd | scan("\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'")] | any(startswith("'") and test("\\$\\{?PATH")))))))))))
+               # (an empty entry, PATH= or PATH=:$PATH, is the directory the command runs in; the
+               # value from each word as written that gives it, path_shadow, or with none, as read,
+               # any $PATH in it a name)
+               or (.a == "" and ((.w as $w | [$pw[] | select(unq == $w) | path_shadow | capture("\\A[^=]*=(?<v>[\\s\\S]*)\\z").v]) as $vs
+                   | any((if $vs != [] then $vs[] else .v end) | (if . == "" then [""] else split(":") end) as $e
+                         | (first(range(0; $e | length) as $j | select($e[$j] == "\u0003") | $j) // null) as $i
+                         | $e[0:($i // ($e | length))][]; IN(sys_bin_dirs[]) | not)))))))
   | map(if (.k | test("[$`]")) then "a name the line computes" else .k end) | unique;
 def seg_classes($cmd):
   . as $s | (.args | join(" ")) as $line | .head as $h | (.args[0] // "") as $a0 | (.args[1] // "") as $a1
@@ -2832,12 +2854,23 @@ def forget($s):
   else reduce ($s | var_sets[]) as $n (.; .[$n] = null | .["\u0001" + $n] = null) end;
 # zsh's arrays tied to the variable of the same name in capitals: path=(/x) sets PATH.
 def tied_names: ["PATH", "CDPATH", "FPATH", "MANPATH", "MAILPATH", "MODULE_PATH", "FIGNORE", "PSVAR", "WATCH", "ZSH_EVAL_CONTEXT"];
+# A line's text with each backslash-newline (a line continuation: the shell joins the two lines, so
+# F\<newline>=x is F=x) as \u0002, for the counts below (assign_count, sure_names), which let one
+# stand anywhere inside what they count. Not dropped: one in a comment or in single quotes joins
+# nothing, and dropped it would glue a word onto the name (# X\<newline>F=x would read XF=x).
+def cont_mark: if test("\\\\\n") then gsub("\\\\\n"; "\u0002") else . end;
+# The regex for a literal <s> (a name, letters, digits and _) where a cont_mark may stand between
+# any two of its characters (<f>, the text holds one), and what goes between the parts of a form.
+def cont_lit($f): if $f then [explode[] | [.] | implode] | join("\u0002*") else . end;
+def cont_gap($f): if $f then "\u0002*" else "" end;
 # How often a line's text assigns <name>: NAME=, NAME+=, NAME[...]=, ${NAME=...}, ${NAME:=...} and
 # zsh's ${NAME::=...}, anywhere (in quotes, a $(...), a heredoc, a comment), and for a tied name,
-# its zsh array too.
+# its zsh array too. On a line's cont_mark text, one split by a line continuation counts.
 def assign_count($n):
-  (if ($n | IN(tied_names[])) then "(?:" + $n + "|" + ($n | ascii_downcase) + ")" else $n end) as $p
-  | [match("(?<![A-Za-z0-9_])" + $p + "(?:\\[[^\\]]*\\])?\\+?=|\\$\\{" + zsh_sub_pfx + $p + "(?:\\[[^\\]]*\\])?:{0,2}="; "g")] | length;
+  contains("\u0002") as $f | cont_gap($f) as $j
+  | (if ($n | IN(tied_names[])) then "(?:" + ($n | cont_lit($f)) + "|" + ($n | ascii_downcase | cont_lit($f)) + ")" else ($n | cont_lit($f)) end) as $p
+  | (if $f then "(?:\\([^)]*\\)|[=^~\u0002])*" else zsh_sub_pfx end) as $z
+  | [match("(?<![A-Za-z0-9_])" + $p + "(?:" + $j + "\\[[^\\]]*\\])?" + $j + "\\+?" + $j + "=|\\$" + $j + "\\{" + $z + $p + "(?:" + $j + "\\[[^\\]]*\\])?" + $j + "(?::" + $j + "){0,2}="; "g")] | length;
 # The variables of <sure> (sure_names) whose value is a word as written (not empty, and no blank,
 # glob, quote, paren or expansion) or a git_sha_subs substitution: what a word that holds one is.
 def word_vars($sure):
@@ -2895,9 +2928,9 @@ def var_trust($l; $cmd):
         | (if $h == "readonly" or (($h | IN("declare", "typeset", "local", "export", "integer", "float")) and any($g.t[1:][]; unq | test("^-[A-Za-z]*r")))
            then .ro += [$g.t[1:][] | unq | capture("\\A(?<k>[A-Za-z_][A-Za-z0-9_]*)(=|\\z)").k] else . end)
         | (if ($h | IN("if", "while", "until", "for", "select")) then .d += 1 elif ($h | IN("fi", "done")) then .d -= 1 else . end))
-    | . as $st
+    | . as $st | ($cmd | cont_mark) as $ct
     | reduce ((($st.n | keys[]), "HOME", "CHARTROOM_HOME", "CR_HOME", "PWD") | select(IN($st.ro[]) | not)) as $k ({};
-        ($cmd | assign_count($k)) as $c
+        ($ct | assign_count($k)) as $c
         | if ($k | IN(shell_names[])) then (if $c == 0 then .[$k] = true else . end)
           elif $c == ($st.n[$k] // 0) then .[$k] = true else . end)
   end;
@@ -2926,12 +2959,14 @@ def trust_builtins($segs):
 # - ${F:=x}, ${F::=x}, bash's ${ cmd; }, arithmetic ($((F=1)), ((...)), $[...]) and an array or
 #   element assignment (=(...), A[i]=x, whose subscript is arithmetic).
 def sure_names($cmd; $segs):
-  def sets($n): [$cmd | match("(?<![A-Za-z0-9_])" + $n + "(?:\\[[^\\]]*\\])?\\+?="; "gi")] | length;
+  # (counted on the text as written, a line continuation anywhere in the form: cont_mark)
+  ($cmd | cont_mark) as $ct | ($ct | contains("\u0002")) as $f | cont_gap($f) as $j
+  | def sets($n): [$ct | match("(?<![A-Za-z0-9_])" + ($n | cont_lit($f)) + "(?:" + $j + "\\[[^\\]]*\\])?" + $j + "\\+?" + $j + "="; "gi")] | length;
   ($cmd | sh_read | sh_groups) as $gs
   | if ($gs | any(.sep | test("[(){}`]")))
        or ($gs | any((.t[0] // "") | IN("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "case", "esac", "for", "select", "function", "coproc", "{", "}", "!")))
        or ($segs | any((.head // null) as $h | ($h | IN(sure_heads[])) | not))
-       or ($cmd | test("\\$\\(\\(|\\(\\(|\\$\\[|\\$\\{[^}]*=|\\$\\{[\\s|]|=\\(|[A-Za-z_][A-Za-z0-9_]*\\[[^\\]]*\\]\\+?="))
+       or any($cmd, ($ct | gsub("\u0002"; "")); test("\\$\\(\\(|\\(\\(|\\$\\[|\\$\\{[^}]*=|\\$\\{[\\s|]|=\\(|[A-Za-z_][A-Za-z0-9_]*\\[[^\\]]*\\]\\+?="))
     then []
     else
       [range(0; $gs | length) as $j | $gs[$j] as $g | ($gs[$j + 1].sep // "") as $next
@@ -3348,8 +3383,9 @@ def ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   first(($q.ruling_rules // [])[] | select(type == "object" and (.ruling | type) == "string" and ruling_for_task($q))
         | ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) | select(. != null)) // null;
 
-# The interpreters that run a script file their words name: python3 x.py, node x.js, ruby x.rb.
-def interp_re: "^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$";
+# The interpreters that run a script file their words name: python3 x.py, node x.js, ruby x.rb, and
+# the compilers that run a source file they are given (java A.java, swift a.swift, go run x.go).
+def interp_re: "^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript|java|swift|go)$";
 # The values a command's .args give the options <opts>: -o FILE or a short one glued, -oFILE; a long
 # one as --output FILE or --output=FILE.
 def opt_vals($opts):
@@ -3366,13 +3402,17 @@ def opt_vals($opts):
 # only -W, -X and --check-hash-based-pycs take the next word (as -c and -m do, which end the list:
 # code, or a module, runner_files), so python3 -u x.py out.txt runs x.py alone. deno's permission
 # flags take a value only after =. deno run, serve, test and bench, and bun run and test, take
-# theirs past the verb.
+# theirs past the verb, and go run its .go files (each of them), past run; go's other verbs none.
+# An option's value is one too, past its = or glued to a short one (node --require=x.js y.js,
+# ruby -rx.rb y.rb: a file it loads first).
 def script_words:
   .head as $h | .args as $a0
   | ($h | test("^python")) as $py
-  | (if ($h | IN("deno", "bun")) then
+  | (if ($h | IN("deno", "bun", "go")) then
        (first(range(0; $a0 | length) as $i | select($a0[$i] | startswith("-") | not) | $i) // null) as $vi
-       | if $vi != null and ($a0[$vi] | IN("run", "serve", "test", "bench")) then $a0[($vi + 1):] else $a0 end
+       | if $vi != null and ($a0[$vi] | IN("run", "serve", "test", "bench")) and ($h != "go" or $a0[$vi] == "run") then $a0[($vi + 1):]
+         elif $h == "go" then []
+         else $a0 end
      else $a0 end) as $a
   | reduce range(0; $a | length) as $i ({out: [], pf: false, skip: false, end: false, dd: false};
       $a[$i] as $x
@@ -3387,28 +3427,55 @@ def script_words:
               | if $c.o == "" then . elif ($c.o | IN("c", "m")) then .end = true else .skip = ($c.r == "") end
             end
           elif $h == "deno" and ($x | test("^(-A|--allow-[a-z-]+|--deny-[a-z-]+|-q|--quiet|--check|--no-check|--watch|--reload|-r)$")) then .pf = false
-          else .pf = (($x | contains("=")) | not) end
+          elif ($x | contains("=")) then .out += [$x | sub("\\A[^=]*="; "")] | .pf = false
+          else (if ($x | test("\\A-[A-Za-z].")) then .out += [$x[2:]] else . end) | .pf = true end
         elif .pf then .out += [$x] | .pf = false
         else .out += [$x] | .end = true end)
-  | .out;
-# The files a runner runs that its words name, besides an interpreter's script: make's makefile
-# (-f FILE, or else GNUmakefile, makefile and Makefile, in -C DIR when it is given); the
-# package.json whose scripts npm, pnpm, yarn or bun run (run, test, install's lifecycle scripts...),
-# in the directory it runs in or --prefix, -C, --dir or --cwd DIR; and the test files a test runner
-# is given (pytest x.py, npx jest x.test.js, python3 -m pytest x.py). A directory or a glob it is
-# given, and the files it finds itself (conftest.py, a config file), are not read.
+  | .out + (if $h == "go" then [$a[] | select(endswith(".go"))] else [] end);
+# The values make's short option <o> (C or f) takes, in a cluster too (make -sf mk, -sC dir,
+# -sCdir): the rest of the word past it, or else the next word. A letter before it that takes a
+# value (C, f, I, o, W, and j, l and O glued) takes the rest of the word first.
+def make_short($o):
+  .args as $a
+  | [range(0; $a | length) as $i | $a[$i] as $x
+     | select($x | test("\\A-[A-Za-z]"))
+     | (($x[1:] | capture("\\A[^CfIoWjlO]*(?<c>[CfIoWjlO])(?<r>[\\s\\S]*)\\z")) // empty)
+     | select(.c == $o)
+     | if .r != "" then .r else ($a[$i + 1] // empty) end];
+# The files a runner runs that its words name, besides an interpreter's script: make's makefiles
+# (-f FILE, in a cluster too, -sf FILE; or else GNUmakefile, makefile and Makefile; and those
+# MAKEFILES lists; in -C DIR when it is given; - is the file it reads on stdin); the package.json
+# whose scripts npm, pnpm, yarn or bun run (run, test, install's lifecycle scripts...), in the
+# directory it runs in or --prefix, -C, --dir or --cwd DIR, and npm's -w DIR's; the program a
+# JavaScript launcher runs from node_modules/.bin there (npx eslint, npm exec, pnpm exec, bunx:
+# launched); the module python3 -m runs (from the directory it runs in, which comes first: -m evil
+# runs evil.py, a package's __main__.py or __init__.py, and -m pytest a pytest.py there too); and the
+# test files a test runner is given (pytest x.py, npx jest x.test.js, python3 -m pytest x.py). A
+# directory or a glob it is given, and the files it finds itself (conftest.py, a config file), are
+# not read.
 def runner_files:
   .head as $h | .args as $a
-  | if ($h | IN("make", "gmake", "bmake")) then
-      ((opt_vals(["-C", "--directory"]) | last) // "") as $d
-      | (opt_vals(["-f", "--file", "--makefile"]) | if length > 0 then . else ["GNUmakefile", "makefile", "Makefile"] end)
-      | map(if $d != "" and (startswith("/") | not) then $d + "/" + . else . end)
-    elif ($h | IN("npm", "pnpm", "yarn", "bun")) then [((opt_vals(["-C", "--prefix", "--dir", "--cwd"]) | last) // ".") + "/package.json"]
+  | def under($d): map(if $d != "" and (startswith("/") or IN("-", "/dev/stdin", "/dev/fd/0") | not) then $d + "/" + . else . end);
+    if ($h | IN("make", "gmake", "bmake")) then
+      (make_short("C") + opt_vals(["--directory"]) | reduce .[] as $x (""; if . == "" or ($x | startswith("/")) then $x else . + "/" + $x end)) as $d
+      | (make_short("f") + opt_vals(["--file", "--makefile"]) | if length > 0 then . else ["GNUmakefile", "makefile", "Makefile"] end)
+        + [(.env // [])[] | select(startswith("MAKEFILES=")) | .[10:] | splits("[ \\t\\n]+") | select(. != "")]
+      | under($d)
+    elif ($h | IN("npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx")) then
+      ((opt_vals(["-C", "--prefix", "--dir", "--cwd"]) | last) // ".") as $p
+      | (if ($h | IN("npx", "pnpx", "bunx")) then [] else [$p + "/package.json"] end)
+        + (if $h == "npm" then [opt_vals(["-w", "--workspace"])[] | $p + "/" + . + "/package.json"] else [] end)
+        + ((([.path] + $a) as $w | [($w | launched | .at[]) as $k | $w[$k] // empty | select(contains("/") | not) | sub("(?<=.)@[^@]*\\z"; "")])
+           | map($p + "/node_modules/.bin/" + .))
     elif ($h | IN("pytest", "py.test", "jest", "vitest", "mocha", "ava", "bats", "rspec", "phpunit", "tap", "jasmine")) then [$a[] | select(startswith("-") | not)]
     elif ($h | test("^python")) then
       (first(range(0; $a | length) as $i | select($a[$i] | test("^-[A-Za-z]*m")) | $i) // null) as $mi
       | (if $mi == null then null elif ($a[$mi] | test("m$")) then {m: ($a[$mi + 1] // ""), at: ($mi + 2)} else {m: ($a[$mi] | sub("^-[A-Za-z]*?m"; "")), at: ($mi + 1)} end) as $mm
-      | if $mm != null and ($mm.m | IN("pytest", "unittest", "nose2")) then [$a[$mm.at:][] | select(startswith("-") | not)] else [] end
+      | if $mm == null then []
+        else ($mm.m | gsub("\\."; "/")) as $mp
+          | [$mp + ".py", $mp + "/__main__.py", $mp + "/__init__.py", ($mp | split("/")[0]) + ".py", ($mp | split("/")[0]) + "/__init__.py"]
+            + (if ($mm.m | IN("pytest", "unittest", "nose2")) then [$a[$mm.at:][] | select(startswith("-") | not)] else [] end)
+        end
     else [] end;
 # The files a command writes that its options name: base64, uudecode, patch and curl's -o or
 # --output, openssl's -out, wget's -O, dd's of=, and a decompressor's output (gunzip x.sh.gz, or
@@ -3518,7 +3585,9 @@ def bash_tracked_writes($segs; $R):
               if ($sw | length) > 0 then [$sw[] | run_word] else [($s.ins // [])[] | expand_vars($vars) | rp] end
             else [] end)
          + (if ($s.head | IN(shells[], "source", ".")) and ($ops | length) == 0 then [($s.ins // [])[] | expand_vars($vars) | rp] else [] end)
-         + ($sx | runner_files | map(rp))) as $seg_runs
+         + [$sx | runner_files[] | run_word]
+         # (and the makefiles MAKEFILES lists when the line exported it: export MAKEFILES=x; make)
+         + (if ($s.head | IN("make", "gmake", "bmake")) and ($vars.MAKEFILES | type) == "string" then [$vars.MAKEFILES | splits("[ \\t\\n]+") | select(. != "") | rp] else [] end)) as $seg_runs
       # (and a file it runs whose name the line does not pin down, which may be one the line made:
       # a glob, a brace, $X or $(...) the line does not resolve, <(...), or a shell that reads its
       # script from a pipe, cat x.sh | bash. A shell's -c script is read as commands.)
@@ -3550,7 +3619,10 @@ def bash_tracked_writes($segs; $R):
             and (($okc | not) or ($cs | length) == 0 or ($cs | all(under_any($wr)) | not))
          then .outside_exec = true else . end)
       | if ($s.head | IN("cd", "pushd")) then
-          ([$s.env[]? | select(startswith("CDPATH=")) | sub("^CDPATH="; "") | expand_vars($vars)] | last) // ($vars.CDPATH // null) as $cdpath
+          # (a CDPATH the line assigns but whose value it cannot tell, var_trust: CDPATH=~; false &&
+          # CDPATH=/w; cd .config, is any, and so is where a relative cd goes)
+          ([$s.env[]? | select(startswith("CDPATH=")) | sub("^CDPATH="; "") | expand_vars($vars)] | last)
+          // (if ($vars | has("CDPATH")) and $vars.CDPATH == null then "$CDPATH" else $vars.CDPATH end) as $cdpath
           | ($sx | cd_target(false)) as $de
           | if $de == null then
               .ok_cwd = false | .lost = true | .unresolved_cwd = true

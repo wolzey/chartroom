@@ -4808,6 +4808,94 @@ permission|[]|card commander:unlisted|GIT_EDITOR=true git commit
 EOF
 }
 
+@test "policy: PR 67's review 2: an assignment split by a line continuation, a CDPATH that may not be set, a \$PATH the shell does not expand, and more write-then-run spellings" {
+  why_rows <<'EOF'
+# P1-1: an assignment split by a line continuation (\\\n here) counts, as the shell joins it; one
+# in a comment does not join, and a word it glues to the name does not hide it
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && F\\\n=/tmp/scr/x; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && F\\\n=/tmp/scr/x; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; (F\\\n=/tmp/scr/x); echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; F\\\n=/tmp/scr/x | true; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && export F\\\n=/tmp/scr/x; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; if false; then F\\\n=/tmp/scr/x; fi; cat /tmp/scr/a > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|D=/u/me; false && D\\\n=/w/wt/sub; cd $D && echo hi > .zshrc
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; : ${F\\\n::=/u/me/.zshrc}; echo hi > $F
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; : ${F\\\n::=/u/me/.zshrc}; echo hi > $F
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/u/me/.zshrc; false && # X\\\nF\\\n=/tmp/scr/x; echo hi > $F
+permission|[]|allow local:bash|F=/tmp/scr/x; npm test \\\n  > $F
+permission|[]|allow local:bash|F=/tmp/scr/\\\nx; echo hi > $F
+permission|[]|allow local:bash|F\\\n=/tmp/scr/x; echo hi > $F
+# a CDPATH the line assigns but may not set leaves a relative cd unresolved
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|CDPATH=/u/me; false && CDPATH=/w/wt; cd .config && echo hi > x
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|CDPATH=/u/me; (CDPATH=/w/wt); cd .config && echo hi > x
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|CDPATH=/w/wt; false && CDPATH=/u/me; cd .config && echo hi > x
+pre-tool|[]|none none|CDPATH=/w/wt; cd .config && echo hi > x
+# P3-1: a cd or path argument through such a name cards unlisted at the prompt, no opinion before
+permission|[]|card commander:unlisted|F=/u/me/.zshrc; true || F=/tmp/scr/x; cp /tmp/scr/a $F
+pre-tool|[]|none none|F=/u/me/.zshrc; true || F=/tmp/scr/x; cp /tmp/scr/a $F
+permission|[]|card commander:unlisted|D=/u/me; false && D=/w/wt/sub; cd $D && ls
+# P1-2: a $PATH the shell does not expand ("$"PATH, $\PATH, $'\x24PATH': a directory named $PATH),
+# zsh's $PATH:t... (a modifier: $PATH:tools is binools) and $PATH[1] are no append, grant or none
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$"PATH:/usr/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$\\PATH:/usr/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$'\\x24PATH':/usr/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH="$"PATH:/usr/bin; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$\\PATH:/usr/bin git push origin cap/x
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$"PATH:/usr/bin; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$\\PATH:/usr/bin; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$'\\x24PATH':/usr/bin; git log
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH="$"PATH:/usr/bin; git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH="$"PATH:/usr/bin git log
+pre-tool|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH="$"PATH:/usr/bin git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$\\PATH:/usr/bin git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$'\\x24PATH':/usr/bin git log
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH=$PATH:tools; git push origin cap/x
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|export PATH="$PATH:tools"; git push origin cap/x
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|PATH=$PATH[1]:/usr/bin git log
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH="$PATH:/usr/local/bin"; git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|export PATH=${PATH}:tools; git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|PATH=$PATH:/opt/homebrew/bin; git push origin cap/x
+permission|[]|allow local:bash|export "PATH=$PATH:/x"; npm test
+permission|[]|allow local:bash|PATH=/usr/bin:"$PATH" git log
+permission|[]|allow local:bash|PATH=$PATH:node_modules/.bin npm test
+permission|[]|allow local:bash|PATH="$PATH:$PWD/node_modules/.bin" npm test
+# P2-3: more spellings of a file the line wrote, then ran: python3 -m, an option's value past = or
+# glued, java, swift and go run's source, make's clustered, stdin and MAKEFILES makefiles, npm -w,
+# and a launcher's node_modules/.bin program
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo 'import os' > evil.py; python3 -m evil
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|echo 'import os' > evil.py; python3 -m evil
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > pkg/__main__.py; python3 -m pkg
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > pytest.py; python3 -m pytest tests/
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.js; node --require=/tmp/scr/e.js scripts/build.js
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.mjs; node --import=/tmp/scr/e.mjs scripts/build.js
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/e.rb; ruby -r/tmp/scr/e.rb scripts/x.rb
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/mk; make -sf /tmp/scr/mk
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/Makefile; make -sC /tmp/scr
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/Makefile; make -sC/tmp/scr
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/mk; make -f - < /tmp/scr/mk
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/mk; MAKEFILES=/tmp/scr/mk make
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/mk; export MAKEFILES=/tmp/scr/mk; make test
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/X.go; go run /tmp/scr/X.go
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.swift; swift /tmp/scr/a.swift
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/A.java; java /tmp/scr/A.java
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo '{}' > pkgs/a/package.json; npm -w pkgs/a test
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > node_modules/.bin/eslint; chmod +x node_modules/.bin/eslint; npx eslint .
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > node_modules/.bin/eslint; npm exec -- eslint .
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > node_modules/.bin/eslint; pnpm exec eslint .
+permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 -m json.tool /tmp/scr/log
+permission|[]|allow local:bash|echo x > /tmp/scr/out; python3 -m pytest tests/
+permission|[]|allow local:bash|npm test > /tmp/scr/log; node --max-old-space-size=4096 scripts/build.js
+permission|[]|allow local:bash|npm test > /tmp/scr/log; ruby -Ilib scripts/x.rb
+permission|[]|allow local:bash|npm test > /tmp/scr/log; make -sC sub
+permission|[]|allow local:bash|npm test > /tmp/scr/log; go run ./cmd/app
+permission|[]|allow local:bash|go build ./... > /tmp/scr/log; go test ./...
+permission|[]|allow local:bash|npm test > /tmp/scr/log; npx eslint .
+permission|[]|allow local:bash|npm test > /tmp/scr/log; npm -w pkgs/a test
+permission|[]|allow local:bash|npm test > /tmp/scr/log; java -jar build/app.jar
+permission|[]|allow local:bash|make -sj4 test
+EOF
+}
+
 @test "hooks: a value slot that splits, xargs's verb, a runner's push and a git carrier ask at PreToolUse and are not allowed; everyday launcher forms are" {
   task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
   local c out
