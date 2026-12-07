@@ -342,7 +342,7 @@ watch_mailbox() { # <file> <cursor key>
         + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)
       else empty end)')"
   OFF[$key]=$((off + upto))
-  [[ -z "$out" ]] || out="$(escalation_lines <<<"$out")"
+  if [[ -n "$out" ]]; then escalation_lines <<<"$out"; out="$ESC_OUT"; fi # (in this shell: it records SAID)
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
   return 0
 }

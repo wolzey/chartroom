@@ -171,8 +171,8 @@ watch_unread_escalations() {
   local rows out
   rows="$(escalations_json)"
   [[ "$(jq length <<<"$rows")" -gt 0 ]] || return 0
-  # (as watch_mailbox gives them to escalation_lines, bin/chartroom: a stale one, or the same one
-  # twice, is acked rather than replayed)
+  # (as watch_mailbox gives them to escalation_lines, bin/chartroom: a stale one is acked, and
+  # the same one twice is given once)
   out="$(jq -r --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def one: gsub("[[:cntrl:]]+"; " ");
     def f: if type == "string" and . != "" then one | gsub("\t"; " ") else "-" end;
@@ -187,7 +187,7 @@ watch_unread_escalations() {
       + " (\((.reason // "decision") | tostring | one)) "
       + (.summary | one)
       + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)' <<<"$rows")"
-  [[ -z "$out" ]] || out="$(escalation_lines fresh <<<"$out")"
+  if [[ -n "$out" ]]; then escalation_lines fresh <<<"$out"; out="$ESC_OUT"; fi # (in this shell: it records SAID)
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
 }
 

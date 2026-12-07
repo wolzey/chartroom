@@ -1,8 +1,9 @@
 #!/usr/bin/env bats
 # Wakes the XO no longer gets: a second mate that sleeps with the machine, or is gone for less than
 # CHARTROOM_SECOND_MATE_DOWN_SECONDS, wakes no one; a state the XO was already told of, with
-# nothing new since, is told once; a stale escalation of an agent's error is acked, not told; and
-# a worker's one-script habit asks the commander once.
+# nothing new since, is told once (the record of what was told commits with the watch's cursor);
+# a stale escalation of an agent's error is acked, not told; and a worker's one-script habit asks
+# the commander once.
 #
 # The second mate here is a fake: a process that reads as `second-mate run`, with a heartbeat
 # this test writes at the age it wants. The machine's last wake is the fake sysctl's
@@ -58,6 +59,8 @@ as_commander() {
 escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
 
 @test "a 3-minute sleep wakes no one: no down, no back, and the stream stays filtered meanwhile" {
+  # (a grace shorter than the sleep, so only the sleep's own logic keeps the down away)
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=120
   fake_second_mate; heartbeat 0
   local id; id="$(quiet_task)"
   run cr watch --once --timeout 1
@@ -208,12 +211,12 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate $es1]")" -eq 1 ]
-  # The same state again, the minutes moved on: not given again, and acked so it is not left open.
+  # The same state again, the minutes moved on: not given again. Skipped, never acked: it stays open.
   es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min; the worker carries on when it is back")"
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "$es2")" -eq 0 ]
-  [ "$(cr second-mate escalations --json | jq --arg e "$es2" '[.[] | select(.id == $e)] | length')" -eq 0 ]
+  [ "$(cr second-mate escalations --json | jq --arg e "$es2" '[.[] | select(.id == $e)] | length')" -eq 1 ]
   # Something new (the worker reported): the same words are news again.
   cr event "$id" progress "back on the remote machine" >/dev/null
   es3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 31 min; the worker carries on when it is back")"
@@ -268,6 +271,61 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "ship it now?")" -eq 1 ]
+}
+
+# A client home's XO gets its wakes through the brain's gate: `watch --once` on a private copy of
+# the home's cursor, committed only on the client's ack (lib/brain.sh). A round whose link drops
+# before the ack must leave nothing behind, so the next round gives the same wakes again.
+gate_round() { # <name>: one gate round on a fresh copy of the home's cursor (not committed)
+  cp "$CHARTROOM_HOME/.watch-cursor" "$BATS_TEST_TMPDIR/$1"
+  run cr watch --once --cursor "$BATS_TEST_TMPDIR/$1" --timeout 3
+}
+gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <name>: the client acked it
+
+@test "a state wake from a gate round never acked is given again; once acked, the repeat is held back" {
+  local id; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  gate_round c1
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  # The link dropped before the ack: c1 is never committed. The next round gives it again.
+  gate_round c2
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  grep -q "^@said:$id"$'\t' "$BATS_TEST_TMPDIR/c2"
+  ! grep -q '^@said:' "$CHARTROOM_HOME/.watch-cursor"
+  gate_ack c2
+  # Acked: the record committed with the cursor, so the same state again is held back.
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  gate_round c3
+  [ "$status" -eq 124 ]
+  # Each cursor keeps its own record: a client's own cursor, from before, still gets the state.
+  run cr watch --once --cursor "$BATS_TEST_TMPDIR/client" --timeout 1 # (made now, at the logs' end)
+  printf '%s agent: out-of-usage: claude resets 5pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --cursor "$BATS_TEST_TMPDIR/client" --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  [ ! -e "$CHARTROOM_HOME/.watch-said" ]
+}
+
+@test "a stuck escalation from a gate round never acked is given again and stays open; once acked, the repeat is skipped, not acked" {
+  fake_second_mate; heartbeat 0
+  local id es es2; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  es="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  gate_round c1
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es]")" -eq 1 ]
+  gate_round c2
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es]")" -eq 1 ]
+  [ "$(cr second-mate escalations --json | jq --arg e "$es" '[.[] | select(.id == $e)] | length')" -eq 1 ]
+  gate_ack c2
+  es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
+  gate_round c3
+  [ "$status" -eq 124 ]
+  [ "$(cr second-mate escalations --json | jq -c '[.[].id] | sort')" = "$(jq -cn --arg a "$es" --arg b "$es2" '[$a, $b] | sort')" ]
 }
 
 @test "a stale escalation of an agent's error, for a task resumed or finished since, is acked and not given" {

@@ -511,6 +511,9 @@ brief_report_steps() { # <id>
    Change the script between runs, never the line: an "always" answer on that line then covers
    every later run, and no card waits on the commander. Prefer the Read, Grep and Glob tools over
    Bash for reading code.
+   Never put anything outward-facing, destructive or needing a grant in the script: git push,
+   gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad.
+   Run each such command on its own command line, so its card shows the commander what it does.
 3. Before \`done\` or \`failed\`, write $d/report.md containing: outcome; what changed
    (files, commits) or what you found; validation you actually ran with real results (never claim
    a check you did not run); risks and open questions.
@@ -1802,7 +1805,7 @@ accept_many() {
 #                                        no --timeout, started again after each batch.)
 # A prompt nothing reports, and a worker gone quiet, come from the look each task gets
 # (lib/stuck.sh): `agent: awaiting-input: ...` and `stalled: ...`.
-declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=() SM_REPLAYED=()
+declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=() SM_REPLAYED=() SAID=()
 CURSOR_FILE="$CR_HOME/.watch-cursor"
 WATCH_IVL_MS=3000 WATCH_SLOW_MS=60000 # cmd_watch's two intervals, from the settings
 WATCH_ROLE=full WATCH_FILTERED=0
@@ -1865,9 +1868,12 @@ wake() {
 # subject (digits aside: durations, ages and times move), with no other wake for the task and
 # nothing new in its log since, is not given again. New is any line but the state lines
 # themselves: a report, a steer, a dispatch, a card, a prompt cleared or taken, an exit, a note of
-# anything else. A turn ending and an agent's error are events, each its own, never held back. The
-# record is .watch-said (subject, the text's checksum, the task's count of new lines then); the
-# second mate's own watch never reads it.
+# anything else. A turn ending and an agent's error are events, each its own, never held back.
+# The record (SAID: subject -> the text's checksum and the task's count of new lines then) is kept
+# with the cursor, as its @said:<subject> lines, so it commits when the cursor does: a round whose
+# cursor is never committed (a client home's gate round whose link dropped before the ack,
+# lib/brain.sh) leaves no record, and the next round gives the same wakes again. Each cursor has
+# its own. A held-back escalation is skipped, never acked. The second mate's own watch keeps none.
 WAKE_STATE_RE='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* )?((note|agent): )?(stalled: |lost: |gone: |revive failed: |waiting overdue: |awaiting-input|out-of-usage)'
 wake_state_text() { [[ "$1" =~ $WAKE_STATE_RE ]]; } # <wake text>
 wake_news() { # <task>: how many lines of its log are news (not a state line; a prompt cleared or taken is news)
@@ -1876,20 +1882,15 @@ wake_news() { # <task>: how many lines of its log are news (not a state line; a 
     $2 == "note:" && $0 ~ / note: (stalled|lost|gone|revive failed|waiting overdue): / { next }
     { n++ } END { print n + 0 }' "$EVENTS_PATH"
 }
-wake_repeat() { # <subject> <task or ""> <text>: 0 (and remembered) when the XO already has it
-  local f sum news="" rec=""; f="$CR_HOME/.watch-said"
+wake_repeat() { # <subject> <task or ""> <text>: 0 when this cursor already gave it; else 1, remembered (SAID)
+  local sum news=""
   sum="$(printf '%s' "$3" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* //; s/[0-9]+/N/g' | cksum | awk '{print $1}')"
   [[ -z "$2" ]] || news="$(wake_news "$2")"
-  [[ -f "$f" ]] && rec="$(awk -F'\t' -v s="$1" '$1 == s { r = $2 "\t" $3 } END { print r }' "$f")"
-  [[ "$rec" != "$sum"$'\t'"$news" ]] || return 0
-  { [[ -f "$f" ]] && awk -F'\t' -v s="$1" '$1 != s' "$f"; printf '%s\t%s\t%s\n' "$1" "$sum" "$news"; } >"$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+  [[ "${SAID[$1]:-}" != "$sum"$'\t'"$news" ]] || return 0
+  SAID[$1]="$sum"$'\t'"$news"
   return 1
 }
-wake_forget() { # <subject>: the XO was given something else for it since
-  local f; f="$CR_HOME/.watch-said"
-  [[ -f "$f" ]] && grep -q "^$1"$'\t' "$f" 2>/dev/null || return 0
-  awk -F'\t' -v s="$1" '$1 != s' "$f" >"$f.tmp.$$" && mv "$f.tmp.$$" "$f"
-}
+wake_forget() { unset "SAID[$1]"; } # <subject>: the XO was given something else for it since
 
 # An escalation of an agent's error for a task that has since been resumed or finished: closed, in
 # review or done, its agent working again, or a report, steer or dispatch in its log since then.
@@ -1902,26 +1903,31 @@ escalation_stale() { # <task> <escalated at> <summary>
 }
 
 # Escalation lines as the watch prints them, from records "<id>\t<task>\t<reason>\t<at>\t<summary>\t<line>"
-# on stdin: one that is stale (escalation_stale) or repeats what the XO was given (wake_repeat;
-# fresh: within this batch only, as a fresh watch gives a new session every open one) is acked
-# instead. Other lines pass through as they are.
+# on stdin, into ESC_OUT (run in the watch's own shell, not a $(...), so SAID keeps what it
+# records). One that is stale (escalation_stale) is acked, not given: that is a fact of the home,
+# the same for every cursor. One that repeats what this cursor gave (wake_repeat; fresh: within
+# this batch only, as a fresh watch gives a new session every open one) is skipped and stays open:
+# never acked, as the round may never commit. Other lines pass through as they are.
+ESC_OUT=""
 escalation_lines() { # [fresh]
   local id task reason at summary line
   local -A batch=()
+  ESC_OUT=""
   while IFS=$'\t' read -r id task reason at summary line; do
-    if [[ "$id" == - ]]; then printf '%s\n' "$line"; continue; fi
+    if [[ "$id" == - ]]; then ESC_OUT+="$line"$'\n'; continue; fi
     [[ "$task" != - ]] || task=""; [[ "$at" != - ]] || at=""
     if escalation_stale "$task" "$at" "$summary"; then watch_ack_escalation "$id"; continue; fi
     # (a state only: a card, a decision, a review or a verified done is always given)
     if [[ -n "$task" && "$reason" =~ ^(stuck|blocked)$ ]]; then
       if [[ "${1:-}" == fresh ]]; then
         local k; k="$task"$'\t'"$reason"$'\t'"$(printf '%s' "$summary" | sed -E 's/[0-9]+/N/g')"
-        if [[ -n "${batch[$k]+x}" ]]; then watch_ack_escalation "$id"; continue; fi
+        [[ -z "${batch[$k]+x}" ]] || continue
         batch[$k]=1; wake_repeat "es:$task:$reason" "$task" "$summary" || true
-      elif wake_repeat "es:$task:$reason" "$task" "$summary"; then watch_ack_escalation "$id"; continue; fi
+      elif wake_repeat "es:$task:$reason" "$task" "$summary"; then continue; fi
     fi
-    printf '%s\n' "$line"
+    ESC_OUT+="$line"$'\n'
   done
+  ESC_OUT="${ESC_OUT%$'\n'}"
 }
 watch_ack_escalation() { # <es-id>
   mailbox_put "$CR_HOME" "$(jq -cn --arg id "$1" --arg at "$(now)" '{schema: 1, kind: "ack", id: $id, at: $at}')" >/dev/null 2>&1 && stamp_changed
@@ -2298,6 +2304,7 @@ cmd_watch() {
       case "$id" in
         "") ;;
         @state:*) SEEN_ST[${id#@state:}]="$a"; SEEN_TURN[${id#@state:}]="$b" ;;
+        @said:*) SAID[${id#@said:}]="$a"$'\t'"$b" ;; # (wake_repeat)
         *) OFF[$id]="$a" ;;
       esac
     done <"$cursor"
@@ -2490,6 +2497,7 @@ cmd_watch() {
         [[ -n "${HST[$id]}" ]] || continue
         cur+="@state:$id"$'\t'"${HST[$id]}"$'\t'"${HC_TURNS[$id]:-}"$'\n'
       done
+      for id in "${!SAID[@]}"; do cur+="@said:$id"$'\t'"${SAID[$id]}"$'\n'; done
       # (a temp file of its own: two watches of one cursor must not take each other's)
       if [[ "$cur" != "$last_cur" ]]; then printf '%s' "$cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor" && last_cur="$cur"; fi
     fi
