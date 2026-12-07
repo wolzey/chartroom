@@ -1934,11 +1934,14 @@ second_mate_agent_response_mode() { # <agent> <wake-kind>
   fi
 }
 
-# Detect a runtime usage/rate-limit error on a failed provider run (never matches normal assistant prose).
+# Detect a runtime usage/rate-limit error on a failed provider run.
+# Checks ONLY structured provider error fields and (for non-timeout failures) anchored error lines
+# in stderr — never raw stdout tails or tool output, so stack traces (e.g. cli.js:429:17) and
+# quoted worker logs cannot falsely lock an agent out home-wide.
 # Prints "<hit_msg>\t<reset_text>" and returns 0 on match; returns 1 otherwise.
 second_mate_detect_usage_limit() { # <agent> <stdout-file> <stderr-file> <run-rc>
   local agent="$1" outf="$2" errf="$3" rc="$4"
-  local is_err=0 json_err="" std_err="" err_text="" match="" hit="" rtxt=""
+  local is_err=0 json_err="" std_err="" match="" hit="" rtxt="" norm=""
   (( rc != 0 )) && is_err=1
   if [[ -s "$outf" ]]; then
     case "$agent" in
@@ -1946,10 +1949,8 @@ second_mate_detect_usage_limit() { # <agent> <stdout-file> <stderr-file> <run-rc
         if jq -e 'type == "object" and (.is_error == true)' "$outf" >/dev/null 2>&1; then
           is_err=1
           json_err="$(jq -r '[(.subtype // ""), (.error // ""), (.result // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )) && jq -e 'type == "object"' "$outf" >/dev/null 2>&1; then
-          json_err="$(jq -r '[(.subtype // ""), (.error // ""), (.result // ""), (.message // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )); then
-          json_err="$(tail -n 10 "$outf" 2>/dev/null || true)"
+        elif (( rc != 0 )) && jq -e 'type == "object" and ((.error | type) == "string" and (.error | length) > 0)' "$outf" >/dev/null 2>&1; then
+          json_err="$(jq -r '.error' "$outf" 2>/dev/null || true)"
         fi ;;
       codex)
         json_err="$(jq -R -s -r '
@@ -1962,56 +1963,69 @@ second_mate_detect_usage_limit() { # <agent> <stdout-file> <stderr-file> <run-rc
           if ! jq -R -s -e '[split("\n")[] | fromjson? | select(type == "object" and .type == "item.completed" and .item.type == "agent_message")] | length > 0' "$outf" >/dev/null 2>&1; then
             is_err=1
           fi
-        elif (( rc != 0 )); then
-          json_err="$(tail -n 10 "$outf" 2>/dev/null || true)"
         fi ;;
       agy)
         if jq -e 'type == "object" and (.status | type) == "string" and .status != "SUCCESS"' "$outf" >/dev/null 2>&1; then
           is_err=1
-          json_err="$(jq -r '[(.status // ""), (.error // ""), (.message // ""), (.response // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )) && jq -e 'type == "object"' "$outf" >/dev/null 2>&1; then
           json_err="$(jq -r '[(.error // ""), (.message // ""), (.response // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )); then
-          json_err="$(tail -n 10 "$outf" 2>/dev/null || true)"
+        elif (( rc != 0 )) && jq -e 'type == "object" and ((.error | type) == "string" and (.error | length) > 0)' "$outf" >/dev/null 2>&1; then
+          json_err="$(jq -r '.error' "$outf" 2>/dev/null || true)"
         fi ;;
       grok)
-        if jq -e 'type == "object" and ((.type // "") == "error" or (.error | type) == "string")' "$outf" >/dev/null 2>&1; then
+        if jq -e 'type == "object" and ((.type // "") == "error" or ((.error | type) == "string" and (.error | length) > 0))' "$outf" >/dev/null 2>&1; then
           is_err=1
-          json_err="$(jq -r '[(.error // ""), (.message // ""), (.text // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )) && jq -e 'type == "object"' "$outf" >/dev/null 2>&1; then
-          json_err="$(jq -r '[(.error // ""), (.message // ""), (.text // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
-        elif (( rc != 0 )); then
-          json_err="$(tail -n 10 "$outf" 2>/dev/null || true)"
+          json_err="$(jq -r '[(.error // ""), (.message // "")] | map(select(type == "string" and length > 0)) | join("\n")' "$outf" 2>/dev/null || true)"
         fi ;;
     esac
   fi
   (( is_err == 1 )) || return 1
-  if [[ -s "$errf" ]]; then std_err="$(tail -n 12 "$errf" 2>/dev/null || true)"; fi
-  err_text="${json_err}${json_err:+$'\n'}${std_err}"
-  [[ -n "${err_text//[[:space:]]/}" ]] || return 1
-  if declare -F usage_screen_limit >/dev/null 2>&1 && match="$(usage_screen_limit "$agent" "$err_text" headless 2>/dev/null)"; then
-    printf '%s\n' "$match"
-    return 0
+  if (( rc != 0 && rc != 124 )) && [[ -s "$errf" ]]; then
+    std_err="$(tail -n 12 "$errf" 2>/dev/null || true)"
   fi
-  if grep -qiE 'usage_limit_reached|usage limit|rate[_ -]?limit|http[[:space:]]*429|\b429\b|too many requests|resource_exhausted|quota.*(exceeded|exhausted|reached)|exhausted your capacity|hit your [^.]*limit|out of (extra )?usage|spending cap|credit limit' <<<"$err_text"; then
-    hit="$(grep -iE 'usage_limit_reached|usage limit|rate[_ -]?limit|http[[:space:]]*429|\b429\b|too many requests|resource_exhausted|quota|capacity|limit|spending cap' <<<"$err_text" | head -n 1 | tr '\r\n\t' '   ' | cut -c1-200)"
-    if declare -F usage_extract_reset_text >/dev/null 2>&1; then
-      rtxt="$(usage_extract_reset_text "$err_text")"
+  # 1. Structured provider error fields (authoritative provider message, never tool output).
+  if [[ -n "${json_err//[[:space:]]/}" ]]; then
+    if declare -F usage_screen_limit >/dev/null 2>&1 && match="$(usage_screen_limit "$agent" "$json_err" headless 2>/dev/null)"; then
+      printf '%s\n' "$match"
+      return 0
     fi
-    printf '%s\t%s\n' "$hit" "$rtxt"
-    return 0
+    norm="$(sed -E "s/’/'/g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^(Error:[[:space:]]*|(■|⚠|✖|✕|✗|×)[[:space:]]*)//i" <<<"$json_err")"
+    local json_re="^(usage_limit_reached|rate_limit_error|rate_limit_exceeded|resource_exhausted|http[[:space:]]+429|429([[:space:]]+too many requests|:)|too many requests|rate limit([[:space:]]+(exceeded|reached))?|quota[[:space:]]+(exceeded|exhausted|reached)|you've hit your |you hit your |claude( ai)? usage limit reached|out of (extra )?usage|individual quota reached)([[:space:].:,·•—|-].*)?$"
+    if hit="$(grep -iE "$json_re" <<<"$norm" | head -n 1)" && [[ -n "$hit" ]]; then
+      if declare -F usage_extract_reset_text >/dev/null 2>&1; then
+        rtxt="$(usage_extract_reset_text "$json_err")"
+      fi
+      printf '%s\t%s\n' "$(tr '\r\n\t' '   ' <<<"$hit" | cut -c1-200)" "$rtxt"
+      return 0
+    fi
+  fi
+  # 2. Non-timeout stderr: anchored usage_screen_limit banners or anchored provider API error codes only.
+  if [[ -n "${std_err//[[:space:]]/}" ]]; then
+    if declare -F usage_screen_limit >/dev/null 2>&1 && match="$(usage_screen_limit "$agent" "$std_err" headless 2>/dev/null)"; then
+      printf '%s\n' "$match"
+      return 0
+    fi
+    norm="$(sed -E "s/’/'/g; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^(Error:[[:space:]]*|(■|⚠|✖|✕|✗|×)[[:space:]]*)//i" <<<"$std_err")"
+    local err_re='^(usage_limit_reached|rate_limit_error|rate_limit_exceeded|resource_exhausted|http[[:space:]]+429|429[[:space:]]+too many requests)([[:space:].:,·•—|-].*)?$'
+    if hit="$(grep -iE "$err_re" <<<"$norm" | head -n 1)" && [[ -n "$hit" ]]; then
+      if declare -F usage_extract_reset_text >/dev/null 2>&1; then
+        rtxt="$(usage_extract_reset_text "$std_err")"
+      fi
+      printf '%s\t%s\n' "$(tr '\r\n\t' '   ' <<<"$hit" | cut -c1-200)" "$rtxt"
+      return 0
+    fi
   fi
   return 1
 }
 
-second_mate_record_limit_hit() { # <agent> <task-id> <hit-msg> <reset-text>
-  local agent="$1" tid="$2" hit="$3" rtxt="$4" mach="" riso=""
+second_mate_record_limit_hit() { # <agent> <hit-msg> <reset-text>
+  local agent="$1" hit="$2" rtxt="$3" mach="" riso=""
   declare -F usage_record_hit_limit >/dev/null 2>&1 || return 0
   if declare -F usage_machine_name >/dev/null 2>&1; then mach="$(usage_machine_name)"; fi
   if [[ -n "$rtxt" ]] && declare -F usage_parse_reset_iso >/dev/null 2>&1; then
     riso="$(usage_parse_reset_iso "$rtxt" "" "" 2>/dev/null || true)"
   fi
-  usage_record_hit_limit "$agent" "$mach" "$riso" "$rtxt" "$tid" "$hit" 0 >/dev/null 2>&1 || true
+  # Attribute the limit hit to second-mate rather than the worker task being judged.
+  usage_record_hit_limit "$agent" "$mach" "$riso" "$rtxt" "second-mate" "$hit" 0 >/dev/null 2>&1 || true
 }
 
 second_mate_parse_usage() { # <agent> <stdout-file> -> prints "in_tok\tcache_tok\tout_tok\tcost_usd"
@@ -2156,8 +2170,8 @@ second_mate_execute_json_actions() { # <id> <kind> <snap-off> <parent-snap-off> 
   (( n > 20 )) && n=20
 
   sm_exec_fenced() {
-    local out_err=""
-    if ! out_err="$( (
+    local out_err="" exec_rc=0
+    out_err="$( (
       PATH="$(dirname "$CR_BIN"):$PATH"
       export PATH CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="" \
         CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
@@ -2167,14 +2181,13 @@ second_mate_execute_json_actions() { # <id> <kind> <snap-off> <parent-snap-off> 
         CHARTROOM_SECOND_MATE_ACTION_FILE="$act_file" \
         CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv"
       "$CR_BIN" "$@"
-    ) 2>&1 >/dev/null )"; then
-      err_out="$out_err"
-      return 1
-    fi
-    return 0
+    ) 2>&1 >/dev/null )" || exec_rc=$?
+    err_out="$out_err"
+    return "$exec_rc"
   }
 
   local -a cmd_args=()
+  local act_rc=0
   for (( i = 0; i < n; i++ )); do
     act_json="$(jq -c --argjson i "$i" '.actions[$i]' <<<"$json_obj" 2>/dev/null || true)"
     akind="$(jq -r 'if type == "object" and (.kind | type) == "string" then .kind else "" end' <<<"$act_json" 2>/dev/null || true)"
@@ -2238,16 +2251,22 @@ second_mate_execute_json_actions() { # <id> <kind> <snap-off> <parent-snap-off> 
         [[ -n "$target" ]] || target="$id"
         if [[ ! "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || -z "${msg//[[:space:]]/}" ]]; then
           warn "second-mate: rejected invalid JSON steer action for $id"
+          SM_JSON_ACTION_FAIL=1
+          SM_JSON_ERR="invalid steer action in JSON response"
           continue
         fi
         if [[ -n "$parent" && "$target" == "$parent" && -n "$parent_snap_off" ]]; then
           use_off="$parent_snap_off"
         fi
-        err_out=""
-        if ! sm_exec_fenced steer "$target" --by second-mate --if-unchanged "$use_off" -- "$msg"; then
+        err_out=""; act_rc=0
+        sm_exec_fenced steer "$target" --by second-mate --if-unchanged "$use_off" -- "$msg" || act_rc=$?
+        if (( act_rc == 78 )); then
+          warn "second-mate: JSON steer for $target preempted (--if-unchanged stale, exit 78)"
+        elif (( act_rc != 0 )); then
           err_line="$(head -n 1 <<<"$err_out" | tr '\r\n' ' ' | cut -c1-180)"
-          warn "second-mate: fenced CLI rejected JSON steer for $target: $err_line"
-          SM_JSON_ERR="${err_line:-steer rejected by fence}"
+          warn "second-mate: fenced CLI rejected JSON steer for $target (exit $act_rc): $err_line"
+          SM_JSON_ACTION_FAIL=1
+          SM_JSON_ERR="${err_line:-steer rejected by fence (exit $act_rc)}"
         fi ;;
       stop)
         local target
@@ -2255,12 +2274,16 @@ second_mate_execute_json_actions() { # <id> <kind> <snap-off> <parent-snap-off> 
         [[ -n "$target" ]] || target="$id"
         if [[ ! "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
           warn "second-mate: rejected invalid JSON stop action for $id"
+          SM_JSON_ACTION_FAIL=1
+          SM_JSON_ERR="invalid stop action in JSON response"
           continue
         fi
-        err_out=""
-        if ! sm_exec_fenced stop "$target"; then
+        err_out=""; act_rc=0
+        sm_exec_fenced stop "$target" || act_rc=$?
+        if (( act_rc != 0 )); then
           err_line="$(head -n 1 <<<"$err_out" | tr '\r\n' ' ' | cut -c1-180)"
           warn "second-mate: fenced CLI rejected JSON stop for $target: $err_line"
+          SM_JSON_ACTION_FAIL=1
           SM_JSON_ERR="${err_line:-stop rejected by fence}"
         fi ;;
       note)
@@ -2287,20 +2310,24 @@ second_mate_execute_json_actions() { # <id> <kind> <snap-off> <parent-snap-off> 
         [[ -n "$target" ]] || target="$id"
         if [[ ! "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || ! "$reason" =~ ^(permit|decision|verified-done|blocked|review|stuck|schedule)$ || -z "${summary//[[:space:]]/}" ]]; then
           warn "second-mate: rejected invalid JSON escalate action for $id (reason='$reason')"
+          SM_JSON_ACTION_FAIL=1
           SM_JSON_ERR="invalid escalate action in JSON response"
           continue
         fi
         cmd_args=(second-mate escalate --task "$target" --reason "$reason" --summary "$summary")
         [[ -n "$eref" ]] && cmd_args+=(--ref "$eref")
         [[ -n "$erec" ]] && cmd_args+=(--recommended "$erec")
-        err_out=""
-        if ! sm_exec_fenced "${cmd_args[@]}"; then
+        err_out=""; act_rc=0
+        sm_exec_fenced "${cmd_args[@]}" || act_rc=$?
+        if (( act_rc != 0 )); then
           err_line="$(head -n 1 <<<"$err_out" | tr '\r\n' ' ' | cut -c1-180)"
           warn "second-mate: fenced CLI rejected JSON escalate for $target: $err_line"
+          SM_JSON_ACTION_FAIL=1
           SM_JSON_ERR="${err_line:-escalate rejected by fence}"
         fi ;;
       *)
         warn "second-mate: rejected unknown/disallowed JSON action kind '$akind' for $id"
+        SM_JSON_ACTION_FAIL=1
         SM_JSON_ERR="disallowed JSON action kind '$akind'" ;;
     esac
   done
@@ -2420,9 +2447,10 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     local -a cand_agents=()
     IFS=, read -r -a cand_agents <<<"${CR_SECOND_MATE_AGENTS:-claude,codex,agy,grok}"
     local cand abin cand_model cand_rmode ran_any=0 any_usage_out=0 skip_reasons=""
-    local sm_workdir="$tmp/workdir" max_turns=6
+    local sm_workdir="$tmp/workdir" max_turns=6 judge_start_s now_try_s elapsed_s rem_timeout
     [[ "$kind" == "done" || "$kind" == review ]] && max_turns=10
     mkdir -p "$sm_workdir"
+    printf -v judge_start_s '%(%s)T' -1
 
     for cand in "${cand_agents[@]}"; do
       [[ -n "$cand" ]] || continue
@@ -2439,6 +2467,15 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       if declare -F agent_login_why >/dev/null 2>&1 && ! agent_login_why "$cand" >/dev/null 2>&1; then
         skip_reasons+="${skip_reasons:+, }$cand: not signed in"
         continue
+      fi
+
+      printf -v now_try_s '%(%s)T' -1
+      elapsed_s=$(( now_try_s - judge_start_s ))
+      (( elapsed_s < 0 )) && elapsed_s=0
+      rem_timeout=$(( timeout - elapsed_s ))
+      if (( rem_timeout < 5 )); then
+        skip_reasons+="${skip_reasons:+, }$cand: timeout budget exhausted"
+        break
       fi
 
       cand_model="$(second_mate_agent_model "$cand" "$kind")"
@@ -2465,14 +2502,14 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
               CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
               SM_PGID_FILE="$pgfile"
             if [[ "$cand_rmode" == json ]]; then
-              second_mate_run_bounded "$timeout" "$abin" -p \
+              second_mate_run_bounded "$rem_timeout" "$abin" -p \
                 --permission-mode default \
                 --output-format json --no-session-persistence --max-turns 1 \
-                --tools "" \
-                --model "$cand_model" \
+                --tools "" --strict-mcp-config \
+                --model "$cand_model" --settings "$sm_settings" \
                 --system-prompt "$(cat "$sys_file")" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
             else
-              second_mate_run_bounded "$timeout" "$abin" -p \
+              second_mate_run_bounded "$rem_timeout" "$abin" -p \
                 --permission-mode default \
                 --output-format json --no-session-persistence --max-turns "$max_turns" \
                 --model "$cand_model" --settings "$sm_settings" \
@@ -2483,30 +2520,54 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
           { cat "$sys_file"; printf '\n\n---\n\n'; cat "$prompt_file"; } >"$combined_file"
           (
             cd "$sm_workdir" || exit 1
-            export CHARTROOM_HOME="$CR_HOME" SM_PGID_FILE="$pgfile"
-            local -a cargs=(exec --json -s read-only --skip-git-repo-check --ephemeral -c check_for_update_on_startup=false)
+            export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
+              CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
+              CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
+              CHARTROOM_SECOND_MATE_MODEL="$cand_model" CHARTROOM_SECOND_MATE_AGENT="$cand" \
+              CHARTROOM_SECOND_MATE_RESPONSE_MODE="$cand_rmode" \
+              CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
+              SM_PGID_FILE="$pgfile"
+            local -a cargs=(exec --json -s read-only --ignore-user-config --skip-git-repo-check --ephemeral -c check_for_update_on_startup=false -c 'mcp_servers={}' -c features.shell_tool=false)
             [[ -n "$cand_model" ]] && cargs+=(-m "$cand_model")
             cargs+=(-)
-            second_mate_run_bounded "$timeout" "$abin" "${cargs[@]}" <"$combined_file" >"$stdout_file" 2>"$stderr_file"
+            second_mate_run_bounded "$rem_timeout" "$abin" "${cargs[@]}" <"$combined_file" >"$stdout_file" 2>"$stderr_file"
           ) || run_rc=$? ;;
         agy)
+          # agy --output-format json requires a non-empty -p argument (no stdin or --prompt-file;
+          # -p - passes literal "-", and --input-format stream-json requires stream-json output).
+          # Cap at 110 KB to stay below Linux's 128 KiB single-argv limit, and install a workspace
+          # deny-all PreToolUse hook so no built-in or MCP tool can run during JSON judgment.
           { cat "$sys_file"; printf '\n\n---\n\n'; cat "$prompt_file"; } >"$combined_file"
+          mkdir -p "$sm_workdir/.agents"
+          printf '{"second-mate-deny":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"printf '\''{\\"decision\\":\\"deny\\",\\"reason\\":\\"second-mate JSON judgment run has no tool access\\"}\\n'\''","timeout":5}]}]}}\n' >"$sm_workdir/.agents/hooks.json"
           (
             cd "$sm_workdir" || exit 1
-            export CHARTROOM_HOME="$CR_HOME" SM_PGID_FILE="$pgfile"
-            local -a aargs=(--output-format json --mode plan)
+            export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
+              CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
+              CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
+              CHARTROOM_SECOND_MATE_MODEL="$cand_model" CHARTROOM_SECOND_MATE_AGENT="$cand" \
+              CHARTROOM_SECOND_MATE_RESPONSE_MODE="$cand_rmode" \
+              CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
+              SM_PGID_FILE="$pgfile"
+            local -a aargs=(--output-format json --mode plan --sandbox)
             [[ -n "$cand_model" ]] && aargs+=(--model "$cand_model")
-            aargs+=("-p=$(cat "$combined_file")")
-            second_mate_run_bounded "$timeout" "$abin" "${aargs[@]}" </dev/null >"$stdout_file" 2>"$stderr_file"
+            aargs+=("-p=$(head -c 110000 "$combined_file")")
+            second_mate_run_bounded "$rem_timeout" "$abin" "${aargs[@]}" </dev/null >"$stdout_file" 2>"$stderr_file"
           ) || run_rc=$? ;;
         grok)
           (
             cd "$sm_workdir" || exit 1
-            export CHARTROOM_HOME="$CR_HOME" SM_PGID_FILE="$pgfile"
-            local -a gargs=(--no-auto-update --no-memory --no-subagents --permission-mode default --output-format json --max-turns 1 --disallowed-tools "run_terminal_cmd,write,search_replace,web_search,web_fetch,Agent" --system-prompt-file "$sys_file")
+            export CHARTROOM_HOME="$CR_HOME" CHARTROOM_SECOND_MATE_RUN=1 CHARTROOM_SECOND_MATE_SHADOW="$shadow_flag" \
+              CHARTROOM_SECOND_MATE_TASK="$id" CHARTROOM_SECOND_MATE_WAKE_KIND="$kind" \
+              CHARTROOM_SECOND_MATE_SNAP_OFF="$snap_off" CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF="$parent_snap_off" \
+              CHARTROOM_SECOND_MATE_MODEL="$cand_model" CHARTROOM_SECOND_MATE_AGENT="$cand" \
+              CHARTROOM_SECOND_MATE_RESPONSE_MODE="$cand_rmode" \
+              CHARTROOM_SECOND_MATE_PERMIT_ID="$primary_pid" CHARTROOM_SECOND_MATE_PERMIT_IDS="$pids_csv" \
+              SM_PGID_FILE="$pgfile"
+            local -a gargs=(--no-auto-update --no-memory --no-subagents --disable-web-search --permission-mode default --output-format json --max-turns 1 --tools "" --disallowed-tools "run_terminal_cmd,write,search_replace,web_search,web_fetch,Agent" --deny "Bash Edit Write Read Grep WebFetch MCPTool" --system-prompt-file "$sys_file")
             [[ -n "$cand_model" ]] && gargs+=(-m "$cand_model")
             gargs+=(-p)
-            second_mate_run_bounded "$timeout" "$abin" "${gargs[@]}" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
+            second_mate_run_bounded "$rem_timeout" "$abin" "${gargs[@]}" <"$prompt_file" >"$stdout_file" 2>"$stderr_file"
           ) || run_rc=$? ;;
       esac
       rm -f "$pgfile"
@@ -2516,7 +2577,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
       local hit_match=""
       if hit_match="$(second_mate_detect_usage_limit "$cand" "$stdout_file" "$stderr_file" "$run_rc")"; then
         local hit_msg="${hit_match%%$'\t'*}" hit_rtxt="${hit_match#*$'\t'}"
-        second_mate_record_limit_hit "$cand" "$id" "$hit_msg" "$hit_rtxt"
+        second_mate_record_limit_hit "$cand" "$hit_msg" "$hit_rtxt"
         skip_reasons+="${skip_reasons:+, }$cand: hit usage limit"
         any_usage_out=1
         printf '%s second-mate: %s hit runtime usage/rate limit on task=%s kind=%s (%s); trying next agent\n' \
@@ -2623,7 +2684,7 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
   # Structured JSON judgment execution (live mode): validate & execute actions through bin/chartroom
   # under CHARTROOM_SECOND_MATE_RUN=1 so second_mate_fence() enforces every rule uniformly.
   local -A SM_JSON_CARD_ERR=()
-  local SM_JSON_ERR=""
+  local SM_JSON_ERR="" SM_JSON_ACTION_FAIL=0
   if [[ "$run_rc" -eq 0 ]]; then
     if [[ "$response_mode" == json ]]; then
       local raw_json_txt="" parsed_actions=""
@@ -2753,16 +2814,23 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     action="verified-done"
   fi
 
-  # Fail-safe: if no valid action was recorded, auto-escalate (never clobber a real action that already succeeded).
+  # If any non-note JSON action failed (excluding stale --if-unchanged preemption exit 78) and
+  # no escalation already landed, never let a companion note mask the failure: escalate to the XO.
+  if (( SM_JSON_ACTION_FAIL == 1 )) && ! jq -e 'any(.[]; .action == "escalate")' <<<"$scoped_acts" >/dev/null 2>&1; then
+    action=""
+  fi
+
+  # Fail-safe: if no valid action was recorded (or a non-note JSON action failed), auto-escalate.
   if [[ -z "$action" ]]; then
     local why_fail="no action recorded"
     if [[ $run_rc -eq 124 ]]; then why_fail="judgment timed out after ${timeout}s"; outcome="timeout"
     elif [[ $run_rc -ne 0 ]]; then why_fail="judgment runner failed (exit $run_rc)"; outcome="error"
+    elif (( SM_JSON_ACTION_FAIL == 1 )); then why_fail="${SM_JSON_ERR:-JSON action rejected}"; outcome="rejected-escalated"
     elif [[ -n "$SM_JSON_ERR" ]]; then why_fail="$SM_JSON_ERR"; outcome="error"
     else outcome="noop-escalated"; fi
 
     local verified_note=""
-    if [[ $run_rc -eq 0 && "$scoped_acts" != "[]" ]]; then
+    if [[ $run_rc -eq 0 && "$SM_JSON_ACTION_FAIL" -eq 0 && "$scoped_acts" != "[]" ]]; then
       verified_note="$(jq -r '[.[] | select(.action == "note" and ((.note // "") | test("^verified"; "i"))) | .note] | last // ""' <<<"$scoped_acts" 2>/dev/null || true)"
     fi
 
