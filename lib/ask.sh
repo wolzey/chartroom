@@ -221,8 +221,15 @@ ask_import_kept() { # <card json>
 }
 
 # 0 move past this line. 1 leave it, so the next read tries the write again.
-ask_import_line() { # <json line>
-  local line="$1" id posted rc=0
+# The line is untrusted: the task folder's worker can append it with no card. The task is
+# the folder the spool is in. A line that names another task, the inbox, or a poster other
+# than that task's worker is skipped and logged. A line that is kept is rebuilt the way
+# `chartroom ask` builds a worker's card: inbox, for, asked_by and log_off come off the
+# line, normalize and the worker fence run as that worker, and for and log_off are stamped
+# from the log, not from the file. A check that fails is skipped and logged. A write that
+# fails stays, so the next read tries it again.
+ask_import_line() { # <spool task> <json line>
+  local task="$1" line="$2" id posted rc=0 card at rebuilt msg claim by kind end=0
   if ! jq -e 'type == "object" and (.id | type) == "string"' >/dev/null 2>&1 <<<"$line"; then
     warn "ask spool: skipped a line that is not a card"
     return 0
@@ -232,25 +239,68 @@ ask_import_line() { # <json line>
     warn "ask spool: skipped a line with no card id"
     return 0
   fi
+  claim="$(jq -r '.task // empty' <<<"$line")"
+  if [[ -n "$claim" && "$claim" != "$task" ]]; then
+    warn "ask spool: skipped $id; it names another task"
+    return 0
+  fi
+  if jq -e '.inbox == true' >/dev/null 2>&1 <<<"$line"; then
+    warn "ask spool: skipped $id; a worker may not post to the inbox"
+    return 0
+  fi
+  by="$(jq -r '.asked_by // empty' <<<"$line")"
+  if [[ -n "$by" && "$by" != worker ]]; then
+    warn "ask spool: skipped $id; it is not this task's worker"
+    return 0
+  fi
+  at="$(jq -r '.asked_at // empty' <<<"$line")"
+  [[ -n "$at" ]] || at="$(now)"
+  rebuilt="$(jq -c --arg task "$task" 'del(.inbox, .for, .asked_by, .log_off) | .task = $task' <<<"$line" 2>/dev/null)" || {
+    warn "ask spool: skipped $id; it is not a card"
+    return 0
+  }
+  # The watch is not a worker. The fence still runs as this task's worker, and a refusal
+  # stays in the subshell so the watch keeps going.
+  if ! msg="$(CHARTROOM_TASK="$task" ask_worker_fence "$task" 0 2>&1)"; then
+    warn "ask spool: skipped $id (${msg#chartroom: })"
+    return 0
+  fi
+  if ! card="$(ask_normalize "$id" "$at" worker <<<"$rebuilt" 2>&1)"; then
+    warn "ask spool: skipped $id (${card#chartroom: })"
+    return 0
+  fi
+  card="$(jq -c . <<<"$card" 2>/dev/null)" || {
+    warn "ask spool: skipped $id; it is not a card"
+    return 0
+  }
+  if kind="$(relay_secret_kind "$card")"; then
+    warn "ask spool: skipped $id; it looks like it holds $kind"
+    return 0
+  fi
+  card="$(ask_stamp_for "$card")"
+  if events_path "$task" && [[ -n "${EVENTS_PATH:-}" ]]; then
+    [[ -f "$EVENTS_PATH" ]] && end="$(ask_log_end "$EVENTS_PATH")"
+    card="$(jq -c --argjson n "$end" '. + {log_off: $n}' <<<"$card")"
+  fi
   posted="$(ask_posted_card "$id" 2>/dev/null || true)"
   if [[ -n "$posted" ]]; then
-    if ask_same_card "$posted" "$line"; then return 0; fi
+    if ask_same_card "$posted" "$card"; then return 0; fi
     warn "ask spool: $id clashes with a different card"
     return 0
   fi
   if store_on; then
-    ask_store_insert "$id" "$line" || rc=$?
+    ask_store_insert "$id" "$card" || rc=$?
     if (( rc == 4 )); then
       posted="$(ask_posted_card "$id" 2>/dev/null || true)"
-      if [[ -n "$posted" ]] && ask_same_card "$posted" "$line"; then return 0; fi
+      if [[ -n "$posted" ]] && ask_same_card "$posted" "$card"; then return 0; fi
       warn "ask spool: $id clashes with a different card"
       return 0
     fi
     if (( rc != 0 )); then return 1; fi
   else
-    ask_file_keep "$(ask_dir)" "$id" "$line" || return 1
+    ask_file_keep "$(ask_dir)" "$id" "$card" || return 1
   fi
-  ask_import_kept "$line" || true
+  ask_import_kept "$card" || true
   return 0
 }
 
@@ -280,7 +330,7 @@ ask_import_spool() { # <task>
     fi
     blen="$(printf '%s\n' "$line" | wc -c | tr -d ' ' || true)"
     [[ "$blen" =~ ^[0-9]+$ ]] || blen=0
-    if ! ask_import_line "$line"; then break; fi
+    if ! ask_import_line "$task" "$line"; then break; fi
     advanced=$((advanced + blen))
   done < <(printf '%s' "$chunk")
   if (( advanced > 0 )); then printf '%s\n' "$((off + advanced))" >"$offf" || true; fi

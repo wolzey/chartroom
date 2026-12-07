@@ -1050,6 +1050,9 @@ JSON
   aska="$(printf '%s\n' "$block" | grep -n -F "ask $id do|choose|approve|read|open" | head -1 | cut -d: -f1)"
   eva="$(printf '%s\n' "$block" | grep -n -F "event $id <kind>" | head -1 | cut -d: -f1)"
   [ -n "$aska" ] && [ -n "$eva" ] && [ "$aska" -lt "$eva" ]
+  pid="$(new_task --plan-gate --backend command --command true)"
+  pb="$CHARTROOM_HOME/tasks/$pid/brief.md"
+  grep -q "event $pid decision --class plan \"plan ready for approval\"" "$pb"
 }
 
 @test "a steer does not close a typed card, and answering one does not cancel another" {
@@ -2331,6 +2334,54 @@ card_hits() { # <snapshot json> <q-id>
   run cr watch --once --timeout 2
   [[ "$status" -eq 0 || "$status" -eq 124 ]]
   [ "$(cr ask list --all --json | jq --arg q "$qid" '[.[] | select(.id == $q)] | length')" -eq 1 ]
+}
+
+@test "a spool line for another task, the inbox, or another poster is refused, and a normal line is imported" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  other="$(TITLE="The other bin" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  dispatch_mark "$other"
+  cr event "$id" blocked --needs human "The lead is out."
+  evid="$(cr ask show "$(cr ask "$id" do "Shipped the bins.")" --json | jq -r .for)"
+  # The normal line names this task and this worker, and carries a forged link the import must drop.
+  jq -nc --arg id "$id" --arg other "$other" --arg evid "$evid" '
+    {id:"q-0b31", task:$other, asked_by:"worker", type:"do", title:"Plug the lead back in",
+     questions:[{text:"Plug the lead back in", type:"do"}]},
+    {id:"q-0b32", task:$id, inbox:true, asked_by:"worker", type:"read", title:"Read the east note",
+     questions:[{text:"Read the east note", type:"read"}]},
+    {id:"q-0b33", task:$id, asked_by:"xo", type:"do", title:"Shipped the bins.",
+     questions:[{text:"Shipped the bins.", type:"do"}]},
+    {id:"q-0b35", task:$id, asked_by:"worker", type:"choose", title:"Which bin?",
+     questions:[{text:"Which bin?", type:"choose", options:["only"]}]},
+    {id:"q-0b34", task:$id, asked_by:"worker", type:"do", asked_at:"2026-01-04T00:00:00Z",
+     for:"ev-forged-0", title:"Plug the lead back in",
+     questions:[{text:"Plug the lead back in", type:"do"}]}
+  ' >"$CHARTROOM_HOME/tasks/$id/asks.spool"
+  run cr watch --once --timeout 3
+  [[ "$status" -eq 0 || "$status" -eq 124 ]]
+  [[ "$output" == *"q-0b31"* && "$output" == *"another task"* ]]
+  [[ "$output" == *"q-0b32"* && "$output" == *"inbox"* ]]
+  [[ "$output" == *"q-0b33"* && "$output" == *"not this task's worker"* ]]
+  [[ "$output" == *"q-0b35"* && "$output" == *"choose needs at least two options"* ]]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b31.json" ]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b32.json" ]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b33.json" ]
+  [ ! -e "$CHARTROOM_HOME/questions/q-0b35.json" ]
+  [ -f "$CHARTROOM_HOME/questions/q-0b34.json" ]
+  got="$(cr ask show q-0b34 --json)"
+  [ "$(jq -r .asked_by <<<"$got")" = worker ]
+  [ "$(jq -r .task <<<"$got")" = "$id" ]
+  [ "$(jq -r .inbox <<<"$got")" = null ]
+  [ "$(jq -r .asked_at <<<"$got")" = "2026-01-04T00:00:00Z" ]
+  [ "$(jq -r '.questions[0].text' <<<"$got")" = "Plug the lead back in" ]
+  [ "$(jq -r .for <<<"$got")" = "$evid" ]
+  [ "$(jq -r .for <<<"$got")" != "ev-forged-0" ]
+  [ "$(cr ask list --all --json | jq '[.[] | select(.id == "q-0b31" or .id == "q-0b32" or .id == "q-0b33" or .id == "q-0b35")] | length')" -eq 0 ]
+  run cr watch --once --timeout 2
+  [[ "$status" -eq 0 || "$status" -eq 124 ]]
+  [[ "$output" != *"another task"* ]]
+  [[ "$output" != *"clashes"* ]]
+  [ "$(cr ask list --all --json | jq '[.[] | select(.id == "q-0b34")] | length')" -eq 1 ]
 }
 
 @test "a card posted from outside the worker on a cold review's current ask is on the desk and blocks accept" {

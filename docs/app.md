@@ -101,7 +101,8 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   - Every open, non-withdrawn card is on the desk once. A row folds at most one card, the one
     linked to that row's current ask, except a review row: a card linked to a done stays its
     own item on the desk and in the ticket. The review row stays for Accept and does not
-    carry that card.
+    carry that card. The board and `chartroom todo` fold that same card, so it is one item
+    there too and not also a posted card.
   - Questions on a JSON card that carry a type must share one type, and that type becomes the
     card's type. Mixed types are refused: post one card per type. A question with no type stays
     the older free-text card.

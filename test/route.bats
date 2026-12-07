@@ -88,18 +88,30 @@ setup() {
     {"ref":"t-review/scratch-note","owner_type":"task","owner":"t-review","slug":"scratch-note","title":"Scratch note","kind":"note","project":"shop","created":"2026-01-02T06:00:00Z","updated":"2026-01-02T06:00:00Z","path":"/x/scratch-note.md"}
   ]'
 
-  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" '
+  # A typed card linked to the blocked row's current ask folds into that row. A typed
+  # card linked to the review row stays its own item. The three desks must agree.
+  rows="$(jq -c '
+    map(if .id == "t-blocked" then . + {ask: {id: "ev-t-blocked-10", line: "2026-01-02T01:00:00Z blocked: sandbox key expired", kind: "blocked"}}
+        elif .id == "t-review" then . + {ask: {id: "ev-t-review-30", line: "2026-01-02T03:00:00Z done: PR ready", kind: "done"}}
+        else . end)' <<<"$rows")"
+  local cards='[
+    {"id":"q-0b21","task":"t-blocked","type":"do","asked_by":"worker","asked_at":"2026-01-02T01:00:01Z","for":"ev-t-blocked-10","title":"Plug the lead back in","questions":[{"id":1,"text":"Plug the lead back in","type":"do","options":[]}],"answer":null},
+    {"id":"q-0b22","task":"t-review","type":"do","asked_by":"worker","asked_at":"2026-01-02T03:00:01Z","for":"ev-t-review-30","title":"Shipped the bins.","questions":[{"id":1,"text":"Shipped the bins.","type":"do","options":[]}],"answer":null}
+  ]'
+  inbox="$(jq -c --argjson cards "$cards" '. + {cards: $cards}' <<<"$inbox")"
+  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson cards "$cards" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:[]}')"
+     artifacts:$artifacts,cards:$cards,answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:[]}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":6,"message":2,"runbook":2,"note":1,"page":1}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
     --argjson permits '[]' --argjson permit_at 0 --argjson permit_hold 120 \
+    --argjson asks '{"t-blocked":"ev-t-blocked-10","t-review":"ev-t-review-30"}' \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  local want='["i-10a1","r-brk","t-blocked","t-decide","t-failed","t-gone/orphan-runbook","t-review","t-working/standalone-msg"]'
+  local want='["i-10a1","q-0b22","r-brk","t-blocked","t-decide","t-failed","t-gone/orphan-runbook","t-review","t-working/standalone-msg"]'
   local snap_desk board_desk todo_desk
   snap_desk="$(jq -c '[.needs[] | if .type == "task" then .task else .id end] | sort' <<<"$snap")"
   board_desk="$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end] | sort' <<<"$board")"
@@ -108,6 +120,10 @@ setup() {
   [ "$snap_desk" = "$want" ]
   [ "$board_desk" = "$want" ]
   [ "$todo_desk" = "$want" ]
+  # The blocked row carries the linked card. That card is not a second desk item.
+  [ "$(jq -r '.needs[] | select(.task == "t-blocked" and .type == "task") | .card' <<<"$snap")" = q-0b21 ]
+  [ "$(jq '[.lanes.needs_you[] | select(.id == "q-0b21")] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq '[.todo.items[] | select(.ref == "q-0b21")] | length' <<<"$todo")" -eq 0 ]
 
   # B1: cold reviews stay in snapshot.tasks with review_of intact; non-breaking failed/blocked/decision
   # cold reviews get app status "waiting" (never "needs"); finished ones stay out of board lanes

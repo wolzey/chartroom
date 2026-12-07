@@ -33,9 +33,11 @@
 #   needs_you    decision, blocked, failed, review (a worker reported done; it waits on the
 #                commander's accept or close); any --breaking task or [breaking] draft (A20, even
 #                a cold review); inbox "Waiting ..." items; unowned message/runbook artifacts (F2);
-#                an open posted card (an answered, withdrawn or dropped card is not), proposed initiative
-#                stories, and a permission card the router has
-#                put on the desk. That card replaces a decision that is not breaking; the decision
+#                an open posted card (an answered, withdrawn or dropped card is not; a typed card
+#                linked to a desk row's current ask is folded into that row, except a review row,
+#                the same way the app folds it), proposed initiative stories, and a permission
+#                card the router has put on the desk. That card replaces a decision that is not
+#                breaking; the decision
 #                stays on the card (its .decision) when the card is blocking and still open.
 #                A card still inside the hold is on no lane. A snoozed item is left off.
 #                A dropped task is left off. Its folded drafts stay folded: the task is
@@ -195,11 +197,40 @@ now as $now
        prs: [], files: [], artifacts: [],
        breaking: $brk, in_focus: ($held | not), held: $held}
     | select(snooze_hit(.id) | not)] as $desk_artifacts
+# The app folds one typed card into a desk row that is not a review: the card linked to
+# that row's current ask (oldest still open, or the last when every one is answered).
+# A listed permission card that replaced the row carries that same card. Either way the
+# card is not also its own Needs you item. A review row does not fold.
+| (def primary_id:
+     (sort_by([.asked_at // "", .id // ""])) as $cs
+     | (([$cs[] | select((.answer.at // null) == null)][0]) // $cs[-1]).id;
+   def linked($tid; $ask):
+     [$inbox.cards[]?
+       | select(.inbox != true and (.task // "") == $tid and .type != null
+           and (.for // "") == $ask and ((.answer.withdrawn // false) | not))];
+   ([$tasks[]
+      | select(.lane == "needs_you" and (app_task_status != "review") and ((.ask_id // "") != ""))
+      | . as $t
+      | linked($t.id; $t.ask_id)
+      | select(length > 0)
+      | primary_id]
+    + [$desk_permits[]
+      | select(.blocking == true and (.missed | not))
+      | . as $p
+      | select([$tasks[] | select(.id == $p.task and .lane == "needs_you")] | length == 0)
+      | ($asks[$p.task] // "") as $ask
+      | select($ask != "")
+      | linked($p.task; $ask)
+      | select(length > 0)
+      | primary_id])
+ ) as $folded
 | [$inbox.cards[]?
     | select(.answer == null)
     | select(({surface: "card"} | route).route == "desk")
     | select(drop_of($drops; [.id]; null; .asked_at) == null)
     | select(snooze_hit(.id) | not)
+    # index's argument is read against the folded ids, so the card id is bound first.
+    | (.id as $cid | select(($folded | index($cid)) | not))
     | {type: "card", id, short_id: .id, task: (.task // null), answer: (.answer // null),
        title, project: (.project // null),
        text: (.context // (if ((.questions // []) | length) == 1 then (.questions[0].text // .questions[0].context) else null end) // .title),
