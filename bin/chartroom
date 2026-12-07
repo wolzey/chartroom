@@ -2496,8 +2496,14 @@ watch_sm_check() {
     return 0
   fi
   [[ "$WATCH_ROLE" == first-mate ]] || return 0
-  local sm_prev="${WATCH_SM_STATE:-}" sm_now="down" on_record=0
+  local sm_prev="${WATCH_SM_STATE:-}" sm_now="down" on_record=0 other_mode=0
   second_mate_alive && sm_now="up"
+  # (a daemon that beats but is not up beats in another mode, which drops the filter at once; unless
+  # it beat between the two reads, as a first beat after a sleep can: asked again of the file as it
+  # is now, that is up, never another mode)
+  if [[ "$sm_now" == down ]] && second_mate_daemon_alive; then
+    if [[ "$CR_SECOND_MATE" == on && "$(second_mate_heartbeat_mode)" == on ]]; then sm_now="up"; else other_mode=1; fi
+  fi
   [[ -f "$(second_mate_heartbeat_file)" || -f "$(second_mate_committed_file)" ]] && on_record=1
   if [[ "$sm_now" == up ]]; then
     WATCH_FILTERED=1
@@ -2511,7 +2517,7 @@ watch_sm_check() {
     return 0
   fi
   if [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 ) ]] && (( CR_SECOND_MATE_DOWN > 0 )) &&
-    ! second_mate_daemon_alive && ! { [[ -z "$sm_prev" ]] && second_mate_xo_already_down; }; then
+    (( other_mode == 0 )) && ! { [[ -z "$sm_prev" ]] && second_mate_xo_already_down; }; then
     local now_s since slept
     printf -v now_s '%(%s)T' -1
     since="$(second_mate_heartbeat_epoch)"

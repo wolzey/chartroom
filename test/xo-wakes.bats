@@ -133,7 +133,7 @@ sm_is() { # <state> [note...]
   first_round "$ino" # (so the next round has one before it to measure from)
   # The machine sleeps 10 s (the watch stops); the service last beat just before.
   kill -STOP "$w"
-  heartbeat 3
+  heartbeat 1
   sleep 10
   kill -CONT "$w"
   sleep 2
