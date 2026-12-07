@@ -27,10 +27,15 @@ card_id() { basename "$(card_file)" .json; }
 # The commander's answer, from a process outside this one's tree, as their own terminal is: a test
 # run by a chartroom worker would otherwise be (rightly) refused as that worker.
 as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
+  local o="$BATS_TEST_TMPDIR/commander.$$.$RANDOM" rc=1
+  mkfifo "$o.done"
+  ( ( set +e; "$CHARTROOM" "$@" >"$o.out" 2>&1; printf '%s\n' "$?" >"$o.rc"; : >"$o.done" ) 3>&- & )
+  cat "$o.done" >/dev/null
+  cat "$o.out"
+  rc="$(cat "$o.rc" 2>/dev/null || echo 1)"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+  rm -f "$o.out" "$o.rc" "$o.done"
+  return "$rc"
 }
 answer() { as_commander permit answer "$@"; }
 

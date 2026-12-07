@@ -98,11 +98,12 @@ if _sm_detect_worker_ancestor; then _SM_IN_WORKER=1; fi
 run_detached_cmd() {
   local o="$BATS_TEST_TMPDIR/det.$$.$RANDOM" rc=1
   mkfifo "$o.done"
-  ( ( "$@" >"$o.out" 2>"$o.err"; printf '%s\n' "$?" >"$o.rc"; : >"$o.done" ) 3>&- & )
+  ( ( set +e; "$@" >"$o.out" 2>"$o.err"; printf '%s\n' "$?" >"$o.rc"; : >"$o.done" ) 3>&- & )
   cat "$o.done" >/dev/null
   cat "$o.out"
   cat "$o.err" >&2
   rc="$(cat "$o.rc" 2>/dev/null || echo 1)"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
   rm -f "$o.out" "$o.err" "$o.rc" "$o.done"
   return "$rc"
 }
