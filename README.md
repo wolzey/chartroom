@@ -373,7 +373,10 @@ typed in twice:
   ask as an indented `↳` sub-line (not a second top-level item), while one whose owner has no open
   ask stays its own line; notes and pages are not on the list;
 - non-review tasks waiting on your word: a `decision`, a `blocked` or `failed` worker, finished
-  work in `review` (`ready`), and any `--breaking` report.
+  work in `review` (`ready`), and any `--breaking` report;
+- a posted card and proposed initiative stories, when the router has put them on the desk;
+- a permission card the router has put on the desk (the same card Needs me lists). It is not ticked
+  from the list: it clears when you answer it with `chartroom permit answer <p-id> once|always|deny`.
 
 ```bash
 chartroom todo                        # the list (--json for the views; --all with focus mode's held items)
@@ -393,16 +396,18 @@ chartroom todo drop i-7f3a            # gone cold, not wanted: ticked off, and t
 ☐ 21ba/reply-to-the-review  [shop] send: Reply to the review  5h
 ```
 
-- **Order.** Breaking first (a `[breaking]` or `[urgent]` mark, a `--breaking` report, or the word
-  urgent or asap), then by the earliest date in the text still ahead of the item (`2026-10-22`,
-  `not before 2026-10-19 06:00Z`; a date on or before the day the item was written, such as
-  `(asked 2026-10-17)`, is a record, not a due date), then oldest first.
+- **Order.** A live blocking permission card first (nearest expiry), then breaking (a `[breaking]`
+  or `[urgent]` mark, a `--breaking` report, or the word urgent or asap), then by the earliest date
+  in the text still ahead of the item (`2026-10-22`, `not before 2026-10-19 06:00Z`; a date on or
+  before the day the item was written, such as `(asked 2026-10-17)`, is a record, not a due date),
+  then oldest first. What has gone cold comes last. A permission card's command is not scanned for urgent or a due date.
 - **Ticking off.** `todo done` changes the record the item came from: it removes the inbox line
   (the section reads `- (none)` again once it is empty) or marks the artifact done (including a
   folded `↳` draft by its `<owner>/<slug>` ref). An inbox item's artifacts outlive its line, so a
   message to send promotes to its own line after its question is answered. A task is never ticked
   here: a decision, blocker or failure clears when the XO relays your answer, and finished work
-  when you accept (`chartroom accept`) or close it.
+  when you accept (`chartroom accept`) or close it. A permission card clears when you answer it
+  with `chartroom permit answer <p-id> once|always|deny`, not with `todo done`.
 - **Gone cold.** What was asked 14 days ago or more comes last, under a `gone cold` line, as the
   app's Needs me folds it. `todo keep <ref>` starts its age again (another 14 days on the
   list). `todo drop <ref>` tells the XO you dropped it. An inbox item (with its folded drafts) or

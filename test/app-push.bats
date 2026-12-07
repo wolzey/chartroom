@@ -262,6 +262,120 @@ PY
   [ "$out" = ok ]
 }
 
+@test "push hold: a desk item waits, a handed-over card goes at once, and below or FYI never goes" {
+  local now=1700000000 snap out
+  snap="$(jq -n --argjson now "$now" '
+    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
+     inbox: {waiting: [], approvals: [{date: "2026-01-02", text: "ok to ship the patch"}]},
+     artifacts: [{ref: "t-decide/note", owner_type: "task", owner: "t-decide", slug: "note", title: "Folded note",
+                  kind: "message", project: "shop", created: "2026-01-02T00:00:00Z", updated: "2026-01-02T00:00:00Z", path: "/x/note.md"}],
+     cards: [], answers: {}, tells: [], snoozes: {}, focus: null, requests: [], initiatives: [],
+     rows: [
+       {id: "t-decide", short_id: "t-decide", title: "Pick a cache", project: "shop", state: "decision",
+        live: "working", created: "2026-01-01T00:00:00Z", last: "decision: LRU or Redis?", last_at: "2026-01-02T00:00:00Z",
+        prs: [], files: [], has_report: false, breaking: false},
+       {id: "r-cold", short_id: "r-cold", title: "Cold review", project: "shop", state: "decision",
+        live: "working", review_of: "t-decide", created: "2026-01-01T00:00:00Z", last: "decision: allow?",
+        last_at: "2026-01-02T01:00:00Z", prs: [], breaking: false},
+       {id: "t-work", short_id: "t-work", title: "Indexing", project: "shop", state: "working", live: "working", prs: []},
+       {id: "t-ship", short_id: "t-ship", title: "Landed", project: "shop", kind: "ship", state: "review",
+        landed: true, breaking: false, has_open_ask: false, live: "working",
+        created: "2026-01-01T00:00:00Z", last: "done: merged to main, tests green",
+        last_at: "2026-01-02T02:00:00Z", prs: [], files: [], has_report: true}
+     ],
+     permits: [
+       {id: "p-c4c4", task: "t-work", created: "2026-01-02T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 900),
+        blocking: true, tool: "Bash", input: {command: "git status"}, desc: "Bash", cwd: "/w", why: "look",
+        rule: "commander:elsewhere", reason: "outside", pattern: "git status:*", state: "open",
+        escalated: {at: "2026-01-02T00:01:00Z", by: "xo", note: "yours"}},
+       {id: "p-2222", task: "t-work", created: "2026-01-02T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 900),
+        blocking: true, tool: "Bash", input: {command: "pwd"}, desc: "Bash", cwd: "/w", why: "where",
+        rule: "commander:elsewhere", reason: "outside", pattern: "pwd:*", state: "open"}
+     ]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
+  [ "$(jq -c '[.needs[] | .id] | sort' <<<"$snap")" = '["p-c4c4","t-decide"]' ]
+  [ "$(jq -c '[.fyi[] | select(.id == "t-ship") | [.route, .rule]]' <<<"$snap")" = '[["fyi","A13"]]' ]
+  [ "$(jq -c '[.holding[] | .id]' <<<"$snap")" = '["p-2222"]' ]
+  [ "$(jq -r '.needs[] | select(.id == "t-decide") | .route' <<<"$snap")" = desk ]
+  [ "$(jq -r '.needs[] | select(.id == "p-c4c4") | .route' <<<"$snap")" = desk ]
+  [ "$(jq -r '.holding[0].route' <<<"$snap")" = below ]
+  [ "$(jq '[.needs[] | select(.id == "r-cold" or .id == "t-decide/note")] | length' <<<"$snap")" -eq 0 ]
+  printf '%s\n' "$snap" >"$BATS_TEST_TMPDIR/routed.json"
+  out="$(python3 - "$REPO_ROOT/lib/app" "$BATS_TEST_TMPDIR/routed.json" "$now" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import server
+snap = json.load(open(sys.argv[2]))
+now = float(sys.argv[3])
+
+class Home:
+    def __init__(self):
+        self.snapshot = {"needs": [], "holding": []}
+        self.read_from = 0
+
+class Hub:
+    def __init__(self, home):
+        self.order = ["acme"]
+        self.homes = {"acme": home}
+        self.refreshed = []
+    def refresh(self, name):
+        self.refreshed.append(name)
+
+class Fleet:
+    def __init__(self):
+        self.value = {"needs": []}
+
+home, fleet = Home(), Fleet()
+hub = Hub(home)
+p = server.Pusher.__new__(server.Pusher)
+p.hold = 120
+p.hub, p.fleet = hub, fleet
+p.first, p.pushed, p.cur = {}, {}, {}
+p.asked = {}
+p.subs = [{"endpoint": "https://push.example/x"}]
+p.seen, p.ready = set(), set()
+p.sent = 0
+sent = []
+p.send = lambda payload, only=None, count=True: sent.append(payload["tag"]) or ["https://push.example/x"]
+
+p.step(now)
+assert sent == [], sent
+assert p.ready == {"acme", "fleet"}, p.ready
+
+leaks = [
+    {"id": "fyi-1", "route": "fyi", "type": "task", "kind": "decide", "title": "Shipped", "held": False},
+    {"id": "below-1", "route": "below", "type": "task", "kind": "decide", "title": "Cold", "held": False},
+    {"id": "fold-1", "route": "fold", "type": "artifact", "kind": "message", "title": "Draft", "held": False},
+]
+fleet.value = {"needs": [{"id": "login-desk-gh", "kind": "login", "group": "unblock", "title": "Sign in", "held": False}]}
+home.snapshot = {"needs": list(snap["needs"]) + leaks, "holding": list(snap["holding"])}
+p.step(now)
+assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
+
+p.step(now + 119)
+assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
+assert "acme:p-2222" in p.first
+
+home.snapshot = {"needs": list(snap["needs"]) + leaks, "holding": []}
+p.step(now + 120)
+assert "acme:p-2222" not in p.first
+assert "acme:t-decide" in p.first
+assert hub.refreshed == ["acme"], hub.refreshed
+assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
+
+home.read_from = now + 120
+p.step(now + 121)
+assert sorted(sent) == ["acme:p-c4c4", "acme:t-decide", "fleet:login-desk-gh"], sent
+banned = ("fyi-1", "below-1", "fold-1", "p-2222", "r-cold", "t-decide/note", "t-ship")
+for tag in sent:
+    for b in banned:
+        if b in tag:
+            raise SystemExit("pushed " + tag)
+print("ok")
+PY
+)"
+  [ "$out" = ok ]
+}
+
 @test "the push waits until the snapshot lists a card, so the hold is not applied twice" {
   out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
 import sys
