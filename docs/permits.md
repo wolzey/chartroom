@@ -536,9 +536,11 @@ All the rules live in one file. **First match wins:**
   `credential.helper`, `gpg.program` and `include.path` are of the same kind. So a key given
   before the subcommand by `-c <key>=<value>` or `--config-env <key>=<var>` cards, unless it is
   inert: `user.*`, `color.*`, `advice.*`, `core.quotePath` and `init.defaultBranch` (in any
-  case, as git reads them). `git -c color.ui=always log` stays local, and a command other than a
-  read that is given an inert key (`git -c user.name=x commit`) cards `commander:unlisted`, as
-  before. `--config-env` is never local, even with an inert key. This holds
+  case, as git reads them). An inert key keeps a command where it was: `git -c user.name=x
+  commit` cards `commander:unlisted`, as before. A read given any `-c`, even an inert key
+  (`git -c color.ui=always log`), or a `GIT_` variable, cards `commander:elsewhere` under the
+  read-only tools' flag check, as a flag that runs a program. `--config-env` is never local,
+  even with an inert key. This holds
   wherever git runs: past a wrapper, from a runner or launcher (`pnpm git ...`,
   `npx git ...`, `uv run git ...`), and for `hub`. The same goes for git config set by the
   environment on the line: `GIT_CONFIG_PARAMETERS`, the `GIT_CONFIG_COUNT`,

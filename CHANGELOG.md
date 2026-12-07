@@ -287,7 +287,8 @@ are stable from 0.1.0.
     `select` loop's variable, which `set -a` exports (`set -a; for GIT_CONFIG_PARAMETERS in ...; do git status; done`),
     a nameref or `${NAME:=...}`. A variable whose name is an expansion (`V=GIT_CONFIG_PARAMETERS=...; export $V`,
     `read "$N"`, `printf -v "$N"`, `${!N:=...}`, zsh's `${(P)N::=...}`) may be any of them, or `GIT_DIR`: it cards, and
-    a line with one, or with a loop over `GIT_DIR`, gets no push-branch grant. `git -c color.ui=always log` still runs. Lines that carded
+    a line with one, or with a loop over `GIT_DIR`, gets no push-branch grant. An inert key keeps a command where it was
+    (`git -c user.name=x commit` is `unlisted`, as before); a read given any `-c` cards under the read-only tools' flag check. Lines that carded
     before and now card under another rule: `git -c alias.p='!...' p`, `git --config-env core.pager=X log` and
     `export GIT_CONFIG_GLOBAL=... && git push` (`elsewhere`, where they were `unlisted` or `outward`), and
     `git -c remote.origin.pushurl=/x push origin <branch>` (`elsewhere`, still with no grant).

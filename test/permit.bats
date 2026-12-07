@@ -4532,18 +4532,23 @@ permission|[]|allow local:bash|printf -- '-v\n'
 pre-tool|[]|none none|printf -- '-v\n'
 permission|[]|allow local:bash|printf -v x -- '%s' y
 permission|[]|card commander:elsewhere|printf -v "$N" -- '%s' y
-# inert keys still only read; a key told a commit is not local, as before
-permission|[]|allow local:bash|git -c color.ui=always log
-pre-tool|[]|none none|git -c color.ui=always log
-permission|[]|allow local:bash|git -c Color.UI=always log
-permission|[]|allow local:bash|git -c core.quotePath=false status
-permission|[]|allow local:bash|git -c init.defaultBranch=main status
-permission|[]|allow local:bash|git -c advice.detachedHead=false log
-permission|[]|allow local:bash|git -c user.name=x -c user.email=y log
-permission|[]|allow local:bash|GIT_CONFIG_NOSYSTEM=1 git log
+# an inert key keeps a command where it was: a key told a commit is unlisted, as before, not
+# elsewhere. A read told any -c, inert or not, or a GIT_ variable, cards under the read-only
+# tools' flag check, as a flag that runs a program (GIT_PAGER=cat is exempt there)
+permission|[]|card commander:unlisted|git -c user.name=x commit -m y
+permission|[]|card commander:unlisted|git -c color.ui=always commit -m y
+permission|[]|card commander:elsewhere|git -c core.fsmonitor=x commit -m y
+permission|[]|card commander:elsewhere|git -c color.ui=always log
+pre-tool|[]|card commander:elsewhere|git -c color.ui=always log
+permission|[]|card commander:elsewhere|git -c Color.UI=always log
+permission|[]|card commander:elsewhere|git -c core.quotePath=false status
+permission|[]|card commander:elsewhere|git -c init.defaultBranch=main status
+permission|[]|card commander:elsewhere|git -c advice.detachedHead=false log
+permission|[]|card commander:elsewhere|git -c user.name=x -c user.email=y log
+permission|[]|card commander:elsewhere|GIT_CONFIG_NOSYSTEM=1 git log
+permission|[]|allow local:bash|GIT_PAGER=cat git log
 permission|[]|allow local:bash|echo $GIT_CONFIG_PARAMETERS
 permission|[]|allow local:bash|git status
-permission|[]|card commander:unlisted|git -c user.name=x commit -m y
 permission|[]|card commander:unlisted|git --config-env color.ui=X log
 # npm stage publish|approve|reject and npm trust <provider>|revoke publish or change the registry
 # (npm 11), past npm's options and by a prefix of stage or trust; their list, view and download read
@@ -4743,7 +4748,7 @@ EOF
   [ "$bad" -eq 0 ]
 }
 
-@test "hooks: git told a program by config or the environment, npm's staged publishing and a -p package ask or card; inert keys and trust list are allowed" {
+@test "hooks: git told a program by config or the environment, npm's staged publishing and a -p package ask or card; git status, trust list and a listed -p package are allowed" {
   task_with_worktree --backend command --command "$STUB {id}" --grant push-branch
   local c out
   for c in "git -c diff.external='git push --force origin main' diff" "git -c core.fsmonitor=./hook.sh status" \
@@ -4758,7 +4763,7 @@ EOF
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; false; }
   done
-  for c in "git -c color.ui=always log" "npm trust list" "npx -p eslint eslint ."; do
+  for c in "git status" "npm trust list" "npx -p eslint eslint ."; do
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; false; }
   done
