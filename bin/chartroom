@@ -2122,18 +2122,22 @@ ESC_OUT=""
 # A held-back repeat takes the place of the open escalations it repeats (the same task, reason and
 # words, wake_norm, listed before it): those are acked, so one stays open per state and the count
 # does not climb with each repeat. The repeat itself stays open, never acked, so a round that is
-# never committed still leaves the state for the next one to give.
+# never committed still leaves the state for the next one to give. Another state of the task's
+# listed before it is left as it is: never a reason for the watch to fail.
 escalation_supersede() { # <es-id> <task> <reason> <summary>
   local norm rows oid osum
   norm="$(wake_norm "$4")"
   rows="$(escalations_json 2>/dev/null)" || return 0
-  while IFS=$'\t' read -r oid osum; do
-    [[ -n "$oid" && "$(wake_norm "$osum")" == "$norm" ]] && watch_ack_escalation "$oid"
+  # (each "<id>\x1f<summary>" raw, its control characters made spaces as the watch's rows make them
+  # (lib/relay.sh watch_mailbox), so a backslash compares as the backslash it is)
+  while IFS=$'\x1f' read -r oid osum; do
+    if [[ -n "$oid" && "$(wake_norm "$osum")" == "$norm" ]]; then watch_ack_escalation "$oid"; fi
   done < <(jq -r --arg id "$1" --arg t "$2" --arg r "$3" '
     (map(.id) | index($id)) as $i
     | if $i == null then empty else .[:$i][] end
     | select(.task == $t and .reason == $r)
-    | [.id, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows" 2>/dev/null)
+    | .id + "\u001f" + (.summary | gsub("[[:cntrl:]]+"; " "))' <<<"$rows" 2>/dev/null)
+  return 0
 }
 escalation_lines() { # [fresh]
   local id task reason at summary line
@@ -2468,7 +2472,7 @@ watch_sm_rescan_permits() {
 # brings no [second-mate back]; and `since=<epoch>`, when this cursor first found the service gone
 # with no heartbeat to date that by.
 # A service gone or stale keeps the stream filtered (the state stays up) until it has been so for
-# CHARTROOM_SECOND_MATE_DOWN_SECONDS, the machine's sleep not counted (second_mate_last_sleep): one
+# CHARTROOM_SECOND_MATE_DOWN_SECONDS, the machine's sleep not counted (second_mate_slept): one
 # back within that picks up from its committed cursor, and the XO never hears of it. A daemon
 # alive in another mode is not gone, and drops the filter at once.
 watch_sm_check() {
@@ -2497,17 +2501,17 @@ watch_sm_check() {
   fi
   if [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 ) ]] && (( CR_SECOND_MATE_DOWN > 0 )) &&
     ! second_mate_daemon_alive && ! { [[ -z "$sm_prev" ]] && second_mate_xo_already_down; }; then
-    local now_s since sl wk slept=0
+    local now_s since slept
     printf -v now_s '%(%s)T' -1
     since="$(second_mate_heartbeat_epoch)"
     if [[ -z "$since" ]]; then
       [[ "${WATCH_SM_SINCE:-0}" -gt 0 ]] || WATCH_SM_SINCE=$now_s
       since=$WATCH_SM_SINCE
     fi
-    # (only the time the machine was asleep is not counted: the last sleep's length, when it began
-    # after the service was last heard from; a wake alone restarts nothing)
-    read -r sl wk <<<"$(second_mate_last_sleep)"
-    (( sl >= since && wk > sl && wk <= now_s )) && slept=$((wk - sl))
+    # (only the time the machine was asleep is not counted: every known sleep that began after the
+    # service was last heard from; a wake alone restarts nothing)
+    slept="$(second_mate_slept "$since" "$now_s")"
+    [[ "$slept" =~ ^[0-9]+$ ]] || slept=0
     if (( now_s - since - slept < CR_SECOND_MATE_DOWN )); then
       WATCH_FILTERED=1; WATCH_PROBES=0; WATCH_SM_STATE="up"
       return 0
@@ -2661,7 +2665,7 @@ cmd_watch() {
     if [[ "$WATCH_ROLE" == first-mate ]]; then
       clock_ms
       if (( WATCH_TOP > 0 && NOW_MS - WATCH_TOP > WATCH_ASKED + CR_SECOND_MATE_STALE * 1000 )); then
-        printf '%s %s\n' "$(( (WATCH_TOP + WATCH_ASKED) / 1000 ))" "$((NOW_MS / 1000))" >"$(second_mate_woke_file)"
+        second_mate_note_sleep "$(( (WATCH_TOP + WATCH_ASKED) / 1000 ))" "$((NOW_MS / 1000))"
       fi
       WATCH_TOP=$NOW_MS
     fi

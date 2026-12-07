@@ -182,22 +182,50 @@ second_mate_heartbeat_epoch() {
   return 0
 }
 
-# This machine's last sleep, as "<fell asleep> <woke>" epoch seconds ("0 0": none known): the
-# kernel's (macOS kern.sleeptime and kern.waketime), or a clock jump a watch saw across its own
-# wait (bin/chartroom cmd_watch: $CR_HOME/.watch-woke-at holds the same two), whichever woke last.
-# A wake with no sleep time before it has no length: a dark wake every minute or so (a Mac on a
-# USB-C event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
-second_mate_last_sleep() {
-  local s=0 w=0 k a b
+# The machine's known sleeps: $CR_HOME/.watch-woke-at holds a "<fell asleep> <woke>" line (epoch
+# seconds) for each sleep a watch learned of: the kernel's last (macOS kern.sleeptime and
+# kern.waketime) each time a watch read it, and each clock jump a watch saw across its own wait
+# (bin/chartroom cmd_watch). The kernel keeps only its last sleep, and a Mac that dark-wakes
+# every minute or so replaces a long sleep with one of a second or two within seconds: the record
+# keeps both. (Bounded: the newest 100, once past 200.)
+second_mate_note_sleep() { # <fell asleep> <woke>
+  local f n
+  [[ "$1" =~ ^[0-9]{1,12}$ && "$2" =~ ^[0-9]{1,12}$ ]] || return 0
+  (( 10#$2 > 10#$1 )) || return 0
+  f="$(second_mate_woke_file)"
+  if [[ -f "$f" ]] && grep -qxF -- "$((10#$1)) $((10#$2))" "$f" 2>/dev/null; then return 0; fi
+  printf '%s %s\n' "$((10#$1))" "$((10#$2))" >>"$f" 2>/dev/null || return 0
+  n="$(wc -l <"$f" 2>/dev/null || echo 0)"
+  if (( n > 200 )); then
+    if tail -n 100 "$f" >"$f.$$" 2>/dev/null; then mv -f -- "$f.$$" "$f" 2>/dev/null || rm -f -- "$f.$$"; fi
+  fi
+  return 0
+}
+# How long the machine slept from <since> to <now> (epoch seconds), by what is known of it: every
+# known sleep that began at or after <since> and ended by <now>, overlaps counted once. A wake
+# with no sleep time before it has no length: a dark wake every minute or so (a Mac on a USB-C
+# event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
+second_mate_slept() { # <since> <now>
+  local s=0 w=0 k f
   k="$(sysctl -n kern.waketime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
   k="$(sysctl -n kern.sleeptime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && s="${BASH_REMATCH[1]}"
-  (( s > 0 && s <= w )) || s=$w
-  k="$(second_mate_woke_file)"
-  if [[ -s "$k" ]] && read -r a b _ <"$k" && [[ "$a" =~ ^[0-9]{1,12}$ && "$b" =~ ^[0-9]{1,12}$ ]] &&
-    (( 10#$b > w && 10#$a <= 10#$b )); then
-    s=$((10#$a)) w=$((10#$b))
-  fi
-  printf '%s %s' "$s" "$w"
+  if (( s > 0 && w > s )); then second_mate_note_sleep "$s" "$w"; fi
+  f="$(second_mate_woke_file)"
+  if [[ ! -s "$f" ]]; then printf 0; return 0; fi
+  awk -v since="$1" -v now="$2" '
+    NF >= 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $1 + 0 >= since + 0 && $2 + 0 > $1 + 0 && $2 + 0 <= now + 0 {
+      n++; a[n] = $1 + 0; b[n] = $2 + 0
+      for (i = n; i > 1 && a[i - 1] > a[i]; i--) { t = a[i]; a[i] = a[i - 1]; a[i - 1] = t; t = b[i]; b[i] = b[i - 1]; b[i - 1] = t }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (i > 1 && a[i] <= e) { if (b[i] > e) e = b[i]; continue }
+        if (i > 1) sum += e - st
+        st = a[i]; e = b[i]
+      }
+      if (n) sum += e - st
+      print sum + 0
+    }' "$f" 2>/dev/null || printf 0
 }
 
 # ---------------------------------------------------------------- escalations (es-xxxx)

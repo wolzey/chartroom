@@ -251,10 +251,12 @@ are stable from 0.1.0.
     committed cursor, so a restart wakes no one. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
     filter at once.
-  - The time the machine slept is not counted toward a down: the last sleep's length (macOS
-    `kern.sleeptime` to `kern.waketime`, or a clock jump the watch saw across its own wait), when it
-    began after the service was last heard from. A wake alone restarts nothing, so a Mac that
-    dark-wakes every minute after a second or two asleep still gives one down for a dead service.
+  - The time the machine slept is not counted toward a down: every known sleep that began after
+    the service was last heard from (macOS `kern.sleeptime` to `kern.waketime`, each time a watch
+    reads them, or a clock jump a watch saw across its own wait, kept in `.watch-woke-at`), overlaps
+    once. A wake alone restarts nothing, so a Mac that dark-wakes every minute after a second or two
+    asleep still gives one down for a dead service, and a two-second sleep after a long one does
+    not take the long one's allowance away.
   - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
     this, and the grace's start, on its own `@sm` line, so a client home's XO is told what it saw.
   - The fall-back stream no longer replays what a full-stream XO read in an earlier outage with no
