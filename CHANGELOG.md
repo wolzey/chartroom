@@ -267,13 +267,17 @@ are stable from 0.1.0.
     times, durations and ages, and a prompt or a usage stop exactly, so a new prompt or a usage
     stop resetting at another hour is news; a
     state the second mate logged from a probe (`note: probe:`) matches its note, and probe lines and
-    the second mate's own nudges and card answers are not news; a held-back escalation is skipped and stays
-    open, never acked. Worker reports, turn ends, hc's own error wake, cards, escalations of a
+    the second mate's own nudges (with a Claude worker's echo of a delivered one) and card answers
+    are not news; a held-back escalation is skipped, never acked, and takes the place of the open
+    ones it repeats, which are acked, so one stays open per state. Worker reports, turn ends, hc's own error wake, cards, escalations of a
     card, decision, review or verified done, breaking lines, the commander's words and relays are
     never held back; an agent's error the second mate escalates is `blocked`, and held back like
     any other. The record is kept in the watch's cursor (`@said:` lines), so it commits with it:
     a client home's gate round never acked gives the same wakes again, and each cursor has its own.
-  - An escalation of an agent's error for a task since resumed or finished is acked, not given.
+  - An escalation that is only an agent's error (the second mate's fail-safe escalation of hc's
+    error wake alone, reason `blocked`) for a task since resumed or finished is acked, not given.
+    One that carries a worker's decision, blocked report or question is always given, and a steer
+    counts as resuming only once the agent took it.
   - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a
     resume after sleep, a flap) or one that changes nothing for the commander ends the turn with no
     text, and the XO never repeats a status or a pending question it has already given.

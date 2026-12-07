@@ -58,6 +58,7 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
+open_es() { cr second-mate escalations --json | jq -c --arg t "$1" --arg r "$2" '[.[] | select(.task == $t and .reason == $r) | .id]'; } # <task> <reason>
 # The second mate's state as a cursor holds it: its whole @sm line (watch_sm_line).
 sm_is() { # <state> [note...]
   local want="@sm" a; for a in "$@"; do want+=$'\t'"$a"; done
@@ -381,19 +382,29 @@ sm_is() { # <state> [note...]
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate $es1]")" -eq 1 ]
-  # The same state again, the minutes moved on: not given again. Skipped, never acked: it stays open.
+  # The same state again, the minutes moved on: not given again. Skipped, never acked: it stays
+  # open, and takes the place of the one it repeats, so one stays open for the state.
   es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min; the worker carries on when it is back")"
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
   [ "$(count "$es2")" -eq 0 ]
-  [ "$(cr second-mate escalations --json | jq --arg e "$es2" '[.[] | select(.id == $e)] | length')" -eq 1 ]
-  # The second mate's own nudge and card answer in between (as cmd_steer and permit answer log
-  # them) change nothing: the same state again is still held back.
-  printf '%s steered: [second-mate] are you still waiting on the build machine?\n%s permit: allowed p-ab12cd34 once by second-mate (via second-mate, ruling r-1): Bash \"ls /srv/x\"\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  [ "$(open_es "$id" stuck)" = "[\"$es2\"]" ]
+  # The second mate's own nudge, delivered (a Claude worker's hook echoes it as a prompt received,
+  # and the turn it starts ends), and its card answer in between change nothing: the same state
+  # again is still held back.
+  local t; t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s steered: [second-mate] are you still waiting on the build machine?\n%s agent: prompt-received sig=5a1d0e77 len=45\n%s agent: turn-ended\n%s permit: allowed p-ab12cd34 once by second-mate (via second-mate, ruling r-1): Bash \"ls /srv/x\"\n' \
+    "$t" "$t" "$t" "$t" >>"$(log_of "$id")"
   es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 25 min; the worker carries on when it is back")"
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
+  [ "$(open_es "$id" stuck)" = "[\"$es2\"]" ]
+  # A prompt the worker takes after that turn is its own: news.
+  printf '%s agent: prompt-received sig=0b5e11aa len=12\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 27 min; the worker carries on when it is back")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $es2]")" -eq 1 ]
   # Something new (the worker reported): the same words are news again.
   cr event "$id" progress "back on the remote machine" >/dev/null
   es3="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 31 min; the worker carries on when it is back")"
@@ -486,7 +497,7 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   [ ! -e "$CHARTROOM_HOME/.watch-said" ]
 }
 
-@test "a stuck escalation from a gate round never acked is given again and stays open; once acked, the repeat is skipped, not acked" {
+@test "a stuck escalation from a gate round never acked is given again and stays open; once acked, the repeat is skipped and takes its place" {
   fake_second_mate; heartbeat 0
   local id es es2; id="$(quiet_task)"
   run cr watch --once --timeout 1
@@ -502,7 +513,19 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   es2="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 19 min")"
   gate_round c3
   [ "$status" -eq 124 ]
-  [ "$(cr second-mate escalations --json | jq -c '[.[].id] | sort')" = "$(jq -cn --arg a "$es" --arg b "$es2" '[$a, $b] | sort')" ]
+  [ "$(open_es "$id" stuck)" = "[\"$es2\"]" ]
+  # A round that gives one and holds back its repeat (acking the first), its link dropped before
+  # the ack: the repeat, still open, is given by the next round.
+  local id2 e1 e2; id2="$(quiet_task)"
+  e1="$(escalate --task "$id2" --reason stuck --summary "the test machine has not been heard from for 3 min")"
+  e2="$(escalate --task "$id2" --reason stuck --summary "the test machine has not been heard from for 5 min")"
+  gate_round c4
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  [ "$(count "$e2")" -eq 0 ]
+  [ "$(open_es "$id2" stuck)" = "[\"$e2\"]" ]
+  gate_round c5
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $e2]")" -eq 1 ]
 }
 
 @test "a down given in a gate round never acked is given again; once acked, it is not" {
@@ -541,12 +564,40 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   run cr watch --once --timeout 2
   [ "$(count "$esa")" -eq 0 ]
   [ "$(count "[second-mate $esb]")" -eq 1 ]
-  # b resumed (the XO steered it) after the escalation: a replay of it is stale too.
+  # A steer logged but not taken (refused at a dialog, or never confirmed) resumed nothing: b's
+  # escalation is still given.
   sleep 1
-  printf '%s steered: (by xo) the API is back; carry on\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$b")"
+  printf '%s steered: [second-mate] are you still there?\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$b")"
+  rm -f "$CHARTROOM_HOME/.watch-cursor"
+  run cr watch --once --timeout 2
+  [ "$(count "[second-mate $esb]")" -eq 1 ]
+  # b resumed: the XO's steer, taken (its prompt received): a replay of it is stale too.
+  printf '%s steered: (by xo) the API is back; carry on\n%s agent: prompt-received sig=77aa0c12 len=31\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$b")"
   rm -f "$CHARTROOM_HOME/.watch-cursor"
   run cr watch --once --timeout 2
   [ "$(count "$esb")" -eq 0 ]
+}
+
+@test "an escalation that carries a worker's question, or an error only, is never acked as stale noise" {
+  fake_second_mate; heartbeat 0
+  local d e esd ese
+  d="$(quiet_task)"; e="$(quiet_task)"
+  run cr watch --once --timeout 1
+  # A batch the second mate could not handle: a worker's decision and hc's error, in one escalation
+  # (its real shape: each item tagged with its kind). The worker then waits on the answer.
+  esd="$(escalate --task "$d" --reason decision --summary "Auto-escalated (decision, failed): handler died — [decision] ship the migration tonight or wait for the DBA?; [failed] hc: agent reported an error; read its screen (chartroom peek $d)")"
+  # The same batch as a blocked one (a worker's blocked report and the error).
+  ese="$(escalate --task "$e" --reason blocked --summary "Auto-escalated (blocked, failed): handler died — [blocked] the staging database refuses my login; [failed] hc: agent reported an error; read its screen (chartroom peek $e)")"
+  sleep 1
+  cr event "$d" waiting "the XO's answer until 2099-01-01T00:00:00Z" >/dev/null
+  cr event "$e" progress "trying the read replica meanwhile" >/dev/null
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $esd]")" -eq 1 ]
+  [ "$(count "[second-mate $ese]")" -eq 1 ]
+  [ "$(open_es "$d" decision)" = "[\"$esd\"]" ]
+  [ "$(open_es "$e" blocked)" = "[\"$ese\"]" ]
 }
 
 @test "an always answer on the brief's fixed script line covers every later run, whatever the script holds" {

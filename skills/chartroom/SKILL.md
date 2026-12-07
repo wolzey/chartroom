@@ -271,9 +271,10 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 - The watch gives a state once: a stall, a lost worker, a machine not heard from, a prompt or a
   usage-limit stop, or a `stuck`/`blocked` escalation (an agent's error the second mate escalates
   is `blocked`), that matches what it last gave for that task with nothing new since, is not
-  given again; one held back stays open in `second-mate escalations` until acked. A turn ended
+  given again; one held back stays open in `second-mate escalations`, in place of the one it
+  repeats, until acked. A turn ended
   without a report and hc's own error wake are events, always given. A stale escalation of an
-  agent's error is acked unseen (docs/second-mate.md, Quiet wakes). So a repeat that does reach
+  agent's error, and nothing else, is acked unseen (docs/second-mate.md, Quiet wakes). So a repeat that does reach
   you carries something new.
 
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
