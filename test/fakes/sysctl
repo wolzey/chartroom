@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
 # fake sysctl: `sysctl -n <key>` prints $FAKE_NODE_DIR/sysctl/<key>; any other key (or no
 # $FAKE_NODE_DIR) is unknown, as on a machine without it.
-[[ "${1:-}" == -n && -n "${FAKE_NODE_DIR:-}" && -f "$FAKE_NODE_DIR/sysctl/${2:-}" ]] || { echo "sysctl: unknown oid '${2:-}'" >&2; exit 1; }
-cat "$FAKE_NODE_DIR/sysctl/$2"
+# A file $FAKE_NODE_DIR/sysctl/wake-every holding "<period> <most>" stands for a machine that wakes
+# every <period> seconds after a sleep of 1 to <most> seconds (a Mac's dark wakes): kern.waketime
+# and kern.sleeptime then follow the clock.
+d="${FAKE_NODE_DIR:-}/sysctl"
+if [[ "${1:-}" == -n && -n "${FAKE_NODE_DIR:-}" && -f "$d/wake-every" && "${2:-}" =~ ^kern\.(wake|sleep)time$ ]]; then
+  read -r p m <"$d/wake-every"
+  now="$(date +%s)"; t=$(( now - now % p ))
+  [[ "$2" == kern.sleeptime ]] && t=$(( t - 1 - (t / p) % m ))
+  echo "{ sec = $t, usec = 0 } Mon Dec  7 00:00:00 2026"
+  exit 0
+fi
+[[ "${1:-}" == -n && -n "${FAKE_NODE_DIR:-}" && -f "$d/${2:-}" ]] || { echo "sysctl: unknown oid '${2:-}'" >&2; exit 1; }
+cat "$d/$2"

@@ -13,9 +13,10 @@
 #   - Writes escalations (`es-xxxx`) to the home's mailbox so the First Mate wakes immediately
 #     (including client homes over brain_watch1 and SQLite store homes).
 #   - Heartbeats every CHARTROOM_SECOND_MATE_HEARTBEAT (15 s) to second-mate/heartbeat.json; if
-#     it stops or goes stale (>45 s), the XO's watch detects [second-mate down], rewinds its
-#     cursor to .watch-cursor.second-mate.committed, rescans open permits, and falls back to the
-#     full stream with zero silent drops.
+#     it stays stopped or stale (>45 s) for CHARTROOM_SECOND_MATE_DOWN_SECONDS (300), sleep not
+#     counted, the XO's watch wakes with [second-mate down], rewinds its cursor to
+#     .watch-cursor.second-mate.committed, rescans open permits, and falls back to the full stream
+#     with zero silent drops.
 
 second_mate_dir() { printf '%s/second-mate' "$CR_HOME"; }
 second_mate_heartbeat_file() { printf '%s/heartbeat.json' "$(second_mate_dir)"; }
@@ -27,6 +28,9 @@ second_mate_logfile() { printf '%s/service.log' "$(second_mate_dir)"; }
 second_mate_cursor_file() { printf '%s/.watch-cursor.second-mate' "$CR_HOME"; }
 second_mate_committed_file() { printf '%s/.watch-cursor.second-mate.committed' "$CR_HOME"; }
 second_mate_sm_state_file() { printf '%s/.watch-sm-state' "$CR_HOME"; }
+# When this machine last woke from sleep, as a first-mate watch saw it across its own wait
+# (bin/chartroom cmd_watch): a fact of the machine, the same for every cursor of the home.
+second_mate_woke_file() { printf '%s/.watch-woke-at' "$CR_HOME"; }
 second_mate_state_file() { printf '%s/second-mate-state.json' "$(tdir "$1")"; }
 second_mate_memory_file() { printf '%s/second-mate.md' "$(tdir "$1")"; }
 
@@ -318,6 +322,66 @@ second_mate_heartbeat_age() {
   else printf '%dh%dm' $((age / 3600)) $((age % 3600 / 60)); fi
 }
 
+second_mate_heartbeat_epoch() {
+  local f e; f="$(second_mate_heartbeat_file)"
+  [[ -s "$f" ]] || return 0
+  e="$(jq -r '.epoch // empty' "$f" 2>/dev/null || true)"
+  [[ "$e" =~ ^[0-9]+$ ]] && printf '%s' "$e"
+  return 0
+}
+
+# The machine's known sleeps: $CR_HOME/.watch-woke-at holds a "<fell asleep> <woke>" line (epoch
+# seconds) for each sleep a watch learned of: the kernel's last (macOS kern.sleeptime and
+# kern.waketime) each time a watch read it, and each clock jump a watch saw across its own wait
+# (bin/chartroom cmd_watch). The kernel keeps only its last sleep, and a Mac that dark-wakes
+# every minute or so replaces a long sleep with one of a second or two within seconds: the record
+# keeps both. (Bounded: the newest 100, once past 200.)
+second_mate_note_sleep() { # <fell asleep> <woke>
+  local f n
+  [[ "$1" =~ ^[0-9]{1,12}$ && "$2" =~ ^[0-9]{1,12}$ ]] || return 0
+  (( 10#$2 > 10#$1 )) || return 0
+  f="$(second_mate_woke_file)"
+  if [[ -f "$f" ]] && grep -qxF -- "$((10#$1)) $((10#$2))" "$f" 2>/dev/null; then return 0; fi
+  printf '%s %s\n' "$((10#$1))" "$((10#$2))" >>"$f" 2>/dev/null || return 0
+  n="$(wc -l <"$f" 2>/dev/null || echo 0)"
+  if (( n > 200 )); then
+    if tail -n 100 "$f" >"$f.$$" 2>/dev/null; then mv -f -- "$f.$$" "$f" 2>/dev/null || rm -f -- "$f.$$"; fi
+  fi
+  return 0
+}
+# How long the machine slept from <since> to <now> (epoch seconds), by what is known of it: the
+# part of every known sleep (the record, and <more>: "<fell asleep> <woke>" lines the caller
+# measured itself) that falls between the two, overlaps counted once. (A clock jump's start is an
+# estimate, so one may begin a little before the heartbeat it follows: its part after counts.) A
+# wake with no sleep time before it has no length: a dark wake every minute or so (a Mac on a
+# USB-C event, say) moves the wake time on and on, but each sleep before it lasts a second or two.
+second_mate_slept() { # <since> <now> [more]
+  local s=0 w=0 k f
+  k="$(sysctl -n kern.waketime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && w="${BASH_REMATCH[1]}"
+  k="$(sysctl -n kern.sleeptime 2>/dev/null || true)"; [[ "$k" =~ sec\ =\ ([0-9]+) ]] && s="${BASH_REMATCH[1]}"
+  if (( s > 0 && w > s )); then second_mate_note_sleep "$s" "$w"; fi
+  f="$(second_mate_woke_file)"
+  [[ -f "$f" ]] || f=/dev/null
+  { cat -- "$f" 2>/dev/null || true; printf '%s\n' "${3:-}"; } | awk -v since="$1" -v now="$2" '
+    NF >= 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      x = $1 + 0; y = $2 + 0
+      if (x < since + 0) x = since + 0
+      if (y > now + 0) y = now + 0
+      if (y <= x) next
+      n++; a[n] = x; b[n] = y
+      for (i = n; i > 1 && a[i - 1] > a[i]; i--) { t = a[i]; a[i] = a[i - 1]; a[i - 1] = t; t = b[i]; b[i] = b[i - 1]; b[i - 1] = t }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (i > 1 && a[i] <= e) { if (b[i] > e) e = b[i]; continue }
+        if (i > 1) sum += e - st
+        st = a[i]; e = b[i]
+      }
+      if (n) sum += e - st
+      print sum + 0
+    }' 2>/dev/null || printf 0
+}
+
 # ---------------------------------------------------------------- escalations (es-xxxx)
 
 escalations_json() { # [--all]
@@ -326,13 +390,13 @@ escalations_json() { # [--all]
   lines="$(mailbox_lines)" || exit 1
   jq -R -s -c --argjson all "$all" --arg re "$CR_ESCALATION_ID_RE" <<<"$lines" '
     [split("\n")[] | fromjson? | select(type == "object" and (.id | type) == "string")] as $recs
-    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: (.at // "")}) | from_entries) as $acks
+    | ([$recs[] | select(.kind == "ack")] | map({key: .id, value: {at: (.at // ""), by: (.by // null)}}) | from_entries) as $acks
     | [$recs[] | select(.kind == "escalation" and (.id | test($re)) and (.summary | type) == "string")
        | {id, at: (.at // null), task: (.task // null), project: (.project // null),
           reason: (.reason // "decision"), ref: (.ref // null), breaking: (.breaking == true),
           summary: (.summary | gsub("(?![\\n\\t])[[:cntrl:]]"; "")),
           recommended: (.recommended // null),
-          acked: ($acks[.id] != null), acked_at: ($acks[.id] // null)}
+          acked: ($acks[.id] != null), acked_at: ($acks[.id].at // null), acked_by: ($acks[.id].by // null)}
        | select($all or (.acked | not))]
     | sort_by(.at // "")'
 }
@@ -343,18 +407,23 @@ watch_unread_escalations() {
   local rows out
   rows="$(escalations_json)"
   [[ "$(jq length <<<"$rows")" -gt 0 ]] || return 0
+  # (as watch_mailbox gives them to escalation_lines, bin/chartroom: a stale one is acked, and
+  # the same one twice is given once)
   out="$(jq -r --argjson focus "${WATCH_FOCUS:-null}" "$FOCUS_JQ"'
     def one: gsub("[[:cntrl:]]+"; " ");
+    def f: if type == "string" and . != "" then one | gsub("\t"; " ") else "-" end;
     .[]
     | (($focus != null) and (.breaking != true)
         and ({project: (.project // ""), id: (.task // ""), text: (.summary // "")} | focus_item($focus) | not)) as $held
-    | "[second-mate \(.id)]"
+    | ([(.id | f), (.task | f), (.reason | tostring | f), (.at | f), (.summary | f)] | join("\t")) + "\t"
+    + "[second-mate \(.id)]"
       + (if (.project | type) == "string" and .project != "" then " [\(.project | one)]" else "" end)
       + (if (.task | type) == "string" and .task != "" then " [\(.task | one)]" else "" end)
       + (if $held then " [held]" else "" end)
       + " (\((.reason // "decision") | tostring | one)) "
       + (.summary | one)
       + (if (.recommended | type) == "string" and .recommended != "" then " (recommended: \(.recommended | one))" else "" end)' <<<"$rows")"
+  if [[ -n "$out" ]]; then escalation_lines fresh <<<"$out"; out="$ESC_OUT"; fi # (in this shell: it records SAID)
   if [[ -n "$out" ]]; then printf '%s\n' "$out"; WOKE=1; fi
 }
 
@@ -461,7 +530,30 @@ second_mate_ack() { # <es-id>...
         rows="$(jq -c --arg id "$q" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
         echo "acked $q" ;;
     esac
+    second_mate_ack_repeats "$q"
   done
+}
+
+# The repeats of a state escalation the XO acked: the watch holds back an escalation of the same
+# state (bin/chartroom escalation_lines: the same task and reason, stuck or blocked, and the same
+# words but for times and durations) and keeps it open in place of the one it was shown, so the
+# XO never sees its id. Acking the one it was shown acks those after it too. Uses $rows, and keeps it.
+second_mate_ack_repeats() { # <es-id>
+  local t r s norm oid osum
+  declare -F wake_norm >/dev/null || return 0
+  IFS=$'\t' read -r t r s < <(jq -r --arg id "$1" '.[] | select(.id == $id)
+    | [(.task // ""), .reason, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows") || return 0
+  [[ -n "$t" && "$r" =~ ^(stuck|blocked)$ ]] || return 0
+  norm="$(wake_norm "$s")"
+  while IFS=$'\t' read -r oid osum; do
+    [[ -n "$oid" && "$(wake_norm "$osum")" == "$norm" ]] || continue
+    mailbox_put "$CR_HOME" "$(jq -cn --arg id "$oid" --arg at "$(now)" '{schema: 1, kind: "ack", id: $id, at: $at}')" && stamp_changed
+    rows="$(jq -c --arg id "$oid" 'map(if .id == $id then .acked = true else . end)' <<<"$rows")"
+    echo "acked $oid (the same state as $1, held back)"
+  done < <(jq -r --arg id "$1" --arg t "$t" --arg r "$r" '
+    (map(.id) | index($id)) as $i
+    | .[$i + 1:][] | select((.acked | not) and .task == $t and .reason == $r)
+    | [.id, (.summary | gsub("[[:cntrl:]]+"; " "))] | @tsv' <<<"$rows")
 }
 
 second_mate_auto_ack_ref() { # <ref> (e.g., p-xxxx)
@@ -1135,6 +1227,17 @@ second_mate_record_xo_floor() { # <cursor-file>
     { if (!($1 in max) || ($2 + 0) > max[$1]) max[$1] = $2 + 0 }
     END { for (id in max) printf "%s\t%d\n", id, max[id] }
   ' "${inputs[@]}" >"$tmp" 2>/dev/null && mv "$tmp" "$f" || rm -f "$tmp"
+}
+
+# A client XO's gate round (lib/brain.sh gate_watch1), once committed (the client acked it, or it
+# printed nothing): its cursor counts for the floor as the home's own does, since the watch records
+# none for a .gate.* copy, which may never be acked. Only a round that committed a down or an off:
+# what a filtered stream passed over while the second mate was up is the second mate's to handle.
+second_mate_record_gate_floor() { # <committed cursor-file>
+  local sm
+  [[ -f "$1" ]] || return 0
+  sm="$(awk -F'\t' '$1 == "@sm" { s = $2 } END { print s }' "$1" 2>/dev/null)"
+  case "$sm" in down|off) second_mate_record_xo_floor "$1" ;; esac
 }
 
 # True when a persisted full-stream XO cursor has already taken over since the daemon last started
