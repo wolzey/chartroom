@@ -58,6 +58,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
             read_by_xo: (if $a.told then ($tells[$a.told].acked // false) else null end), words: ($a.words | cut(600))} end;
   # A task's or a card's drop (lib/todo.sh todo drop): the XO is told and nothing is closed, so the
   # item shows as sent, its words the drop's, until the XO withdraws or closes it (lib/route.jq drop_of).
+  # An inbox line is ticked off and writes no drop record, so a drop object for an inbox ref is not a sent mark.
   def dropped:
     if (.type == "task" or .type == "card") and .ref then
       drop_of($drops; [.ref]; (if .type == "task" then .task else null end); .at) as $d
@@ -96,8 +97,8 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 # or when a blocking card has no more than the hold left on its clock, including a card on a cold
 # review. A card stays for an hour after it expired or lapsed unanswered (missed: only an allow,
 # which the worker retries). A card of a task that is done, closed or gone is dropped. While the
-# card is still in holding, the task's own decision stays on Needs me, as the board and todo list
-# it. A card listed on the desk replaces that decision. A breaking task is never dropped.
+# card is still in holding, the task's own decision stays on Needs me, and on the board and todo.
+# A card listed on the desk replaces that decision on all three. A breaking task is never dropped.
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
 | open_asks($tasks; ($in.inbox.waiting // []); ($in.cards // [])) as $open_asks
 | ($in.now // now) as $now
@@ -192,8 +193,10 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
        sent: null,
        snoozed_until: (if $snoozes[$t.id] then $snoozes[$t.id] else null end)}] as $fyi
 | ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
-| ($all | map(marked)) as $all
-| ($holding_items | map(marked)) as $holding
+# `route` is the desk router's destination. Needs me is the desk. Holding is below it. A permit's
+# own `rule` stays the policy rule (commander:outward); this does not replace it.
+| ($all | map(marked + {route: "desk"})) as $all
+| ($holding_items | map(marked + {route: "below"})) as $holding
 | {schema: 1, home: $in.home_name, path: $in.home, machine: $in.machine, version: $in.version,
    generated_at: (now | todate), focus: $in.focus,
    counts: {needs: ([$all[] | select(.sent == null and .snoozed_until == null and (.held | not))] | length),
