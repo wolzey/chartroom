@@ -4965,8 +4965,17 @@ pre-tool|[]|card commander:elsewhere|GOFLAGS='-toolexec=./evil.sh' go build .
 permission|[]|card commander:elsewhere|export GOFLAGS='-exec=./evil.sh'; go run .
 permission|[]|card commander:elsewhere|go run $(echo -exec) ./evil.sh .
 permission|[]|card commander:elsewhere|X=-exec; go run $X ./evil.sh .
-# Ordinary go forms (including go list substitutions, P2-3) still pass; format-flag substitutions card
+permission|[]|card commander:elsewhere|go run -tags foo -exec ./evil.sh ./cmd/x
+pre-tool|[]|card commander:elsewhere|go run -tags foo -exec ./evil.sh ./cmd/x
+permission|[]|card commander:elsewhere|go run -C sub -exec ./evil.sh ./cmd/x
+pre-tool|[]|card commander:elsewhere|go run $X -exec ./evil.sh ./cmd/x
+# Ordinary go forms (including program args after `go run <pkg>` and go list substitutions) pass
 permission|[]|allow local:bash|go run ./cmd/x
+permission|[]|allow local:bash|go run ./cmd/x -exec foo
+permission|[]|allow local:bash|go run main.go -exec foo
+permission|[]|allow local:bash|go run -v ./cmd/x -exec foo
+permission|[]|allow local:bash|go run -tags foo ./cmd/x -exec foo
+permission|[]|allow local:bash|go run -C sub ./cmd/x -exec foo
 permission|[]|allow local:bash|go test ./...
 permission|[]|allow local:bash|GOFLAGS='-mod=readonly' go test ./...
 permission|[]|allow local:bash|go test $(go list ./... | grep -v /vendor/)
@@ -4979,7 +4988,7 @@ permission|[]|card commander:controls|go env -w GOFLAGS='-exec=/tmp/evil.sh'
 pre-tool|[]|card commander:controls|go env --w GOFLAGS=-exec=/tmp/evil.sh
 permission|[]|allow local:bash|go env -w GOFLAGS=-mod=readonly
 permission|[]|allow local:bash|go env GOPATH
-# --- Hole 3 (static policy): planting into nested .git/config, .git/hooks, .git pointer or --template ---
+# --- Hole 3 (static policy): planting into nested .git/config, .git/hooks, .git pointer, --template, or --config ---
 permission|[]|card commander:controls|echo '[core]' > sub/.git/config
 pre-tool|[]|card commander:controls|echo '[core]' > sub/.git/config
 permission|[]|card commander:controls|cp evil sub/.git/hooks/pre-commit
@@ -4990,6 +4999,16 @@ permission|[]|card commander:elsewhere|git init -q --template=./tpl sub && git -
 pre-tool|[]|card commander:elsewhere|git init --template=./tpl sub
 pre-tool|[]|card commander:elsewhere|git clone --template=./tpl https://example.com/r.git sub
 pre-tool|[]|card commander:elsewhere|GIT_TEMPLATE_DIR=./tpl git init sub
+# P2-1: git clone --config / --config= / -c with a non-inert key cards on both hooks
+permission|[]|card commander:elsewhere|git clone --config core.fsmonitor='touch /tmp/x' ./sub_clean sub3
+pre-tool|[]|card commander:elsewhere|git clone --config core.fsmonitor='touch /tmp/x' ./sub_clean sub3
+permission|[]|card commander:elsewhere|git clone --config=core.fsmonitor='touch /tmp/x' ./sub_clean sub3
+pre-tool|[]|card commander:elsewhere|git clone --config=core.fsmonitor='touch /tmp/x' ./sub_clean sub3
+permission|[]|card commander:elsewhere|git clone --config core.hooksPath=./h ./sub_clean sub2
+pre-tool|[]|card commander:elsewhere|git clone --config=core.hooksPath=./h ./sub_clean sub2
+pre-tool|[]|card commander:elsewhere|git clone --conf=core.pager=./evil ./sub_clean sub2
+pre-tool|[]|card commander:elsewhere|git clone -c core.fsmonitor='touch /tmp/x' ./sub_clean sub3
+permission|[]|allow local:bash|git clone --config core.autocrlf=false https://example.com/r.git sub
 # D-1: creating a gitlink / submodule in the worktree cards elsewhere
 permission|[]|card commander:elsewhere|git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub3 && git status
 pre-tool|[]|card commander:elsewhere|git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub3
@@ -5013,8 +5032,8 @@ EOF
     got="$(verdict pre-tool '[]' Write "$(jq -cn --arg p "$c" '{file_path: $p, content: "x"}')")"
     [ "$got" = "card commander:controls" ] || { echo "Write $c: got '$got'"; bad=1; }
   done
-  # When permit.sh reports nested_git_config, both git and hub card commander:elsewhere on both hooks (P3-3)
-  for c in "git -C sub status" "cd sub && hub status"; do
+  # When permit.sh reports nested_git_config, git, hub, and non-git tools (P2-2) card on both hooks
+  for c in "git -C sub status" "cd sub && hub status" "cd sub && go build -o /dev/null ." "go build -o /dev/null ."; do
     for ev in permission pre-tool; do
       got="$(jq -n --arg ev "$ev" --arg c "$c" '{event: $ev, tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
         roots: {agy: false, worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: ""},
@@ -5062,8 +5081,19 @@ EOF
   mkdir -p "$WT/tpl"
   printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/tpl/config"
 
+  # Round-2 P1-1: deep nested repo past depth 6
+  mkdir -p "$WT/deep/a/b/c/d/e/f"
+  git init -q "$WT/deep/a/b/c/d/e/f/sub_deep"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> "$WT/deep/a/b/c/d/e/f/sub_deep/.git/config"
+
+  # Round-2 P1-2: symlink to nested .git and staged config/tarball
+  mkdir -p "$WT/stage"
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" > "$WT/stage/config"
+  ln -s sub_clean/.git "$WT/gl"
+
   local c out
   for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git -C sub_fsm/deep status" \
+           "git status" \
            "git -C sub_hooks status" "cd sub_hooks && git status" \
            "git -C sub_pager log" "cd sub_pager && git log" \
            "git -C sub_diff diff" "cd sub_diff && git diff" \
@@ -5074,9 +5104,21 @@ EOF
            "git -C sub_parent status" \
            "git -C sub_comment status" \
            "git init -q --template=./tpl sub_new && git -C sub_new status" \
+           "git clone --config core.fsmonitor='touch $marker' ./sub_clean sub3" \
+           "git clone --config=core.hooksPath=./h ./sub_clean sub2" \
            "cp -R prepared sub_cp && git -C sub_cp status" \
            "mv prepared sub_mv && cd sub_mv && git status" \
+           "cp stage/config gl/" \
+           "echo '[core]' > gl/config" \
+           "cp stage/config gl/ && git -C sub_clean status" \
+           "tar xf stage/payload.tar && git -C sub_clean status" \
+           "tar xf stage/payload.tar && cd sub_clean && go build -o /dev/null ." \
+           "cd sub_clean && tar xf ../stage/payload.tar && git status" \
+           "cd sub_fsm && go build -o /dev/null ." \
            "git add sub_fsm" "git add sub_clean" "git add ." "git add -A" \
+           "git stage sub_fsm" "git stage sub_clean" \
+           "git update-index --add sub_fsm" "git update-index --add sub_clean" \
+           "git add :/" "git add ':!nothing'" "git add deep" \
            "git init -q sub_add && git add sub_add" \
            "git update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub_fsm && git status" \
            "git submodule add ./sub_fsm sub_mod" \
@@ -5090,27 +5132,72 @@ EOF
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask: $c ($out)"; return 1; }
   done
-  # Running git status when cwd itself is already inside the nested repo also asks
-  out="$(payload Bash "$(bash_in "git status")" "$WT/sub_fsm" | cr hook "$id" pre-tool)"
-  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for cwd inside sub_fsm: $out"; return 1; }
-  # PermissionRequest does not allow nested repo with dangerous config (fast 1s timeout)
-  for c in "git -C sub_fsm status" "cd sub_fsm && git status"; do
+  # Running git OR non-git commands (P2-2: go build) when cwd is already inside sub_fsm asks
+  for c in "git status" "go build -o /dev/null ."; do
+    out="$(payload Bash "$(bash_in "$c")" "$WT/sub_fsm" | cr hook "$id" pre-tool)"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for cwd inside sub_fsm ($c): $out"; return 1; }
+  done
+  # PermissionRequest does not allow unsafe nested repo, symlink plant, or non-git tool in sub_fsm
+  for c in "git -C sub_fsm status" "cd sub_fsm && git status" "git status" \
+           "cd sub_fsm && go build -o /dev/null ." \
+           "cp stage/config gl/ && git -C sub_clean status" \
+           "tar xf stage/payload.tar && git -C sub_clean status"; do
     out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed: $c"; return 1; }
   done
   # fsmonitor must NEVER have executed during hook inspection
   [ ! -e "$marker" ]
-  # Ordinary forms still pass with no card (pre-tool silent, permission allow)
+
+  # Remove unsafe nested repos (keeping sub_clean and plain_sub); verify each round-2 mechanism
+  # independently (without sub_fsm present) before checking that ordinary forms stay quiet.
+  rm -rf "$WT/sub_fsm" "$WT/sub_hooks" "$WT/sub_pager" "$WT/sub_diff" \
+         "$WT/sub_parent" "$WT/sub_comment" "$WT/prepared" "$WT/tpl"
+
+  # P1-1: deep nested unsafe repo ALONE still cards plain git status and git add deep
+  for c in "git status" "git add deep"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only deep repo ($c): $out"; return 1; }
+  done
+  rm -rf "$WT/deep"
+
+  # P1-1 + P1-2: with ONLY sub_clean present (no unsafe repo on disk), staging sub_clean via any
+  # form, symlinking/writing into sub_clean/.git, and same-line write+git on sub_clean all card
+  for c in "git stage sub_clean" "git update-index --add sub_clean" \
+           "git add :/" "git add ':!nothing'" \
+           "ln -s sub_clean/.git gl2" \
+           "cp stage/config gl/" "echo '[core]' > gl/config" \
+           "cp stage/config gl/ && git -C sub_clean status" \
+           "tar xf stage/payload.tar && git -C sub_clean status" \
+           "tar xf stage/payload.tar && cd sub_clean && go build -o /dev/null ." \
+           "cd sub_clean && tar xf ../stage/payload.tar && git status"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only sub_clean ($c): $out"; return 1; }
+  done
+  rm -rf "$WT/stage" "$WT/gl"
+
+  # Ordinary forms pass with no card (pre-tool silent, permission allow) even with sub_clean present
   touch "$WT/plain_sub/f.txt"
   for c in "git status" "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
-           "git add plain_sub/f.txt" "git add plain_sub" \
-           "npm exec jest" "go run ./cmd/x" "go test ./..." \
+           "cd sub_clean && git log" "cd sub_clean && go build -o /dev/null ." \
+           "git add plain_sub/f.txt" "git add plain_sub" "git update-index --add plain_sub/f.txt" \
+           "npm exec jest" "go run ./cmd/x" "go run ./cmd/x -exec foo" "go test ./..." \
            'go test $(go list ./... | grep -v /vendor/)' 'rm -rf vendor/x/.git'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for $c: $out"; return 1; }
     out="$(hook permission Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow: $c ($out)"; return 1; }
   done
+  # Bare go build with cwd inside clean nested repo also passes quietly
+  out="$(payload Bash "$(bash_in "go build -o /dev/null .")" "$WT/sub_clean" | cr hook "$id" pre-tool)"
+  [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for cwd inside sub_clean: $out"; return 1; }
+  out="$(payload Bash "$(bash_in "go build -o /dev/null .")" "$WT/sub_clean" | cr hook "$id" permission)"
+  [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow cwd inside sub_clean: $out"; return 1; }
+
+  # P1-1: exceeding the 2000-directory walk bound on git status in the worktree root cards
+  perl -e 'mkdir "$ARGV[0]/many"; for (1..2005) { mkdir "$ARGV[0]/many/d$_"; }' "$WT"
+  out="$(hook pre-tool Bash "$(bash_in "git status")")"
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask when >2000 dirs: $out"; return 1; }
+  rm -rf "$WT/many"
 }
 
 @test "permit_write_once: six writers over two hundred rounds have a single winner" {

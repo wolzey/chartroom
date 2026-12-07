@@ -177,23 +177,27 @@ permit_desc() { # <tool> <input json>
     else $t end' <<<"$2" 2>/dev/null || printf '%s' "$1"
 }
 
-# Inspect any nested (or external) git repository that a Bash git/hub command may enter, without
-# running git itself (which would execute core.fsmonitor, core.pager, diff.external, etc.).
-# Prints a short reason when a target repo outside the worktree's own .git has a non-inert config
-# key, an unreadable/unparseable config, an active hook, a populated gitlink with unsafe config,
-# or a target directory created earlier on the same line; prints nothing otherwise.
+# Inspect any nested (or external) git repository that a Bash command may enter or stage, or any
+# write destination that resolves through a symlink into a .git control path, without running git
+# itself (which would execute core.fsmonitor, core.pager, diff.external, etc.).
+# Prints a short reason when:
+# - cwd or a cd/git target is inside a nested repo with a non-inert config key, unreadable config,
+#   active hook, or unsafe submodule/gitlink (for ANY command, since non-git tools like `go build`
+#   invoke git for VCS stamping);
+# - a git/hub command runs in the worktree while a nested repo under the worktree has an unsafe
+#   config or the bounded 2000-directory walk cap is exceeded;
+# - a git add/stage/update-index --add command stages a nested repo as a gitlink;
+# - a redirect or copy/move/write destination resolves through a symlink into .git control paths;
+# - a nested-repo or missing target is entered/used after an earlier real command on the same line.
+# Prints nothing otherwise.
 permit_nested_git_config() { # <wt> <cwd> <cmd>
   local wt="$1" cwd="$2" cmd="$3"
   [[ -n "$cwd" ]] || cwd="$wt"
-  # Fast path (provably sound): ONLY when the raw command contains NO quotes, backslashes,
-  # expansions, braces or globs (so words cannot be disguised like g\it, c''d or -"C").
-  # In that plain-ASCII case: skip if neither git nor hub appears as a word, OR if we are in the
-  # worktree root and no directory-changing or git-dir token appears on the line.
-  if [[ "$cmd" != *[\'\"\\\$\`\{\*\?\[]* ]]; then
-    if [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(git|hub)([^A-Za-z0-9_-]|$) ]]; then
-      return 0
-    fi
-    if [[ "$cwd" == "$wt" ]] && [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(-C|(cd|pushd|add|--chdir|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|--prefix|--cwd|--directory|--dir)([^A-Za-z0-9_]|$)) ]]; then
+  # Fast path (provably sound): ONLY when cwd is the worktree root AND the raw command contains NO
+  # quotes, backslashes, expansions, braces, globs, or output redirects (so words cannot be
+  # disguised like g\it, c''d, or -"C") AND no git/hub, directory-changing, or write command appears.
+  if [[ "$cmd" != *[\'\"\\\$\`\{\*\?\[\>]* ]] && [[ "$cwd" == "$wt" ]]; then
+    if [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(-C|(git|hub|cd|pushd|--chdir|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|--prefix|--cwd|--directory|--dir|cp|mv|ln|install|rsync|tee|touch|dd|chmod|chown|truncate|sed|perl|sort|patch)([^A-Za-z0-9_]|$)) ]]; then
       return 0
     fi
   fi
@@ -368,6 +372,31 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
     }
 
     my %visited_gd;
+    sub check_modules_dir {
+      my ($mdir) = @_;
+      return undef unless -d $mdir;
+      my @mq = ($mdir);
+      my $mcount = 0;
+      while (@mq) {
+        my $md = shift @mq;
+        return "$mdir: too many directories" if ++$mcount > 500;
+        if (-f "$md/HEAD" && -f "$md/config") {
+          my $mgd = realpath($md);
+          my $r = check_gitdir(defined($mgd) ? $mgd : "__UNREADABLE__", undef);
+          return $r if defined $r;
+          next;
+        }
+        opendir my $dh, $md or return "$md: unreadable";
+        while (my $e = readdir($dh)) {
+          next if $e eq "." || $e eq "..";
+          my $sub = "$md/$e";
+          push @mq, $sub if -d $sub && !-l $sub;
+        }
+        closedir $dh;
+      }
+      return undef;
+    }
+
     sub check_gitdir {
       my ($gd, $repo_root) = @_;
       return "unreadable gitdir" if !defined($gd) || $gd eq "__UNREADABLE__";
@@ -396,27 +425,8 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         closedir $dh;
       }
       # Check any submodule gitdirs stored under <gitdir>/modules.
-      if (-d "$gd/modules") {
-        my @mq = ("$gd/modules");
-        my $mcount = 0;
-        while (@mq) {
-          my $md = shift @mq;
-          return "$gd/modules: too many directories" if ++$mcount > 500;
-          if (-f "$md/HEAD" && -f "$md/config") {
-            my $mgd = realpath($md);
-            my $r = check_gitdir(defined($mgd) ? $mgd : "__UNREADABLE__", undef);
-            return $r if defined $r;
-            next;
-          }
-          opendir my $dh, $md or return "$md: unreadable";
-          while (my $e = readdir($dh)) {
-            next if $e eq "." || $e eq "..";
-            my $sub = "$md/$e";
-            push @mq, $sub if -d $sub && !-l $sub;
-          }
-          closedir $dh;
-        }
-      }
+      my $mr = check_modules_dir("$gd/modules");
+      return $mr if defined $mr;
       # Follow any populated gitlinks / nested repos inside this nested repo worktree (git status
       # and git diff recurse into populated gitlinks and read their configs).
       if (defined($repo_root) && -d $repo_root) {
@@ -444,6 +454,39 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       return undef;
     }
 
+    # Bounded walk of the worktree root for any nested repo with an unsafe config or active hooks,
+    # plus the worktree own .git/modules. Cards when the 2000-directory bound is hit. Plain
+    # `git status` with clean nested repos stays quiet.
+    sub check_worktree_nested {
+      my ($root) = @_;
+      return undef unless defined($root) && -d $root;
+      if (defined($wt_gd) && $wt_gd ne "__UNREADABLE__") {
+        my $mr = check_modules_dir("$wt_gd/modules");
+        return $mr if defined $mr;
+      }
+      my @wq = ($root);
+      my $wcount = 0;
+      while (@wq) {
+        my $dir = shift @wq;
+        return "$root: too many directories to inspect for nested repos" if ++$wcount > 2000;
+        opendir my $dh, $dir or next;
+        while (my $e = readdir($dh)) {
+          next if $e eq "." || $e eq ".." || $e eq ".git" || $e eq "node_modules";
+          my $sub = "$dir/$e";
+          next unless -d $sub && !-l $sub;
+          my $cgd = gitdir_of_root($sub);
+          if (defined $cgd && (!defined($wt_gd) || $cgd ne $wt_gd)) {
+            my $r = check_gitdir($cgd, $sub);
+            if (defined $r) { closedir $dh; return $r; }
+          } else {
+            push @wq, $sub;
+          }
+        }
+        closedir $dh;
+      }
+      return undef;
+    }
+
     sub check_dir {
       my ($d) = @_;
       return undef if !defined($d) || $d eq "" || !-e $d;
@@ -467,13 +510,109 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       return undef;
     }
 
+    sub is_nested_repo_dir {
+      my ($d) = @_;
+      return 0 if !defined($d) || $d eq "" || !-e $d;
+      if (-f $d) {
+        $d =~ s|/[^/]+$||;
+        $d = "/" if $d eq "";
+      }
+      my $p = realpath($d);
+      return 0 unless defined $p;
+      while (1) {
+        return 0 if defined($wt_real) && $p eq $wt_real;
+        my $gd = gitdir_of_root($p);
+        if (defined $gd) {
+          return 0 if defined($wt_gd) && $gd eq $wt_gd;
+          return 1;
+        }
+        last if $p eq "/";
+        $p =~ s|/[^/]+$||;
+        $p = "/" if $p eq "";
+      }
+      return 0;
+    }
+
+    sub in_worktree_repo {
+      my ($d) = @_;
+      return 0 unless defined($wt_real) && defined($d) && $d ne "" && -e $d;
+      if (-f $d) {
+        $d =~ s|/[^/]+$||;
+        $d = "/" if $d eq "";
+      }
+      my $p = realpath($d);
+      return 0 unless defined $p;
+      while (1) {
+        return 1 if $p eq $wt_real;
+        my $gd = gitdir_of_root($p);
+        if (defined $gd) {
+          return (defined($wt_gd) && $gd eq $wt_gd) ? 1 : 0;
+        }
+        last if $p eq "/";
+        $p =~ s|/[^/]+$||;
+        $p = "/" if $p eq "";
+      }
+      return 0;
+    }
+
+    # Resolve a write destination through symlinks (including dangling final symlinks) so writing
+    # through `ln -s sub_clean/.git gl; cp stage/config gl/` is caught before hitting disk.
+    sub resolve_write_path {
+      my ($p) = @_;
+      return undef if !defined($p) || $p eq "";
+      $p =~ s|/+|/|g;
+      $p =~ s|/$|| if length($p) > 1;
+      my @tail;
+      my $cur = $p;
+      my $hops = 0;
+      while ($hops < 16) {
+        if (-l $cur) {
+          my $link = readlink($cur);
+          return undef unless defined $link;
+          my $parent = $cur;
+          $parent =~ s|/[^/]+$||;
+          $parent = "/" if $parent eq "";
+          $cur = norm_rel($parent, $link);
+          $cur =~ s|/+|/|g;
+          $cur =~ s|/$|| if length($cur) > 1;
+          $hops++;
+          next;
+        }
+        if (-e $cur) {
+          my $r = realpath($cur);
+          return undef unless defined $r;
+          return @tail ? "$r/" . join("/", @tail) : $r;
+        }
+        last if $cur eq "/" || $cur !~ m|/|;
+        $cur =~ s|/([^/]+)$||;
+        unshift @tail, $1;
+        $cur = "/" if $cur eq "";
+      }
+      return undef;
+    }
+
+    sub is_resolved_git_control {
+      my ($rp) = @_;
+      return 0 unless defined($rp) && $rp ne "";
+      return 1 if $rp =~ m{/\.git(?:/(?:config|config\.worktree|hooks(?:/|$)|worktrees/[^/]+/(?:config|config\.worktree|hooks(?:/|$))|modules(?:/|$))|$)}i;
+      return 1 if defined($wt_gd) && $wt_gd ne "__UNREADABLE__" && ($rp eq $wt_gd || index($rp, "$wt_gd/") == 0);
+      return 1 if -f "$rp/HEAD" && -d "$rp/objects";
+      if ($rp =~ m{^(.*)/(?:config|config\.worktree|hooks)(?:/|$)}i) {
+        my $par = $1 || "/";
+        return 1 if -f "$par/HEAD" && -d "$par/objects";
+      }
+      return 0;
+    }
+
     sub tokenize {
       my ($s) = @_;
       my @toks;
-      while ($s =~ /\G(?:[ \t\r]+|(&&|\|\||[;|&()\n])|((?:[^\s;&|()\n'\''"\\]|\\.|'\''[^'\'']*'\''|"(?:[^"\\]|\\.)*")+)|(\S+))/gc) {
-        if (defined $1) { push @toks, $1; }
+      while ($s =~ /\G(?:[ \t\r]+|(\d*>&\d+|\d*>&-|\d*<&[\d-]+)|(&&|\|\||[;|&()\n])|(\d*(?:>>|>\||<>|>)|&>>|&>)|((?:[^\s;&|()>\n'\''"\\]|\\.|'\''[^'\'']*'\''|"(?:[^"\\]|\\.)*")+)|(\S+))/gc) {
+        if (defined $1) { next; }
         elsif (defined $2) { push @toks, $2; }
         elsif (defined $3) { push @toks, $3; }
+        elsif (defined $4) { push @toks, $4; }
+        elsif (defined $5) { push @toks, $5; }
       }
       return @toks;
     }
@@ -491,8 +630,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
     }
 
     my @cands;
-    my @missing_cands;
+    my @git_bases;
+    my @post_cmd_cands;
     my @add_targets;
+    my @write_dests;
     my $has_git = 0;
     my $has_git_add = 0;
     my $has_dir_op = 0;
@@ -506,38 +647,171 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       return $v;
     }
 
+    sub collect_seg_writes {
+      my ($head, $base, $args_ref) = @_;
+      return unless defined($head) && $head ne "";
+      my @a = @$args_ref;
+      if ($head =~ /^(?:cp|mv|ln|install|rsync)$/) {
+        my (@pos, @td);
+        my ($sk, $dd) = (0, 0);
+        for my $w (@a) {
+          if ($sk) { $sk = 0; push @td, $w; next; }
+          if ($dd) { push @pos, $w; next; }
+          if ($w eq "--") { $dd = 1; next; }
+          if ($w eq "-t" || $w eq "--target-directory") { $sk = 1; next; }
+          if ($w =~ /^--target-directory=(.+)$/) { push @td, $1; next; }
+          if ($w =~ /^-t(.+)$/) { push @td, $1; next; }
+          next if $w =~ /^-/;
+          push @pos, $w;
+        }
+        my @dests = @td ? @td : (@pos >= 2 ? ($pos[-1]) : @pos);
+        for my $d (@dests) {
+          my $ep = expand_v($d);
+          push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+        }
+        # Also block creating a symlink or hardlink whose target points into .git control paths
+        # (e.g. `ln -s sub_clean/.git gl` or `ln -s .git/config glc && cp evil glc`).
+        if ($head eq "ln" && @pos >= 2) {
+          my $link_dir = $base;
+          if (@td) { $link_dir = norm_rel($base, expand_v($td[0])) unless $td[0] =~ /[\$`*?\[\{]/; }
+          elsif ($pos[-1] =~ m{/}) {
+            my $lp = expand_v($pos[-1]);
+            unless ($lp =~ /[\$`*?\[\{]/) {
+              my $full = norm_rel($base, $lp);
+              if (-d $full) { $link_dir = $full; }
+              else { $full =~ s|/[^/]+$||; $link_dir = $full || "/"; }
+            }
+          }
+          my @srcs = @td ? @pos : @pos[0 .. $#pos - 1];
+          for my $s (@srcs) {
+            my $ep = expand_v($s);
+            next if $ep =~ /[\$`*?\[\{]/;
+            push @write_dests, norm_rel($link_dir, $ep), norm_rel($base, $ep);
+          }
+        }
+      } elsif ($head =~ /^(?:tee|touch|chmod|chown|truncate|patch)$/) {
+        my $dd = 0;
+        for my $w (@a) {
+          if (!$dd && $w eq "--") { $dd = 1; next; }
+          next if !$dd && $w =~ /^-/;
+          my $ep = expand_v($w);
+          push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+        }
+      } elsif ($head eq "dd") {
+        for my $w (@a) {
+          if ($w =~ /^of=(.+)$/) {
+            my $ep = expand_v($1);
+            push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+          }
+        }
+      } elsif ($head eq "sort") {
+        my $sk = 0;
+        for my $w (@a) {
+          if ($sk) {
+            $sk = 0;
+            my $ep = expand_v($w);
+            push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+            next;
+          }
+          if ($w eq "-o" || $w eq "--output") { $sk = 1; next; }
+          if ($w =~ /^--output=(.+)$/ || $w =~ /^-o(.+)$/) {
+            my $ep = expand_v($1);
+            push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+          }
+        }
+      } elsif (($head eq "sed" && grep { /^-[a-zA-Z]*i|^--in-place/ } @a)
+            || ($head eq "perl" && grep { /^-[a-zA-Z]*i/ } @a)) {
+        my $dd = 0;
+        for my $w (@a) {
+          if (!$dd && $w eq "--") { $dd = 1; next; }
+          next if !$dd && $w =~ /^-/;
+          my $ep = expand_v($w);
+          push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+        }
+      }
+    }
+
     sub scan_cmd {
       my ($text, $depth) = @_;
       return if $depth > 4;
       my @toks = tokenize($text);
       my $cur = $cwd;
+      my $seg_cwd = $cur;
       my $git_base = $cur;
       my $had_real_cmd = 0;
       my $seg_head = "";
+      my @seg_args;
+      my $seg_has_redir = 0;
       my $in_git = 0;
       my $in_git_add = 0;
+      my $in_git_ui = 0;
+      my $ui_has_add = 0;
+      my @ui_args;
       my $add_dd = 0;
       my $git_sub_seen = 0;
       my $git_skip_val = 0;
+
+      my $flush_seg = sub {
+        collect_seg_writes($seg_head, $seg_cwd, \@seg_args);
+        if ($in_git) {
+          push @git_bases, $git_base;
+          push @post_cmd_cands, $git_base if $had_real_cmd;
+          if ($in_git_ui && $ui_has_add) {
+            $has_git_add = 1;
+            $has_dir_op = 1;
+            for my $ua (@ui_args) {
+              my $ap = expand_v($ua);
+              if ($ap =~ /[\$`*?\[\{]/ || $ap =~ /^:/) { $unresolved = 1; }
+              else {
+                my $r = norm_rel($git_base, $ap);
+                push @add_targets, $r;
+                push @post_cmd_cands, $r if $had_real_cmd;
+              }
+            }
+          }
+        } elsif ($seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd)$/) {
+          push @post_cmd_cands, $seg_cwd if $had_real_cmd;
+        }
+        $had_real_cmd = 1 if $seg_has_redir
+          || ($seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd)$/);
+        $seg_cwd = $cur;
+        $git_base = $cur;
+        $seg_head = "";
+        @seg_args = ();
+        $seg_has_redir = 0;
+        $in_git = 0;
+        $in_git_add = 0;
+        $in_git_ui = 0;
+        $ui_has_add = 0;
+        @ui_args = ();
+        $add_dd = 0;
+        $git_sub_seen = 0;
+        $git_skip_val = 0;
+      };
+
       for (my $i = 0; $i < @toks; $i++) {
         my $raw = $toks[$i];
         if ($raw =~ /^(?:&&|\|\||[;|&()\n])$/) {
-          $git_base = $cur;
-          # Only an actual command (not a bare variable assignment like `W=/w/wt;`) can create a
-          # directory or repo before a later git/cd command runs on the same line.
-          $had_real_cmd = 1 if $seg_head ne "" && $seg_head !~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:)$/;
-          $seg_head = "";
-          $in_git = 0;
-          $in_git_add = 0;
-          $add_dd = 0;
-          $git_sub_seen = 0;
-          $git_skip_val = 0;
+          $flush_seg->();
+          next;
+        }
+        if ($raw =~ /^(?:\d*(?:>>|>\||<>|>)|&>>|&>)$/) {
+          if ($i + 1 < @toks && $toks[$i + 1] !~ /^(?:&&|\|\||[;|&()\n])$/) {
+            my $rt = expand_v(unq($toks[++$i]));
+            if ($rt ne "/dev/null" && $seg_head !~ /^(?:\[|\[\[|test)$/) {
+              $seg_has_redir = 1;
+              push @write_dests, norm_rel($cur, $rt) unless $rt =~ /[\$`*?\[\{]/;
+            }
+          }
           next;
         }
         my $w = unq($raw);
         if ($seg_head eq "" && $w !~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
           $seg_head = $w;
           $seg_head =~ s|^.*/||;
+          $seg_cwd = $cur;
+        } elsif ($seg_head ne "") {
+          push @seg_args, $w;
         }
         my $base_w = $w;
         $base_w =~ s|^.*/||;
@@ -545,7 +819,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           $has_git = 1;
           $in_git = 1;
         } elsif ($in_git) {
-          # Track `git add` / `hub add` targets so staging a nested repo as a gitlink cards (D-1).
+          # Track `git add` / `git stage` / `git update-index --add` targets (D-1 + P1-1).
           if ($in_git_add) {
             if (!$add_dd && $w eq "--") {
               $add_dd = 1;
@@ -557,12 +831,25 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               # other git add flag
             } else {
               my $ap = expand_v($w);
-              if ($ap =~ /[\$`*?\[\{]/) { $unresolved = 1; }
+              if ($ap =~ /[\$`*?\[\{]/ || $ap =~ /^:/) { $unresolved = 1; }
               else {
                 my $r = norm_rel($git_base, $ap);
                 push @add_targets, $r;
-                push @missing_cands, $r if $had_real_cmd && !-e $r;
+                push @post_cmd_cands, $r if $had_real_cmd;
               }
+            }
+          } elsif ($in_git_ui) {
+            if (!$add_dd && $w eq "--") {
+              $add_dd = 1;
+            } elsif (!$add_dd && $w eq "--add") {
+              $ui_has_add = 1;
+            } elsif (!$add_dd && ($w eq "--stdin" || $w eq "--index-info")) {
+              $has_git_add = 1;
+              $unresolved = 1;
+            } elsif (!$add_dd && $w =~ /^-/) {
+              # other update-index flag
+            } else {
+              push @ui_args, $w;
             }
           } elsif (!$git_sub_seen) {
             if ($git_skip_val) { $git_skip_val = 0; }
@@ -571,10 +858,12 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             elsif ($w =~ /^-/) { }
             else {
               $git_sub_seen = 1;
-              if ($w eq "add") {
+              if ($w eq "add" || $w eq "stage") {
                 $in_git_add = 1;
                 $has_git_add = 1;
                 $has_dir_op = 1;
+              } elsif ($w eq "update-index") {
+                $in_git_ui = 1;
               }
             }
           }
@@ -601,7 +890,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               my $r = norm_rel($cur, $d);
               my $r0 = norm_rel($cwd, $d);
               push @cands, $r, $r0;
-              push @missing_cands, $r if $had_real_cmd && !-e $r;
+              push @post_cmd_cands, $r if $had_real_cmd;
               $cur = (-d $r) ? $r : $cwd; $git_base = $cur; $vars{PWD} = $cur;
             }
           }
@@ -615,7 +904,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
-            push @missing_cands, $r if $had_real_cmd && !-e $r;
+            push @post_cmd_cands, $r if $had_real_cmd;
             $git_base = $r;
           }
           next;
@@ -628,7 +917,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
-            push @missing_cands, $r if $had_real_cmd && !-e $r;
+            push @post_cmd_cands, $r if $had_real_cmd;
             $git_base = $r;
           }
           next;
@@ -640,7 +929,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
-            push @missing_cands, $r if $had_real_cmd && !-e $r;
+            push @post_cmd_cands, $r if $had_real_cmd;
           }
           next;
         }
@@ -651,7 +940,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
-            push @missing_cands, $r if $had_real_cmd && !-e $r;
+            push @post_cmd_cands, $r if $had_real_cmd;
           }
           next;
         }
@@ -660,19 +949,15 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           scan_cmd($w, $depth + 1);
         }
       }
+      $flush_seg->();
     }
 
     scan_cmd($cmd, 0);
 
-    # Early exit on parsed words: if no git/hub command appears, nothing to inspect.
-    exit 0 unless $has_git;
-
-    my $cwd_real = ($cwd ne "" && -d $cwd) ? realpath($cwd) : undef;
-    # Early exit: in worktree root with no dir-changing or git-dir parsed words.
-    exit 0 if !$has_dir_op && defined($wt_real) && defined($cwd_real) && $cwd_real eq $wt_real;
-
     unshift @cands, $cwd;
 
+    # P2-2: inspect cwd and any cd/git target regardless of whether the command is git (non-git
+    # tools like `go build` run git VCS stamping inside the enclosing repo).
     my %seen;
     for my $c (@cands) {
       next if !defined($c) || $c eq "" || $seen{$c}++;
@@ -680,8 +965,36 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       if (defined $hit) { print $hit; exit 0; }
     }
 
-    # D-1: `git add <nested repo>` or `git add .` / `git add -A` when a nested repo exists under
-    # the staged directory would record a gitlink whose core.fsmonitor runs on plain `git status`.
+    # P1-2: resolve write destinations (redirects, cp/mv/ln/install/rsync/tee/...) through symlinks
+    # so `ln -s sub_clean/.git gl && cp stage/config gl/` cards even when `.git` is not named.
+    my %wseen;
+    for my $wd (@write_dests) {
+      next if !defined($wd) || $wd eq "" || $wseen{$wd}++;
+      my $rp = resolve_write_path($wd);
+      if (defined($rp) && is_resolved_git_control($rp)) {
+        print "write destination resolves into .git: $rp";
+        exit 0;
+      }
+    }
+
+    # P1-2 + P1-4: a missing target OR any nested-repo target entered/used after an earlier real
+    # command on the same line (e.g. `cp stage/config gl/ && git -C sub_clean status` or
+    # `tar xf payload.tar && git -C sub_clean status`) may have been created or modified on disk.
+    my %pseen;
+    for my $pc (@post_cmd_cands) {
+      next if !defined($pc) || $pc eq "" || $pseen{$pc}++;
+      if (!-e $pc) {
+        print "target dir does not exist at hook time: $pc";
+        exit 0;
+      }
+      if (is_nested_repo_dir($pc)) {
+        print "nested repo target after earlier command on same line: $pc";
+        exit 0;
+      }
+    }
+
+    # D-1 + P1-1: `git add`/`git stage`/`git update-index --add` staging a nested repo as a gitlink.
+    # Bounded at 2000 directories and cards when the bound is exceeded (no silent depth bailout).
     sub dir_has_nested_repo {
       my ($root) = @_;
       return undef if !defined($root) || $root eq "" || !-d $root;
@@ -691,11 +1004,11 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       if (defined $rgd && (!defined($wt_real) || $rp ne $wt_real) && (!defined($wt_gd) || $rgd ne $wt_gd)) {
         return "git add stages nested repo as gitlink: $rp";
       }
-      my @q = ([$rp, 0]);
+      my @q = ($rp);
       my $cnt = 0;
       while (@q) {
-        my ($dir, $d) = @{shift @q};
-        next if $d >= 6 || ++$cnt > 2000;
+        my $dir = shift @q;
+        return "$rp: too many directories to inspect for gitlinks" if ++$cnt > 2000;
         opendir my $dh, $dir or next;
         while (my $e = readdir($dh)) {
           next if $e eq "." || $e eq ".." || $e eq ".git" || $e eq "node_modules";
@@ -706,7 +1019,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             closedir $dh;
             return "git add stages nested repo as gitlink: $sub";
           }
-          push @q, [$sub, $d + 1];
+          push @q, $sub;
         }
         closedir $dh;
       }
@@ -726,32 +1039,19 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       }
     }
 
-    # P1-4: a git or cd target that does not exist at hook time when an earlier command on the same
-    # line may create/copy/move a repo there before git runs.
-    if (@missing_cands) {
-      print "target dir does not exist at hook time: $missing_cands[0]";
-      exit 0;
-    }
-
-    if ($unresolved && defined($wt_real)) {
-      my @q = ([$wt_real, 0]);
-      while (@q) {
-        my ($dir, $d) = @{shift @q};
-        next if $d >= 4;
-        opendir my $dh, $dir or next;
-        while (my $e = readdir($dh)) {
-          next if $e eq "." || $e eq ".." || $e eq "node_modules" || $e eq ".git";
-          my $sub = "$dir/$e";
-          next unless -d $sub && !-l $sub;
-          my $gd = gitdir_of_root($sub);
-          if (defined $gd && (!defined($wt_gd) || $gd ne $wt_gd)) {
-            my $hit = check_gitdir($gd, $sub);
-            if (defined $hit) { closedir $dh; print $hit; exit 0; }
-          } else {
-            push @q, [$sub, $d + 1];
-          }
+    # P1-1: outcome check — whenever git/hub runs in the worktree repo (or an unresolved target
+    # exists), inspect nested repos under the worktree with a bounded walk (2000 dirs, carding
+    # when the bound is hit). Plain `git status` with clean nested repos stays quiet.
+    if (defined($wt_real)) {
+      my $need_wt_walk = $unresolved ? 1 : 0;
+      if (!$need_wt_walk && $has_git) {
+        for my $gb (@git_bases) {
+          if (in_worktree_repo($gb)) { $need_wt_walk = 1; last; }
         }
-        closedir $dh;
+      }
+      if ($need_wt_walk) {
+        my $hit = check_worktree_nested($wt_real);
+        if (defined $hit) { print $hit; exit 0; }
       }
     }
   '

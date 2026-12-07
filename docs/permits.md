@@ -478,23 +478,32 @@ All the rules live in one file. **First match wins:**
     expansion (`export $X=...`, `export $(...)=...`) is unreadable and cards `commander:elsewhere`
     (and drops grants).
   - **`go` `-exec` and `-toolexec`** (both `-flag` and `--flag`, space or `=value`, before `--`,
-    as well as `GOFLAGS` carrying `-exec`/`-toolexec`, `go env -w GOFLAGS=...` carrying
-    `-exec`/`-toolexec`, or an unreadable word before `--`) card `commander:elsewhere` (or
-    `commander:controls` for `go env -w`) on both hooks. Ordinary `go run ./cmd/x`, `go test ./...`,
-    and plain `$(go list ...)` package-list substitutions (without format flags) stay local.
+    and before the first literal package argument for `go run`, as well as `GOFLAGS` carrying
+    `-exec`/`-toolexec`, `go env -w GOFLAGS=...` carrying `-exec`/`-toolexec`, or an unreadable
+    word before `--`) card `commander:elsewhere` (or `commander:controls` for `go env -w`) on both
+    hooks. Ordinary `go run ./cmd/x`, `go run ./cmd/x -exec foo` (program flag after the package),
+    `go test ./...`, and plain `$(go list ...)` package-list substitutions (without format flags)
+    stay local.
   - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
-    or `.git` pointer file (writes, redirects, or copy/move destinations — not `rm` or moving a
-    `.git` away) cards `commander:controls` on both hooks; `git init`/`git clone --template`,
+    or `.git` pointer file (writes, redirects, or copy/move destinations — including destinations
+    that resolve through a symlink into `.git` — not `rm` or moving a `.git` away) cards on both
+    hooks (`commander:controls` on literal paths, `commander:elsewhere` via symlink resolution);
+    `git init`/`git clone --template`, `git clone --config`/`-c` with any non-inert key,
     `GIT_TEMPLATE_DIR`, and creating a gitlink in the worktree (`git update-index --cacheinfo
-    160000...`, `git update-index --index-info`, `git submodule add`, or `git add` staging a
-    nested repo) card `commander:elsewhere`. In addition, when a Bash `git` or `hub`
-    command targets another directory (`git -C sub`, `cd sub && git ...`, or a hook `cwd` inside
-    a subdirectory — matched on unquoted words so `g\it`, `c''d`, and `-"C"` cannot skip it),
-    `lib/permit.sh` inspects target repositories' `.git` config, hooks, `.git/modules`, and
-    populated gitlinks on disk without invoking `git`, failing closed on errors or on a target
-    directory that does not yet exist at hook time when an earlier command ran on the same line.
-    Ordinary `git status` in the worktree and `git -C sub log` in a plain subdirectory or clean
-    nested repo stay local.
+    160000...`, `git update-index --index-info`, `git update-index --add <nested repo>`,
+    `git submodule add`, or `git add`/`git stage` staging a nested repo, including pathspec magic)
+    card `commander:elsewhere`. In addition, `lib/permit.sh` inspects repositories on disk without
+    invoking `git`:
+    - When `cwd` or a `cd`/target directory enters a nested or external repo with a non-inert
+      config key, active hook, or unsafe submodule/gitlink, **any** Bash command cards (not only
+      `git`/`hub`, since tools like `go build` run git for VCS stamping).
+    - When `git` or `hub` runs in the worktree, a bounded walk (2000 directories, carding if the
+      bound is exceeded) inspects all nested repos under the worktree and `.git/modules`.
+    - When a missing target or any nested-repo target is entered or targeted after an earlier real
+      command on the same line (e.g. `tar xf payload.tar && git -C sub status`), it fails closed
+      and cards.
+    Ordinary `git status` in a worktree whose nested repos are clean, and `git -C sub log` or
+    `cd sub && go build` in a plain subdirectory or clean nested repo, stay local.
   - **Node running a package manager's script.** `node node_modules/npm/bin/npm-cli.js publish`
     is read as `npm publish`, and npm's own `node_modules/npm/bin/npx-cli.js` as `npx`, by its
     file name first (`node .../npx-cli.js --call '...'` is `npx --call '...'`).

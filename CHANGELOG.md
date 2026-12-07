@@ -291,24 +291,26 @@ are stable from 0.1.0.
     expansion also cards `commander:elsewhere` and drops grants. Harmless values like
     `--node-options=--max-old-space-size=4096` and ordinary `npm exec jest` stay local.
   - **`go` `-exec` and `-toolexec`.** `go run`, `go test` and `go build` with `-exec` or
-    `-toolexec` (single or double dash, space or `=value`, before or after packages in `go test`,
-    via `GOFLAGS`, persistent `go env -w GOFLAGS=...`, or hidden behind a substitution/variable)
-    now card on both hooks. Ordinary `go run ./cmd/x`, `go test ./...`, and plain `$(go list ...)`
-    substitutions stay local.
+    `-toolexec` (single or double dash, space or `=value`, before the package argument in `go run`,
+    before or after packages in `go test`, via `GOFLAGS`, persistent `go env -w GOFLAGS=...`, or
+    hidden behind a substitution/variable) now card on both hooks. Ordinary `go run ./cmd/x`,
+    `go run ./cmd/x -exec foo` (program flags after the package), `go test ./...`, and plain
+    `$(go list ...)` substitutions stay local.
   - **A nested repository's git config.** Planting into any nested `.git/config`, `.git/hooks/*`,
-    or `.git` pointer file (writes, redirects, or copy/move destinations — not `rm` or moving a
-    `.git` away) now cards `commander:controls` on both hooks; `git init`/`git clone --template`,
+    or `.git` pointer file (writes, redirects, or copy/move destinations — including destinations
+    resolving through symlinks into `.git` — not `rm` or moving a `.git` away) now cards on both
+    hooks; `git init`/`git clone --template`, `git clone --config`/`-c` with non-inert keys,
     `GIT_TEMPLATE_DIR`, and gitlink creation (`git update-index --cacheinfo 160000...`,
-    `git update-index --index-info`, `git submodule add`, and `git add` staging a nested repo)
-    card `commander:elsewhere`. For `git`/`hub` calls targeting a directory
-    other than the worktree root (`git -C sub`, `cd sub && git ...`, or a `cwd` inside a
-    subdirectory, matched on parsed words so escaped/quoted spellings cannot bypass it),
-    `lib/permit.sh` inspects any nested or external repo's config, hooks, `.git/modules`, and
-    populated gitlinks on disk without running `git` (failing closed on errors or on a target dir
-    not yet present at hook time after an earlier command on the line) and cards
-    `commander:elsewhere` if any non-inert key (`core.fsmonitor`, `core.hooksPath`, `core.pager`,
-    `pager.*`, `diff.external`, `include.path`, ...) or active hook is found. Ordinary `git status`
-    in the worktree and `git -C sub log` in a normal subdirectory or clean nested repo stay local.
+    `git update-index --index-info`, `git update-index --add <nested repo>`, `git submodule add`,
+    and `git add`/`git stage` staging a nested repo, including pathspec magic) card
+    `commander:elsewhere`. `lib/permit.sh` inspects nested and external repos on disk without
+    running `git`: any Bash command (not only `git`/`hub`, covering tools like `go build` VCS
+    stamping) cards when `cwd` or a `cd`/target directory enters a repo with a non-inert key or
+    active hook; `git`/`hub` running in the worktree performs a bounded walk (2000 directories,
+    carding when the bound is exceeded) over nested repos under the worktree and `.git/modules`;
+    and missing or nested-repo targets used after an earlier real command on the same line fail
+    closed. Ordinary `git status` in a worktree with clean nested repos and `git -C sub log` or
+    `cd sub && go build` in a normal subdirectory or clean nested repo stay local.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare

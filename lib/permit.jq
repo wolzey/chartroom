@@ -841,6 +841,7 @@ def later_at:
       | {at: ($p[1:2] + (if $api then [range(0; $a | length) | select($a[.] | IN("-X", "--method")) | . + 1] else [] end)),
          vals: [], open: false, split: $api}
     # (go's -exec and -toolexec: an unresolved word before -- may name the flag, e.g. go run $(echo -exec) ...;
+    # for `go run`, words after the first literal package argument belong to the program;
     # a plain $(go list ...) package-list substitution with no format flag stays allowed: go test $(go list ./... | grep -v /vendor/))
     elif $h == "go" then
       def go_list_sub:
@@ -850,10 +851,14 @@ def later_at:
                and ($body | test("\\$\\(|`|;|\n|&&|\\|\\||(^|[[:space:]])--?(f|format|json)([[:space:]=]|$)") | not)
                and ($body | split("|") | .[1:] | all(sub("^[[:space:]]+"; "") | test("^(e?grep|fgrep|sort|uniq|head|tail|wc)([[:space:]]|$)"))));
       (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $end
-      | (reduce range(0; $end) as $i ({at: [], vals: [], sk: false};
-           if .sk then .sk = false | .vals += [$i]
+      | (($a[0] // "") == "run") as $is_run
+      | (reduce range(0; $end) as $i ({at: [], vals: [], sk: false, done: false};
+           if .done then .
+           elif .sk then .sk = false | .vals += [$i]
+           elif $is_run and $i == 0 then .at += [$i]
            elif ($a[$i] | test("^--?(C|p|o|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|ldflags|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|run|bench|benchtime|cpu|count|timeout|outputdir|cpuprofile|memprofile|blockprofile|mutexprofile|trace|fuzz|fuzztime|fuzzminimizetime|skip|shuffle|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = true
            elif ($a[$i] | go_list_sub) then .
+           elif $is_run and ($a[$i] | startswith("-") | not) and ($a[$i] | test("[$`*?[\\{]") | not) then .at += [$i] | .done = true
            else .at += [$i] end)) as $g
       | {at: $g.at, vals: $g.vals, open: false, split: false}
     else {at: [], vals: [], open: false, split: false} end;
@@ -2041,14 +2046,71 @@ def git_template_cfg($line):
              and ((((.env // []) + (if (.head | IN("export", "declare", "typeset", "local", "readonly", "read", "printf", "print", "mapfile", "readarray", "for", "select")) then .args else [] end))
                    | any(test("^GIT_TEMPLATE_DIR([+]?=|$)")))
                   or ($all | any(test("\\$\\{GIT_TEMPLATE_DIR:{0,2}="))))));
+# git clone --config / --config= (or -c) with a non-inert config key (core.fsmonitor,
+# core.hooksPath, core.pager, diff.external, include.path, ...) plants a program runner in the
+# cloned repo's config.
+def git_clone_cfg_kv_bad:
+  if . == "" or test("[$`]") then true
+  else
+    (sub("=[\\s\\S]*$"; "") | ascii_downcase
+     | (split(".") as $p | if ($p | length) >= 2 then ($p[0] + "." + $p[-1]) else . end)) as $k
+    | ($k | IN(
+        "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
+        "core.ignorecase", "core.precomposeunicode", "core.symlinks",
+        "core.autocrlf", "core.safecrlf", "core.eol", "core.quotepath", "core.longpaths",
+        "core.protecthfs", "core.protectntfs", "core.fscache", "core.untrackedcache",
+        "core.splitindex", "core.sparsecheckout", "core.sparsecheckoutcone", "core.commitgraph",
+        "core.abbrev", "core.excludesfile",
+        "user.name", "user.email", "user.signingkey",
+        "init.defaultbranch",
+        "branch.remote", "branch.merge", "branch.rebase", "branch.description",
+        "branch.autosetupmerge", "branch.autosetuprebase", "branch.vscode-merge-base", "branch.gh-merge-base",
+        "remote.url", "remote.fetch", "remote.pushurl", "remote.tagopt", "remote.mirror", "remote.prune", "remote.prunetags",
+        "fetch.prune", "fetch.prunetags", "fetch.recursesubmodules",
+        "pull.rebase", "pull.ff",
+        "push.default", "push.autosetupremote",
+        "merge.ff", "merge.conflictstyle",
+        "rebase.autosquash", "rebase.autostash",
+        "status.showuntrackedfiles", "status.submodulesummary",
+        "log.date", "log.decorate", "log.abbrevcommit",
+        "format.pretty",
+        "extensions.objectformat", "extensions.refstorage",
+        "submodule.active", "submodule.url", "submodule.branch", "submodule.ignore", "submodule.recurse"
+      ) or startswith("color.") or startswith("advice.")) | not
+  end;
+def git_clone_cfg($line):
+  .head == "git"
+  and ($line | contains("--co") or contains("-c"))
+  and (git_sub as $g
+       | $g.sub == "clone"
+         and ($g.sargs as $sa
+              | (first(range(0; $sa | length) | select($sa[.] == "--")) // ($sa | length)) as $end
+              | any(range(0; $end) as $i | $sa[$i] as $w
+                  | if ($w | test("^--co(n(f(i(g)?)?)?)?=")) then ($w | sub("^[^=]*="; "") | git_clone_cfg_kv_bad)
+                    elif ($w | test("^--co(n(f(i(g)?)?)?)?$")) then (($sa[$i + 1] // "") | git_clone_cfg_kv_bad)
+                    elif $w == "-c" then (($sa[$i + 1] // "") | git_clone_cfg_kv_bad)
+                    elif ($w | test("^-c.")) then ($w[2:] | git_clone_cfg_kv_bad)
+                    else false end)));
 # go's -exec and -toolexec flags (both -flag and --flag, space or =value, before --), and
-# GOFLAGS carrying -exec or -toolexec (or unreadable / bare export).
+# GOFLAGS carrying -exec or -toolexec (or unreadable / bare export). For `go run`, flags end at
+# the first literal package argument (words after it belong to the program, e.g. `go run ./cmd/x -exec foo`).
 def go_exec_flag:
   .head == "go"
   and ((.args // []) | any(contains("exec")))
   and (.args as $a
        | (first(range(0; $a | length) | select($a[.] == "--")) // ($a | length)) as $end
-       | any(range(0; $end); $a[.] | test("^--?(tool)?exec(=|$)")));
+       | if ($a[0] // "") == "run" then
+           (reduce range(1; $end) as $i ({hit: false, sk: false, done: false};
+              if .hit or .done then .
+              elif .sk then .sk = false
+              elif ($a[$i] | test("^--?(tool)?exec(=|$)")) then .hit = true
+              elif ($a[$i] | test("^--?(C|p|asmflags|buildmode|compiler|gccgoflags|gcflags|installsuffix|ldflags|mod|modfile|overlay|pgo|pkgdir|tags|coverpkg|covermode|debug-trace|debug-actiongraph|debug-runtime-trace)$")) then .sk = true
+              elif ($a[$i] | startswith("-")) then .
+              elif ($a[$i] | test("[$`*?[\\{]")) then .
+              else .done = true end)).hit
+         else
+           any(range(0; $end); $a[.] | test("^--?(tool)?exec(=|$)"))
+         end);
 def go_flags_bad:
   if contains("=") then (sub("^[^=]*="; "") | test("(^|[[:space:]])--?(tool)?exec([[:space:]=]|$)|[$`]")) else true end;
 def go_env_exec($line):
@@ -2130,6 +2192,7 @@ def seg_classes:
       (if $s | npm_config_set_cfg($line) then {class: "controls", kind: "npm config set that may run a command"} else empty end),
       (if $s | export_indirect_name then {class: "elsewhere", kind: "export or declare with an expanded variable name"} else empty end),
       (if $s | git_template_cfg($line) then {class: "elsewhere", kind: "git template that may plant config or hooks"} else empty end),
+      (if $s | git_clone_cfg($line) then {class: "elsewhere", kind: "git clone --config with a key that may run a program"} else empty end),
       (if $s | git_gitlink_cmd then {class: "elsewhere", kind: "git creating a gitlink or submodule"} else empty end),
       (if $s | go_exec_flag then {class: "elsewhere", kind: "go told a program to execute"} else empty end),
       (if $s | go_env_exec($line) then {class: "elsewhere", kind: "GOFLAGS told go a program to execute"} else empty end),
@@ -3354,8 +3417,10 @@ def decide:
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
         # A nested (or external) repository whose git config sets a non-inert key (core.fsmonitor,
         # core.hooksPath, core.pager, diff.external, include.path, ...) or has active hooks, checked
-        # on disk by lib/permit.sh without running git.
-        + (if $tool == "Bash" and (($q.nested_git_config // false) != false) and (($q.nested_git_config // null) != null) and ($segs | any(.head | IN("git", "hub")))
+        # on disk by lib/permit.sh without running git. Cards any command when cwd/cd enters such a
+        # repo (not only git, since tools like `go build` run git VCS stamping), and any git command
+        # in the worktree when a nested repo under it has an unsafe config.
+        + (if $tool == "Bash" and (($q.nested_git_config // false) != false) and (($q.nested_git_config // null) != null)
            then [{class: "elsewhere", kind: "nested repo git config that may run a program"}] else [] end)
       ) as $m
       | (
