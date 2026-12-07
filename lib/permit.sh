@@ -694,6 +694,11 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
     echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
   fi
+  # A Bash verdict with no classes is the policy's fallback for an error it caught (its guards by
+  # text alone): none of the checks below has anything to read, so it fails closed.
+  if [[ "$tool" == Bash ]] && ! jq -e 'has("classes")' >/dev/null 2>&1 <<<"$v"; then
+    echo "the policy's verdict for this line carries no classes (fail-closed); escalate instead"; return 0
+  fi
   # A Bash card the policy cannot fully read but that stays in the task's worktree, task folder and
   # scratchpad with nothing outward or destructive in it is the second mate's to judge
   # (lib/permit.jq's second_mate_may_judge holds the whole rule). Only the refusals of an unread
