@@ -251,7 +251,8 @@ are stable from 0.1.0.
     committed cursor, so a restart wakes no one. The grace counts from the last heartbeat, and a
     stale heartbeat a clean stop takes away leaves it counting from the last one the watch read. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
-    filter at once.
+    filter at once; a beat that lands while the watch reads the heartbeat (the first after a
+    sleep) is up, not another mode.
   - The time the machine slept is not counted toward a down: the part of every known sleep after
     the service was last heard from (macOS `kern.sleeptime` to `kern.waketime`, each time a watch
     reads them, or a clock jump a watch saw across its own wait or its own start, kept in

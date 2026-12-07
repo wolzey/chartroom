@@ -138,11 +138,12 @@ sm_is() { # <state> [note...]
 }
 
 @test "without a kernel wake time, a watch whose own wait jumped past the heartbeat's staleness reads it as a sleep" {
-  # (a grace shorter than the gap, so only the sleep the watch measured keeps the down away)
-  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
+  # (a grace shorter than the gap, so only the sleep the watch measured keeps the down away; set
+  # only now, so a slow start of the watch above is no down)
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
   watch_bg "$out" 20; w=$W # (a round done, so the next has one before it to measure from)
   # The machine sleeps 10 s (the watch stops); the service last beat just before.
@@ -202,10 +203,10 @@ sm_is() { # <state> [note...]
 }
 
 @test "a sleep the watch measured, then a two-second one the kernel recorded: both count" {
-  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
   watch_bg "$out" 20; w=$W
   # The machine sleeps 10 s (the watch stops; no kernel time); the service last beat just before.
@@ -226,10 +227,10 @@ sm_is() { # <state> [note...]
 }
 
 @test "a clock jump whose estimated start comes before the last heartbeat counts its part after it" {
-  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   fake_second_mate; heartbeat 0
   run cr watch --once --timeout 1
   [ "$status" -eq 124 ]
+  export CHARTROOM_SECOND_MATE_DOWN_SECONDS=8
   local out="$BATS_TEST_TMPDIR/watch.out" w rc=0
   watch_bg "$out" 20; w=$W
   # The machine sleeps 12 s (the watch stops; no kernel times), and the service beats once 2 s in
