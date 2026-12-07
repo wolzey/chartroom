@@ -3956,3 +3956,89 @@ EOF
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 }
+
+@test "Review-15 P1-1 and P1-2 regressions: wrapped pushes, unknown deploy/prod/ssh tools, and capitalised paths stay fenced" {
+  # Part 1: Pure worker policy (lib/permit.jq) case-insensitive checks on APFS/macOS capitalisations.
+  local q_base='{"event":"permission","tool":"Write","cwd":"/w/wt","roots":{"worktree":"/w/wt","task_dir":"/w/task","scratch":"/w/scr","permits":"/u/me/chartroom/permits","user_home":"/u/me","db":"/u/me/chartroom/store.db"},"branch":"cap/x","current_branch":"cap/x","grants":[],"always":[],"pre":null}'
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/.SSH/authorized_keys", content:"k"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:secrets" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/.AWS/credentials", content:"k"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:secrets" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/u/me/CHARTROOM/permits/t1/always.ndjson", content:"{}"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "deny guard:store" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/w/task/META.JSON", content:"{}"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "deny guard:controls" ]
+  [ "$(jq -n --argjson q "$q_base" '$q | .input = {file_path:"/w/wt/.GIT/HOOKS/pre-commit", content:"x"}' | jq -rf "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')" = "card commander:controls" ]
+
+  # Part 2: Second-mate mechanical fence (--by second-mate under a live prose ruling).
+  local r_text cid c wp
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "routine checks are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r15_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # P1-1: Wrapped pushes, program-runners, deploy/production/remote tools, and unknown tools with risky args.
+  for c in \
+    "arch -arm64 git push --force origin main" \
+    "find . -name x -exec git push origin main \;" \
+    "fd . -x git push origin main" \
+    "script -q /dev/null git push origin main" \
+    "flock /tmp/l git push origin main" \
+    "watch -n 1 git push origin main" \
+    "parallel git push origin main" \
+    "just deploy" \
+    "tsh ssh root@prod-db" \
+    "git lfs push origin main" \
+    "jj git push" \
+    "gt submit" \
+    "podman push myimg:latest" \
+    "pgcli postgres://prod.example.com/app" \
+    "sqlx migrate run --database-url postgres://prod.example.com/app" \
+    "gopass show prod/db" \
+    "unknown-tool deploy" \
+    "unknown-tool release 1.2.3" \
+    "unknown-tool ssh prod-box" \
+    "unknown-tool --env production" \
+    "unknown-wrap git push origin main" \
+    "RAILS_ENV=production bin/rails db:migrate" \
+    "git rebase --exec \"git push origin main\" HEAD~1" \
+    "git submodule foreach git push origin main"; do
+    cid="$(write_r15_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P1-1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Benign unlisted command still eligible under the same live prose ruling.
+  cid="$(write_r15_card Bash commander:unlisted '{"command":"custom-checker --all"}' 'Bash "custom-checker --all"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ]
+
+  # P1-2: Capitalised protected, secrets, Library, chartroom-home and permit-store write targets stay refused.
+  local fake_home="/u/me"
+  local cap_home_permits
+  cap_home_permits="$(printf '%s' "$CHARTROOM_HOME" | tr '[:lower:]' '[:upper:]')/PERMITS/$id/always.ndjson"
+  for wp in \
+    "$fake_home/.ssh/authorized_keys" \
+    "$fake_home/.SSH/authorized_keys" \
+    "$fake_home/Library/LaunchAgents/e.plist" \
+    "$fake_home/library/LaunchAgents/e.plist" \
+    "$fake_home/.ZSHRC" \
+    "$fake_home/.GITCONFIG" \
+    "$fake_home/other-repo/.GIT/HOOKS/pre-commit" \
+    "$fake_home/BIN/git" \
+    "$cap_home_permits"; do
+    cid="$(write_r15_card Write commander:elsewhere "$(jq -cn --arg p "$wp" '{file_path:$p, content:"x"}')" "Write $wp")"
+    run env HOME="$fake_home" "$CHARTROOM" permit answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "P1-2 breach: second-mate answered Write [$wp]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+}

@@ -1319,6 +1319,13 @@ second_mate_parse_wake() { # <line>
     elif [[ "$body" == "note: waiting overdue: "* ]]; then SM_WAKE_KIND="waiting-overdue"
     elif [[ "$body" == "note: stalled:"* || "$body" == "note: stalled "* ]]; then SM_WAKE_KIND="stalled"
     elif [[ "$body" == "note: lost:"* || "$body" == "note: lost "* || "$body" == "note: gone:"* || "$body" == "note: gone "* ]]; then SM_WAKE_KIND="lost"
+    elif [[ "$body" == "note: probe: "* ]]; then
+      local pbody="${body#note: probe: }"
+      case "$pbody" in
+        "hc: agent stopped its turn"*|"herdr: agent stopped its turn"*) SM_WAKE_KIND="turn-ended" ;;
+        "hc: agent reported an error"*) SM_WAKE_KIND="failed" ;;
+        "lost:"*|"lost "*|"gone:"*|"gone "*) SM_WAKE_KIND="lost" ;;
+      esac
     fi
   else
     case "$rest" in

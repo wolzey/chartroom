@@ -2481,7 +2481,7 @@ STUB
 
   # 3. Start a fresh streaming watch (no cursor file): must NOT repeat [second-mate down] or replay A/B!
   local sout="$BATS_TEST_TMPDIR/fresh-stream.out"
-  cr watch >"$sout" 2>&1 3>&- &
+  "$CHARTROOM" watch >"$sout" 2>&1 3>&- &
   local spid=$!
   sleep 2
   kill -TERM "$spid" 2>/dev/null || true
@@ -2957,5 +2957,78 @@ STUB
   cr event "$id2" agent "awaiting-input: interactive credential dialog" >/dev/null
   wait_audit '.task == "'"$id2"'" and .wake_kind == "awaiting-input" and .action == "escalate" and .outcome == "noop-escalated"' 15
   cr second-mate escalations --json | jq -e --arg id "$id2" 'any(.[]; .task == $id and .reason == "stuck" and (.summary | contains("awaiting-input")))'
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-15 P2-1 regression: crash while holding a probe-only wake (herdr turn-end) replays on XO fallback and on fast restart" {
+  use_fake herdr
+  export FAKE_HERDR_DIR="$BATS_TEST_TMPDIR/fake-herdr"
+  mkdir -p "$FAKE_HERDR_DIR/agents"
+  herdr_sock_up
+  local stub="$BATS_TEST_TMPDIR/sm-r15-p21.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+"$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason stuck --summary "replayed-probe-turn-end" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # Helper: create a dispatched herdr:claude task currently working in fake herdr.
+  make_herdr_working_task() {
+    local tid now
+    tid="$(new_task --backend herdr:claude)"
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    set_meta "$tid" ".dispatched = \"$now\" | .herdr_pane = \"w1:p1\" | .herdr_tab = \"w1:t1\""
+    echo "w1:p1 w1:t1 working" >"$FAKE_HERDR_DIR/agents/$tid"
+    printf '%s' "$tid"
+  }
+
+  # Part A: crash (kill -9) during coalesce window -> XO fallback must replay the herdr turn-end wake.
+  local id1; id1="$(make_herdr_working_task)"
+  export CHARTROOM_SECOND_MATE_COALESCE=60
+  cr second-mate start >/dev/null
+  # Establish XO filtered cursor (@sm=up).
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  # Transition fake herdr agent working -> idle (silent turn end without reporting).
+  echo "w1:p1 w1:t1 idle" >"$FAKE_HERDR_DIR/agents/$id1"
+  wait_event "$id1" 'note: probe: herdr: agent stopped its turn without reporting' 10
+
+  # Wait briefly so second-mate's child watch advances its cursor past the logged probe wake
+  # while the supervisor holds it uncommitted in SM_PENDING_FILE (coalesce=60s).
+  sleep 1
+  local smpid wpid i
+  smpid="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
+  wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  kill -9 "$smpid" "$wpid" 2>/dev/null || true
+  for i in $(seq 1 20); do kill -0 "$smpid" 2>/dev/null || break; sleep 0.1; done
+
+  # XO fallback rewinds to .committed and MUST surface the probe wake (never drop it).
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate down]"* ]]
+  [[ "$output" == *"herdr: agent stopped its turn without reporting"* ]]
+  cr second-mate stop >/dev/null 2>&1 || true
+
+  # Part B: fast crash-restart (before XO polls) -> restarted second mate replays and handles the probe wake.
+  local id2; id2="$(make_herdr_working_task)"
+  export CHARTROOM_SECOND_MATE_COALESCE=60
+  cr second-mate start >/dev/null
+  sleep 1
+  echo "w1:p1 w1:t1 idle" >"$FAKE_HERDR_DIR/agents/$id2"
+  wait_event "$id2" 'note: probe: herdr: agent stopped its turn without reporting' 10
+  sleep 1
+  smpid="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
+  wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  kill -9 "$smpid" "$wpid" 2>/dev/null || true
+  for i in $(seq 1 20); do kill -0 "$smpid" 2>/dev/null || break; sleep 0.1; done
+
+  # Fast restart with COALESCE=0 (no XO watch in between) must rewind to .committed and judge it!
+  export CHARTROOM_SECOND_MATE_COALESCE=0
+  cr second-mate start >/dev/null
+  wait_audit '.task == "'"$id2"'" and .wake_kind == "turn-ended" and .action == "escalate"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id2" 'any(.[]; .task == $id and (.summary | contains("replayed-probe-turn-end")))'
   cr second-mate stop >/dev/null
 }

@@ -706,30 +706,33 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
   # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
   # shell rc/profile, global git/tool config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
+  # Every protection check compares paths case-insensitively (macOS/APFS disks ignore capitals).
   local bad_write
   bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" --arg path_env "${PATH:-}" '
-    def under($r): $r != "" and (. == $r or startswith($r + "/"));
+    def lc: ascii_downcase;
+    def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
+    def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
     def path_dirs: ($path_env | split(":") | map(select(length > 1 and startswith("/")) | sub("/+$"; "")));
     def unsafe_target($uh; $pds):
       . as $p
-      | $p == "" or $p == "/" or ($uh != "" and $p == $uh)
-      or ($p | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"))
-      or ($p | test("^/(var|Users|home|private|private/var)$"))
-      or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"))
-      or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"))
-      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"))
-      or ($p | test("/\\.git/(hooks|config|info)(/|$)"))
-      or ($uh != "" and (($p | under($uh + "/Library")) or ($p | under($uh + "/bin")) or ($p | under($uh + "/.local/bin"))))
-      or ($pds | any(. as $d | $p | under($d)));
+      | $p == "" or $p == "/" or ($uh != "" and ($p | lc) == ($uh | lc))
+      or ($p | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"; "i"))
+      or ($p | test("^/(var|Users|home|private|private/var)$"; "i"))
+      or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"; "i"))
+      or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"; "i"))
+      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
+      or ($p | test("/\\.git/(hooks|config|info)(/|$)"; "i"))
+      or ($uh != "" and (($p | under_ci($uh + "/Library")) or ($p | under_ci($uh + "/bin")) or ($p | under_ci($uh + "/.local/bin"))))
+      or ($pds | any(. as $d | $p | under_ci($d)));
     path_dirs as $pds
     | ((.wpaths // []) + (.tool_write_paths // [])) as $wp
     | ((.non_ro_paths // []) + $wp) as $nrp
     | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
     | if ($ap | any(startswith("/__unresolved__/"))) then
         "path or write target after an unresolved cd or variable requires the commander; escalate instead"
-      elif $home != "" and ($ap | any(under($home) and ((under($wt) or under($td)) | not))) then
+      elif $home != "" and ($ap | any(under_ci($home) and ((under_exact($wt) or under_exact($td)) | not))) then
         "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
-      elif ($nrp | any(((under($wt) or under($td)) | not) and unsafe_target($uh; $pds))) then
+      elif ($nrp | any(((under_exact($wt) or under_exact($td)) | not) and unsafe_target($uh; $pds))) then
         "write target in a protected system, shell/git config, PATH, agent-config, Library or secrets location requires the commander; escalate instead"
       else empty end' <<<"$v")"
   if [[ -n "$bad_write" ]]; then
@@ -743,11 +746,19 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "$unreadable; escalate instead"; return 0
   fi
   # A command behind a precommand wrapper or modifier (sudo, env, exec, command, builtin, nice,
-  # nohup, time, timeout, xargs, noglob, stdbuf, ...): what runs is the commander's to judge.
+  # nohup, time, timeout, xargs, arch, script, flock, watch, parallel, noglob, stdbuf, ...):
+  # what runs is the commander's to judge.
   local wrapped
   wrapped="$(jq -r '[.wrappers[]?] | first // empty' <<<"$v")"
   if [[ -n "$wrapped" ]]; then
     echo "the call runs a command behind the precommand wrapper '$wrapped'; escalate instead"; return 0
+  fi
+  # Refuse subcommand runners (find -exec, fd -exec, git rebase --exec / submodule foreach),
+  # production env vars, remote DB URIs, and unknown commands with outward/deploy/remote/prod args.
+  local sm_risky
+  sm_risky="$(jq -r '.sm_risky // empty' <<<"$v")"
+  if [[ -n "$sm_risky" ]]; then
+    echo "$sm_risky; escalate instead"; return 0
   fi
   # Eligibility check: re-evaluate the call as a permission prompt with no implicit grants and
   # only the cited ruling's own structured permit rules. Eligible when:

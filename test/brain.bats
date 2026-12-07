@@ -462,10 +462,30 @@ new_remote() { # a task made through the client; prints its id
   brain_cr worktree "$id" >/dev/null
   run cr brain git "$id" log --oneline -1
   [ "$status" -eq 0 ]; [[ "$output" == *init* ]]
+  run cr brain git "$id" branch --list
+  [ "$status" -eq 0 ]
+  run cr brain git "$id" status --short
+  [ "$status" -eq 0 ]
   run cr brain git "$id" diff --output=/tmp/x
   [ "$status" -eq 76 ]
   run cr brain git "$id" commit -m x
   [ "$status" -eq 76 ]
+  # Review-15 P3-3: abbreviated mutating / exec long options and bundled short flags are refused too.
+  for bad in \
+    "branch --unset" \
+    "branch --u" \
+    "branch --set-up=origin/main" \
+    "branch --del" \
+    "branch --for" \
+    "branch -df" \
+    "diff --out=/tmp/x" \
+    "diff --ext" \
+    "diff --no-in"; do
+    # shellcheck disable=SC2086
+    run cr brain git "$id" $bad
+    [ "$status" -eq 76 ] || { echo "P3-3 breach: brain git allowed [$bad]"; false; }
+    [[ "$output" == *"git here refuses"* ]]
+  done
 }
 
 @test "unlink makes the home local again and leaves the copy; the radar does not count a client home" {
