@@ -160,9 +160,153 @@ ask_normalize() { # <id> <at> <by>
   printf '%s\n' "$out"
 }
 
+# Write the card file. 0 when it is there, 1 when the folder would not take it.
+ask_file_keep() { # <dir> <id> <json>
+  mkdir -p -- "$1" || return 1
+  if printf '%s\n' "$3" >"$1/$2.json.tmp" && mv -- "$1/$2.json.tmp" "$1/$2.json"; then
+    return 0
+  fi
+  rm -f -- "$1/$2.json.tmp"
+  return 1
+}
+
+# Insert a card into the store without exiting. 0 kept, 4 that id is already a card,
+# 1 the store refused the write. A 4 is an id clash. Anything else is a write the store
+# could not make, and the caller says so.
+ask_store_insert() { # <id> <json>
+  store_home_ensure || return 1
+  local rc=0 err
+  err="$(store_py doc-put "${STORE_HOME_ARGS[@]}" --kind card --id "$1" --json "$2" --mode insert 2>&1 >/dev/null)" || rc=$?
+  if (( rc == 0 )); then
+    store_stamp || true
+    return 0
+  fi
+  if (( rc == 4 )); then return 4; fi
+  [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+  return 1
+}
+
+# The same card again: same task, same asked_at, same question text. A missing asked_at
+# matches only another missing one. Anything else that already holds this id is a clash.
+ask_same_card() { # <kept json> <incoming json>
+  jq -e -n --argjson a "$1" --argjson b "$2" '
+    ($a.task // "") == ($b.task // "")
+    and ($a.asked_at // "") == ($b.asked_at // "")
+    and ([ $a.questions[]?.text ] == [ $b.questions[]?.text ])
+  ' >/dev/null 2>&1
+}
+
+# The questions folder would not take the card. Leave it, one JSON object per line, in
+# the task folder the worker can still write. Nothing to spool (no task, or that folder
+# is not writable) is 1, and the caller dies.
+ask_spool() { # <task> <json>
+  local d="$CR_HOME/tasks/$1"
+  [[ -n "$1" && -d "$d" && -w "$d" ]] || return 1
+  printf '%s\n' "$2" >>"$d/asks.spool" || return 1
+  warn "the questions folder did not take this card; it waits in tasks/$1/asks.spool"
+}
+
+# A line the questions folder or the store kept. A worker's typed card then retires the
+# older cards a dispatch moved past, the same as a card that was kept on the first write.
+ask_import_kept() { # <card json>
+  local card="$1" by task id
+  stamp_changed || true
+  by="$(jq -r '.asked_by // empty' <<<"$card" 2>/dev/null || true)"
+  [[ "$by" == worker ]] || return 0
+  jq -e '.type != null' >/dev/null 2>&1 <<<"$card" || return 0
+  task="$(jq -r '.task // empty' <<<"$card")"
+  id="$(jq -r '.id // empty' <<<"$card")"
+  [[ -n "$task" && -n "$id" ]] || return 0
+  ask_supersede_after_dispatch "$task" "$id" || warn "could not retire an older typed ask on $task"
+}
+
+# 0 move past this line. 1 leave it, so the next read tries the write again.
+ask_import_line() { # <json line>
+  local line="$1" id posted rc=0
+  if ! jq -e 'type == "object" and (.id | type) == "string"' >/dev/null 2>&1 <<<"$line"; then
+    warn "ask spool: skipped a line that is not a card"
+    return 0
+  fi
+  id="$(jq -r '.id // empty' <<<"$line")"
+  if [[ ! "$id" =~ ^q-[0-9a-f]{4,}$ ]]; then
+    warn "ask spool: skipped a line with no card id"
+    return 0
+  fi
+  posted="$(ask_posted_card "$id" 2>/dev/null || true)"
+  if [[ -n "$posted" ]]; then
+    if ask_same_card "$posted" "$line"; then return 0; fi
+    warn "ask spool: $id clashes with a different card"
+    return 0
+  fi
+  if store_on; then
+    ask_store_insert "$id" "$line" || rc=$?
+    if (( rc == 4 )); then
+      posted="$(ask_posted_card "$id" 2>/dev/null || true)"
+      if [[ -n "$posted" ]] && ask_same_card "$posted" "$line"; then return 0; fi
+      warn "ask spool: $id clashes with a different card"
+      return 0
+    fi
+    if (( rc != 0 )); then return 1; fi
+  else
+    ask_file_keep "$(ask_dir)" "$id" "$line" || return 1
+  fi
+  ask_import_kept "$line" || true
+  return 0
+}
+
+# Take whole lines from tasks/<id>/asks.spool into the questions folder or the store.
+# The offset is a byte count. A partial last line stays. A line that cannot be kept
+# stays too. A line that is already this card is left as it stands, including its link.
+ask_import_spool() { # <task>
+  local task="$1" f offf off=0 size chunk line blen advanced=0
+  f="$CR_HOME/tasks/$task/asks.spool"
+  [[ -f "$f" ]] || return 0
+  offf="$f.off"
+  if [[ -f "$offf" ]]; then off="$(tr -cd '0-9' <"$offf" || true)"; fi
+  [[ "$off" =~ ^[0-9]+$ ]] || off=0
+  size="$(wc -c <"$f" | tr -d ' ' || true)"
+  [[ "$size" =~ ^[0-9]+$ ]] || return 0
+  if (( size <= off )); then return 0; fi
+  # The trailing mark stays through the substitution, which would otherwise drop the
+  # newline and make a finished line look partial.
+  chunk="$(tail -c +"$((off + 1))" "$f" 2>/dev/null || true; printf x)"
+  chunk="${chunk%x}"
+  [[ "$chunk" == *$'\n'* ]] || return 0
+  if [[ "$chunk" != *$'\n' ]]; then chunk="${chunk%$'\n'*}"$'\n'; fi
+  while IFS= read -r line; do
+    if [[ -z "$line" ]]; then
+      advanced=$((advanced + 1))
+      continue
+    fi
+    blen="$(printf '%s\n' "$line" | wc -c | tr -d ' ' || true)"
+    [[ "$blen" =~ ^[0-9]+$ ]] || blen=0
+    if ! ask_import_line "$line"; then break; fi
+    advanced=$((advanced + blen))
+  done < <(printf '%s' "$chunk")
+  if (( advanced > 0 )); then printf '%s\n' "$((off + advanced))" >"$offf" || true; fi
+  return 0
+}
+
+# Every task spool. ASK_IMPORTING stops a card kept here from reading the spools again
+# while it retires older cards. A process that cannot write the questions folder leaves
+# the offset where it is and does not die.
+ask_import_spools() {
+  [[ "${ASK_IMPORTING:-}" == 1 ]] && return 0
+  ASK_IMPORTING=1
+  local f id
+  for f in "$CR_HOME"/tasks/*/asks.spool; do
+    [[ -f "$f" ]] || continue
+    id="${f%/asks.spool}"
+    id="${id##*/}"
+    ask_import_spool "$id" || true
+  done
+  ASK_IMPORTING=0
+  return 0
+}
+
 # Keep a normalized card and print its id. ask_post and the typed front end share this.
 ask_commit() { # <json>
-  local json="$1" d id card kind by="xo" task="" end=0
+  local json="$1" d id card kind by="xo" task="" end=0 kept=0 rc=0
   jq -e . >/dev/null 2>&1 <<<"$json" || die "ask: the card is not JSON"
   d="$(ask_dir)"
   while true; do id="q-$(rand_hex4)"; [[ -e "$d/$id.json" || -n "$(store_doc_list card "$id")" ]] || break; done
@@ -184,16 +328,23 @@ ask_commit() { # <json>
     [[ -f "$EVENTS_PATH" ]] && end="$(ask_log_end "$EVENTS_PATH")"
     card="$(jq -c --argjson n "$end" '. + {log_off: $n}' <<<"$card")"
   fi
+  # A failed write says so. An id that was just taken is the one case that must not
+  # be spooled: posting again mints another id. Any other refusal, when this card has a
+  # task folder the process can still write, waits there for the watch.
   if store_on; then
-    store_doc_put card "$id" "$card" insert || die "ask: card id $id was taken just now; post it again"
-  else
-    mkdir -p "$d"
-    printf '%s\n' "$card" >"$d/$id.json.tmp" && mv "$d/$id.json.tmp" "$d/$id.json"
+    ask_store_insert "$id" "$card" || rc=$?
+    if (( rc == 0 )); then kept=1
+    elif (( rc == 4 )); then die "ask: card id $id was taken just now; post it again"
+    elif ! ask_spool "$task" "$card"; then die "ask: could not keep $id"
+    fi
+  elif ask_file_keep "$d" "$id" "$card"; then kept=1
+  elif ! ask_spool "$task" "$card"; then die "ask: could not keep $id"
   fi
   stamp_changed
   # A dispatch line leaves the open cards in place. The next worker typed ask after one
-  # retires the older worker cards that dispatch moved past. Outside cards stay.
-  if [[ "$by" == worker ]]; then
+  # retires the older worker cards that dispatch moved past. A card that only reached the
+  # spool is not kept yet, so that wait runs when the watch takes it in. Outside cards stay.
+  if [[ "$kept" -eq 1 && "$by" == worker ]]; then
     task="$(jq -r '.task // empty' <<<"$card")"
     if [[ -n "$task" ]] && jq -e '.type != null' >/dev/null <<<"$card"; then
       ask_supersede_after_dispatch "$task" "$id" || warn "could not retire an older typed ask on $task"
@@ -676,6 +827,7 @@ decisions_json() { # <task id>...
 
 # Every posted card with its answer (null while open), newest first: [{card..., answer}].
 asks_json() { # [--all]
+  ask_import_spools
   local d; d="$(ask_dir)"
   local all=false; [[ "${1:-}" == --all ]] && all=true
   shopt -s nullglob

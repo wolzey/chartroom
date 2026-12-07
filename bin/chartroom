@@ -2527,6 +2527,7 @@ cmd_watch() {
       if [[ "$WATCH_PROBES" -eq 1 && -n "$HCS_UP" ]] && (( NOW_MS >= vnext )); then verify=1; vnext=$((NOW_MS + WATCH_SLOW_MS)); fi
       HC_HIT=(); herdr_round_reset; covered=1; hc_open=0; LOOK_ANY=0
       store_reset # (store tasks are read again each round: lib/store.sh)
+      ask_import_spools || true
       meta_cache_load
       store_render_events open
       for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
@@ -2580,6 +2581,13 @@ cmd_watch() {
       if [[ "$WATCH_ROLE" == first-mate ]] && (( next > NOW_MS + 30000 )); then next=$((NOW_MS + 30000)); fi
     else
       [[ "$WATCH_PROBES" -eq 1 ]] && hc_stream_wakes
+      for f in "$CR_HOME"/tasks/*/asks.spool; do
+        [[ -f "$f" ]] || continue
+        if [[ -z "$BELL_PREV" || ! "$f" -ot "$BELL_PREV" ]]; then
+          ask_import_spools || true
+          break
+        fi
+      done
       for f in "$CR_HOME"/tasks/*/events.log; do
         [[ "$f" -ot "$BELL_PREV" ]] && continue
         d="${f%/events.log}"; id="${d##*/}"

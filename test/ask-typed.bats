@@ -1666,9 +1666,10 @@ pin_device() { # <id>
   [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
   [ ! -e "$CHARTROOM_HOME/questions/$q.answer.json" ]
   decision="$(cr store events "$id" | grep 'decision:')"
-  run cr fleet ingest asks <<<"$(jq -nc --arg id "$id" --arg q "$q" --arg line "$decision" \
+  at="$(cr ask show "$q" --json | jq -r .asked_at)"
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$id" --arg q "$q" --arg line "$decision" --arg at "$at" \
     '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
-      card:{id:$q, task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-02T00:00:01Z",
+      card:{id:$q, task:$id, type:"do", asked_by:"worker", asked_at:$at,
             title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
       for_line:$line}')"
   [ "$status" -eq 0 ]
@@ -1975,6 +1976,10 @@ card_hits() { # <snapshot json> <q-id>
      cards: [typed("q-east"; "t-east"; "approve"; "Ship the east bin?"; {at: "2026-01-01T00:00:02Z", via: "app"}),
              typed("q-hold"; "t-hold"; "do"; "Plug the lead back in"; null),
              typed("q-cold"; "t-cold"; "do"; "Read the cold note"; null),
+             {id: "q-xold", task: "t-cold", type: "choose", asked_by: "xo", asked_at: "2026-01-01T00:00:09Z",
+              title: "Which bin?", for: "ev-t-cold-0",
+              questions: [{id: 1, text: "Which bin?", type: "choose",
+                options: [{label: "east", rec: true}, {label: "west", rec: false}]}], answer: null},
              (typed("q-past"; "t-hold"; "do"; "The old lead"; null) | .for = "ev-t-hold-9"),
              {id: "q-xo", task: "t-hold", type: "read", asked_by: "xo", asked_at: "2026-01-01T00:00:04Z",
               title: "Read the loose note", for: "ev-t-hold-9",
@@ -2013,13 +2018,14 @@ card_hits() { # <snapshot json> <q-id>
   [ "$(jq '[.needs[] | select(.type == "card" and .id == "q-cold")] | length' <<<"$s")" -eq 0 ]
   [ "$(jq -r '.needs[] | select(.id == "q-in") | .type' <<<"$s")" = card ]
   # Every open, non-withdrawn card once: the current ask's card folded, any other its own item.
-  # A cold review's card linked to its current ask stays off with that row. A withdrawn card stays off.
+  # A worker's card on a cold review's current ask stays off with that row. A card posted
+  # from outside the worker on that ask stays on the desk. A withdrawn card stays off.
   [ "$(jq -c '
       def hits($id): [.needs[] | select(.id == $id or .card == $id or (.questions[]?.card == $id))] | length;
-      {east: hits("q-east"), hold: hits("q-hold"), cold: hits("q-cold"), inbox: hits("q-in"),
+      {east: hits("q-east"), hold: hits("q-hold"), cold: hits("q-cold"), xold: hits("q-xold"), inbox: hits("q-in"),
        past: hits("q-past"), xo: hits("q-xo"), title: hits("q-title"), free: hits("q-free"),
        other: hits("q-other"), gone: hits("q-gone")}
-    ' <<<"$s")" = '{"east":1,"hold":1,"cold":0,"inbox":1,"past":1,"xo":1,"title":1,"free":1,"other":1,"gone":0}' ]
+    ' <<<"$s")" = '{"east":1,"hold":1,"cold":0,"xold":1,"inbox":1,"past":1,"xo":1,"title":1,"free":1,"other":1,"gone":0}' ]
   [ "$(jq -c '.needs[] | select(.id == "q-xo") | .answer.controls' <<<"$s")" = '["Got it"]' ]
   [ "$(jq -c '.needs[] | select(.id == "q-title") | {type, kind, answer}' <<<"$s")" = '{"type":"card","kind":"decide","answer":null}' ]
   [ "$(jq -c '.needs[] | select(.id == "q-free") | .answer.controls' <<<"$s")" = '["east","west"]' ]
@@ -2266,4 +2272,198 @@ card_hits() { # <snapshot json> <q-id>
   [ "$status" -eq 0 ]
   [ "$(cr ask show "$q" --json | jq -r '.answer.withdrawn')" = true ]
   unset CHARTROOM_TASK
+}
+
+@test "a card write that cannot be kept dies, and does not say the id was taken" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  mkdir -p "$CHARTROOM_HOME/questions"
+  chmod 555 "$CHARTROOM_HOME/questions" "$CHARTROOM_HOME/tasks/$id"
+  run cr ask "$id" do "Plug the lead back in"
+  ec="$status"; out="$output"
+  chmod 755 "$CHARTROOM_HOME/questions" "$CHARTROOM_HOME/tasks/$id"
+  [ "$ec" -ne 0 ]
+  [[ "$out" == *"could not keep"* ]]
+  [[ "$out" != *"was taken"* ]]
+  [ ! -e "$CHARTROOM_HOME/tasks/$id/asks.spool" ]
+  compgen -G "$CHARTROOM_HOME/questions/q-*.json" >/dev/null && return 1
+
+  command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null || skip "no python3 with sqlite3"
+  export CHARTROOM_DB="$BATS_TEST_TMPDIR/state/chartroom/chartroom.db"
+  cr init >/dev/null
+  printf 'CHARTROOM_STORE=sqlite\n' >>"$CHARTROOM_HOME/config"
+  id="$(TITLE="Spare bin" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  cr ask "$id" read "Read the east note" >/dev/null
+  chmod 444 "$CHARTROOM_DB"
+  run cr ask --inbox do "Plug the lead back in"
+  chmod 644 "$CHARTROOM_DB"* 2>/dev/null || chmod 644 "$CHARTROOM_DB"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not keep"* ]]
+  [[ "$output" != *"was taken"* ]]
+}
+
+@test "a worker that cannot write questions leaves the card in the task folder and the watch takes it in" {
+  id="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  q0="$(cr ask "$id" do "Shipped the bins.")"
+  [ -f "$CHARTROOM_HOME/questions/$q0.json" ]
+  [ ! -e "$CHARTROOM_HOME/tasks/$id/asks.spool" ]
+  chmod 555 "$CHARTROOM_HOME/questions"
+  run env CHARTROOM_TASK="$id" "$CHARTROOM" ask "$id" do "Plug the lead back in"
+  ec="$status"; out="$output"
+  chmod 755 "$CHARTROOM_HOME/questions"
+  [ "$ec" -eq 0 ]
+  [[ "$out" == *"tasks/$id/asks.spool"* ]]
+  [ -f "$CHARTROOM_HOME/tasks/$id/asks.spool" ]
+  qid="$(jq -r .id "$CHARTROOM_HOME/tasks/$id/asks.spool")"
+  [[ "$qid" == q-* ]]
+  [[ "$out" == *"$qid"* ]]
+  [ "$(jq -r '.questions[0].text' "$CHARTROOM_HOME/tasks/$id/asks.spool")" = "Plug the lead back in" ]
+  [ "$(jq -r .asked_by "$CHARTROOM_HOME/tasks/$id/asks.spool")" = worker ]
+  [ ! -e "$CHARTROOM_HOME/questions/$qid.json" ]
+  run cr watch --once --timeout 3
+  [[ "$status" -eq 0 || "$status" -eq 124 ]]
+  [ -f "$CHARTROOM_HOME/questions/$qid.json" ]
+  [ "$(cr ask show "$qid" --json | jq -r '.questions[0].text')" = "Plug the lead back in" ]
+  [ "$(cr ask show "$qid" --json | jq -r .asked_by)" = worker ]
+  [ "$(cr ask list --all --json | jq --arg id "$id" --arg q "$qid" '[.[] | select(.task == $id and .id == $q)] | length')" -eq 1 ]
+  run cr watch --once --timeout 2
+  [[ "$status" -eq 0 || "$status" -eq 124 ]]
+  [ "$(cr ask list --all --json | jq --arg q "$qid" '[.[] | select(.id == $q)] | length')" -eq 1 ]
+}
+
+@test "a card posted from outside the worker on a cold review's current ask is on the desk and blocks accept" {
+  parent="$(TITLE="Ship the bins" new_task --backend command --command true)"
+  dispatch_mark "$parent"
+  cr event "$parent" done "The bins are shipped."
+  printf '# Report\n\nShipped.\n' >"$CHARTROOM_HOME/tasks/$parent/report.md"
+  id="$(TITLE="Read the east bin" new_task --backend command --command true)"
+  dispatch_mark "$id"
+  set_meta "$id" ".review_of = \"$parent\""
+  cr event "$id" decision "Which bin?"
+  q="$(cr ask "$id" choose "Which bin?" --option east --recommended --option west)"
+  [ "$(cr ask show "$q" --json | jq -r .asked_by)" = xo ]
+  [[ "$(cr ask show "$q" --json | jq -r .for)" == ev-"$id"-* ]]
+  s="$(cr app snapshot --json)"
+  [ "$(jq 'length' <<<"$(card_hits "$s" "$q")")" -eq 1 ]
+  run cr accept "$parent"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cold review"* ]]
+  [[ "$output" == *"open question card ($q)"* ]]
+}
+
+@test "a device card with an existing id is kept only when it is the same card" {
+  mine="$(TITLE="Which bin" new_task --backend command --command true)"
+  dispatch_mark "$mine"
+  pin_device "$mine"
+  cr event "$mine" decision "Which bin?"
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$mine" --arg line "2026-01-01T00:00:00Z decision: Which bin?" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0ee6", task:$id, type:"choose", asked_by:"xo", asked_at:"2026-01-03T00:00:00Z",
+            title:"Which bin?", questions:[{id:1, text:"Which bin?", type:"choose",
+              options:[{label:"east"},{label:"west"}]}]},
+      for_line:$line}')"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .kept <<<"$output")" = true ]
+  for_mine="$(cr ask show q-0ee6 --json | jq -r .for)"
+  [[ "$for_mine" == ev-"$mine"-* ]]
+  jq -nc '{schema:1, id:"q-0ee6", at:"2026-01-03T00:00:01Z", via:"ask", withdrawn:true, note:"superseded by the ask", answers:[]}' \
+    >"$CHARTROOM_HOME/questions/q-0ee6.answer.json"
+
+  other="$(TITLE="Plug the lead" new_task --backend command --command true)"
+  dispatch_mark "$other"
+  pin_device "$other"
+  cr event "$other" blocked --needs human "The lead is out."
+  line="$(events "$other" | grep ' blocked: ')"
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$other" --arg line "$line" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0ee6", task:$id, type:"do", asked_by:"worker", asked_at:"2026-01-04T00:00:00Z",
+            title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]},
+      for_line:$line}')"
+  [ "$status" -eq 4 ]
+  [[ "$output" == *"clash"* ]]
+  [ "$(cr ask show q-0ee6 --json | jq -r .for)" = "$for_mine" ]
+  [ "$(cr ask show q-0ee6 --json | jq -r '.questions[0].text')" = "Which bin?" ]
+  [ "$(cr ask show q-0ee6 --json | jq -r .task)" = "$mine" ]
+  [ "$(cr ask show q-0ee6 --json | jq -r '.answer.via')" = ask ]
+  [ "$(cr ask show q-0ee6 --json | jq -r '.answer.withdrawn')" = true ]
+
+  run cr fleet ingest asks <<<"$(jq -nc --arg id "$mine" --arg line "2026-01-01T00:00:00Z decision: Which bin?" \
+    '{id:$id, protocol:1, home:"acme", attempt:1, device:"n-0123456789ab",
+      card:{id:"q-0ee6", task:$id, type:"choose", asked_by:"xo", asked_at:"2026-01-09T00:00:00Z",
+            title:"Which spare?", questions:[{id:1, text:"Which spare?", type:"choose"}]},
+      for_line:$line}')"
+  [ "$status" -eq 4 ]
+  [[ "$output" == *"clash"* ]]
+  [ "$(cr ask show q-0ee6 --json | jq -r '.questions[0].text')" = "Which bin?" ]
+  [ "$(cr ask show q-0ee6 --json | jq -r '.answer.via')" = ask ]
+}
+
+@test "a device mints a new id when the brain says the card clashes" {
+  command -v python3 >/dev/null || skip "python3 not available"
+  portf="$BATS_TEST_TMPDIR/clash.port"; logf="$BATS_TEST_TMPDIR/clash.log"; : >"$logf"
+  python3 - "$portf" "$logf" <<'PY' &
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+log = sys.argv[2]
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        try:
+            body = json.loads(raw.decode() or "{}")
+        except ValueError:
+            body = {}
+        code, out = 200, {"ok": True, "name": "m3"}
+        if self.path.endswith("/asks"):
+            qid = ((body.get("card") or {}).get("id")) or ""
+            with open(log, "a") as fh:
+                fh.write(qid + "\n")
+            if qid == "q-0ee8":
+                code, out = 409, {"error": "ask id q-0ee8 clashes with a different card"}
+            else:
+                out = {"ok": True, "kept": True}
+        data = json.dumps(out).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def log_message(self, *args):
+        return
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+  srv=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$portf" ]] && break; sleep 0.1; done
+  port="$(cat "$portf")"
+  mkdir -p "$HOME/.config/chartroom" "$XDG_STATE_HOME/chartroom/device"
+  printf '%s\n' "CHARTROOM_DEVICE_BRAIN=http://127.0.0.1:$port" "CHARTROOM_DEVICE_ID=n-001122334455" \
+    "CHARTROOM_DEVICE_NAME=m3" "CHARTROOM_DEVICE_TOKEN_STORE=file" >"$HOME/.config/chartroom/device"
+  printf '%s\n' 'test-token' >"$XDG_STATE_HOME/chartroom/device/token"
+  chmod 600 "$XDG_STATE_HOME/chartroom/device/token"
+  g="$XDG_STATE_HOME/chartroom/node/guests/acme"
+  mkdir -p "$g/tasks/bin-east" "$g/questions" "$g/.push"
+  printf '%s\n' '{"id":"bin-east","backend":"command","title":"Plug the lead"}' >"$g/tasks/bin-east/meta.json"
+  printf '%s\n' '2026-01-04T00:00:00Z blocked: The lead is out.' >"$g/tasks/bin-east/events.log"
+  jq -nc '{id:"q-0ee8", task:"bin-east", type:"do", asked_by:"worker", asked_at:"2026-01-04T00:00:01Z",
+      title:"Plug the lead back in", questions:[{id:1, text:"Plug the lead back in", type:"do"}]}' \
+    >"$g/questions/q-0ee8.json"
+  jq -nc '{attempt:1, off:1, files:{}, cards:[], at:1}' >"$g/.push/bin-east.json"
+  run cr device run --once
+  kill "$srv" 2>/dev/null || true
+  wait "$srv" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ ! -e "$g/questions/q-0ee8.json" ]
+  new="$(jq -r .id "$g"/questions/q-*.json)"
+  [[ "$new" == q-* && "$new" != q-0ee8 ]]
+  [ "$(jq -r '.questions[0].text' "$g/questions/$new.json")" = "Plug the lead back in" ]
+  [ "$(jq -r .task "$g/questions/$new.json")" = bin-east ]
+  [ "$(jq -r --arg q "$new" '.asks | index($q) != null' "$g/.push/bin-east.json")" = true ]
+  [ "$(jq -r '.asks | index("q-0ee8")' "$g/.push/bin-east.json")" = null ]
+  grep -qx 'q-0ee8' "$logf"
+  grep -qx "$new" "$logf"
 }

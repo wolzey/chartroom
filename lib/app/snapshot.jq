@@ -352,15 +352,16 @@ def fold_questions:
 | [$in.cards[]?
     | . as $c
     | (($by_id[$c.task // ""].ask.id) // null) as $ask_id
-    # Folded cards are dropped below. A card linked to the current ask of a task whose
-    # row is not on the desk stays with that row. Any other open card is its own item.
+    # Folded cards are dropped below. A worker's card linked to the current ask of a task
+    # whose row is not on the desk stays with that row. A card posted from outside the
+    # worker stays on the desk. Any other open card is its own item.
     # An inbox card, and a card with no task, always are.
     | select(
         ($c.inbox == true)
         or (($c.task // "") == "")
         or (
           (($c.answer.withdrawn // false) | not)
-          and (((($c.for // "") != "") and ($c.for == $ask_id) and (($on_desk | index($c.task)) == null)) | not)))
+          and (((($c.for // "") != "") and ($c.for == $ask_id) and (($on_desk | index($c.task)) == null) and ($c.asked_by == "worker")) | not)))
     | select(({surface: "card"} | route).route == "desk")
     | select(.answer == null or ((.answer.at | fromdateiso8601? // 0) > now - 48 * 3600))
     | .id as $cid | select(($folded | index($cid)) | not)

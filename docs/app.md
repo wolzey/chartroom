@@ -105,9 +105,10 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   - Questions on a JSON card that carry a type must share one type, and that type becomes the
     card's type. Mixed types are refused: post one card per type. A question with no type stays
     the older free-text card.
-  - A cold review's card stays off the desk when it is linked to that review's current ask, and
-    that hidden card does not block the parent's Accept. A cold review card that is its own desk
-    item still blocks Accept. An inbox card is its own item even when it names a task. A listed
+  - A worker's card stays off the desk when it is linked to a cold review's current ask, and
+    that hidden card does not block the parent's Accept. A card posted from outside the worker
+    still shows and still blocks Accept. A cold review card that is its own desk item still
+    blocks Accept. An inbox card is its own item even when it names a task. A listed
     permission card carries the one folded card.
   - A worker's typed card with no link yet waits 60 seconds before a push, or until its event
     links it. When a device card's link changes, the guest pushes it again, and the brain

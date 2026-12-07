@@ -723,8 +723,9 @@ task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: f
   fi
   [[ -n "$shorts" ]] || shorts="$(short_ids_json)"
   sid="$(jq -r --arg id "$id" '.[$id] // $id' <<<"$shorts")"
-  # A cold review's row stays off the desk, and so does a card linked to that row's current
-  # ask. desk_only is the parent's accept check: count the cards that still show.
+  # A cold review's row stays off the desk, and so does a worker's card linked to that
+  # row's current ask. A card posted from outside the worker still shows, and desk_only
+  # counts it: the parent's accept check counts the cards that still show.
   if [[ "$mode" == desk_only ]] && declare -F ask_row_ask >/dev/null 2>&1; then
     IFS=$'\t' read -r aoff _ < <(ask_row_ask "$id") || true
     if [[ "${aoff:-}" =~ ^[0-9]+$ ]]; then skip_for="ev-${id}-${aoff}"; fi
@@ -732,7 +733,7 @@ task_open_ask_reason() { # <id> [inbox_json] [cards_json] [shorts_json] [mode: f
   if [[ -z "$cards" ]] && declare -F asks_json >/dev/null 2>&1; then cards="$(asks_json)"; fi
   if [[ -n "$cards" && "$cards" != "[]" ]]; then
     qid="$(jq -r --arg id "$id" --arg sid "$sid" --arg skip "$skip_for" \
-      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid)) and ($skip == "" or (.for // "") != $skip)) | .id) // empty' \
+      'first(.[] | select(.answer == null and ((.task // "") == $id or ($sid != "" and (.task // "") == $sid)) and ($skip == "" or (.asked_by // "") != "worker" or (.for // "") != $skip)) | .id) // empty' \
       <<<"$cards" 2>/dev/null || true)"
     if [[ -n "$qid" ]]; then
       TASK_OPEN_ASK="$id has an open question card ($qid)"

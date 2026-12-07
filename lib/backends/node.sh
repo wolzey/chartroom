@@ -445,7 +445,12 @@ node_ingest() { # <events|files|permits|asks|bundle>
       fi
       # ask_posted_card owns the file and the store. for is this home's offset of for_line.
       # A log_off from the device is that machine's file size, so a new card drops it.
+      # An id already held by a different card (other task, other asked_at, or other
+      # question) is a clash: nothing is written, and the device mints a new id.
       posted="$(ask_posted_card "$qid" || true)"
+      if [[ -n "$posted" ]] && ! ask_same_card "$posted" "$card"; then
+        fleet_fail 4 "ask id $qid clashes with a different card"
+      fi
       if [[ -n "$posted" ]]; then
         if [[ -n "$for_id" ]]; then
           have="$(jq -r '.for // empty' <<<"$posted")"
