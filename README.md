@@ -767,8 +767,31 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   (default 95%; warning at `CHARTROOM_USAGE_WARN_PCT`, 80%), the agent itself allows no more use
   (Codex's spend cap or block), or a worker hits a usage-limit error,
   automatic dispatch (`spread_pick`), automatic re-dispatch, node placement, and fallback skip
-  that agent until its `resets_at` passes; an explicit `--backend` for an exhausted agent prints a
-  warning with its reset time. `chartroom doctor`, `chartroom nodes`, and the app's **Usage**
+  that agent until its `resets_at` passes, or a fresh reading shows it has room again (next
+  point); an explicit `--backend` for an exhausted agent prints a warning with its reset time.
+- **A fresh reading clears a limit stop.** A worker's stop says the agent refused work at that
+  moment; it is not the last word. A reading of that machine taken after the stop, that
+  succeeded, with every account-wide window under `CHARTROOM_USAGE_LIMIT_PCT`, clears the stop,
+  and the agent's state follows its windows again. That holds for every stop, a "monthly spend
+  limit" (the extra-usage cap) included. The old stop stays in the record as `cleared_hit`, with
+  the reading that cleared it, and `chartroom usage` (and `doctor`) prints a line saying so:
+  `claude on desk: limit stop at <time> cleared: a reading at <time> had room (7d 1% used)`.
+  A reading still at the limit, a failed reading, or one taken before the stop clears nothing; nor
+  does a later failed reading bring a cleared stop back.
+  A machine that cannot read its own usage is judged by the other machines' readings of that
+  agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
+  every read since the stop has failed. Any other machine waits for its own next reading. Each
+  account counts by its newest reading taken after the stop, with room or not, and a stop there
+  newer than that reading counts as no room:
+  - When the machine names an account (an alias or `#<6-hex>` label), that account's newest
+    reading decides: with room it clears the stop, at the limit it keeps it. With no reading of
+    that account since the stop, a reading that names no account (a bare `claude.ai`) and has
+    room leaves the stop **unknown** rather than out until a far-off reset.
+  - When it names none, any account with room leaves the stop unknown.
+  - A reading of a different, named account clears nothing.
+
+  An unknown stop prints a line saying `... not confirmed: <machine> read <agent> at <time> with
+  room ...`. A note about a cleared stop is never shown on a row that is out. `chartroom doctor`, `chartroom nodes`, and the app's **Usage**
   page (Fleet → Usage, `#/usage`, or ⌘K "Usage"; [docs/app.md](docs/app.md#what-it-does)) all show
   exhausted and near-limit agents with their reset times. Near-limit agents (`near`) stay eligible
   but rank last at equal live count behind agents with headroom (`ok` or `unknown`) during

@@ -106,6 +106,9 @@ chartroom app stop               # (or: status); the LaunchAgent only when it ru
   differ, with its plan and account, what is used and left in each window, when each resets, how
   old the reading is (stale ones flagged) and its live workers. An agent that is out of usage or
   near its limit is marked, and the sidebar's Usage item carries a mark while one is out. A
+  worker's limit stop that a fresher reading had room after is no longer out, and its card says
+  so, after the reason when the card is not known (never on a card that is out). Where the
+  account cannot be matched to the fresher reading, the card shows as not known, not out. A
   window that covers one model only (Claude's Opus week) is shown as information and never makes
   the agent "out". The readings are `chartroom usage`'s ([the README](../README.md#subscription-usage-and-moving-exhausted-work)).
 - **Every home.** It reads each registered home on the machine (`chartroom homes`) in the
@@ -171,7 +174,9 @@ On the brain itself, before Serve is set up, `chartroom app serve --daemon --no-
 - **Usage.** Each home's snapshot carries its subscription readings as `usage` (`lib/usage.sh`).
   Every home keeps its own, so one agent on one machine may be read in several homes; `app/src/model.js`
   merges them: a live limit hit wins (a fresher "ok" from another home never hides it), otherwise
-  the newest sample.
+  the newest sample. "Live" is as that home judged it: a stop a fresher reading had room after is
+  no longer live there ([the README](../README.md#subscription-usage-and-moving-exhausted-work)),
+  and the card says so ("A worker hit the limit, but a newer reading has room").
 - **Fleet.** One background thread runs `chartroom app fleet --json`: `chartroom nodes` (each machine's probe, over ssh for the others) through `lib/app/fleet.jq`, which decides each machine's health. It runs every 5 minutes while the app is open, and at once on `POST /api/v1/fleet/check` (the page's Check again; it starts ssh probes, so it passes a write's checks). The result rides in the state as `fleet`; a failed sign-in in it is a Needs me item of no home.
 - **Updates.** The page loads `GET /api/v1/state`. It loads again on each `version` event from `GET /api/v1/stream` (server-sent events), and polls every 10 s when the stream is down.
 - **A newer version.** A page that stays open keeps the code it loaded. The page and the state both carry a hash of the app's own files; when an open page's differs from the state's, it says a newer Chartroom is installed, with a Reload button. It never reloads by itself, so nothing half typed is lost.
