@@ -3152,20 +3152,24 @@ def sm_place:
   else {s: "known", p: .} end;
 # A path the line cannot place that names, by its own words, one of chartroom's records, a worker's
 # controls or a protected file, wherever the line may be:
-#   - every name chartroom writes directly under its home or under permits/ (test/permit.bats derives
-#     them from the source and from a live home, and fails when one is missing here): its folders
-#     (permits, tasks, worktrees, second-mate, records, requests, permits/<task>/pre, ...), its files
-#     (rulings.log, config, commander.md, AGENTS.md, focus.json, snoozes.ndjson, ...), its dotfiles
-#     (.changed, .park-ref, .push, .brain, ...), and in permits/ a task's cards and their answers
-#     (p-<id>.json, .answer.json, .late.json, .escalated.json), grants.json, always.ndjson,
-#     rulings.ndjson and .live-ruling-rules.json;
+#   - every name chartroom writes below its home (test/permit.bats derives them from the source, as
+#     every literal path part after the home or a helper that prints a path in it, and from a live
+#     home, and fails when one is missing here): its folders (permits, tasks, worktrees, second-mate,
+#     records, requests, permits/<task>/pre, a task's messages and artifacts, ...), its files
+#     (rulings.log, config, commander.md, AGENTS.md, focus.json, snoozes.ndjson, a task's plan.md and
+#     comments.ndjson, the second mate's audit.ndjson and heartbeat.json, ...), its dotfiles and locks
+#     (.changed, .park-ref, .push, .brain, .lock, run.lock, ...), and in permits/ a task's cards and
+#     their answers (p-<id>.json, .answer.json, .late.json, .escalated.json), grants.json,
+#     always.ndjson, rulings.ndjson and .live-ruling-rules.json;
 #   - a task's (meta.json, claude-settings.json, launch.sh, events.log, report.md, ...), a worktree's
 #     (.claude, .mcp.json, .git, .agents, .gemini), or a user's (a shell's rc or profile file,
 #     .gitconfig, .netrc, a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...),
 #     or a git hook.
 def sm_record_name:
-  test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research|records|requests|pre)(/|$)"; "i")
+  test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research|records|requests|pre|artifacts|attachments|messages|proposals|brief-history|migrate)(/|$)"; "i")
   or test("(^|/)(focus\\.json|rulings\\.ndjson|\\.live-ruling-rules\\.json|snoozes\\.ndjson|keeps\\.ndjson|drops\\.ndjson|config\\.tmp|p-[A-Za-z0-9]+(\\.(answer|late|escalated))?\\.json(\\.tmp[^/]*)?)$"; "i")
+  or test("(^|/)(audit\\.ndjson|heartbeat\\.json|xo-consumed\\.tsv|service\\.(log|pid)|watch\\.pid|run\\.lock|dispatch\\.log|hooks\\.log|(comments|decisions|attachments|inbox|outbox)\\.ndjson|initiative\\.json|branch\\.json|plan\\.md|source\\.diff|events\\.spool)$"; "i")
+  or test("(^|/)\\.(committed\\.lock|lock|landed\\.json|park-check|review-lock|sm-state\\.lock|started-epoch|store-stamp|usage-limit|watch-refresh\\.pid)$"; "i")
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
   or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local|radar)(/|$)"; "i")
   or test("(^|/)\\.(changed|dashboard\\.log|dashboard\\.pid|home-id|park-ref|push|brain|migrating|watch-sm-state|watch-cursor[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
@@ -3260,8 +3264,9 @@ def sm_param_op:
   test("\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")
   or test("\\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z]");
 # A variable naming a program that gh, git or another tool runs for it: a browser (gh --web), a
-# pager (gh under GH_FORCE_TTY, git, man) or an editor.
-def sm_runner_var: "(GH_BROWSER|BROWSER|GH_PAGER|GIT_PAGER|MANPAGER|PAGER|GH_EDITOR|GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GH_FORCE_TTY)";
+# pager (gh under GH_FORCE_TTY, git, man) or an editor, or the config that may name one (gh's
+# GH_CONFIG_DIR, and XDG_CONFIG_HOME or HOME, where gh and git look for theirs).
+def sm_runner_var: "(GH_BROWSER|BROWSER|GH_PAGER|GIT_PAGER|MANPAGER|PAGER|GH_EDITOR|GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GH_FORCE_TTY|GH_CONFIG_DIR|XDG_CONFIG_HOME|HOME)";
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
 def sm_encoded_text:
   test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
@@ -3481,6 +3486,18 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   # (a write target, or a cd operand, holding a parameter operator or a zsh modifier: never widened)
   | ([($w[] | select(startswith("/__unresolved__/")) | .[16:]), ($segs[] | select(.head | IN("cd", "pushd")) | .args[]?)]
      | map(select(sm_param_op)) | first) as $param_op
+  # (a value the line gives a variable through a parameter operator: D="${HOME:-/u/me}/bin",
+  # export D=..., printf -v D ..., a loop's "${HOME:-/u/me}/bin"; or a ${D:=/u/me/bin} anywhere,
+  # which assigns one: a later write target or cd may use it)
+  | ([$segs[] | (.env // [])[],
+       (if (.head | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then
+          (.args // [])[] | select(test("^[A-Za-z_][A-Za-z0-9_]*(\\[[^]]*\\])?[+]?="))
+        elif (.head | IN("printf", "print")) and ((.args // []) | any(startswith("-v"))) then (.args // [])[]
+        elif (.head | IN("for", "select")) then (.args // []) | (index("in") // length) as $k | .[$k + 1:][]
+        else empty end)
+     | select(sm_param_op)]
+     + [$cmd | match("\\$\\{(\\([A-Za-z]*\\))?[A-Za-z_][A-Za-z0-9_]*:{0,2}=[^}]*\\}?").string]
+     | first) as $param_val
   | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
   | ([$a[] | sm_place | select(.s == "known") | .p
       | select($home != "" and under($home) and ((under($R.worktree // "") or under($R.task_dir // "")) | not))] | first) as $in_home
@@ -3505,7 +3522,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
     elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
     elif $runs_data != null then no("runs code a value may hold (\($runs_data)), which the part the policy cannot read may carry")
-    elif $runner_var != null then no("sets \($runner_var | sub("[+]?=[\\s\\S]*$"; "")), a browser, pager or editor that gh or another program on the line runs")
+    elif $runner_var != null then no("sets \($runner_var | sub("[+]?=[\\s\\S]*$"; "")), a browser, pager or editor, or the config that names one, that gh or another program on the line runs")
     elif $unsafe_prog != null then no("runs '\(if ($unsafe_prog.path // "") != "" then $unsafe_prog.path else $unsafe_prog.head end)', which is not on the second mate's safe list of programs")
     elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work the policy passes")
     elif $tar_script != null then no("gives tar an option that runs a script")
@@ -3514,6 +3531,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
     elif $climb != null then no("climbs from a place the policy cannot follow (\($climb)): a .., a dirname, or a path stripped or rewritten, may reach chartroom's home or another task's worktree")
     elif $param_op != null then no("writes or moves into \($param_op), which a parameter operator or modifier leaves for the shell to place: its value or default may be chartroom's home or a protected place")
+    elif $param_val != null then no("gives a variable a value a parameter operator decides (\($param_val)), which a later write target or cd may use: its value or default may be chartroom's home or a protected place")
     elif $bad_cd != null then no("moves into \($bad_cd), outside the task's worktree, task folder and scratchpad")
     elif $bad_exec != null then no("runs \($bad_exec), outside the task's worktree, task folder and scratchpad")
     elif $bad_write != null then no("writes \($bad_write), outside the task's worktree, task folder and scratchpad")
