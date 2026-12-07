@@ -224,6 +224,13 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   es4="$(escalate --task "$id" --reason stuck --summary "the build machine needs a login")"
   run cr watch --once --timeout 3
   [ "$(count "[second-mate $es4]")" -eq 1 ]
+  # Cards and decisions are never held back, even in words that differ only in their digits.
+  es1="$(escalate --task "$id" --reason permit --summary "card p-aa000001 reads outside the worktree")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $es1]")" -eq 1 ]
+  es2="$(escalate --task "$id" --reason permit --summary "card p-aa000002 reads outside the worktree")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $es2]")" -eq 1 ]
 }
 
 @test "a repeated identical state wake on the full stream wakes once; a steer makes it news again" {
@@ -242,6 +249,18 @@ escalate() { as_commander second-mate escalate "$@"; } # -> the es- id
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "agent: out-of-usage")" -eq 1 ]
+  # A prompt that came, cleared and came back is news each time; the same prompt still up is not.
+  local t; t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s agent: awaiting-input: hc: agent is waiting on an approval or question prompt\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$(count "agent: awaiting-input")" -eq 1 ]
+  printf '%s agent: prompt-cleared\n%s agent: awaiting-input: hc: agent is waiting on an approval or question prompt\n' "$t" "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "agent: awaiting-input")" -eq 1 ]
+  printf '%s agent: awaiting-input: hc: agent is waiting on an approval or question prompt\n' "$t" >>"$(log_of "$id")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
   # Worker reports are never held back, however alike.
   cr event "$id" decision "ship it now?" >/dev/null
   run cr watch --once --timeout 3

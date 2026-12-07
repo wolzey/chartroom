@@ -1860,13 +1860,13 @@ wake() {
 # failed revive) or a second-mate escalation, whose text matches the last one the XO was given
 # for the same subject (digits aside: durations, ages and times move), with nothing new in the
 # task's log since, is not given again. New is any line but the state lines themselves: a report,
-# a steer, a dispatch, a card, a note of anything else. The record is .watch-said (subject, the
+# a steer, a dispatch, a card, a prompt cleared or taken, an exit, a note of anything else. The record is .watch-said (subject, the
 # text's checksum, the task's count of new lines then); the second mate's own watch never reads it.
 WAKE_STATE_RE='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* )?((note|agent): )?(stalled: |lost: |gone: |revive failed: |waiting overdue: |turn-ended|awaiting-input|out-of-usage|(hc|herdr): agent (reported an error|stopped its turn without reporting))'
 wake_state_text() { [[ "$1" =~ $WAKE_STATE_RE ]]; } # <wake text>
-wake_news() { # <task>: how many lines of its log are news (not a state line)
+wake_news() { # <task>: how many lines of its log are news (not a state line; a prompt cleared or taken is news)
   events_path "$1"; [[ -f "$EVENTS_PATH" ]] || { echo 0; return 0; }
-  awk '$2 == "agent:" || $2 == "exited:" { next }
+  awk '$2 == "agent:" && $3 ~ /^(turn-ended|awaiting-input|out-of-usage)/ { next }
     $2 == "note:" && $0 ~ / note: (stalled|lost|gone|revive failed|waiting overdue): / { next }
     { n++ } END { print n + 0 }' "$EVENTS_PATH"
 }
@@ -1901,7 +1901,8 @@ escalation_lines() { # [fresh]
     if [[ "$id" == - ]]; then printf '%s\n' "$line"; continue; fi
     [[ "$task" != - ]] || task=""; [[ "$at" != - ]] || at=""
     if escalation_stale "$task" "$at" "$summary"; then watch_ack_escalation "$id"; continue; fi
-    if [[ -n "$task" ]]; then
+    # (a state only: a card, a decision, a review or a verified done is always given)
+    if [[ -n "$task" && "$reason" =~ ^(stuck|blocked)$ ]]; then
       if [[ "${1:-}" == fresh ]]; then
         local k; k="$task"$'\t'"$reason"$'\t'"$(printf '%s' "$summary" | sed -E 's/[0-9]+/N/g')"
         if [[ -n "${batch[$k]+x}" ]]; then watch_ack_escalation "$id"; continue; fi

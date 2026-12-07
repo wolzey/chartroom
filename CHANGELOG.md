@@ -243,10 +243,11 @@ are stable from 0.1.0.
     (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards the second mate
     already handed the XO.
   - A state wake (stall, lost worker, machine not heard from, agent error, stop without a report,
-    prompt up, usage-limit stop, failed revive) or a second-mate escalation, matching the last one
-    the XO was given for the same task, with nothing new in its log since, is not given again; a
-    held-back escalation is acked. Worker reports, cards, breaking lines, the commander's words and
-    relays are never held back.
+    prompt up, usage-limit stop, failed revive) or a second-mate escalation of a state (`stuck`,
+    `blocked`), matching the last one the XO was given for the same task, with nothing new in its
+    log since, is not given again; a held-back escalation is acked. Worker reports, cards,
+    escalations of a card, decision, review or verified done, breaking lines, the commander's words
+    and relays are never held back.
   - An escalation of an agent's error for a task since resumed or finished is acked, not given.
   - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a
     resume after sleep, a flap) or one that changes nothing for the commander ends the turn with no
