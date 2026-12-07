@@ -11,13 +11,15 @@
 # an artifact done. A task's decision is never ticked here; it clears when the XO relays the
 # answer.
 
-# The board on stdin, plus .todo. <artifacts> is artifacts_json --open. Drops and snoozes
-# are the objects board_json just read (one read for the lane and the list). Keeps, and
-# when each task's open ask was written, are read here.
-todo_attach() { # <artifacts json> <drops json> <snoozes json>
-  local b; b="$(cat)"
+# The board on stdin, plus .todo. <artifacts> is artifacts_json --open. Drops, snoozes
+# and answers are the objects board_json just read (one read for the lane and the list).
+# Keeps, and when each task's open ask was written, are read here.
+todo_attach() { # <artifacts json> <drops json> <snoozes json> <answers json>
+  local b answers="${4:-}"
+  b="$(cat)"
+  [[ "$answers" == '{'* ]] || answers='{}'
   jq -L "$CR_ROOT/lib" --argjson artifacts "$1" --argjson kept "$(keeps_json)" --argjson drops "$2" \
-    --argjson snoozes "$3" \
+    --argjson snoozes "$3" --argjson answers "$answers" \
     --argjson asked "$(todo_asked_json "$b")" -f "$CR_ROOT/lib/todo.jq" <<<"$b"
 }
 

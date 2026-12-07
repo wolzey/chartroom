@@ -14,6 +14,10 @@
 #               under the same ref Needs me uses is left off the list. The board passes those
 #               asks on as snoozed_tasks and snoozed_inbox, and they are used only to fold the
 #               draft the ask owns. Missing: none.
+#   $answers    {ask ref: answer} (lib/ask.sh answers_json); optional. An inbox line, or a task
+#               ask already answered, is left off the list at the same moment Needs me marks it
+#               sent. The board passes that ask on as answered_tasks and answered_inbox, used
+#               only to fold the draft the ask owns. Missing: none.
 # Routing is shared with lanes.jq and lib/app/snapshot.jq through lib/route.jq.
 #
 # .todo = {focus, count, held, cold, dropped, items}. An item is one thing the commander owes:
@@ -71,7 +75,9 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
 | ($ARGS.named.drops // {}) as $drops
 | ($ARGS.named.asked // {}) as $asked
 | ($ARGS.named.snoozes // {}) as $snoozes
+| (if (($ARGS.named.answers // null) | type) == "object" then $ARGS.named.answers else {} end) as $answers
 | def snooze_hit($ref): ($ref | type) == "string" and (($snoozes[$ref] // null) | type) == "string";
+  def answer_hit($ref): ($ref | type) == "string" and (($answers[$ref] // null) | type) == "object";
   ($b.focus // null) as $f
 | [$b.lanes[][]] as $cards
 | ([$b.lanes.needs_you[] | select(.type == "task")] + ($b.dropped_tasks // [])) as $desk_tasks
@@ -89,11 +95,13 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | if $s == "review" then
          {ref: .short_id, type, kind: "ready", owner: .short_id, project, title, text: .title, why: .reason,
           _task: .id, since: .last_at, held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id),
+          _answer_ref: .id,
           _kept: kept_at_of($kept; [.id, .short_id]; .id)}
        else
          {ref: .short_id, type, kind: $s, owner: .short_id, project, title, _task: .id,
           text: ((.last_event // "") | if startswith($s + ": ") then .[($s | length) + 2:] else "" end),
           since: ($asked[.id] // .last_at), held: (.held // false), card_breaking: (.breaking // false), _ask_key: ask_key("task"; .id),
+          _answer_ref: (if ((.ask_id // null) | type) == "string" then .ask_id else .id end),
           _kept: kept_at_of($kept; [.id, .short_id]; .id)}
          | if .text == "" then .text = .title else . end
        end]
@@ -103,6 +111,7 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
      | {ref: .short_id, type, kind: "inbox", owner: .short_id, project, title, text: .title,
         since: .last_at, held: (.held // false), card_breaking: (.breaking // false),
         _ask_key: (if .short_id then ask_key("inbox"; .short_id) else null end),
+        _answer_ref: .short_id,
         _kept: kept_at_of($kept; [.short_id]; null)}]
    + [$b.lanes.needs_you[] | select(.type == "card" and .answer == null)
      | select(snooze_hit(.id) | not)
@@ -129,8 +138,8 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    | .owner as $o
    | if .type == "permit" and ($o != null) and (($listed | index($o)) != null)
      then .artifacts = [] else . end] as $asks
-| ($desk_tasks + ($b.snoozed_tasks // [])) as $fold_tasks
-| ($desk_inboxes + [($b.snoozed_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}]) as $fold_inboxes
+| ($desk_tasks + ($b.snoozed_tasks // []) + ($b.answered_tasks // [])) as $fold_tasks
+| ($desk_inboxes + [($b.snoozed_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}] + [($b.answered_inbox // [])[] | {short_id, text: (.text // .title), re: (.re // null), breaking: (.breaking // false)}]) as $fold_inboxes
 | open_asks($fold_tasks; $fold_inboxes; $posted) as $open_asks
 | ([$artifacts[] | . as $a | ($a | route_artifact($open_asks)) as $r | select($r.route == "fold")
     | {into: $r.into, art: {ref: $a.ref, kind: $a.kind, title: $a.title, path: ($a.path // null)}}]
@@ -172,13 +181,14 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
     | ._dropped = (if ._task then drop_of($drops; [._task]; ._task; .since)
                  elif .type == "card" then drop_of($drops; [.ref]; null; .since)
                  else null end)
+    | ._answered = (answer_hit(._answer_ref))
     | {ref, type, kind, owner, project: (.project // null), title, text, label, why: (.why // null),
        since: (.since // null), due, breaking, held, tickable, path: (.path // null),
        artifacts: (.artifacts // []),
-       kept_at, cold_at, cold, _dropped,
+       kept_at, cold_at, cold, _dropped, _answered,
        expires_epoch: (.expires_epoch // null), blocking: (.blocking // false), missed: (.missed // false)})
 | [.[] | select(._dropped != null) | {ref, at: ._dropped.at, told: ._dropped.told}] as $dropped
-| map(select(._dropped == null) | del(._dropped))
+| map(select(._dropped == null and (._answered | not)) | del(._dropped, ._answered))
 | sort_by([
     (if (.type == "permit" and .blocking == true and (.missed | not)) then 0 else 1 end),
     (if (.type == "permit" and .blocking == true and (.missed | not)) then (.expires_epoch // 0) else 0 end),
@@ -193,6 +203,6 @@ def verb: {decision: "decide: ", blocked: "blocked: ", failed: "failed: ", messa
    | {ref: .short_id, type: "task", kind: "shipped", group: "shipped", rule: "A13",
       owner: .short_id, project: (.project // null), title: (.title // .id),
       label: ("shipped: " + (.title // .id)), since: (.last_at // null)}] as $fyi
-| ($b | del(.dropped_tasks, .dropped_inbox, .snoozed_tasks, .snoozed_inbox)) + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
+| ($b | del(.dropped_tasks, .dropped_inbox, .snoozed_tasks, .snoozed_inbox, .answered_tasks, .answered_inbox)) + {todo: {focus: $f, count: ([$items[] | select(.held | not)] | length),
                held: ([$items[] | select(.held)] | length),
                cold: ([$items[] | select(.cold and (.held | not))] | length), dropped: $dropped, items: $items, fyi: $fyi}}

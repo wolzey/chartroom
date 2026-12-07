@@ -1678,3 +1678,82 @@ run_outside_worker() {
   [ "$(jq --arg id "$q" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
   [ "$(jq --arg id "$q" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
 }
+
+@test "an ask answered in the app leaves the board and todo when Needs me marks it sent" {
+  local work tag other wsid snap board todo card runbook note ids
+  # Dispatched, so the blocked report is on the desk. No terminal is recorded, so the
+  # steer dies at once and the answer is only told on.
+  work="$(TITLE="Hold the shipment" new_task --backend hc:claude)"
+  set_meta "$work" '.dispatched = "2026-01-01T00:00:00Z"'
+  cr event "$work" blocked "Which day ships?" >/dev/null
+  tag="$(cr inbox add --project shop "Send the release note?")"
+  other="$(cr inbox add --project shop "Keep the other question?")"
+  [[ "$tag" =~ ^i-[0-9a-f]{4,}$ ]]
+  [[ "$other" =~ ^i-[0-9a-f]{4,}$ ]]
+  cr artifact add "$work" --kind runbook --title "Cleanup steps" - <<<"make clean" >/dev/null
+  cr artifact add "$tag" --kind message --title "Release note" - <<<"hello" >/dev/null
+  wsid="$(cr status --json | jq -r --arg id "$work" '.[] | select(.id == $id) | .short_id')"
+
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  card="$(jq -r --arg id "$work" '.needs[] | select(.type == "task" and .task == $id and .sent == null) | .card' <<<"$snap")"
+  runbook="$(jq -r --arg id "$wsid" '.items[] | select(.ref == $id) | .artifacts[0].ref' <<<"$todo")"
+  note="$(jq -r --arg id "$tag" '.items[] | select(.ref == $id) | .artifacts[0].ref' <<<"$todo")"
+  [[ "$card" == ev-"$work"-* ]]
+  [ -n "$runbook" ]
+  [ -n "$note" ]
+  [ "$runbook" != null ]
+  [ "$note" != null ]
+
+  ids="$(jq -nc --arg w "$work" --arg t "$tag" --arg o "$other" '[$w, $t, $o] | sort')"
+  [ "$(jq -c '[.needs[] | select(.sent == null) | if .type == "task" then .task else .id end] | sort' <<<"$snap")" = "$ids" ]
+  [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id elif .type == "task" then .id else .id end] | sort' <<<"$board")" = "$ids" ]
+  [ "$(jq -nc --arg w "$wsid" --arg t "$tag" --arg o "$other" '[$w, $t, $o] | sort')" = "$(jq -c '[.items[].ref] | sort' <<<"$todo")" ]
+  [ "$(jq -c --arg id "$wsid" '.items[] | select(.ref == $id) | [.artifacts[].ref]' <<<"$todo")" = "[\"$runbook\"]" ]
+  [ "$(jq -c --arg id "$tag" '.items[] | select(.ref == $id) | [.artifacts[].ref]' <<<"$todo")" = "[\"$note\"]" ]
+  [ "$(jq --arg id "$runbook" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
+  [ "$(jq --arg id "$note" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
+  [ "$(cr status --json | jq -r --arg id "$work" '.[] | select(.id == $id) | .state')" = blocked ]
+
+  CR_ASK_STEER_WAIT=1 run cr ask answer "$card" --via app --note "Wednesday"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "answered $card (told the XO: "* ]]
+  [[ "$output" != *"steered"* ]]
+  run cr ask answer "$tag" --via app --note "send it"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "answered $tag (told the XO: "* ]]
+  [[ "$output" != *"steered"* ]]
+  [ "$(cr status --json | jq -r --arg id "$work" '.[] | select(.id == $id) | .state')" = blocked ]
+
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  [ "$(jq --arg id "$work" '[.needs[] | select(.sent == null and .task == $id)] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq --arg id "$tag" '[.needs[] | select(.sent == null and .id == $id)] | length' <<<"$snap")" -eq 0 ]
+  [ "$(jq --arg id "$work" '[.needs[] | select(.sent != null and .task == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq --arg id "$tag" '[.needs[] | select(.sent != null and .id == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq --arg id "$other" '[.needs[] | select(.sent == null and .id == $id)] | length' <<<"$snap")" -eq 1 ]
+  [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id elif .type == "task" then .id else .id end] | sort' <<<"$board")" = "[\"$other\"]" ]
+  [ "$(jq -c '[.items[].ref] | sort' <<<"$todo")" = "[\"$other\"]" ]
+  [ "$(jq --arg id "$runbook" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$note" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
+  [ "$(jq --arg id "$runbook" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
+  [ "$(jq --arg id "$note" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
+
+  cr event "$work" blocked "Need a newer call" >/dev/null
+  snap="$(cr app snapshot --json)"
+  board="$(cr board --json)"
+  todo="$(cr todo --json)"
+  local card2
+  card2="$(jq -r --arg id "$work" '.needs[] | select(.type == "task" and .task == $id and .sent == null) | .card' <<<"$snap")"
+  [[ "$card2" == ev-"$work"-* ]]
+  [ "$card2" != "$card" ]
+  ids="$(jq -nc --arg w "$work" --arg o "$other" '[$w, $o] | sort')"
+  [ "$(jq -c '[.needs[] | select(.sent == null) | if .type == "task" then .task else .id end] | sort' <<<"$snap")" = "$ids" ]
+  [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id elif .type == "task" then .id else .id end] | sort' <<<"$board")" = "$ids" ]
+  [ "$(jq -nc --arg w "$wsid" --arg o "$other" '[$w, $o] | sort')" = "$(jq -c '[.items[].ref] | sort' <<<"$todo")" ]
+  [ "$(jq -c --arg id "$wsid" '.items[] | select(.ref == $id) | [.artifacts[].ref]' <<<"$todo")" = "[\"$runbook\"]" ]
+  [ "$(jq --arg id "$runbook" '[.items[] | select(.ref == $id)] | length' <<<"$todo")" -eq 0 ]
+  [ "$(jq --arg id "$tag" '[.needs[] | select(.sent == null and .id == $id)] | length' <<<"$snap")" -eq 0 ]
+}

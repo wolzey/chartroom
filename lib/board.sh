@@ -126,7 +126,7 @@ board_json() { # [pr-states-file]
   # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
   # A review is snoozed under the task id, so it gets no ask id. The ask's own time is
   # what a drop is compared with: a later progress line is not a newer ask.
-  local asks='{}' asked='{}' aid aoff aline packed drops='{}' snoozes='{}' row_need=0
+  local asks='{}' asked='{}' aid aoff aline packed drops='{}' snoozes='{}' answers='{}' row_need=0
   for row in "${rows[@]+"${rows[@]}"}"; do
     if [[ "$row" == *'"state":"decision"'* || "$row" == *'"state":"blocked"'* || "$row" == *'"state":"failed"'* || "$row" == *'"state":"awaiting-input"'* ]]; then
       row_need=1
@@ -157,14 +157,18 @@ board_json() { # [pr-states-file]
   snoozes="$(snoozes_json)"
   [[ "$drops" == '{'* ]] || drops='{}'
   [[ "$snoozes" == '{'* ]] || snoozes='{}'
+  # Read once. The lane and the list both drop an ask Needs me already marks sent.
+  answers="$(answers_json)" || exit 1
+  [[ "$answers" == '{'* ]] || exit 1
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
     --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
     --argjson drops "$drops" --argjson snoozes "$snoozes" --argjson asks "$asks" --argjson asked "$asked" \
+    --argjson answers "$answers" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
-    todo_attach "$arts" "$drops" "$snoozes" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
+    todo_attach "$arts" "$drops" "$snoozes" "$answers" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }
 
 # ---------------------------------------------------------------- the retired web dashboard
