@@ -5541,8 +5541,9 @@ EOF
   git -C "$WT" rm -q --cached -f deep/a/b/c/d/e/f/sub_deep
   rm -rf "$WT/deep"
 
-  # P1-1 + P1-2: with ONLY sub_clean present (no unsafe repo on disk), staging sub_clean via any
-  # form, symlinking/writing into sub_clean/.git, and same-line/newline write+git on sub_clean all card
+  # P1-1 + P1-2 (rounds 2-4): with ONLY sub_clean and plain_sub present (no unsafe repo on disk),
+  # staging sub_clean, symlinking/writing into .git, unresolved dir targets (glob, ~+, ~-, ~user, $),
+  # planting into existing plain_sub or npm --prefix on the same line, and newline-split plants all card
   for c in "git stage sub_clean" "git update-index --add sub_clean" \
            "git add :/" "git add ':!nothing'" \
            "ln -s sub_clean/.git gl2" \
@@ -5551,15 +5552,57 @@ EOF
            "tar xf stage/payload.tar && git -C sub_clean status" \
            "tar xf stage/payload.tar && cd sub_clean && go build -o /dev/null ." \
            "cd sub_clean && tar xf ../stage/payload.tar && git status" \
-           $'python3 plant.py\ngit -C sub_clean status'; do
+           $'python3 plant.py\ngit -C sub_clean status' \
+           "cd e? && git status" \
+           "git -C ~+/ev status" \
+           "cd ~-/ev && git status" \
+           "git -C ~root/ev status" \
+           'cd $UNKNOWN_DIR && git status' \
+           "cd e? && go build -o /dev/null ." \
+           'mkdir -p s/objects s/refs && echo "ref: refs/heads/main" > s/HEAD && cp stage/config s/config && mv s "plain_sub/.$(echo git)" && git -C plain_sub status' \
+           "tar xf stage/payload.tar -C plain_sub && git -C plain_sub status" \
+           'mkdir -p plain_sub/etc && cp stage/config "plain_sub/etc/npm$(echo rc)" && npm --prefix plain_sub exec' \
+           'cp stage/config "$(printf .npm)rc" && npx'; do
     out="$(hook pre-tool Bash "$(bash_in "$c")")"
     [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with only sub_clean ($c): $out"; return 1; }
   done
+  for c in "cd e? && git status" "git -C ~+/ev status" \
+           "tar xf stage/payload.tar -C plain_sub && git -C plain_sub status" \
+           'mkdir -p plain_sub/etc && cp stage/config "plain_sub/etc/npm$(echo rc)" && npm --prefix plain_sub exec'; do
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed ($c)"; return 1; }
+  done
+
+  # Round-4 P2-1: `git add -A && git status` cards when walk hits >2,000 dirs (.venv/) OR skips
+  # node_modules, even with no nested repo directly visible to the walk
+  rm -rf "$WT/sub_clean"
+  out="$(hook pre-tool Bash "$(bash_in "git add -A && git status")")"
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status over >2000 dirs: $out"; return 1; }
+  rm -rf "$WT/.venv"
+  mkdir -p "$WT/pkg/node_modules/nm"
+  out="$(hook pre-tool Bash "$(bash_in "git add -A && git status")")"
+  [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask for git add -A && git status with node_modules: $out"; return 1; }
+  out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "git add -A && git status")")"
+  [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed git add -A && git status with node_modules"; return 1; }
+  rm -rf "$WT/pkg"
+
+  # Round-4 P2-2: project .npmrc with program-running key (call=) cards npx and npm exec; harmless .npmrc stays quiet
+  printf 'call=touch %s\n' "$marker" > "$WT/.npmrc"
+  for c in "npx" "npm exec jest"; do
+    out="$(hook pre-tool Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" = ask ] || { echo "pre-tool did not ask with call= in .npmrc ($c): $out"; return 1; }
+    out="$(CHARTROOM_PERMIT_WAIT_SECONDS=1 hook permission Bash "$(bash_in "$c")")"
+    [ "$(decision <<<"$out")" != allow ] || { echo "permission allowed with call= in .npmrc ($c)"; return 1; }
+  done
+  printf 'save-exact=true\nnode-options=--max-old-space-size=4096\n' > "$WT/.npmrc"
   rm -rf "$WT/stage" "$WT/gl"
 
-  # Stage clean gitlink sub_clean too: with >2,100 dirs in .venv/ and a clean gitlink, plain
-  # git status, grep mentioning git, and non-git build+cd chains (P2-1) all pass with no card
+  # Recreate clean gitlink sub_clean + >2,100 dirs in .venv/ + harmless .npmrc: plain git status,
+  # grep mentioning git, npm exec jest, and non-git build+cd chains (P2-1) all pass with no card
+  git init -q "$WT/sub_clean"
+  git -C "$WT/sub_clean" -c user.email=test@example.com -c user.name=T commit -q --allow-empty -m c
   git -C "$WT" update-index --add "$WT/sub_clean"
+  perl -e 'mkdir "$ARGV[0]/.venv"; for (1..2100) { mkdir "$ARGV[0]/.venv/d$_"; }' "$WT"
   touch "$WT/plain_sub/f.txt"
   for c in "git status" "grep -rn git plain_sub" \
            "git -C plain_sub log" "cd plain_sub && git status" "git -C sub_clean log" \
@@ -5581,7 +5624,7 @@ EOF
   [ -z "$out" ] || { echo "pre-tool unexpectedly spoke for cwd inside sub_clean: $out"; return 1; }
   out="$(payload Bash "$(bash_in "go build -o /dev/null .")" "$WT/sub_clean" | cr hook "$id" permission)"
   [ "$(decision <<<"$out")" = allow ] || { echo "permission did not allow cwd inside sub_clean: $out"; return 1; }
-  rm -rf "$WT/.venv"
+  rm -rf "$WT/.venv" "$WT/.npmrc"
 }
 
 @test "permit_write_once: six writers over two hundred rounds have a single winner" {

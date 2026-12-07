@@ -195,11 +195,11 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
   local wt="$1" cwd="$2" cmd="$3"
   [[ -n "$cwd" ]] || cwd="$wt"
   # Fast path (provably sound): ONLY when cwd is the worktree root AND the raw command contains NO
-  # quotes, backslashes, expansions, braces, globs, output redirects, or newlines (so words cannot
-  # be disguised like g\it, c''d, -"C", or split across lines) AND no git/hub, directory-changing,
-  # or write command appears.
-  if [[ "$cmd" != *[\'\"\\\$\`\{\*\?\[\>$'\n']* ]] && [[ "$cwd" == "$wt" ]]; then
-    if [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(-C|(git|hub|cd|pushd|--chdir|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|--prefix|--cwd|--directory|--dir|cp|mv|ln|install|rsync|tee|touch|dd|chmod|chown|truncate|sed|perl|sort|patch)([^A-Za-z0-9_]|$)) ]]; then
+  # quotes, backslashes, expansions, braces, globs, output redirects, tildes, or newlines (so words
+  # cannot be disguised like g\it, c''d, -"C", ~+/ev, or split across lines) AND no git/hub, npm/npx,
+  # directory-changing, or write command appears.
+  if [[ "$cmd" != *[\'\"\\\$\`\{\*\?\[\>\~$'\n']* ]] && [[ "$cwd" == "$wt" ]]; then
+    if [[ ! "$cmd" =~ (^|[^A-Za-z0-9_-])(-C|(git|hub|npm|npx|cd|pushd|--chdir|--git-dir|--work-tree|GIT_DIR|GIT_WORK_TREE|--prefix|--cwd|--directory|--dir|cp|mv|ln|install|rsync|tee|touch|dd|chmod|chown|truncate|sed|perl|sort|patch)([^A-Za-z0-9_]|$)) ]]; then
       return 0
     fi
   fi
@@ -729,11 +729,88 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
     my @add_targets;
     my @write_dests;
     my @npm_prefixes;
+    my @npm_cwds;
     my $has_git = 0;
     my $has_git_add = 0;
+    my $git_after_add = 0;
     my $has_dir_op = 0;
     my $unresolved = 0;
+    my $fail_unresolved_dir = 0;
+    my $had_subst_write = 0;
     my %vars = (HOME => $home, PWD => $cwd);
+
+    # Round-4 P1-1: a directory target with a glob, expansion, or ~+ / ~- / ~user tilde form
+    # cannot be statically resolved to an on-disk path.
+    sub is_unresolved_dir_tok {
+      my ($d) = @_;
+      return 1 if !defined($d) || $d eq "";
+      return 1 if $d =~ /[\$`*?\[\{]/;
+      return 1 if $d =~ m{^~(?:\+|-|[^/])};
+      return 0;
+    }
+
+    # Round-4 P2-2: inspect a project or user .npmrc file for program-running npm config keys
+    # (call, script-shell, shell, git, init-module, node-gyp, editor, userconfig, globalconfig,
+    # prefix, and code-loading node-options). Harmless keys (registry, auth tokens, loglevel,
+    # save-exact, node-options=--max-old-space-size=...) stay quiet.
+    sub check_npmrc_file {
+      my ($f) = @_;
+      return undef unless defined($f) && -e $f;
+      open my $fh, "<", $f or return "$f: unreadable";
+      while (my $line = <$fh>) {
+        $line =~ s/\r?\n$//;
+        $line =~ s/^\s+//;
+        next if $line eq "" || $line =~ /^[#;]/;
+        if ($line =~ /^([A-Za-z0-9_.-]+)\s*(?:=(.*))?$/) {
+          my $k = lc($1);
+          $k =~ tr/_/-/;
+          my $v = defined($2) ? $2 : "";
+          if ($k =~ /^(?:call|script-shell|shell|git|init[-.]module|node-gyp|editor|userconfig|globalconfig|prefix)$/) {
+            close $fh;
+            return "$f: $k";
+          }
+          if ($k eq "node-options") {
+            if (!defined($2) || $v =~ /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)|[\$`]/) {
+              close $fh;
+              return "$f: node-options";
+            }
+          }
+        }
+      }
+      close $fh;
+      return undef;
+    }
+
+    sub check_npmrc_chain {
+      my ($start_dir) = @_;
+      my %nc_seen;
+      if (defined($start_dir) && $start_dir ne "" && -d $start_dir) {
+        my $p = realpath($start_dir);
+        if (defined $p) {
+          my $steps = 0;
+          while ($steps++ < 16) {
+            my $f = "$p/.npmrc";
+            if (!$nc_seen{$f}++) {
+              my $r = check_npmrc_file($f);
+              return $r if defined $r;
+            }
+            last if defined($wt_real) && $p eq $wt_real;
+            last if $p eq "/";
+            $p =~ s|/[^/]+$||;
+            $p = "/" if $p eq "";
+          }
+        }
+      }
+      if (defined($wt_real) && !$nc_seen{"$wt_real/.npmrc"}++) {
+        my $r = check_npmrc_file("$wt_real/.npmrc");
+        return $r if defined $r;
+      }
+      if ($home ne "" && !$nc_seen{"$home/.npmrc"}++) {
+        my $r = check_npmrc_file("$home/.npmrc");
+        return $r if defined $r;
+      }
+      return undef;
+    }
 
     sub expand_v {
       my ($v) = @_;
@@ -762,7 +839,8 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         my @dests = @td ? @td : (@pos >= 2 ? ($pos[-1]) : @pos);
         for my $d (@dests) {
           my $ep = expand_v($d);
-          push @write_dests, norm_rel($base, $ep) unless $ep =~ /[\$`*?\[\{]/;
+          if ($ep =~ /\$\(|`/) { $had_subst_write = 1; }
+          elsif ($ep !~ /[\$`*?\[\{]/) { push @write_dests, norm_rel($base, $ep); }
         }
         # Also block creating a symlink or hardlink whose target points into .git control paths
         # (e.g. `ln -s sub_clean/.git gl` or `ln -s .git/config glc && cp evil glc`).
@@ -835,11 +913,15 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       my $git_base = $cur;
       my $had_real_cmd = 0;
       my $cur_dirty = 0;
+      my $cur_unresolved = 0;
+      my $seg_unresolved_dir = 0;
+      my $saw_git_add = 0;
       my $seg_head = "";
       my @seg_args;
       my @seg_git_dirs;
       my $seg_has_redir = 0;
       my $in_git = 0;
+      my $in_npm = 0;
       my $in_git_add = 0;
       my $in_git_ui = 0;
       my $ui_has_add = 0;
@@ -859,17 +941,31 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         # marks `$had_real_cmd`; pure shell/dir/printing commands without redirects (`mkdir`, `rm`,
         # `cd`, `echo`, assignments) cannot plant a `.git/config` or create a populated repo.
         my $inert_cmd = ($seg_head eq "" || $seg_head =~ /^(?:export|declare|typeset|local|readonly|unset|set|true|false|:|cd|pushd|popd|pwd|mkdir|rm|rmdir|ls|echo|printf|test|\[|\[\[)$/) ? 1 : 0;
+        my $is_git_or_runner = ($in_git || $seg_head =~ $git_runner_re) ? 1 : 0;
+        if ($is_git_or_runner && ($cur_unresolved || $seg_unresolved_dir)) {
+          $fail_unresolved_dir = 1;
+        }
+        if ($saw_git_add && $is_git_or_runner) {
+          $git_after_add = 1;
+        }
+        if ($in_npm) {
+          push @npm_cwds, $seg_cwd;
+        }
         if ($in_git) {
           push @git_bases, $git_base;
           if ($had_real_cmd || $cur_dirty) {
             push @post_cmd_cands, $git_base, @seg_git_dirs;
           }
+          if ($in_git_add) {
+            $saw_git_add = 1;
+          }
           if ($in_git_ui && $ui_has_add) {
             $has_git_add = 1;
+            $saw_git_add = 1;
             $has_dir_op = 1;
             for my $ua (@ui_args) {
               my $ap = expand_v($ua);
-              if ($ap =~ /[\$`*?\[\{]/ || $ap =~ /^:/) { $unresolved = 1; }
+              if (is_unresolved_dir_tok($ap) || $ap =~ /^:/) { $unresolved = 1; }
               else {
                 my $r = norm_rel($git_base, $ap);
                 push @add_targets, $r;
@@ -889,7 +985,9 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         @seg_args = ();
         @seg_git_dirs = ();
         $seg_has_redir = 0;
+        $seg_unresolved_dir = 0;
         $in_git = 0;
+        $in_npm = 0;
         $in_git_add = 0;
         $in_git_ui = 0;
         $ui_has_add = 0;
@@ -910,7 +1008,8 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
             my $rt = expand_v(unq($toks[++$i]));
             if ($rt ne "/dev/null" && $seg_head !~ /^(?:\[|\[\[|test)$/) {
               $seg_has_redir = 1;
-              push @write_dests, norm_rel($cur, $rt) unless $rt =~ /[\$`*?\[\{]/;
+              if ($rt =~ /\$\(|`/) { $had_subst_write = 1; }
+              elsif ($rt !~ /[\$`*?\[\{]/) { push @write_dests, norm_rel($cur, $rt); }
             }
           }
           next;
@@ -925,6 +1024,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         }
         my $base_w = $w;
         $base_w =~ s|^.*/||;
+        if (!$in_npm && ($base_w eq "npm" || $base_w eq "npx" || $base_w =~ /^(?:npm|npx)-cli\.js$/)
+            && ($seg_head eq $base_w || $seg_head eq "node" || $seg_head =~ $wrapper_head_re)) {
+          $in_npm = 1;
+        }
         if (!$in_git && ($base_w eq "git" || $base_w eq "hub")
             && ($seg_head eq $base_w || $seg_head =~ $wrapper_head_re)) {
           $has_git = 1;
@@ -942,7 +1045,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               # other git add flag
             } else {
               my $ap = expand_v($w);
-              if ($ap =~ /[\$`*?\[\{]/ || $ap =~ /^:/) { $unresolved = 1; }
+              if (is_unresolved_dir_tok($ap) || $ap =~ /^:/) { $unresolved = 1; }
               else {
                 my $r = norm_rel($git_base, $ap);
                 push @add_targets, $r;
@@ -956,6 +1059,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               $ui_has_add = 1;
             } elsif (!$add_dd && ($w eq "--stdin" || $w eq "--index-info")) {
               $has_git_add = 1;
+              $saw_git_add = 1;
               $unresolved = 1;
             } elsif (!$add_dd && $w =~ /^-/) {
               # other update-index flag
@@ -983,7 +1087,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         # is inspected even when `sub` already existed on disk.
         if (($seg_head eq "cp" || $seg_head eq "mv" || $seg_head eq "rsync") && $w ne $seg_head && $w !~ /^-/) {
           my $sp = expand_v($w);
-          push @cands, norm_rel($cur, $sp) unless $sp =~ /[\$`*?\[\{]/;
+          push @cands, norm_rel($cur, $sp) unless is_unresolved_dir_tok($sp);
         }
         if ($w =~ /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s && $1 ne "GIT_DIR" && $1 ne "GIT_WORK_TREE") {
           my ($k, $v) = ($1, expand_v($2));
@@ -996,8 +1100,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           while ($j < @toks && unq($toks[$j]) =~ /^-(?:[LPep@]+|-)$/) { $j++; }
           if ($j < @toks && $toks[$j] !~ /^(?:&&|\|\||[;|&()\n])$/) {
             my $d = expand_v(unq($toks[$j]));
-            if ($d =~ /[\$`*?\[\{]/) { $unresolved = 1; }
-            else {
+            if (is_unresolved_dir_tok($d)) {
+              $unresolved = 1;
+              $cur_unresolved = 1;
+            } else {
               my $r = norm_rel($cur, $d);
               my $r0 = norm_rel($cwd, $d);
               push @cands, $r, $r0;
@@ -1005,6 +1111,7 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
               $git_base = $cur;
               $vars{PWD} = $cur;
               $cur_dirty = 1 if $had_real_cmd;
+              $cur_unresolved = 0 if $d =~ m{^(?:/|~(?:/|$))};
             }
           }
           next;
@@ -1012,13 +1119,16 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         if ($w eq "-C" && $i + 1 < @toks) {
           $has_dir_op = 1;
           my $d = expand_v(unq($toks[++$i]));
-          if ($d =~ /[\$`*?\[\{]/) { $unresolved = 1; }
-          else {
+          if (is_unresolved_dir_tok($d)) {
+            $unresolved = 1;
+            $seg_unresolved_dir = 1;
+            push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
+          } else {
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
             push @seg_git_dirs, $r;
-            push @npm_prefixes, [$r, $had_real_cmd] if $seg_head eq "npm" || $seg_head eq "npx";
+            push @npm_prefixes, [$r, $had_real_cmd] if $in_npm;
             $git_base = $r;
           }
           next;
@@ -1026,13 +1136,16 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         if ($w =~ /^-C(.+)$/) {
           $has_dir_op = 1;
           my $d = expand_v($1);
-          if ($d =~ /[\$`*?\[\{]/) { $unresolved = 1; }
-          else {
+          if (is_unresolved_dir_tok($d)) {
+            $unresolved = 1;
+            $seg_unresolved_dir = 1;
+            push @npm_prefixes, ["__UNRESOLVED__", 1] if $in_npm;
+          } else {
             my $r = norm_rel($git_base, $d);
             my $r0 = norm_rel($cur, $d);
             push @cands, $r, $r0;
             push @seg_git_dirs, $r;
-            push @npm_prefixes, [$r, $had_real_cmd] if $seg_head eq "npm" || $seg_head eq "npx";
+            push @npm_prefixes, [$r, $had_real_cmd] if $in_npm;
             $git_base = $r;
           }
           next;
@@ -1041,12 +1154,15 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           $has_dir_op = 1;
           my $is_prefix = ($w =~ /^--prefix=/) ? 1 : 0;
           my $d = expand_v($1);
-          if ($d =~ /[\$`*?\[\{]/) { $unresolved = 1; }
-          else {
+          if (is_unresolved_dir_tok($d)) {
+            $unresolved = 1;
+            $seg_unresolved_dir = 1;
+            push @npm_prefixes, ["__UNRESOLVED__", 1] if $is_prefix && $in_npm;
+          } else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
             push @seg_git_dirs, $r;
-            push @npm_prefixes, [$r, $had_real_cmd] if $is_prefix && ($seg_head eq "npm" || $seg_head eq "npx");
+            push @npm_prefixes, [$r, $had_real_cmd] if $is_prefix && $in_npm;
           }
           next;
         }
@@ -1054,12 +1170,15 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
           $has_dir_op = 1;
           my $is_prefix = ($w eq "--prefix") ? 1 : 0;
           my $d = expand_v(unq($toks[++$i]));
-          if ($d =~ /[\$`*?\[\{]/) { $unresolved = 1; }
-          else {
+          if (is_unresolved_dir_tok($d)) {
+            $unresolved = 1;
+            $seg_unresolved_dir = 1;
+            push @npm_prefixes, ["__UNRESOLVED__", 1] if $is_prefix && $in_npm;
+          } else {
             my $r = norm_rel($cur, $d);
             push @cands, $r, norm_rel($git_base, $d);
             push @seg_git_dirs, $r;
-            push @npm_prefixes, [$r, $had_real_cmd] if $is_prefix && ($seg_head eq "npm" || $seg_head eq "npx");
+            push @npm_prefixes, [$r, $had_real_cmd] if $is_prefix && $in_npm;
           }
           next;
         }
@@ -1073,6 +1192,13 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
 
     scan_cmd($cmd, 0);
 
+    # Round-4 P1-1: fail closed when a git/hub/git-running tool uses an unresolved directory target
+    # (glob, $, `, ~+, ~-, ~user).
+    if ($fail_unresolved_dir) {
+      print "unresolved directory target for git or git-running tool";
+      exit 0;
+    }
+
     unshift @cands, $cwd;
 
     # P2-2: inspect cwd and any cd/git target regardless of whether the command is git (non-git
@@ -1084,16 +1210,34 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       if (defined $hit) { print $hit; exit 0; }
     }
 
-    # P2-2: npm/npx --prefix / -C reads <prefix>/etc/npmrc as its global config.
+    # Round-4 P2-2: inspect project and user .npmrc for program-running keys when npm/npx runs.
+    if (@npm_cwds) {
+      if ($had_subst_write) {
+        print "unresolved write destination before npm/npx on same line";
+        exit 0;
+      }
+      my %nseen;
+      for my $nc (@npm_cwds) {
+        next if !defined($nc) || $nc eq "" || $nseen{$nc}++;
+        my $hit = check_npmrc_chain($nc);
+        if (defined $hit) { print $hit; exit 0; }
+      }
+    }
+
+    # Round-4 P1-2 + P2-2: npm/npx --prefix / -C reads <prefix>/etc/npmrc as its global config.
     for my $np (@npm_prefixes) {
       my ($dir, $after_cmd) = @$np;
       next if !defined($dir) || $dir eq "";
+      if ($dir eq "__UNRESOLVED__") {
+        print "unresolved npm prefix target";
+        exit 0;
+      }
       if (-e "$dir/etc/npmrc") {
         print "npm prefix contains etc/npmrc: $dir/etc/npmrc";
         exit 0;
       }
-      if ($after_cmd && !-d $dir) {
-        print "npm prefix dir does not exist at hook time: $dir";
+      if ($after_cmd) {
+        print "npm prefix target after earlier command on same line: $dir";
         exit 0;
       }
     }
@@ -1110,9 +1254,11 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       }
     }
 
-    # P1-1 + P1-2 + P2-1: a missing target OR any nested-repo target entered/used by git/hub or a
-    # git-running tool after an earlier real command (same line or newline-separated) may have been
-    # created or modified on disk. Pure non-git commands (`npm run build && cd dist && ls`) stay local.
+    # Round-4 P1-2: after an earlier real command on the same or an earlier line, any git,
+    # git-runner, or npm --prefix target other than the worktree root itself cards (any subfolder
+    # inside the worktree could have gained a `.git` or `etc/npmrc` during the command). Pure
+    # non-git commands (`npm run build && cd dist && ls`, `tar xzf ... && cd release && make`)
+    # stay local.
     my %pseen;
     for my $pc (@post_cmd_cands) {
       next if !defined($pc) || $pc eq "" || $pseen{$pc}++;
@@ -1120,15 +1266,17 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
         print "target dir does not exist at hook time: $pc";
         exit 0;
       }
-      if (is_nested_repo_dir($pc)) {
-        print "nested repo target after earlier command on same line: $pc";
+      my $rp = realpath($pc);
+      if (!defined($rp) || !defined($wt_real) || $rp ne $wt_real) {
+        print "non-root target after earlier command on same line: $pc";
         exit 0;
       }
     }
 
-    # D-1 + P1-1: `git add`/`git stage`/`git update-index --add` staging a nested repo as a gitlink.
-    # Bounded walk (never fails closed on dir count: even if a deep repo in a huge tree were staged,
-    # check_repo_gitlinks reads mode-160000 entries directly from .git/index on the next git call).
+    # D-1 + P1-1 + Round-4 P2-1: `git add`/`git stage`/`git update-index --add` staging a nested
+    # repo as a gitlink. Tracks whether the walk skipped node_modules or hit its 2000-dir cap so a
+    # later git command on the same line (`git add -A && git status`) fails closed.
+    my $walk_incomplete = 0;
     sub dir_has_nested_repo {
       my ($root) = @_;
       return undef if !defined($root) || $root eq "" || !-d $root;
@@ -1142,12 +1290,16 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       my $cnt = 0;
       while (@q) {
         my $dir = shift @q;
-        last if ++$cnt > 2000;
-        opendir my $dh, $dir or next;
+        if (++$cnt > 2000) { $walk_incomplete = 1; last; }
+        opendir my $dh, $dir or do { $walk_incomplete = 1; next; };
         while (my $e = readdir($dh)) {
-          next if $e eq "." || $e eq ".." || $e eq ".git" || $e eq "node_modules";
+          next if $e eq "." || $e eq ".." || $e eq ".git";
           my $sub = "$dir/$e";
           next unless -d $sub && !-l $sub;
+          if ($e eq "node_modules") {
+            $walk_incomplete = 1;
+            next;
+          }
           my $gd = gitdir_of_root($sub);
           if (defined $gd && (!defined($wt_gd) || $gd ne $wt_gd)) {
             closedir $dh;
@@ -1170,6 +1322,10 @@ permit_nested_git_config() { # <wt> <cwd> <cmd>
       if ($unresolved && defined($wt_real)) {
         my $hit = dir_has_nested_repo($wt_real);
         if (defined $hit) { print $hit; exit 0; }
+      }
+      if ($walk_incomplete && $git_after_add) {
+        print "git add walk incomplete before later git command on same line";
+        exit 0;
       }
     }
 

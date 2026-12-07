@@ -308,11 +308,15 @@ are stable from 0.1.0.
     covering tools like `go build` VCS stamping) cards when `cwd` or a `cd`/target directory enters
     a repo with a non-inert key or active hook; `git`/`hub` running in the worktree inspects only
     gitlinked paths (mode-160000 entries in `.git/index` and `sharedindex.*`, `.gitmodules`, and
-    `.git/modules`) so large worktrees never card on a directory count; and missing or nested-repo
-    targets entered by git/hub or a git-running tool after an earlier real command on the same or
-    an earlier line fail closed (while non-git commands like `npm run build && cd dist && ls` stay
-    local). Ordinary `git status` in large worktrees with clean gitlinks and `git -C sub log` or
-    `cd sub && go build` in a normal subdirectory or clean nested repo stay local.
+    `.git/modules`) so large worktrees never card on a directory count; unresolved directory targets
+    (glob, `$`, `` ` ``, `~+`, `~-`, `~user`) for `git`/`hub`/git-running tools fail closed; any
+    non-root `git`, git-runner, or `npm --prefix` target after an earlier real command on the same
+    or an earlier line fails closed (while non-git commands like `npm run build && cd dist && ls`
+    stay local); `git add` followed by another git command on the same line (`git add -A && git
+    status`) fails closed if the walk skipped `node_modules` or hit its 2,000-dir cap; and
+    `npm`/`npx` inspect project and user `.npmrc` files on disk for program-running keys. Ordinary
+    `git status` in large worktrees with clean gitlinks and `git -C sub log` or `cd sub && go
+    build` in a normal subdirectory or clean nested repo stay local.
 - Three more ways a worker could run a push, publish or a fetched package with no card, all live on main
   (docs/permits.md):
   - **git told a config that runs a program.** `git -c diff.external='<cmd>' diff`, `git -c core.fsmonitor=<cmd>

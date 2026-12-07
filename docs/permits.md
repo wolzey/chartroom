@@ -560,11 +560,21 @@ All the rules live in one file. **First match wins:**
       (mode-160000 entries read directly from `.git/index` and `sharedindex.*`, `.gitmodules`, and
       `.git/modules`), never walking arbitrary worktree directories or failing closed on a
       directory count.
-    - When `git`, `hub`, or a git-running tool enters a missing target or any nested-repo target
-      after an earlier real command on the same line or an earlier line (e.g. `tar xf payload.tar`
-      followed by `git -C sub status`), it fails closed and cards; non-git commands in a newly
-      created directory (`npm run build && cd dist && ls`, `tar xzf release.tgz && cd release &&
-      make`) stay local.
+    - When `git`, `hub`, or a git-running tool uses an unresolved directory target (glob, `$`,
+      `` ` ``, `~+`, `~-`, or `~user`), it fails closed and cards.
+    - When `git`, `hub`, a git-running tool, or `npm --prefix` targets any directory other than
+      the worktree root after an earlier real command on the same or an earlier line (e.g.
+      `tar xf payload.tar -C lib && git -C lib status`), it fails closed and cards; non-git
+      commands in a newly created directory (`npm run build && cd dist && ls`, `tar xzf
+      release.tgz && cd release && make`) stay local.
+    - When `git add` / `git stage` / `git update-index --add` is followed by another git command
+      on the same line (`git add -A && git status`) and its walk skipped `node_modules` or hit its
+      2,000-directory cap, it fails closed and cards.
+    - When `npm` or `npx` runs, `lib/permit.sh` also inspects project `.npmrc` files (walking up
+      to the worktree root) and `$HOME/.npmrc` for the same program-running keys (`call`,
+      `script-shell`, `shell`, `git`, `init-module`, `node-gyp`, `editor`, `userconfig`,
+      `globalconfig`, `prefix`, and code-loading `node-options`); harmless `.npmrc` settings stay
+      local.
     Ordinary `git status` in large worktrees (even with thousands of directories and clean
     gitlinks), `git -C sub log`, and `cd sub && go build` in a plain subdirectory or clean nested
     repo stay local.
@@ -607,10 +617,10 @@ All the rules live in one file. **First match wins:**
   of these, `GIT_DIR` or another: `export $V` or `export "$V"` (with `V=NAME=value`),
   `declare "${P}NAME=..."`, `read "$N"`, `printf -v "$N"`, bash's `${!N:=...}` and zsh's
   `${(P)N::=...}`. A line with one of these, or a loop over `GIT_DIR`, gets no grant either.
-  A config file the worker wrote and git finds by itself is not read: a nested repository's
-  own `.git/config` (`git -C sub status`), `HOME` or `XDG_CONFIG_HOME` pointed at the
-  worktree, or a file `source`d under `set -a`. Like the worktree's own code below, the
-  policy does not inspect files.
+  While `lib/permit.sh` inspects nested repositories' `.git/config`, hooks, gitlinks, and
+  project/prefix `.npmrc` files on disk before allowing a call, other files that git or a shell
+  finds by itself remain unread: `HOME` or `XDG_CONFIG_HOME` pointed at the worktree, or a file
+  `source`d under `set -a`.
 - **What `local:bash` does allow: running the worktree's own code.** That covers `node x.js`,
   `python3 -m pytest`, `scripts/check.sh` and `./gradlew`. That code can do anything a worker
   could type, so a worker that writes a script and runs it gets past the classes above. The policy
