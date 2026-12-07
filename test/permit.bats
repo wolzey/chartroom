@@ -2413,6 +2413,16 @@ EOF
     'GIT_DIR=/tmp/sm-scratch/.git git log "$(echo x)"'
     'git $(echo status)'
     'echo "$(cat ~/.ssh/id_rsa)"'
+    # a program named by a variable, or code the line does not show
+    'G=gh; $G pr merge 5'
+    'G=git; A=pu; B=sh; $G $A$B origin main'
+    '$RUNNER test/permit.bats'
+    'python3 -c "$CODE" > /tmp/sm-scratch/out.txt'
+    'node -e "$(cat /tmp/sm-scratch/probe.js)"'
+    # a protected file where the line cannot place it
+    'cd "$X" && echo "alias ls=rm" >> .zshrc'
+    'cd "$X" && printf "[alias]\n" >> .gitconfig'
+    'echo x >> "$X/.bashrc"'
   )
   for c in "${refuse[@]}"; do
     cid="$(write_card "$c")"
