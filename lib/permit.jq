@@ -2545,9 +2545,9 @@ def sm_unplaced_delete($segs; $tw; $R):
 #     programs run;
 #   - its classes are only the "elsewhere" ones that come of that (a command line or value the
 #     policy cannot read, a write outside the worktree), and no command runs behind a wrapper;
-#   - every program is on the second mate's safe list (sm_safe_seg), or is a gh read (seg_readonly),
-#     and each command passes the local rule (sm_seg_ok): never a program named by a variable, a
-#     script by its path, inline code or one whose verb is substituted;
+#   - every program is on the second mate's safe list (sm_safe_seg) or is a gh read (seg_readonly,
+#     never a download), and each command passes the local rule (sm_seg_ok): never a program named
+#     by a variable, a script by its path, inline code or one whose verb is substituted;
 #   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
 #     machine (sm_outward_text), holds no escaped or decoded text, and keeps no code as data the
 #     shell could still run (sm_data_code), so none can hide in what the policy cannot read;
@@ -2582,8 +2582,10 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$m[] | select((.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read",
                                                                "a file outside the worktree", "a write outside the worktree"))) | not)] | first) as $bad_class
   | ([$segs[] | .wrappers[]?] | first) as $wrapped
-  # (PR 39's safe list of programs holds here too; only a gh read, which the ruling names, is added)
-  | ([$segs[] | select((sm_safe_seg or (.head == "gh" and seg_readonly)) | not)] | first) as $unsafe_prog
+  # (PR 39's safe list of programs holds here too; only a gh read, which the ruling names, is added:
+  # one the policy reads as read-only, never a download, which writes where the line may not place)
+  | ([$segs[] | select((sm_safe_seg or (.head == "gh" and seg_readonly and (gh_words as $gw | ($gw[1] // "") != "download"))) | not)]
+     | first) as $unsafe_prog
   | ([$segs[] | select(sm_seg_ok($q; $R) | not)] | first) as $bad_seg
   | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
   | ([$a[] | sm_place | select(.s == "known") | .p

@@ -2423,7 +2423,9 @@ EOF
     'cd "$X" && printf "[alias]\n" >> .gitconfig'
     'echo x >> "$X/.bashrc"'
     'T=$(git rev-parse --git-common-dir); cp /tmp/sm-scratch/h "$T/hooks/pre-commit"'
-    # a program off the second mate's safe list: a git that writes, a script by its path, inline code
+    # a program off the second mate's safe list: a gh download, a git that writes, a script by its
+    # path, inline code
+    'gh run download 12345 -D "$(mktemp -d)"'
     'S=$(mktemp -d); git clone -q '"$WT"' "$S/repo"'
     'S=/tmp/sm-scratch; $S/profile.sh $S/exprs.txt < $S/lines.txt 2>&1 | cut -c1-400'
     $'python3 - <<\'EOF\'\np = "lib/route.jq"\ns = open(p).read()\nopen(p, "w").write(s.replace("old", "new"))\nEOF'
