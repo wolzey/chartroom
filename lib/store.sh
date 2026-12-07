@@ -170,12 +170,15 @@ events_path_fresh() { # <id>
   [[ "$TASK_KIND" != db ]] || store_forget_events "$1"
   events_path "$1"
 }
+# A file task's own events log. Callers that already know the task is not in the store
+# use this and do not look the task up again.
+events_file_log() { printf '%s/tasks/%s/events.log' "$CR_HOME" "$1"; }
 # The file a process outside chartroom appends event lines to (printf >>): a file task's
 # events.log, a store task's events.spool (taken into the store on its next read).
 events_append_path() { # <id>
   task_kind "$1"
   if [[ "$TASK_KIND" == db ]]; then printf '%s/tasks/%s/events.spool' "$CR_HOME" "$1"
-  else printf '%s/tasks/%s/events.log' "$CR_HOME" "$1"; fi
+  else events_file_log "$1"; fi
 }
 task_events() { events_path "$1"; cat "$EVENTS_PATH" 2>/dev/null || true; } # <id>: its event lines
 

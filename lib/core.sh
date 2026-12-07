@@ -357,7 +357,8 @@ log_event() {
   else
     # The offset of the line about to be appended, counted the same way ask offsets are.
     # Recorded here so a later done is not what a failed hook retries.
-    f="$(tdir "$1")/events.log"
+    # File tasks append on the path the store seam returns.
+    f="$(events_file_log "$1")"
     if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
     else off=0; fi
     printf '%s %s: %s\n' "$(now)" "$2" "$text" >>"$f"
@@ -395,7 +396,8 @@ log_event_line() { # <id> <line>
   local rest="" off="" f
   if is_store_task "$1"; then rest="${2:21}"; store_event "$1" "${rest%%: *}" "${rest#*: }"
   else
-    f="$(tdir "$1")/events.log"
+    # File tasks append on the path the store seam returns.
+    f="$(events_file_log "$1")"
     if declare -F ask_log_end >/dev/null && [[ -f "$f" ]]; then off="$(ask_log_end "$f")"
     else off=0; fi
     printf '%s\n' "$2" >>"$f"
