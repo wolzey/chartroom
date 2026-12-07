@@ -15,6 +15,11 @@ are stable from 0.1.0.
   - Reduced loaded-host flapping: raised default `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` to `180` s (with mid-round `[@tick]` heartbeats) and added `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` (default `120` s) so `watch --once` holds transient `[second-mate down]` flaps that recover within ~2 min without double-waking the XO.
 
 ### Added
+- **Second mate multi-agent provider fallback and single-turn structured JSON judgment:**
+  - Added `CHARTROOM_SECOND_MATE_AGENTS` (default `claude,codex,agy,grok`) and `CHARTROOM_SECOND_MATE_PERMIT_MODEL` (optional fast/cheaper Claude model override for permit triage) in `lib/core.sh`.
+  - Replaced the single-provider Claude usage-limit check in `lib/second-mate.sh` with a multi-provider selector that walks `CHARTROOM_SECOND_MATE_AGENTS`, picking the first installed, signed-in agent with remaining usage, and immediately recording the hit (`usage_record_hit_limit`) and retrying on the next healthy provider when a runtime usage/rate-limit error occurs (escalating only when all configured agents are exhausted/unavailable).
+  - Added headless invocation and output/usage parsing for all four providers (`claude -p`, `codex exec --json -s read-only`, `agy --output-format json --mode plan`, `grok -p --output-format json --permission-mode default`), logging `agent` on every judgment row in `audit.ndjson` and exposing the fallback list in `chartroom doctor` and `chartroom second-mate status`.
+  - Added single-turn structured JSON judgment mode (`{"actions": [...]}`) with no Bash tool access granted to the LLM for permit-card triage across all four agents and for non-Claude fallback runs; the daemon validates every action and executes it through `bin/chartroom` under `CHARTROOM_SECOND_MATE_RUN=1` so `second_mate_fence()` enforces identical rules across every provider, rejecting and safely auto-escalating disallowed actions (`always`, forbidden cards, invalid/retired rulings). Multi-turn `claude -p` tool-use remains for complex non-permit wakes.
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
   - `status_rows` carries a cached `landed` flag (per-task `.landed.json`) for ship tasks in
