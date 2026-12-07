@@ -2848,17 +2848,16 @@ def init_vars($R):
 # standing ruling's allow_roots). A relative path must be inside them from every directory the
 # command may run in (cd_steps). A cd whose candidates leave the roots does not fail the line unless
 # a non-readonly command or redirect actually runs there.
-def bash_local_wr($R; $covered; $wr):
+# The local rule with what it reads from the whole line given: <wok> (line_words_ok), <sure>
+# (sure_names) and <cdpath> (whether the line names CDPATH), so a caller that asks it about each
+# command of one line (sm_seg_ok) reads the line once, not once per command.
+def bash_local_core($R; $covered; $wr; $all_segs; $wok; $sure; $cdpath):
   (.input.command // "") as $cmd
-  | ($cmd | line_words_ok) as $wok
   # (A soft command, what bare pnpm, yarn or bun or a launcher may run (launched), counts only by
   # the classes above the local rule when the policy does not list its program: a script name or
   # an unlisted tool stays local. One it lists (rw_heads: git, rm, curl, ...) meets its rules here
   # as if typed: npx git branch -D main is not local.)
-  | (._bash.segs // ($cmd | segments)) as $all_segs
   | [$all_segs[] | select(((.soft // false) and (.head as $hd | rw_heads | index($hd)) == null) | not)] as $segs
-  # (a line with no $ has no word that reads a variable: skip reading the line again)
-  | (if ($cmd | test("[$]")) then sure_names($cmd; $all_segs) else [] end) as $sure
   | (._bash.steps // ($cmd | cd_steps)) as $steps
   # (a package a fetching launcher runs under a wrapper's name, npx time npm test: never local)
   | ($R.cwd | under_any($wr)) and ($segs | length) > 0 and ($segs | all((.pkg // false) | not))
@@ -2888,7 +2887,7 @@ def bash_local_wr($R; $covered; $wr):
           ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $s
           | if false then .
       elif ($s.head | IN("cd", "pushd")) then
-        ($s | cd_target($cmd | test("cdpath"; "i"))) as $d
+        ($s | cd_target($cdpath)) as $d
         | if $d == null then .ok = false
           else ([$cs[] | . as $c | $d | resolve($c; $R.user_home)] | unique) as $ns
             | if ((.seen + $ns | unique | length) <= cd_most) then .seen = (.seen + $ns | unique) | .cwds = (if $st == "no" then .seen else $ns end) else .ok = false end end
@@ -2931,6 +2930,12 @@ def bash_local_wr($R; $covered; $wr):
       elif ($s | path_args | all(. as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) | not then .ok = false
       else . end
         end) | .ok);
+def bash_local_wr($R; $covered; $wr):
+  (.input.command // "") as $cmd
+  | (._bash.segs // ($cmd | segments)) as $all_segs
+  | bash_local_core($R; $covered; $wr; $all_segs; ($cmd | line_words_ok);
+      # (a line with no $ has no word that reads a variable: skip reading the line again)
+      (if ($cmd | test("[$]")) then sure_names($cmd; $all_segs) else [] end); ($cmd | test("cdpath"; "i")));
 def bash_local($R; $covered): bash_local_wr($R; $covered; work_roots($R));
 def bash_local($R): bash_local($R; []);
 
@@ -3161,7 +3166,12 @@ def sm_record_name:
 # second_mate_may_judge's to check): a cd, pushd or popd (where it leads is checked apart); otherwise
 # one the local rule passes, run in the worktree with every path, redirect, unresolved word ($X,
 # $(...)) and script it names taken as a place inside it. A command the reader could not read never is.
-def sm_seg_ok($q; $R):
+# What the local rule reads from the whole line, read once for sm_seg_ok_pre: sure_names for a
+# line whose only command has a head on sure_heads (sure_names gives [] to any other).
+def sm_line_pre($cmd):
+  {wok: ($cmd | line_words_ok), cdpath: ($cmd | test("cdpath"; "i")),
+   sure: (if ($cmd | test("[$]")) then sure_names($cmd; []) else [] end)};
+def sm_seg_ok_pre($q; $R; $pre):
   ((if ($R.worktree // "") != "" then $R.worktree else $R.task_dir end) // "") as $base
   | ($base + "/__second_mate__") as $ph
   # (a word as path_args reads it: a path, an --opt=<path> value, or an option-glued -C/dir)
@@ -3180,8 +3190,12 @@ def sm_seg_ok($q; $R):
     else
       (.args |= map(placed) | .redirs |= map($ph) | .ins |= map($ph)
        | if (.path | test("/")) and (.path | startswith("@") | not) then .path = $ph + "/" + .head else . end) as $s
-      | $q | ._bash = {segs: [$s], steps: ["start"]} | bash_local($R + {cwd: $base})
+      | ($R + {cwd: $base}) as $Rb
+      | $q | ._bash = {segs: [$s], steps: ["start"]}
+      | bash_local_core($Rb; []; work_roots($Rb); [$s]; $pre.wok;
+          (if ($s.head // null) | IN(sure_heads[]) then $pre.sure else [] end); $pre.cdpath)
     end;
+def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // ""));
 # A word, read with its quotes and backslashes taken out, for an outward or destructive act: a push,
 # publish, deploy or delete; an HTTP write (a method, or a data or upload flag); a gh write; another
 # machine.
@@ -3379,7 +3393,8 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   # one the policy reads as read-only, never a download, which writes where the line may not place)
   | ([$segs[] | select((sm_safe_seg or (.head == "gh" and seg_readonly and (gh_words as $gw | ($gw[1] // "") != "download"))) | not)]
      | first) as $unsafe_prog
-  | ([$segs[] | select(sm_seg_ok($q; $R) | not)] | first) as $bad_seg
+  | sm_line_pre($cmd) as $pre
+  | ([$segs[] | select(sm_seg_ok_pre($q; $R; $pre) | not)] | first) as $bad_seg
   # (tar's options that run a script: GNU tar's info and new-volume scripts and its remote tape command)
   | ([$segs[] | select(.head == "tar" and ((.args | any(test("^(-[A-Za-z]*F|--info-script|--new-volume-script|--rmt-command)")))
                                            or ((.args[0] // "") | test("^[A-Za-z]*F[A-Za-z]*$"))))] | first) as $tar_script

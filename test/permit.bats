@@ -3088,6 +3088,25 @@ unread_card() {
 }
 
 
+@test "second mate: a 300-line unreadable script is checked in time to be judged (the line is read once, not once per command)" {
+  local r_live cid c i
+  cr init >/dev/null
+  r_live="$(as_commander rule add --topic scratch-work "scratchpad probes and test runs are fine")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  c='S=$(mktemp -d /tmp/sm-scratch/run.XXXXXX)'
+  for ((i = 1; i <= 150; i++)); do
+    c+=$'\n'"grep -n foo /tmp/sm-scratch/a$i.txt > \"\$S/out$i.txt\" || true"$'\n'"wc -l \"\$S/out$i.txt\""
+  done
+  [ "$(printf '%s\n' "$c" | wc -l | tr -d ' ')" -eq 301 ]
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command: $c}')")" = "card commander:elsewhere" ]
+  # (read once per command, the line took over a minute and the policy's 20s limit refused it)
+  cid="$(unread_card "$c")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_live"
+  [ "$status" -eq 0 ] || { echo "second-mate could not judge the long script: $output"; false; }
+  [ "$(jq -r '"\(.by) \(.ruling)"' "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "second-mate $r_live" ]
+}
+
 @test "second mate: a predicate that errors, or a policy verdict with no classes, refuses an unreadable card (fail closed)" {
   local r_live cid c q
   cr init >/dev/null
