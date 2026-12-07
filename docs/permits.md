@@ -183,7 +183,8 @@ machine is still a card. So is a line whose other commands the local rule would 
 `-R/--repo` (before or after the subcommand) must name the task's own repository (`owner/repo`,
 `github.com/owner/repo` or its URL), and a gh PR call with bundled short flags (`-dR`, `-dH`)
 gets no grant. Nor does a line that sets a `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or
-`XDG_CONFIG_HOME` (`export GH_REPO=…`, `GIT_DIR=…; export GIT_DIR`), other than a pager, editor,
+`XDG_CONFIG_HOME` (`export GH_REPO=…`, `GIT_DIR=…; export GIT_DIR`, or `${GIT_DIR:=…}` and zsh's
+`${(L)GIT_DIR::=…}`, which `set -a` exports), other than a pager, editor,
 tracing, author or `GIT_SSH_COMMAND` setting. Nor does a command run in another directory:
 by `git submodule foreach`, `npm explore` or `find -execdir`, past a runner's directory option
 (`pnpm -C dir`, `pnpm --dir dir`, `uv run --directory dir`, `npm --prefix dir`, `yarn --cwd dir`,
@@ -468,7 +469,17 @@ All the rules live in one file. **First match wins:**
       `--allow-<x>` or `--deny-<x>` alone is the script, and a URL past it is the script's
       argument: `deno run -A main.ts http://localhost:8000` stays local. After another deno
       flag, either of the next two words may be the script. `deno run main.ts`, `go run .` and
-      `go run ./cmd/x` run the worktree's own code and stay local.
+      `go run ./cmd/x` run the worktree's own code and stay local. `deno serve`, `deno test`
+      and `deno bench` take a module as `deno run` does (`deno serve -A https://host/x.ts`
+      cards), and `deno x` is deno's `npx`: `deno x npm:<pkg>`, `deno x jsr:<pkg>`, and a bare
+      name read as `npm:<name>` (`deno x evil-pkg` cards, `deno x eslint .` stays local).
+    - An initializer fetches and runs a package too. `npm init <spec>` (and `npm create`,
+      `npm innit`) is `npx create-<spec>`, as npm documents it, and so are `pnpm create`,
+      `yarn create` and `bun create`. `@scope` is `@scope/create` and `@scope/<name>` is
+      `@scope/create-<name>`, so `npm init evil-thing` cards as `npx create-evil-thing` does. A
+      URL, git spec or `owner/repo` is a package the policy does not list. A bare `npm init`,
+      `npm init -y`, `pnpm init`, `bun init` and a local template (`bun create ./t`) stay
+      local.
   - **A Python launcher that fetches a package** does the same: `uvx`, its long form
     `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
     (`uvx ruff check .`, `uvx zz-cli`), as `npx` does; `uvx pytest` stays local. A URL or git
@@ -600,7 +611,9 @@ All the rules live in one file. **First match wins:**
   an assignment, `env`, any builtin that sets a variable it is given the name of (`export`,
   `declare`, `typeset`, `local`, `readonly`, `read`, `printf -v`, `getopts`, `let`, `mapfile`,
   `wait -p`, zsh's `print -v`, ...), a `for` or `select` loop's variable (which `set -a` exports),
-  a nameref to one (`declare -n r=GIT_CONFIG_PARAMETERS`) and `${NAME:=...}`. So does a command
+  a nameref to one (`declare -n r=GIT_CONFIG_PARAMETERS`) and `${NAME:=...}`, also as zsh
+  writes it with flags or modifiers before the name (`${(L)NAME::=...}`, `${=NAME::=...}`,
+  `${~NAME::=...}`, which assign as `${NAME::=...}` does). So does a command
   that sets a variable whose name is an expansion the policy does not read, which may be any
   of these, `GIT_DIR` or another: `export $V` or `export "$V"` (with `V=NAME=value`),
   `declare "${P}NAME=..."`, `read "$N"`, `printf -v "$N"`, bash's `${!N:=...}` and zsh's

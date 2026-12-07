@@ -785,6 +785,10 @@ def ident: test("^[A-Za-z_][A-Za-z0-9_]*$");
 # wait -p "$N", bash's indirect ${!N:=value} or zsh's ${(P)N::=value}. It may set any variable:
 # git's config (GIT_CONFIG_PARAMETERS), the repository a push goes to (GIT_DIR), npm's package.
 # (Gated on the head, and on a word holding ${, before any pattern is built.)
+# What zsh lets stand between ${ and a name it assigns: flags, (L), (U), (P), and the =, ^ and ~
+# modifiers. ${(L)NAME::=v}, ${=NAME::=v} and ${~NAME::=v} assign v as ${NAME::=v} does, and under
+# set -a export it.
+def zsh_sub_pfx: "(?:\\([^)]*\\)|[=^~])*";
 def name_unread:
   .head as $h | (.args // []) as $a
   | (if ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then
@@ -809,7 +813,7 @@ def name_unread:
              ident | not)
      elif $h == "getopts" then ($a[1] // "x") | ident | not
      else false end)
-  or any((.env // [])[], $a[]; contains("${") and test("\\$\\{(![A-Za-z_][A-Za-z0-9_]*|\\([^)]*P[^)]*\\)[A-Za-z_][A-Za-z0-9_]*):{0,2}="));
+  or any((.env // [])[], $a[]; contains("${") and test("\\$\\{(?:!|" + zsh_sub_pfx + "\\([^)]*P[^)]*\\)" + zsh_sub_pfx + ")[A-Za-z_][A-Za-z0-9_]*:{0,2}="));
 # A command that sets git's config by the environment for what runs after it: GIT_CONFIG_PARAMETERS,
 # the GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> list, GIT_CONFIG_GLOBAL,
 # GIT_CONFIG_SYSTEM or GIT_CONFIG (a config file to read, one the worker may have written), or
@@ -823,7 +827,7 @@ def git_env_cfg:
   ((.env // []) + (.args // [])) as $all
   | ($all | any(.[]; contains("GIT_")))
     and (any(set_words; names_var(git_env_names))
-         or ($all | any(test("\\$\\{" + git_env_names + ":{0,2}="))));
+         or ($all | any(test("\\$\\{" + zsh_sub_pfx + git_env_names + ":{0,2}="))));
 # npm's package config set by the environment (npm reads its env config names in any case):
 # npm_config_package=<pkg>, which npx and npm exec install and run as they do -p <pkg>. A prefix,
 # an assignment and export npm_config_package=<pkg> (or declare, typeset, local, readonly) are
@@ -838,7 +842,7 @@ def npm_pkg_unread:
   | ($all | any(.[]; ascii_downcase | contains("npm_config_package")))
     and (([(.env // [])[], (if (.head | IN("export", "declare", "typeset", "local", "readonly")) then (.args // [])[] else empty end)] | map(ascii_downcase)) as $rd
          | any(set_words | ascii_downcase; names_var("npm_config_package") and ((IN($rd[]) and test("^npm_config_package([+]?=|$)")) | not))
-           or ($all | any(ascii_downcase | test("\\$\\{npm_config_package:{0,2}=")))));
+           or ($all | any(ascii_downcase | test("\\$\\{" + zsh_sub_pfx + "npm_config_package:{0,2}=")))));
 # npm's staged and trusted publishing (npm 11): stage publish uploads a version, stage approve
 # publishes it and stage reject removes it; trust github|gitlab|circleci lets a CI workflow
 # publish with no token, and trust revoke removes that. Only stage list, view and download, and
@@ -1343,6 +1347,26 @@ def exec_spans($w; $opts; $ends):
   | [{k: 1} | recurse(if .k >= $n then empty
                       elif ($w[.k] | IN($opts[])) then (first(range(.k + 1; $n) | select($w[.] | IN($ends[]))) // $n) as $e | {k: ($e + 1), s: [range(.k + 1; $e)]}
                       else {k: (.k + 1)} end) | .s // empty | select(length > 0)];
+# What npm init|create <spec>, and pnpm, yarn or bun create <spec>, fetches and runs, as npx
+# create-<name> does: <name> is create-<name>, @scope is @scope/create and @scope/<name> is
+# @scope/create-<name> (its version dropped). A URL, a git spec or owner/repo (bun create
+# o/r) is a package the policy does not list; a local template (./t, /t) and a bare npm init or
+# npm init -y run nothing fetched. <vi>: the verb's index in .args.
+def create_runs($w; $r; $v; $vi):
+  .head as $h | .args as $a
+  | (first($a | opt_walk(verb_opts($h); $vi + 1)[] | .i) // null) as $pi | select($pi != null)
+  | $a[$pi] as $spec | select($spec | test("^[./~]") | not)
+  | if ($spec | test("^[A-Za-z][A-Za-z0-9+.-]*:") or test("^[^@][^/]*/")) then
+      {w: ([$spec] + $w[($pi + 2):]), r: ([$r[$pi + 1]] + $r[($pi + 2):]), v: ([$v[$pi + 1]] + $v[($pi + 2):]), soft: false, fx: true, pkg: true}
+    else
+      ($spec | sub("(?<=.)@[^/@]*$"; "")
+       | if test("^@[^/]+$") then . + "/create"
+         elif test("^@[^/]+/") then capture("^(?<s>@[^/]+)/(?<n>.+)$") | "\(.s)/create-\(.n)"
+         else "create-" + . end) as $pkg
+      | ($pkg | split("/") | last) as $nm
+      | {w: ([$nm] + $w[($pi + 2):]), r: ([$nm] + $r[($pi + 2):]), v: ([$nm] + $v[($pi + 2):]), soft: false, fx: true},
+        {w: ([$pkg] + $w[($pi + 2):]), r: ([$pkg] + $r[($pi + 2):]), v: ([$pkg] + $v[($pi + 2):]), soft: false, fx: true, pkg: ($pkg | startswith("@"))}
+    end;
 # What other launchers run, from [command] + args as unquoted words (<w>), as written (<r>) and as
 # values (<v>): {w, r, v, soft} a program (cmd_words; fed: found paths fill its {}, as xargs does),
 # {script} shell code, {chk: i} a word that must resolve, {pre: [i]} the words before the command,
@@ -1361,22 +1385,29 @@ def launch_extra($w; $r; $v):
   .head as $h | .args as $a | ($w | length) as $n
   | if $h == "git" then git_carriers($w; $r; $v)
     elif $h == "npm" then
-      (verb_at[] | select($a[.] == "explore")) as $vi
-      | (first($a | opt_walk(verb_opts("npm"); $vi + 1)[] | .i) // null) as $pk | select($pk != null)
-      | {pre: [range(1; $pk + 2)]}, cmd_words($w; $r; $v; [range($pk + 2; $n) | select($w[.] != "--")]; "join") | . + {nd: true}
+      ((verb_at[] | select($a[.] == "explore")) as $vi
+       | (first($a | opt_walk(verb_opts("npm"); $vi + 1)[] | .i) // null) as $pk | select($pk != null)
+       | {pre: [range(1; $pk + 2)]}, cmd_words($w; $r; $v; [range($pk + 2; $n) | select($w[.] != "--")]; "join") | . + {nd: true}),
+      ((verb_at[] | select($a[.] | IN("init", "create", "innit"))) as $vi | create_runs($w; $r; $v; $vi))
     elif ($h | IN("yarn", "bun")) then
-      (verb_at[] | select($a[.] == "exec")) as $vi
-      | (first($a | opt_walk(verb_opts($h); $vi + 1)[] | .i) // null) as $ci | select($ci != null)
-      | cmd_words($w; $r; $v; [range($ci + 1; $n)]; if $h == "yarn" then "argv0" else "join" end)
+      ((verb_at[] | select($a[.] == "exec")) as $vi
+       | (first($a | opt_walk(verb_opts($h); $vi + 1)[] | .i) // null) as $ci | select($ci != null)
+       | cmd_words($w; $r; $v; [range($ci + 1; $n)]; if $h == "yarn" then "argv0" else "join" end)),
+      ((verb_at[] | select($a[.] == "create")) as $vi | create_runs($w; $r; $v; $vi))
+    elif $h == "pnpm" then
+      (verb_at[] | select($a[.] == "create")) as $vi | create_runs($w; $r; $v; $vi)
     elif $h == "deno" then
       # (deno 2 runs a script given with no command, deno -A https://host/x.ts, as deno run does)
       # (deno's permission flags take a value only after an =, --allow-net=host: -A, --allow-all,
       # --allow-<x> or --deny-<x> alone takes none, so the word after it is the script, and deno
       # run -A main.ts https://host/x runs main.ts; any other flag may take the next word)
+      # (deno serve, test and bench take a module as run does, deno serve -A https://host/x.ts; deno x
+      # is deno's npx, deno x npm:<pkg>, jsr:<pkg>, or a bare name read as npm:<name>)
       {b: [$a[] | select(test("^(-A|--(allow|deny)-[a-z][a-z0-9-]*)$"))], v: []} as $do
-      | ((verb_at[] | select($a[.] == "run") | . as $vi | $a | opt_walk($do; $vi + 1)[] | .i),
-         ($a | opt_walk($do; 0)[] | .i | select($a[.] | test("^[A-Za-z][A-Za-z0-9+.-]*:") and (test("^file:"; "i") | not)))) as $si
-      | $a[$si] as $s
+      | ((verb_at[] | select($a[.] | IN("run", "serve", "test", "bench", "x")) | . as $vi | $a | opt_walk($do; $vi + 1)[] | {i: .i, x: ($a[$vi] == "x")}),
+         ($a | opt_walk($do; 0)[] | .i | select($a[.] | test("^[A-Za-z][A-Za-z0-9+.-]*:") and (test("^file:"; "i") | not)) | {i: ., x: false})) as $sv
+      | $sv.i as $si
+      | ($a[$si] | if $sv.x and (test("^[A-Za-z][A-Za-z0-9+.-]*:") | not) then "npm:" + . else . end) as $s
       | {chk: ($si + 1)},
         # (npm:<package>[/<bin>] is fetched, as npx -p <package> <bin> is: its bin gets its direct
         # verdict, and so does the package, by its whole name, a scoped one as a package)
@@ -2140,7 +2171,11 @@ def exec_env_names($cmd):
         elif ($h | IN("read", "mapfile", "readarray", "getopts", "vared", "zparseopts")) then ($a[] | select(test("\\A[A-Za-z_][A-Za-z0-9_]*\\z") or (test("[$`]") and (startswith("-") | not))))
         elif ($h | IN("printf", "print")) then (range(0; $a | length) as $i | $a[$i] | if . == "-v" then ($a[$i + 1] // empty) elif test("^-v.") then .[2:] else empty end)
         elif ($h | IN("export", "declare", "typeset", "local", "readonly", "integer", "float")) then ($a[] | select(test("[$`]") and (test("\\A[A-Za-z_][A-Za-z0-9_]*\\+?=") | not)))
-        else empty end) | {k: ., a: "", v: null}) ]
+        else empty end) | {k: ., a: "", v: null}),
+      # (${NAME:=v}, and zsh's ${NAME::=v} and flagged ${(L)NAME::=v}, in any word: any value;
+      # bash's ${!N:=v} and zsh's ${(P)N::=v} a name the line computes)
+      (((.env // [])[], $a[]) | select(contains("${")) | scan("\\$\\{" + zsh_sub_pfx + "([A-Za-z_][A-Za-z0-9_]*)(?:\\[[^\\]]*\\])?:{0,2}=") | {k: .[0], a: "", v: null}),
+      (if name_unread then {k: "$", a: "", v: null} else empty end) ]
   | map(select(
       (.k | test("[$`]") or test("\\A(LD_|DYLD_)") or . == "BASH_ENV")
       or ((.k | IN("PATH", "path"))
@@ -2341,9 +2376,10 @@ def env_ok: (.env // []) | all(test("^GIT_SSH_COMMAND="));
 # A command that sets a variable that can point gh or git at another repository, host, account or
 # config (GH_REPO, GH_HOST, GH_TOKEN, GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*, HOME...) for what runs
 # after it: `export GH_REPO=o/r &&`, `GIT_DIR=/o/.git; export GIT_DIR;`, `read GH_REPO`,
-# `printf -v GH_REPO`, a for loop's variable (`for GIT_DIR in ...`), a nameref to one, or under
-# `set -a`; or a variable named by an expansion (`export $V`: name_unread). Pagers, editors,
-# tracing and the author's name are not.
+# `printf -v GH_REPO`, a for loop's variable (`for GIT_DIR in ...`), a nameref to one,
+# `${GIT_DIR:=...}` or zsh's `${(L)GIT_DIR::=...}` (which set -a exports), or under `set -a`; or a
+# variable named by an expansion (`export $V`: name_unread). Pagers, editors, tracing and the
+# author's name are not.
 def repo_env_name:
   test("^(GH_[A-Za-z0-9_]*|GITHUB_[A-Za-z0-9_]*|GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)$")
   and (test("^(GIT_SSH_COMMAND|GIT_PAGER|GH_PAGER|GIT_EDITOR|GH_EDITOR|GIT_SEQUENCE_EDITOR|GIT_TERMINAL_PROMPT|GH_PROMPT_DISABLED|GIT_TRACE[A-Z0-9_]*|GH_DEBUG|GH_NO_UPDATE_NOTIFIER|GH_SPINNER_DISABLED|GH_FORCE_TTY|GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|GIT_OPTIONAL_LOCKS|GIT_MERGE_AUTOEDIT)$") | not);
@@ -2351,6 +2387,8 @@ def sets_repo_env:
   any(set_words, (if .head == "unset" then (.args // [])[] else empty end);
       (sub("[+]?=[\\s\\S]*$"; "") | repo_env_name)
       or (test("^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z_][A-Za-z0-9_]*$") and (sub("^[^=]*="; "") | repo_env_name)))
+  or any((.env // [])[], (.args // [])[]; contains("${")
+         and any(scan("\\$\\{" + zsh_sub_pfx + "([A-Za-z_][A-Za-z0-9_]*)(?:\\[[^\\]]*\\])?:{0,2}="); .[0] | repo_env_name))
   or name_unread;
 
 def grant_for($R; $grants; $segs): # one outward match -> the grant that covers it, or null
@@ -2775,7 +2813,7 @@ def sets_hidden:
     elif ($h | IN("read", "mapfile", "readarray", "getopts", "vared", "zparseopts")) then any($a[]; test("[$`]") and (startswith("-") | not))
     else false end;
 def forget($s):
-  if ($s.head | IN(".", "source", "eval")) or ($s | sets_hidden) then map_values(null)
+  if ($s.head | IN(".", "source", "eval")) or ($s | sets_hidden) or ($s | name_unread) then map_values(null)
   else reduce ($s | var_sets[]) as $n (.; .[$n] = null | .["\u0001" + $n] = null) end;
 # zsh's arrays tied to the variable of the same name in capitals: path=(/x) sets PATH.
 def tied_names: ["PATH", "CDPATH", "FPATH", "MANPATH", "MAILPATH", "MODULE_PATH", "FIGNORE", "PSVAR", "WATCH", "ZSH_EVAL_CONTEXT"];
@@ -2784,7 +2822,7 @@ def tied_names: ["PATH", "CDPATH", "FPATH", "MANPATH", "MAILPATH", "MODULE_PATH"
 # its zsh array too.
 def assign_count($n):
   (if ($n | IN(tied_names[])) then "(?:" + $n + "|" + ($n | ascii_downcase) + ")" else $n end) as $p
-  | [match("(?<![A-Za-z0-9_])" + $p + "(?:\\[[^\\]]*\\])?\\+?=|\\$\\{(?:\\([^)]*\\))?" + $p + "(?:\\[[^\\]]*\\])?:{0,2}="; "g")] | length;
+  | [match("(?<![A-Za-z0-9_])" + $p + "(?:\\[[^\\]]*\\])?\\+?=|\\$\\{" + zsh_sub_pfx + $p + "(?:\\[[^\\]]*\\])?:{0,2}="; "g")] | length;
 # The variables of <sure> (sure_names) whose value is a word as written (not empty, and no blank,
 # glob, quote, paren or expansion) or a git_sha_subs substitution: what a word that holds one is.
 def word_vars($sure):
