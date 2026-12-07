@@ -182,8 +182,8 @@ are stable from 0.1.0.
   handoff note and start fresh (the chartroom skill's Context handoff).
 - A ship task gets `push-branch`, `open-pr` and `comment-pr` by default (`CHARTROOM_DEFAULT_GRANTS`; `new --grant none` for none).
   `push-branch` covers every branch the task pushes, its own and others it made, but never main, master, develop, staging,
-  production, trunk, release*, its base, or a branch named for another task; never a force or a delete; `GIT_SSH_COMMAND` may
-  prefix it, nothing else. `comment-pr` covers replies on review threads of the task's own pull requests (those its record
+  production, trunk, release*, its base, or a branch named for another task; never a force or a delete; no environment
+  prefix, `GIT_SSH_COMMAND` included. `comment-pr` covers replies on review threads of the task's own pull requests (those its record
   names) and resolving a thread.
 - No `awaiting-input` wake for a task whose permission card was answered in the last 5 minutes (`CHARTROOM_PERMIT_QUIET_SECONDS`).
 - What a brief names of the home goes along by prefix, pattern or folder too, read-only, and is brought up to date on each steer,
@@ -389,6 +389,106 @@ are stable from 0.1.0.
     listed program's, or a wrapper's such as `npm:time`); `deno run https://host/git push --force origin main` is a push.
     `go run .` and `deno run main.ts` stay local, and so does a local script given a URL past a permission flag
     (`deno run -A main.ts http://localhost:8000`: deno's permission flags take a value only after an `=`). These card at the prompt, as `npx create-vite app` does.
+- Holes left open on main in the permission checks now card on both hooks, with or without grants
+  (docs/permits.md, "How Bash is read"):
+  - **A redirect to a variable whose assignment may not run.** A variable is read only through
+    assignments that always run in the line's own shell. On main,
+    `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F`, `(F=/tmp/scr/x)`, an `if` or loop body, a
+    pipe, `$(...)`, `F=x sh -c`, `${F::=x}`, `export F+=...`, `PWD=...` and `printf -v $X` were
+    trusted. Now they card `commander:elsewhere`, and so does a redirect after a `cd` read that
+    way. A `cd` or a path argument read that way (`cp /tmp/scr/a $F`, `cd $D && ls`) cards
+    `commander:unlisted` at the prompt and has no opinion at `PreToolUse`, as any path the policy
+    cannot resolve does. So does a name a builtin sets anywhere on the line: in a loop, `printf -v F`, `read F` or
+    `for F in` after the redirect set `F` for the next pass
+    (`F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s ~/.zshrc; done` wrote `~/.zshrc`).
+    The count reads an assignment split by a line continuation as the shell does
+    (`false && F\`⏎`=/tmp/scr/x`, `${F\`⏎`::=...}` were not counted), and a `CDPATH` assigned that
+    way leaves a relative `cd` unresolved, so the redirect after it cards
+    (`CDPATH=~; false && CDPATH=/w/wt; cd .config && echo hi > x` had no opinion at `PreToolUse`).
+    A name keeps a value only while every word that may set it is a plain `NAME=value`: one spelled
+    otherwise (`F"="x`, `"F"=x`, `F'='x`, `F\=x`, `F""=x`, `F$'\x3d'x`, which the shell takes for
+    no assignment, or `export F\=x` in a branch, a loop, a subshell or a `$(...)`) leaves it with
+    none, as zsh's `set -A F x` does (`HOME"="/w/wt; echo hi > $HOME/.zshrc` wrote `~/.zshrc`).
+  - **A variable that changes what runs** cards `commander:elsewhere`. That covers `LD_*`,
+    `DYLD_*` and `BASH_ENV`, a name the line computes (`export $(cat f)`), and a `PATH` that puts
+    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`), macOS's `env -P dir`
+    or `unset PATH`. So does `PS4` (bash runs its `$(...)` as it traces), `SHELLOPTS`, `BASHOPTS`,
+    `EDITOR`, `VISUAL` and zsh's `ZDOTDIR`; git's ssh program, `GIT_SSH_COMMAND` and `GIT_SSH`
+    (`GIT_SSH_COMMAND=/tmp/scr/x git push origin <task branch>` ran a program the line wrote under
+    the push grant; `GIT_SSH_COMMAND='ssh -i key'` cards too now); and node's and python's start-up
+    code, `NODE_OPTIONS`, `PYTHONPATH` and `PYTHONSTARTUP` (`NODE_OPTIONS='--import=data:...'
+    npm test` ran inline code; `PYTHONPATH=src pytest` cards too now). Each cards under the push
+    grant too, and a grant no longer covers git or gh named by a path other than a system one,
+    `/usr/bin` and the like (`./git push origin <task branch>`, `/tmp/scr/git push ...` and
+    `/opt/homebrew/bin/git push ...` were allowed by the grant). A `PATH` is taken only when it is
+    plain: `:`-joined absolute directories and the `PATH` it had, read from the word as written,
+    with that `PATH` first or only system directories before it (`PATH=$PATH:/opt/x`,
+    `PATH+=:/opt/x`, `env -i PATH=/usr/bin npm test`). Any other cards, whatever it does: a relative
+    or `~` directory (`$PATH:work/bin`, `$PATH:node_modules/.bin`, `$PATH:~/bin`, `$PATH:$HOME/bin`,
+    allowed on main), an empty entry, zsh's `path=(...)`, `path+=(...)` and `set -A path`, a `$PATH`
+    the shell does not expand (`"$"PATH`, `$\PATH`, `$'\x24PATH'`), and zsh's modifiers
+    (`$PATH:tools` is `binools`; `$PATH:gs#/#/tmp/scr:/#` puts `/tmp/scr` first). `export
+    PATH=$PATH:gs#/#/tmp/scr:/#; git push origin <task branch>` was allowed by the push grant, and so
+    was zsh's `export path[1]=/tmp/scr; git push origin <task branch>`: an array element named past
+    `export`, `local`, `typeset`, `declare`, `readonly` or `builtin` (any word `NAME[...`, whatever
+    its subscript, `path[x=1]=x` too), in any spelling (`"path[1]"=x`, `path\[1\]=x`, past
+    `noglob`; bash's `declare -x PATH[0]=x`), is now a command line the policy cannot read, under
+    any grant.
+    `NODE_ENV=test npm test` stays local.
+  - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
+    means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
+    as a command, by a shell or `source`, as a script, or on a shell's stdin:
+    `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. So does a script named
+    by a glob or `$(...)` that a file the line wrote may match, by where it starts and how it ends
+    (`printf x > /tmp/scr/a.py; python3 /tmp/scr/*.py` was allowed on main); a start or end that
+    a `.` or `..` part, an expansion or a brace may move pins nothing (`/tmp/sc*/./a.py`,
+    `sub/$(echo ..)/a.py`, bash 3.2's `sub/.*/a.py`), and an end past an expansion that may split
+    the word pins nothing (`$(echo /tmp/scr/a.py x)/scripts/x.py` runs `/tmp/scr/a.py`): only the
+    repository's top, `$(pwd)` and a commit's id read as one word, so such a name may be any file; or one piped into a
+    shell on a line that writes a file. `/dev/null` and the like are not files the line wrote, so
+    `node --test test/*.js 2>/dev/null` and `python3 $(git rev-parse --show-toplevel)/scripts/x.py
+    | tee /tmp/scr/out` stay local. An existing worktree or task-folder script runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one
+    directory they are on macOS. An interpreter option that takes a value no longer hides the
+    script (`python3 -W ignore x.py`, `perl -I lib x.pl`, `node --import tsx x.ts`), and
+    `/dev/stdin` as the script is the file fed on stdin. A runner's own file counts as run
+    (`make -f mk`, a written `Makefile` then `make`, a written `package.json` then `npm run`, a
+    test file given to `pytest`, `jest` and the like), and so does what `base64 -o`, `patch -o`,
+    `curl -o`, `dd of=` or `gunzip` writes. So do a file an interpreter loads by an option
+    (`node --require=x.js`, `--import=x.mjs`, `ruby -rx.rb`), the module `python3 -m evil` runs
+    (`evil.py`, a package's `__main__.py`, or a `pytest.py` for `-m pytest`), `java A.java`,
+    `swift a.swift`, `go run x.go`, make's makefiles in a cluster (`make -sf mk`, `-sC dir`), on
+    stdin (`make -f - < mk`) or in `MAKEFILES`, the `package.json` of `npm -w dir`, the
+    `node_modules/.bin` program `npx`, `npm exec`, `pnpm exec` or `bunx` runs, and `uv run a.py`'s
+    script (or `uv run --script a`'s, or `uv run d`'s). A directory run that holds a file the line
+    wrote counts (`python3 d` runs `d/__main__.py`, `node d` its `index.js`; `pytest . > out.txt`
+    and `go run . > out.txt` card now). And the script may be any file the line wrote when `xargs`
+    or `find -exec` feeds it (`echo /tmp/scr/a.py | xargs python3`), when an interpreter may read
+    its program from stdin with no file fed in by `<` (`cat /tmp/scr/a.py | python3 -u`, and on a
+    line where a pipe, a `<` or `>(...)` may feed it, `perl -Mstrict`, `ruby -rdate`, `python3
+    -Wmodule`: an option's value is not surely the script), or when it is on a file descriptor,
+    by its path resolved (`python3 /dev/fd/3 3< /tmp/scr/a.py`, `/dev/./fd/3`, `/dev/fd/$N`).
+    Each was allowed on main. Past an option the policy does not size, the script may be its value:
+    `node --no-warnings x.js 2>&1 | tee build.log` cards now.
+  - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
+    main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
+    command past one stays unlisted, as on main, and so does one on its own (`HISTFILE+=x; ls`).
+  - **zsh's flagged `${...::=...}`** (`${(L)NAME::=v}`, `${=NAME::=v}`, `${~NAME::=v}`, `${^NAME::=v}`),
+    which assign as `${NAME::=v}` does and under `set -a` export, were passed over where the plain
+    form carded. That covered git's config (`set -a; : ${(L)GIT_CONFIG_PARAMETERS::="'diff.external'='git
+    push …'"}; git diff` ran a push), npm's package, a redirect's variable, `PATH` and `LD_*`. They
+    card now. `${GIT_DIR:=…}`, flagged or not, now drops the push grant, as a loop over `GIT_DIR`
+    does (PR 61's review 3, P1-1 and P1-2).
+  - **deno serve, test, bench and x, and the initializers** fetched and ran a package with no card:
+    `deno serve -A https://host/x.ts`, `deno x evil-pkg`, `npm init evil-thing`, `npm create …`,
+    `pnpm create`, `yarn create`, `bun create`. They are read as `deno run` and
+    `npx create-<pkg>` are, so an unlisted package cards at the prompt (review 3, P2-1 and P2-2).
+    `npm create vite@latest app` now cards, as `npx create-vite app` does.
+  - `export PATH="$PWD/bin:$PATH"` puts a directory the worker writes before git and the rest, and
+    cards as a variable that changes what runs. So does `export PATH="$PATH:$PWD/bin"`, a `PATH`
+    that is not plain; `export PATH="$PATH:/opt/x/bin"` stays local.
+  - The deep-nesting checks now test the depth cap by its verdicts: 8 launcher or `eval` levels
+    are read, 9 are not, and `pnpm m` (recursive) 7 levels deep is read, 8 is a nested package
+    launcher. The 2000 ms timing checks, all of them, are now a loose 5000 ms guard, best of three.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare
@@ -587,7 +687,7 @@ are stable from 0.1.0.
   classified past `-R/--repo`, a flag before the command's words makes the call outward, a grant covers `-R/--repo`
   only when it names the task's own repository and never a gh PR call with bundled short flags, and a line that sets a
   `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or `XDG_CONFIG_HOME` gets no grant (a pager, editor, tracing,
-  author or `GIT_SSH_COMMAND` setting still does).
+  or author setting still does; `GIT_SSH_COMMAND` no longer does).
 - Publishing, deploying and merging through a package or forge tool was local work: `cargo publish`, `poetry`/`uv`
   `publish`, `mvn deploy`, `gradle publish`, `dotnet nuget push`, `make deploy`, `npm run deploy`, `twine upload`,
   `gem push`, `glab mr merge` and the like now card as outward calls, and `chartroom rule permit --cmd` refuses them.
