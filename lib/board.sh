@@ -95,18 +95,80 @@ board_json() { # [pr-states-file]
   local prs='{}'
   if [[ -n "$prs_file" && -s "$prs_file" ]]; then prs="$(jq -c 'if type == "object" then . else {} end' "$prs_file" 2>/dev/null || echo '{}')"; fi
   arts="$(artifacts_json --open)"
-  local _agents _usage _rows_json _inbox _cards='[]'
+  local _agents _usage _rows_json _inbox _cards='[]' _inits='[]' permits permit_at permit_hold
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
-  if declare -F asks_json >/dev/null 2>&1; then _cards="$(asks_json)"; fi
-  _inbox="$(jq -c --argjson cards "$_cards" '. + {cards: $cards}' <<<"$(inbox_with_relays)")"
+  # No posted cards and this home is not in the store: asks_json would only print [].
+  if [[ ! -d "$CR_HOME/questions" && ! -f "$CR_HOME/.home-id" ]]; then
+    _cards='[]'
+  elif declare -F asks_json >/dev/null 2>&1; then
+    _cards="$(asks_json --all)"
+  fi
+  if [[ -d "$CR_HOME/initiatives" ]] && declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
+  _inbox="$(jq -c --argjson cards "$_cards" --argjson initiatives "$_inits" '. + {cards: $cards, initiatives: $initiatives}' <<<"$(inbox_with_relays)")"
+  # The same cards and the same hold as Needs me. A missing permit, drop, snooze or
+  # ask argument uses the defaults in lanes.jq. A snoozed item is left off.
+  permits='[]'
+  if declare -F app_permits_json >/dev/null; then
+    permits="$(app_permits_json)" || exit 1
+  fi
+  [[ "$permits" == '['* ]] || permits='[]'
+  printf -v permit_at '%(%s)T' -1
+  [[ "$permit_at" =~ ^[0-9]+$ ]] || permit_at=0
+  # cfg_set writes the variable here. app_push_hold prints it, which would be another fork.
+  if declare -F cfg_set >/dev/null; then
+    cfg_set permit_hold APP_PUSH_HOLD '' 120
+  else
+    permit_hold=120
+  fi
+  [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
+  # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
+  # A review is snoozed under the task id, so it gets no ask id. The ask's own time is
+  # what a drop is compared with: a later progress line is not a newer ask.
+  local asks='{}' asked='{}' aid aoff aline packed drops='{}' snoozes='{}' answers='{}' row_need=0
+  for row in "${rows[@]+"${rows[@]}"}"; do
+    if [[ "$row" == *'"state":"decision"'* || "$row" == *'"state":"blocked"'* || "$row" == *'"state":"failed"'* || "$row" == *'"state":"awaiting-input"'* ]]; then
+      row_need=1
+      break
+    fi
+  done
+  if (( row_need )) && declare -F app_last_ask >/dev/null; then
+    packed="$(
+      {
+        while IFS= read -r aid; do
+          [[ -n "$aid" ]] || continue
+          if IFS=$'\t' read -r aoff aline < <(app_last_ask "$aid"); then
+            printf '%s\t%s\t%s\n' "$aid" "ev-$aid-$aoff" "${aline:0:20}"
+          fi
+        done < <(printf '%s\n' "${rows[@]}" | jq -r 'select(.state | IN("decision", "blocked", "failed", "awaiting-input")) | .id')
+      } | jq -R -s -c '
+        [split("\n")[] | select(length > 0) | split("\t") | select(length >= 2)] as $r
+        | {asks: ([$r[] | {key: .[0], value: .[1]}] | from_entries),
+           asked: ([$r[] | select(.[2] != "") | {key: .[0], value: .[2]}] | from_entries)}'
+    )"
+    asks="$(jq -c '.asks // {}' <<<"$packed")"
+    asked="$(jq -c '.asked // {}' <<<"$packed")"
+  fi
+  [[ "$asks" == '{'* ]] || asks='{}'
+  [[ "$asked" == '{'* ]] || asked='{}'
+  # Read once. todo_attach used to read drops and snoozes again for the same board.
+  drops="$(drops_json)"
+  snoozes="$(snoozes_json)"
+  [[ "$drops" == '{'* ]] || drops='{}'
+  [[ "$snoozes" == '{'* ]] || snoozes='{}'
+  # Read once. The lane and the list both drop an ask Needs me already marks sent.
+  answers="$(answers_json)" || exit 1
+  [[ "$answers" == '{'* ]] || exit 1
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s \
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
+    --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
+    --argjson drops "$drops" --argjson snoozes "$snoozes" --argjson asks "$asks" --argjson asked "$asked" \
+    --argjson answers "$answers" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |
-    todo_attach "$arts" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
+    todo_attach "$arts" "$drops" "$snoozes" "$answers" | jq --argjson agents "$_agents" --argjson usage "$_usage" '. + {agents:$agents, usage:$usage}' # .todo, the commander's next steps (lib/todo.sh)
 }
 
 # ---------------------------------------------------------------- the retired web dashboard
