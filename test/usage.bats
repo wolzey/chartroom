@@ -2062,8 +2062,35 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
   [ "$(jq -r .source "$f")" = claude-statusline ]
 }
 
-@test "an undated reading says it has no time of its own" {
-  local hit note
+@test "a bare undated statusline leaves its stop standing when another account has room" {
+  local hit_at fut f
+  fut="$(iso_offset 300000)"; hit_at="$(iso_offset -300)"
+  f="$CHARTROOM_HOME/usage/desk--claude.json"
+  # A dated reading of one account, then a real stop, then the statusline Claude Code actually
+  # sends: no sample time, no --account, so the stored label is the bare default.
+  claude_reading desk 58 "claude.ai #a1b2c3"
+  usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -600)"
+  cr usage record claude --hit-limit --resets-at "$fut" --message "You've hit your weekly limit" >/dev/null
+  usage_set desk claude '.hit_limit.at = $t' --arg t "$hit_at"
+  jq 'del(.timestamp, .sampled_at) | .rate_limits.five_hour.used_percentage = 10 | .rate_limits.seven_day.used_percentage = 20' \
+    "$REPO_ROOT/test/fixtures/usage/claude-statusline.json" | cr usage record claude --machine desk >/dev/null
+  [ "$(jq -r .account "$f")" = "claude.ai" ]
+  [ "$(jq -r .undated "$f")" = true ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+  # A different account, with room, after the stop. It must not release this one.
+  claude_reading_at laptop 20 "claude.ai #d4e5f6" -60
+  desk_row() {
+    bash -c 'source "'"$REPO_ROOT/lib/core.sh"'"; source "'"$REPO_ROOT/lib/usage.sh"'"; load_config
+      usage_all_json | jq -c ".[] | select(.machine == \"desk\" and .agent == \"claude\") | {state, out, hit_state}"'
+  }
+  run desk_row
+  [ "$output" = '{"state":"out","out":true,"hit_state":"active"}' ]
+  [ "$(dispatch_verdict claude desk)" = out ]
+  [ "$(jq -r .hit_limit.at "$f")" = "$hit_at" ]
+}
+
+@test "a bare undated reading leaves its stop standing, and a dated one from before the stop names no account" {
+  local hit
   hit="$(iso_offset -300)"
   claude_reading desk 40
   usage_set desk claude '.sampled_at = $t' --arg t "$(iso_offset -600)"
@@ -2078,9 +2105,8 @@ claude_reading_at() { # <machine> <7d used pct> <account label or -> <offset>
       usage_all_json | jq -r ".[] | select(.machine == \"desk\" and .agent == \"claude\") | .hit_note // \"\""'
   }
   run desk_note
-  note="$output"
-  [[ "$note" == *"the last reading of desk has no time of its own and names no account"* ]]
-  [[ "$note" != *"from before the stop"* ]]
+  [ "$output" = "" ]
+  [ "$(dispatch_verdict claude desk)" = out ]
   # A dated reading from before the stop, kept after a later failed read, keeps the older note.
   usage_set desk claude 'del(.undated) | .sampled_at = $t | .recorded_at = $r | .last_error = "Claude usage endpoint returned HTTP 503"' \
     --arg t "$(iso_offset -600)" --arg r "$(iso_offset -60)"

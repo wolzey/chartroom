@@ -191,7 +191,8 @@ USAGE_ROOM_JQ='
   # with that failure as last_error; recorded_at is when the failed read was taken), or the only
   # record is the placeholder a stop writes where no reading exists yet (source worker-limit, no
   # windows), or its newest reading is undated (a statusline that named no sample time). Any other
-  # machine waits for its own next reading.
+  # machine waits for its own next reading. An undated reading that names no account still counts
+  # here; eval_rec does not take the any-account path for it, so that stop stands.
   def usage_cannot_read($hat):
     ((usage_usable and usage_after($hat)) | not)
     and ((.status != "ok" and ((.reason // "") | test("not on PATH|not installed"; "i")))
@@ -273,7 +274,8 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
   #     - when this machine names an account (usage_account_id), the newest reading of that account
   #       decides: room clears the stop, none keeps it; with no reading of it since the stop, a
   #       reading that names no account and has room leaves the stop stale;
-  #     - when it names none, any account with room leaves the stop stale.
+  #     - when it names none, any account with room leaves the stop stale, except an undated
+  #       reading, which leaves the stop standing.
   #     Stale shows "unknown" rather than out until a far-off reset; a reading of another named
   #     account never clears.
   # hit_state says which ("active", "cleared", "stale", or null for no binding stop) and hit_note why,
@@ -297,7 +299,7 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
     | [$others[] | select($acct != null and usage_account_id == $acct)] as $mine
     | ($mine | usage_group_verdict($hat; $lim; $now; $cool_s; [])) as $same
     | (if $same != null and $same.room then $same.r else null end) as $peer_clear
-    | (if $judged and $same == null then
+    | (if $judged and $same == null and ((.undated == true and $acct == null) | not) then
          [$others[] | select($acct == null or usage_account_id == null)]
          | group_by(usage_peer_key)
          | map(usage_group_verdict($hat; $lim; $now; $cool_s; $mine) | select(. != null and .room) | .r)
@@ -318,7 +320,6 @@ USAGE_EVAL_JQ="$USAGE_ROOM_JQ"'
        elif $peer_stale != null then
          "limit stop at \($hl.at) not confirmed: \($peer_stale.machine) read \(.agent) at \($peer_stale.sampled_at) with room (\($peer_stale | usage_room_text))"
          + (if $acct != null then ", but that reading names no account to match \($acct)"
-            elif .undated == true then "; the last reading of \(.machine) has no time of its own and names no account"
             elif ($rec | usage_usable) then "; the last reading of \(.machine) is from before the stop and names no account"
             else "; \(.machine) has no reading of its own, so its account is not known" end)
        else
@@ -748,7 +749,7 @@ usage_read_claude() { # [machine]
   tok="$(usage_claude_oauth_token "$exp_org" || true)"
   exp_org=""
   if [[ -z "$tok" ]]; then
-    usage_unknown_record claude "$m" true claude-oauth-api "no matching Claude OAuth credential found for active account (use claude /login or pipe statusLine to chartroom usage record claude)" "$plan" "$acct_label"
+    usage_unknown_record claude "$m" true claude-oauth-api "no matching Claude OAuth credential found for active account (use claude /login or pipe statusLine to chartroom usage record claude; a piped statusline does not clear a stop by itself)" "$plan" "$acct_label"
     return 0
   fi
   url="${CHARTROOM_CLAUDE_USAGE_URL:-https://api.anthropic.com/api/oauth/usage}"

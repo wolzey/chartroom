@@ -787,19 +787,21 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   `claude on desk: limit stop at <time> cleared: a reading at <time> had room (7d 1% used)`.
   A reading still at the limit, a failed reading, or one taken before the stop clears nothing; nor
   does a later failed reading bring a cleared stop back.
-  A Claude `statusLine` payload is dated by its own `timestamp` or `sampled_at` when that time
-  parses and is no more than two minutes ahead of now. A number at or above 1e12 is epoch
-  milliseconds. One that names no such time stores the record clock as its sample time, so age
-  still counts, and is marked undated: that clock is not a sample, so the reading never clears a
-  stop, and the other machines judge that one. While that undated reading still holds a live
-  stop, the next routine refresh still reads the dated API, so the machine can clear its own
-  stop. A time from before the stop does not clear it either.
+  Claude Code's `statusLine` names no sample time, so a reading piped from it never clears its
+  own stop. The record clock is stored so age still counts, and the reading is marked undated.
+  Written with the bare label, that reading does not hand the stop to another account: the stop
+  stands. A wrapper that adds `timestamp` or `sampled_at` dates the reading when that time parses
+  and is no more than two minutes ahead of now. A number at or above 1e12 is epoch milliseconds.
+  A time from after the stop, with room, clears it; one from before does not. While an undated
+  reading still holds a live stop, the next routine refresh still reads the dated API, so the
+  machine can clear its own stop from that read.
   A machine that cannot read its own usage is judged by the other machines' readings of that
   agent: its agent is not on PATH (an enrolled node whose device agent cannot find it, say), or
   every read since the stop has failed (the failed reading itself, or the last good one kept with
   the error and when that read was recorded; a node's heartbeat carries both), or the only record
   is the placeholder a stop writes where no reading exists yet (a node's heartbeat marks that
-  placeholder, so the brain still sees it), or its newest reading is undated. Any other machine
+  placeholder, so the brain still sees it), or its newest reading is undated and names an account.
+  An undated reading with the bare label is not this case: the stop stands. Any other machine
   waits for its own next reading. Each
   account counts by its newest reading taken after the stop, with room or not, and a stop there
   newer than that reading counts as no room:
@@ -807,7 +809,8 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
     reading decides: with room it clears the stop, at the limit it keeps it. With no reading of
     that account since the stop, a reading that names no account (a bare `claude.ai`) and has
     room leaves the stop **unknown** rather than out until a far-off reset.
-  - When it names none, any account with room leaves the stop unknown.
+  - When it names none, any account with room leaves the stop unknown. An undated reading is not
+    this case, bare label included: the stop stands.
   - A reading of a different, named account clears nothing.
 
   An unknown stop prints a line saying `... not confirmed: <machine> read <agent> at <time> with

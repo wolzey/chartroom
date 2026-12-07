@@ -115,24 +115,26 @@ and machines. Codex hashes the rate-limit payload's accountId, the ChatGPT works
   (`sampled_at > hit_limit.at`) that succeeded, with every account-wide window under
   `CHARTROOM_USAGE_LIMIT_PCT` and no `limit_reached`, clears it, a "monthly spend limit" stop
   included; the writer keeps it as `cleared_hit` with the reading that cleared it (the brain too,
-  for a stop a node cleared itself). A statusline reading takes its time from the payload
-  (`timestamp` or `sampled_at`) when that time parses and is no more than two minutes ahead.
-  A number at or above 1e12 is epoch milliseconds. One with no such time stores the record clock
-  for age and is marked undated, so it does not clear a stop, and the other machines judge that
-  one. While that undated reading still holds a live stop, the next routine refresh still reads
-  the dated API. A time from before the stop does not clear it either. A machine that cannot read
-  its own usage (its agent is not on
+  for a stop a node cleared itself). A statusline reading never clears its own stop: Claude Code's
+  payload names no sample time, so the record clock is stored for age and the reading is marked
+  undated. Written with the bare label, that reading does not hand the stop to another account, and
+  the stop stands. A wrapper that adds `timestamp` or `sampled_at` dates the reading when that time
+  parses and is no more than two minutes ahead. A number at or above 1e12 is epoch milliseconds.
+  A time from after the stop, with room, clears it; one from before does not. While that undated
+  reading still holds a live stop, the next routine refresh still reads the dated API. A machine
+  that cannot read its own usage (its agent is not on
   PATH, or every read since the stop has failed, including a failure the heartbeat carries with
   when it was recorded, or the only record is a stop with no reading yet, which the heartbeat
-  marks, or its newest reading is undated; any other waits for its own next reading) is judged
+  marks, or its newest reading is undated and names an account; a bare undated reading is not this
+  case, and any other machine waits for its own next reading) is judged
   by the other machines' stored readings of that agent,
   each account (alias or `#<6-hex>` label; a bare label stands for its machine) by its newest
   reading after the stop, with room or not; a live stop there newer than that reading counts as no
   room. The machine's own account decides when it names one and has such a reading: room clears,
   none keeps the stop. Otherwise a reading of an unmatched account (any account when the machine
   names none, a bare-label one when it does) with room leaves it `unknown` (`hit_state: stale`),
-  not out. A reading still at the limit, a failed one, one taken before the stop, or one of
-  another named account clears nothing. `chartroom usage` and `doctor` print why (`hit_note`,
+  not out. An undated reading is not that case: the stop stands. A reading still at the limit, a
+  failed one, one taken before the stop, or one of another named account clears nothing. `chartroom usage` and `doctor` print why (`hit_note`,
   never on a row that is out); `usage --json` / `nodes --json` carry `hit_state` and `hit_note`.
 - **Moving work (`chartroom move <id>`).** Pre-checks target usage, brief readiness, and node
   eligibility before stopping the old worker; refuses `--node <device>` for started tasks with

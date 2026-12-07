@@ -392,12 +392,13 @@ are stable from 0.1.0.
     error and when that failed read was recorded; a failure from before the stop does not count.
     A stop written where that machine has no reading yet is judged the same way, including one
     the node wrote itself: the heartbeat marks that placeholder.
-  - A Claude statusline with no time of its own keeps the record clock for age and is marked
-    undated. An undated reading never clears a stop, and the other machines judge that machine.
-    A payload time is kept only when it parses and is at most two minutes ahead; a number at or
-    above 1e12 is epoch milliseconds. A time from before the stop does not clear it; one from
-    after, with room, does. While an undated reading still holds a live stop, the next routine
-    refresh still reads the dated API.
+  - A Claude statusline names no sample time, so a reading piped from it never clears its own
+    stop. It keeps the record clock for age and is marked undated. One written with the bare
+    label does not hand that stop to another account: the stop stands. A reading that names an
+    account is still cleared by that account. A payload time is kept only when it parses and is
+    at most two minutes ahead; a number at or above 1e12 is epoch milliseconds. A time from
+    before the stop does not clear it; one from after, with room, does. While an undated reading
+    still holds a live stop, the next routine refresh still reads the dated API.
   - Codex readings are labeled by the rate-limit payload's accountId, the ChatGPT workspace
     (personal or team). Seats of one workspace share that label.
   - The app's Usage card no longer puts a cleared stop on a machine that never had one.
