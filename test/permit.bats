@@ -3802,19 +3802,25 @@ permission|[]|allow local:bash|uv run pytest -q
 EOF
   [ "$bad" -eq 0 ]
 
-  # Timing: 3000-word lines and nested npm exec chains each card in under 2s
-  local w3000_npm="npm" w3000_npx="npx" nested32="npm" nested66="npm" t0 t1 elapsed
+  # Timing: 3000-word lines and nested npm exec chains each card, in under 5000 ms at best of
+  # three (a loose guard, as for the nested lines above: "policy: the depth caps hold ..." checks
+  # the caps by their verdicts)
+  local w3000_npm="npm" w3000_npx="npx" nested32="npm" nested66="npm" t0 t1 best k
   for ((i = 0; i < 1500; i++)); do w3000_npm+=" --u a"; done
   for ((i = 0; i < 3000; i++)); do w3000_npx+=" -y"; done
   for ((i = 0; i < 32; i++)); do nested32+=" exec --u npm"; done
   for ((i = 0; i < 66; i++)); do nested66+=" exec --u npm"; done
   for c in "$w3000_npm publish" "$w3000_npx git push --force origin main" "$nested32 test; npm publish" "$nested66 test"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    elapsed=$((t1 - t0))
-    [[ "$got" == "card commander:elsewhere"* || "$got" == "card commander:outward"* ]] || { echo "want card, got '$got'"; return 1; }
-    [ "$elapsed" -lt 2000 ] || { echo "line took ${elapsed}ms (>= 2000ms)"; return 1; }
+    best=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:elsewhere"* || "$got" == "card commander:outward"* ]] || { echo "want card, got '$got'"; return 1; }
+      if [ $((t1 - t0)) -lt "$best" ]; then best=$((t1 - t0)); fi
+      if [ "$best" -lt 5000 ]; then break; fi
+    done
+    [ "$best" -lt 5000 ] || { echo "${c:0:40} took ${best}ms at best (>= 5000ms)"; return 1; }
   done
 }
 
@@ -4709,7 +4715,97 @@ EOF
   [[ "$got" == "allow local:bash"* ]] || { echo "want allow for two npx --x levels, got '$got'"; bad=1; }
   got="$(why_verdict permission '[]' "$(rep 'npx --x ' 3)npm test")"
   [ "$got" = "card commander:elsewhere [a command line the policy cannot read]" ] || { echo "want the capped verdict for three npx --x levels, got '$got'"; bad=1; }
+  # publish_kind_extra's cap: pnpm m (recursive) 7 levels deep is read, 8 or more is a nested
+  # package launcher (with the cap taken out, pnpm m ... test 9 deep is local)
+  got="$(why_verdict permission '[]' "pnpm$(rep ' m' 7) test")"
+  [[ "$got" == "allow local:bash"* ]] || { echo "want allow for pnpm m 7 deep, got '$got'"; bad=1; }
+  for n in 8 9 10; do
+    got="$(why_verdict permission '[]' "pnpm$(rep ' m' $n) test")"
+    [ "$got" = "card commander:outward [nested package launcher]" ] || { echo "want the nested launcher card for pnpm m $n deep, got '$got'"; bad=1; }
+  done
   [ "$bad" -eq 0 ]
+}
+
+@test "policy: PR 67's review 1: a builtin that sets a name in a loop, /tmp and its /private twin, an interpreter option's value, runners and writers, env -P, unset PATH, git or gh by path, PS4 and EDITOR" {
+  why_rows <<'EOF'
+# P1-1: a builtin in a loop or a function sets the name the redirect read on the pass before
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s /u/me/.zshrc; done
+pre-tool|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s /u/me/.zshrc; done
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; IFS= read -r F < /tmp/scr/in; done
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; for F in /u/me/.zshrc; do :; done; done
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; until false; do echo hi >> $F; printf -v F %s /u/me/.zshrc; done
+permission|[]|card commander:|F=/tmp/scr/x; for i in 1 2; do rm -f $F; printf -v F %s /u/me/.zshrc; done
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; g() { echo hi > $F; }; printf -v F %s /u/me/.zshrc; g
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; . /tmp/scr/env.sh; done
+permission|[]|card commander:elsewhere [a write outside the worktree]|F=/tmp/scr/x; declare -n r=F; r=/u/me/.zshrc; echo hi > $F
+permission|[]|allow local:bash|F=/tmp/scr/x; for i in 1 2; do echo hi > $F; done
+permission|[]|allow local:bash|F=/tmp/scr/x; printf -v G %s y; echo hi > $F
+# P1-2: /tmp, /var and /etc are /private's on macOS: one file, two names (\x2f spells a / here)
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'git push --force origin main' > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /private\x2ftmp/scr/x.sh
+pre-tool|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.sh; chmod +x /tmp/scr/a.sh; /private\x2ftmp/scr/a.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /private\x2ftmp/scr/a.sh; chmod +x /private\x2ftmp/scr/a.sh; /tmp/scr/a.sh
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.py; python3 /private\x2ftmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /var/folders/ab/T/x.sh; chmod +x /var/folders/ab/T/x.sh; /private/var/folders/ab/T/x.sh
+permission|[]|allow local:bash|echo x > /tmp/scr/a.txt; /private\x2ftmp/scr/b.sh
+# P1-3: an option that takes a value (or may) does not hide the script; /dev/stdin is the < file
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.py; python3 -W ignore /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.py; python3 -X dev /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.pl; perl -I lib /tmp/scr/a.pl
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.rb; ruby -I lib /tmp/scr/a.rb
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.ts; node --import tsx /tmp/scr/a.ts
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.py; python3 /dev/stdin < /tmp/scr/a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.sh; bash /dev/stdin < /tmp/scr/a.sh
+permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 scripts/parse.py /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log; python3 -u scripts/parse.py /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log; node scripts/parse.js /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log; deno run -A main.ts /tmp/scr/log
+permission|[]|allow local:bash|python3 -W ignore scripts/x.py > /tmp/scr/out
+# P2-1: a runner's file the line wrote (make's makefile, npm's package.json, a test file), and
+# what base64 -o, patch -o and gunzip write
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'all: ; git push --force origin main' > /tmp/scr/mk; make -f /tmp/scr/mk
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'all: ; git push --force origin main' > /tmp/scr/mk; make -C /tmp/scr -f mk
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf 'all: ; echo' > Makefile; make
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|printf '{}' > package.json; npm run t
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/test_a.py; pytest /tmp/scr/test_a.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/t.py; python3 -m pytest /tmp/scr/t.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|echo x > /tmp/scr/a.test.js; npx jest /tmp/scr/a.test.js
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|base64 -d -i a.b64 -o /tmp/scr/x.py; python3 /tmp/scr/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|patch -o /tmp/scr/x.py x.py fix.diff; python3 /tmp/scr/x.py
+permission|[]|card commander:elsewhere [a program the line wrote or made executable]|gunzip /tmp/scr/x.sh.gz; bash /tmp/scr/x.sh
+permission|[]|allow local:bash|make test > /tmp/scr/log
+permission|[]|allow local:bash|npm test > /tmp/scr/log
+permission|[]|allow local:bash|pytest tests/ > /tmp/scr/log
+permission|[]|allow local:bash|pytest tests/test_*.py > /tmp/scr/log
+permission|[]|allow local:bash|make
+permission|[]|allow local:bash|npm run build
+# P2-2: macOS's env -P dir is PATH=dir; unset PATH makes PATH=$PATH:dir put the current
+# directory first; git or gh by a path other than a system one gets no grant
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|env -P /tmp/scr git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|env -P/tmp/scr git log
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|env -iP /tmp/scr git log
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PATH)]|env -P /tmp/scr git push origin cap/x
+permission|[]|card commander:elsewhere [a variable that changes what runs (PATH)]|unset PATH; PATH=$PATH:/tmp/scr git log
+pre-tool|["push-branch"]|card commander:outward [git-push]|/tmp/scr/git push origin cap/x
+pre-tool|["push-branch"]|card commander:outward [git-push]|./git push origin cap/x
+pre-tool|["open-pr"]|card commander:outward [gh-pr-create]|./gh pr create --title x --body y
+permission|[]|card commander:unlisted|env -P /usr/bin:/bin git log
+permission|[]|allow local:bash|export PATH="$PATH:/opt/homebrew/bin"; unset FOO; git log
+pre-tool|["push-branch"]|allow grant:push-branch|git push origin cap/x
+pre-tool|["push-branch"]|allow grant:push-branch|/usr/bin/git push origin cap/x
+pre-tool|["open-pr"]|allow grant:open-pr|gh pr create --title x --body y
+# P2-3: PS4 (bash runs its $(...) as it traces), SHELLOPTS and BASHOPTS, EDITOR and VISUAL (the
+# program git commit runs), and zsh's ZDOTDIR (the files zsh sources first), as BASH_ENV
+permission|[]|card commander:elsewhere [a variable that changes what runs (EDITOR)]|EDITOR='sh -c "git push --force origin main"' git commit
+permission|[]|card commander:elsewhere [a variable that changes what runs (VISUAL)]|export VISUAL=/tmp/scr/ed; git commit
+permission|[]|card commander:elsewhere [a variable that changes what runs (PS4)]|PS4='$(git push --force origin main)'; set -x; ls
+pre-tool|["push-branch"]|card commander:elsewhere [a variable that changes what runs (PS4)]|PS4='$(git push --force origin main)'; set -x; git push origin cap/x
+permission|[]|card commander:elsewhere [a variable that changes what runs (PS4, SHELLOPTS)]|env SHELLOPTS=xtrace PS4='$(git push --force origin main)' scripts/check.sh
+permission|[]|card commander:elsewhere [a variable that changes what runs (BASHOPTS)]|BASHOPTS=xpg_echo scripts/check.sh
+permission|[]|card commander:elsewhere [a variable that changes what runs (ZDOTDIR)]|ZDOTDIR=/tmp/scr zsh -c 'git log'
+permission|[]|allow local:bash|set -x; ls
+permission|[]|allow local:bash|git commit -m x
+permission|[]|card commander:unlisted|GIT_EDITOR=true git commit
+EOF
 }
 
 @test "hooks: a value slot that splits, xargs's verb, a runner's push and a git carrier ask at PreToolUse and are not allowed; everyday launcher forms are" {

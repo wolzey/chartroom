@@ -324,18 +324,31 @@ are stable from 0.1.0.
     `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F`, `(F=/tmp/scr/x)`, an `if` or loop body, a
     pipe, `$(...)`, `F=x sh -c`, `${F::=x}`, `export F+=...`, `PWD=...` and `printf -v $X` were
     trusted. Now they card `commander:elsewhere`, and so does a `cd` or path argument read that way.
+    So does a name a builtin sets anywhere on the line: in a loop, `printf -v F`, `read F` or
+    `for F in` after the redirect set `F` for the next pass
+    (`F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s ~/.zshrc; done` wrote `~/.zshrc`).
   - **A variable that changes what runs** cards `commander:elsewhere`. That covers `LD_*`,
     `DYLD_*` and `BASH_ENV`, a name the line computes (`export $(cat f)`), and a `PATH` that puts
-    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`, `path=(...)`). It cards
-    under the push grant too. Appends and `/usr/bin`-style system directories first stay local
-    (`PATH=$PATH:dir`, `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`.
+    another directory first (`PATH=/tmp/scr:$PATH git log`, `PATH=:$PATH`, `path=(...)`), macOS's
+    `env -P dir` or `unset PATH`. So does `PS4` (bash runs its `$(...)` as it traces), `SHELLOPTS`,
+    `BASHOPTS`, `EDITOR`, `VISUAL` and zsh's `ZDOTDIR`. Each cards under the push grant too, and a
+    grant no longer covers git or gh named by a path other than a system one (`./git push origin
+    <task branch>` and `/tmp/scr/git push ...` were allowed by the grant). Appends and
+    `/usr/bin`-style system directories first stay local (`PATH=$PATH:dir`,
+    `env -i PATH=/usr/bin npm test`), and so does `NODE_ENV=test npm test`.
   - **Running a program the same line wrote or made executable** cards `commander:elsewhere`. That
     means a file written by a redirect, `tee`, `cp`, `mv`, `chmod`, `tar x` and the like, then run
     as a command, by a shell or `source`, as a script, or on a shell's stdin:
     `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. So does a script named
     by a glob or `$(...)`, or piped into a shell, on a line that writes a file
     (`python3 /tmp/scr/*.py` was allowed on main). An existing worktree or task-folder script
-    runs as before.
+    runs as before. The compare takes `/tmp` and `/private/tmp` (and `/var`, `/etc`) as the one
+    directory they are on macOS. An interpreter option that takes a value no longer hides the
+    script (`python3 -W ignore x.py`, `perl -I lib x.pl`, `node --import tsx x.ts`), and
+    `/dev/stdin` as the script is the file fed on stdin. A runner's own file counts as run
+    (`make -f mk`, a written `Makefile` then `make`, a written `package.json` then `npm run`, a
+    test file given to `pytest`, `jest` and the like), and so does what `base64 -o`, `patch -o`,
+    `curl -o`, `dd of=` or `gunzip` writes.
   - **A `NAME+=value` prefix, or past `env` any word with an `=`** (`A+=1 git push --force origin
     main`, `env 'x y=1' git push ...`), hid the command from `PreToolUse`. It is read now. A local
     command past one stays unlisted, as on main.
@@ -353,7 +366,8 @@ are stable from 0.1.0.
   - `export PATH="$PWD/bin:$PATH"` puts a directory the worker writes before git and the rest, and
     cards as a variable that changes what runs. `export PATH="$PATH:$PWD/bin"` stays local.
   - The deep-nesting checks now test the depth cap by its verdicts: 8 launcher or `eval` levels
-    are read, 9 are not. The 2000 ms timing checks are now a loose 5000 ms guard.
+    are read, 9 are not, and `pnpm m` (recursive) 7 levels deep is read, 8 is a nested package
+    launcher. The 2000 ms timing checks, all of them, are now a loose 5000 ms guard, best of three.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare

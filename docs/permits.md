@@ -185,7 +185,11 @@ machine is still a card. So is a line whose other commands the local rule would 
 gets no grant. Nor does a line that sets a `GH_*`, `GITHUB_*` or `GIT_*` variable, `HOME` or
 `XDG_CONFIG_HOME` (`export GH_REPO=…`, `GIT_DIR=…; export GIT_DIR`, or `${GIT_DIR:=…}` and zsh's
 `${(L)GIT_DIR::=…}`, which `set -a` exports), other than a pager, editor,
-tracing, author or `GIT_SSH_COMMAND` setting. Nor does a command run in another directory:
+tracing, author or `GIT_SSH_COMMAND` setting. Nor does git or gh named by a path other than a
+system one (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`, `/usr/local/bin`, `/opt/homebrew/bin`):
+`./git push origin <task branch>` or `/tmp/scr/git push ...` may run a program the worker wrote,
+and cards; `git push` and `/usr/bin/git push` keep the grant. Nor does one `env -P dir` looks up
+in `dir`. Nor does a command run in another directory:
 by `git submodule foreach`, `npm explore` or `find -execdir`, past a runner's directory option
 (`pnpm -C dir`, `pnpm --dir dir`, `uv run --directory dir`, `npm --prefix dir`, `yarn --cwd dir`,
 `bun --cwd dir`, `poetry -C dir`, `pdm -p dir`, `mise -C dir`), or past a wrapper's in any spelling
@@ -277,16 +281,27 @@ All the rules live in one file. **First match wins:**
   `${NAME::=}`, in a function's body, or in a nested script. Nor is a `readonly` name. `HOME`
   and `PWD` follow the same rule (`PWD=/elsewhere` before `> $PWD/x`). So
   `F=~/.zshrc; false && F=/tmp/scr/x; echo hi > $F` and `F=~/.zshrc; (F=/tmp/scr/x); echo hi > $F`
-  card `commander:elsewhere`. A command that may set a name the line does not show
-  (`export $(cat f)`, `printf -v $N`, `read $N`, `for $N in`) makes every name unknown.
+  card `commander:elsewhere`. A name a builtin sets anywhere on the line (`printf -v F`,
+  `read F`, `for F in`, `mapfile`, `getopts`, `wait -p`, `unset F`) is not read anywhere on it:
+  a loop's next pass, or a function the line calls later, may run the builtin before a read the
+  text puts first (`F=/tmp/scr/x; for i in 1 2; do echo hi > $F; printf -v F %s ~/.zshrc; done`).
+  A command that may set a name the line does not show (`export $(cat f)`, `printf -v $N`,
+  `read $N`, `for $N in`, `.`, `source`, `eval`), or a nameref (`declare -n r=F`), makes every
+  name unknown.
 - A word it cannot resolve (`$X`, `$(...)`) is never trusted in a command that writes.
 - **A variable that changes what runs** cards `commander:elsewhere` on both hooks, and no grant
   covers the line:
-  - the loaders' `LD_*` and `DYLD_*` (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) and `BASH_ENV`;
+  - the loaders' `LD_*` and `DYLD_*` (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`);
+  - the files a shell sources first: `BASH_ENV`, and zsh's `ZDOTDIR`;
+  - bash's `PS4`, whose `$(...)` bash runs for each line it traces, and `SHELLOPTS` and
+    `BASHOPTS`, which turn tracing on in the scripts it runs;
+  - `EDITOR` and `VISUAL`, the program `git commit` and the like run on a message;
   - a name the line computes (`export $(cat vars)`);
   - a `PATH`, or zsh's `path`, whose new value may put a directory first that a worker writes
     to (`PATH=/tmp/scr:$PATH git log`), or the directory the command runs in (an empty entry,
-    `PATH=:$PATH`).
+    `PATH=:$PATH`); macOS's `env -P dir`, which looks the command up in `dir` alone, as
+    `PATH=dir` does; and `unset PATH`, after which `PATH=$PATH:dir` is `:dir`, the current
+    directory first.
 
   It counts whether set as a command's prefix (past `env` too), on its own, by `export`,
   `declare`, `typeset`, `local`, `readonly`, `integer` or `float`, or by `read`, `for`,
@@ -297,25 +312,44 @@ All the rules live in one file. **First match wins:**
   - other variables: `NODE_ENV=test npm test`.
 
   A `$PATH` the shell does not expand (`'$PATH'`, `\$PATH`) is a directory's name, not an
-  append. Not covered: `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `ENV` and `IFS`.
+  append. Not covered: `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `PERL5OPT`, `ENV`, `IFS`, a
+  pager (git runs one only on a terminal), and npm's `npm_config_script_shell`.
 - **A program the line wrote or made executable** cards `commander:elsewhere` on both hooks:
   `printf ... > /tmp/scr/x.sh; chmod +x /tmp/scr/x.sh; /tmp/scr/x.sh`. Both halves must be on
   the same line.
   - The writes counted are a redirect, `tee`, `touch`, `chmod`, `truncate`, `install`, `cp`,
-    `mv`, `ln`, `rsync`, `sed -i` and `perl -i`. A directory counts too when the line copies
-    into it (`cp`, `mv`, `ln`, `install`, `rsync`), changes it with `chmod -R`, or unpacks into
-    it (`tar x`, `unzip`, `patch`).
+    `mv`, `ln`, `rsync`, `sed -i` and `perl -i`; the file an option names (`base64 -o`,
+    `uudecode -o`, `patch -o`, `curl -o`, `wget -O`, `openssl -out`, `dd of=`); and what a
+    decompressor writes (`gunzip x.sh.gz` writes `x.sh`, as `gzip`, `xz`, `bzip2` or `zstd -d`
+    do). A directory counts too when the line copies into it (`cp`, `mv`, `ln`, `install`,
+    `rsync`), changes it with `chmod -R`, or unpacks into it (`tar x`, `unzip`, `patch`).
   - The runs counted are a file run as the command, by a shell, `source` or `.`, as an
-    interpreter's script (`python3 x.py`), or fed to a shell on stdin (`bash < x.sh`). A
-    script whose name the line does not pin down counts too: a glob, a brace, an unresolved
-    `$X` or `$(...)`, `<(...)`, or a pipe into a shell (`sh /tmp/scr/*.sh`,
-    `cat x.sh | bash`).
-  - Paths are compared without case, as macOS does.
+    interpreter's script, or fed to a shell on stdin (`bash < x.sh`, and `/dev/stdin`,
+    `/dev/fd/0` or `-` as the script is that file).
+    - An interpreter's script is its first operand, or the next one too when an option just
+      before may take that one as its value: `python3 -W ignore x.py`, `perl -I lib x.pl`,
+      `node --import tsx x.ts` run `x.*`. python's own options are known, so
+      `python3 -u x.py out.txt` runs `x.py` alone. deno's permission flags take a value only
+      after `=`.
+    - A runner's own files count too: make's makefile (`make -f mk`, or a `Makefile` the line
+      wrote, then `make`), the `package.json` whose scripts `npm`, `pnpm`, `yarn` or `bun` run
+      (`npm run t`, `npm test`, `npm install`), and a test file a test runner is given
+      (`pytest x.py`, `python3 -m pytest x.py`, `npx jest x.test.js`).
+    - A script whose name the line does not pin down counts too: a glob, a brace, an unresolved
+      `$X` or `$(...)`, `<(...)`, or a pipe into a shell (`sh /tmp/scr/*.sh`,
+      `cat x.sh | bash`).
+  - Paths are compared without case, as macOS does, and with `/tmp`, `/var` and `/etc` the same
+    directories as `/private/tmp`, `/private/var` and `/private/etc`, which they link to on
+    macOS: a file written under one name and run under the other cards.
 
   A script already in the worktree or the task folder runs as before
   (`scripts/privacy-gate.sh`, `scripts/build.sh > build.log`). Making it executable on the same
-  line does card: `chmod +x scripts/a.sh && scripts/a.sh`. Not covered: what a compiler, a
-  package manager or `git checkout` writes.
+  line does card: `chmod +x scripts/a.sh && scripts/a.sh`. Not covered:
+  - what a compiler, a package manager or `git checkout` writes;
+  - a file a program writes by its own script (`awk`'s `print >`, `sed`'s `w`);
+  - a file a runner finds by itself: a test runner's directory or glob operand, `conftest.py`, a
+    config file (`jest.config.js`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`);
+  - another name for the same file through a symlink the line made (other than `/tmp`).
 - A command past a prefix that is not `NAME=value` (`A+=1 npm test`, or past `env`,
   `env 'x y=1' npm test`) is read as the command it is (`A+=1 git push` is a push), and is never
   local.
