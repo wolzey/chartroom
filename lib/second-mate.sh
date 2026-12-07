@@ -2249,13 +2249,23 @@ sm_stop_watch() {
 sm_cleanup() {
   (( SM_CLEANED == 1 )) && return 0
   SM_CLEANED=1
-  local p ptid pf fline drained=0 wpid_was="$SM_WATCH_PID"
+  local p ptid pf fline drained=0 wpid_was="$SM_WATCH_PID" rc_kill
   sm_stop_watch
-  second_mate_kill_pgids
   for p in "${!SM_IN_FLIGHT[@]}"; do
+    ptid="${SM_IN_FLIGHT[$p]}"
+    pf="${SM_IN_FLIGHT_FILE[$p]:-}"
+    rc_kill=0
     kill_tree "$p"
-    wait "$p" 2>/dev/null || true
+    second_mate_kill_pgids_for "$ptid" "$p"
+    wait "$p" 2>/dev/null || rc_kill=$?
+    if [[ -L "$CR_HOME/tasks/$ptid/.sm-lock" && "$(readlink "$CR_HOME/tasks/$ptid/.sm-lock" 2>/dev/null || true)" == "$p" ]]; then
+      rm -f "$CR_HOME/tasks/$ptid/.sm-lock"
+    fi
+    if [[ "$CR_SECOND_MATE" == on && "$rc_kill" -ne 0 && -n "$pf" && -s "$pf" ]]; then
+      second_mate_escalate_batch "$ptid" "$pf" "shutdown-escalated" "second-mate shutting down while handling wake"
+    fi
   done
+  second_mate_kill_pgids
   SM_IN_FLIGHT=(); SM_IN_FLIGHT_FILE=()
   # Drain any unread wake lines still sitting in the FIFO into SM_PENDING_FILE before closing
   # $SM_WFD, then escalate every unlaunched batch in on mode so mode flips / shutdowns never drop wakes.

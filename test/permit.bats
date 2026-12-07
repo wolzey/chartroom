@@ -2306,8 +2306,9 @@ EOF
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
-  # 2. Plan Decision 2: commander:unlisted and safe commander:elsewhere are eligible under a live prose ruling
-  cid="$(write_card commander:unlisted "custom-checker --all")"
+  # 2. Plan Decision 2 (inverted allowlist): known-safe commander:unlisted and safe commander:elsewhere are eligible under a live prose ruling,
+  # while unknown programs (custom-checker) are refused under prose-only rulings and allowed only via an explicit structured rule permit.
+  cid="$(write_card commander:unlisted "pytest /var/tmp/other")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
   [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
@@ -2317,8 +2318,16 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(jq -r .ruling "$CHARTROOM_HOME/permits/$id/$cid.answer.json")" = "$r_text" ]
 
-  # ... and never behind a precommand wrapper, even with a ruling permit rule
+  cid="$(write_card commander:unlisted "custom-checker --all")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not on second-mate safe allowlist"* ]]
+
+  # ... with an explicit structured rule permit, custom-checker is allowed — but still never behind a precommand wrapper
   as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  cid="$(write_card commander:unlisted "custom-checker --all")"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
+  [ "$status" -eq 0 ]
   cid="$(write_card commander:unlisted "noglob custom-checker --all")"
   run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
   [ "$status" -ne 0 ]; [[ "$output" == *"precommand wrapper 'noglob'"* ]]
@@ -3903,10 +3912,11 @@ EOF
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 
-  # Localhost HTTP remains eligible under a live ruling.
+  # Network clients (even localhost curl) stay refused for --by second-mate under the inverted allowlist fence.
   cid="$(write_r13_card Bash commander:unlisted '{"command":"curl -s http://localhost:4518/health"}' 'Bash "curl -s http://localhost:4518/health"')"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
 
   # P2-2: Code-planting write targets (shell rc/profile, ~/.gitconfig, outside .git/hooks & .git/config,
   # ~/bin, PATH dirs) and persistence CLIs (crontab, launchctl, systemctl, defaults write) must be refused
@@ -4016,8 +4026,8 @@ EOF
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
 
-  # Benign unlisted command still eligible under the same live prose ruling.
-  cid="$(write_r15_card Bash commander:unlisted '{"command":"custom-checker --all"}' 'Bash "custom-checker --all"')"
+  # Benign allowlisted command carded as unlisted remains eligible under the same live prose ruling.
+  cid="$(write_r15_card Bash commander:unlisted '{"command":"shellcheck /var/tmp/check.sh"}' 'Bash "shellcheck /var/tmp/check.sh"')"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
 
@@ -4041,4 +4051,95 @@ EOF
     [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
     [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
   done
+}
+
+@test "Review-16 P1 regression: inverted allowlist fence refuses cloud/cluster/infra CLIs, network clients, and unknown programs" {
+  local r_text r_cmd cid c
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic standing-ok "Reviews may run read-only checks outside the worktree")"
+  r_cmd="$(as_commander rule add --topic custom-tool "Allow custom-checker explicitly")"
+  task_with_worktree --kind ship
+  mkdir -p "$CHARTROOM_HOME/permits/$id"
+  write_r16_card() {
+    local tool="$1" rule="$2" input_json="$3" desc="$4"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg tool "$tool" --arg rule "$rule" --argjson inp "$input_json" --arg desc "$desc" --arg wt "$WT" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: $tool, input: $inp, sig: "s",
+        desc: $desc, cwd: $wt, why: "", rule: $rule, reason: "", pattern: $desc}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  # Every Review-16 cloud/cluster/infra CLI example, network client, and unknown program must be refused under prose ruling $r_text.
+  for c in \
+    "aws ec2 terminate-instances --instance-ids i-0123" \
+    "aws rds delete-db-instance --db-instance-identifier main --skip-final-snapshot" \
+    "aws iam create-access-key --user-name deploy" \
+    "aws cloudformation create-stack --stack-name s --template-body file://t.yaml" \
+    "aws ecs update-service --cluster c --service s --force-new-deployment" \
+    "aws s3api delete-bucket --bucket data" \
+    "aws s3api put-object --bucket data --key k --body f" \
+    "aws sqs send-message --queue-url https://sqs.us-east-1.amazonaws.com/1/q --message-body x" \
+    "aws lambda invoke --function-name fn out.json" \
+    "aws lambda update-function-code --function-name fn --zip-file fileb://f.zip" \
+    "aws ec2 describe-instances" \
+    "kubectl -n app delete pod x" \
+    "kubectl --namespace app scale deploy x --replicas 0" \
+    "helm -n app uninstall x" \
+    "terraform -chdir=infra apply" \
+    "terraform -chdir=infra destroy -auto-approve" \
+    "gcloud compute instances add-metadata vm --metadata k=v" \
+    "az vm run-command invoke -g g -n vm" \
+    "pulumi up" \
+    "flyctl deploy" \
+    "vercel --prod" \
+    "redis-cli flushall" \
+    "curl -s http://localhost:4518/health" \
+    "wget -qO- http://localhost:4518/health" \
+    "nc localhost 8080" \
+    "totally-unknown-program --safe-flag" \
+    "custom-checker --all" \
+    "/usr/local/bin/unknown.sh" \
+    "./scripts/unknown.sh /var/tmp/x" \
+    "git branch -D main" \
+    "find /var/tmp -name x -delete" \
+    "npx unknown-pkg /var/tmp/x"; do
+    cid="$(write_r16_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -ne 0 ] || { echo "Review-16 P1 breach: second-mate answered [$c]"; false; }
+    [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+    [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+  done
+
+  # Non-Bash network/unknown tools (WebFetch, mcp__*) must also be refused under prose ruling.
+  cid="$(write_r16_card WebFetch commander:unlisted '{"url":"https://example.com"}' 'WebFetch https://example.com')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  cid="$(write_r16_card mcp__cloud__delete_db commander:unlisted '{"db":"main"}' 'mcp__cloud__delete_db')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  # Known-safe allowlisted tools remain eligible under live prose ruling $r_text.
+  for c in \
+    "ls /var/tmp" \
+    "cat /var/tmp/x.log" \
+    "pytest /var/tmp/other" \
+    "shellcheck /var/tmp/x.sh" \
+    "git -C /var/tmp/repo status" \
+    "python3 -m pytest /var/tmp/t.py" \
+    "echo ok > /var/tmp/sm-r16-ok.txt"; do
+    cid="$(write_r16_card Bash commander:unlisted "$(jq -cn --arg cmd "$c" '{command:$cmd}')" "Bash \"$c\"")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -eq 0 ] || { echo "Review-16 safe tool unexpectedly refused [$c]: $output"; false; }
+  done
+
+  # An unknown program becomes eligible ONLY when explicitly permitted via structured `rule permit --cmd`.
+  as_commander rule permit "$r_cmd" --cmd "custom-checker" >/dev/null
+  cid="$(write_r16_card Bash commander:unlisted '{"command":"custom-checker --all"}' 'Bash "custom-checker --all"')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_cmd"
+  [ "$status" -eq 0 ]
 }

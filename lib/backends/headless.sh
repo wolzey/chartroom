@@ -192,8 +192,7 @@ pid_watch() { # <id>
     events_path_fresh "$id"; f="$EVENTS_PATH"
     tail -n 3 "$f" | grep -q ' exited: ' && return 0
     [[ "$(meta_file "$id" pid)" == "$pid" ]] || return 0 # a new run (a steer) started meanwhile
-    log_event "$id" note "$msg (pid $pid)"
-    wake "$id" "$msg"
+    watch_note_wake "$id" "$msg (pid $pid)" "$msg"
   fi
   return 0
 }

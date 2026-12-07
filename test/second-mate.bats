@@ -356,8 +356,8 @@ STUB
 
 @test "judgment outcomes: ruling-covered card, stall retry cap, done verify/bounce, cold-review Clean vs Rework" {
   local rid id stub="$BATS_TEST_TMPDIR/sm-judge.sh"
-  # Plan Decision 2: a live standing prose ruling suffices for commander:unlisted / commander:elsewhere cards (no rule permit needed).
-  rid="$(cr rule add --topic custom-checker "Allow running the project's custom checker")"
+  # Plan Decision 2: a live standing prose ruling suffices for allowlisted commander:unlisted / commander:elsewhere cards (no rule permit needed).
+  rid="$(cr rule add --topic test-runner "Allow running pytest checks outside the worktree")"
 
   cat >"$stub" <<STUB
 #!/usr/bin/env bash
@@ -403,7 +403,7 @@ STUB
   cr second-mate start >/dev/null
 
   # 1. Ruling-covered card -> answered by second-mate with live ruling
-  write_permit_card "$id" p-bb000001 "commander:unlisted" "no rule covers it" "custom-checker --all"
+  write_permit_card "$id" p-bb000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/other"
   wait_audit '.task == "'"$id"'" and .ref == "p-bb000001" and .action == "permit_once"'
   [ "$(cr permit show "$id/p-bb000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
 
@@ -2656,7 +2656,7 @@ STUB
 
 @test "Review-12 P2-2 regression: prose ruling covers commander:unlisted and commander:elsewhere by judgment while outward and production stay refused and fast-escalated" {
   local rid id calls="$BATS_TEST_TMPDIR/r12-p22-calls.log" stub="$BATS_TEST_TMPDIR/sm-r12-p22.sh"
-  rid="$(cr rule add --topic r12-prose "Allow custom-checker and /var/tmp output for verification")"
+  rid="$(cr rule add --topic r12-prose "Allow pytest and /var/tmp output for verification")"
 
   cat >"$stub" <<STUB
 #!/usr/bin/env bash
@@ -2671,8 +2671,8 @@ STUB
   : >"$calls"
   cr second-mate start >/dev/null
 
-  # 1. commander:unlisted and commander:elsewhere reach judgment (NOT fast-escalated) and are answered under prose ruling $rid.
-  write_permit_card "$id" p-cc000001 "commander:unlisted" "no rule covers it" "custom-checker --all"
+  # 1. Allowlisted commander:unlisted and commander:elsewhere reach judgment (NOT fast-escalated) and are answered under prose ruling $rid.
+  write_permit_card "$id" p-cc000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/other"
   wait_audit '.task == "'"$id"'" and .ref == "p-cc000001" and .action == "permit_once"' 15
   [ "$(cr permit show "$id/p-cc000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
 
@@ -2988,6 +2988,12 @@ STUB
   local id1; id1="$(make_herdr_working_task)"
   export CHARTROOM_SECOND_MATE_COALESCE=60
   cr second-mate start >/dev/null
+  local i
+  for i in $(seq 1 40); do
+    grep -q "^@state:${id1}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate" 2>/dev/null && break
+    sleep 0.25
+  done
+  grep -q "^@state:${id1}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate"
   # Establish XO filtered cursor (@sm=up).
   run cr watch --once --timeout 2
   [ "$status" -eq 124 ]
@@ -2999,7 +3005,7 @@ STUB
   # Wait briefly so second-mate's child watch advances its cursor past the logged probe wake
   # while the supervisor holds it uncommitted in SM_PENDING_FILE (coalesce=60s).
   sleep 1
-  local smpid wpid i
+  local smpid wpid
   smpid="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
   wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
   kill -9 "$smpid" "$wpid" 2>/dev/null || true
@@ -3016,7 +3022,11 @@ STUB
   local id2; id2="$(make_herdr_working_task)"
   export CHARTROOM_SECOND_MATE_COALESCE=60
   cr second-mate start >/dev/null
-  sleep 1
+  for i in $(seq 1 40); do
+    grep -q "^@state:${id2}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate" 2>/dev/null && break
+    sleep 0.25
+  done
+  grep -q "^@state:${id2}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate"
   echo "w1:p1 w1:t1 idle" >"$FAKE_HERDR_DIR/agents/$id2"
   wait_event "$id2" 'note: probe: herdr: agent stopped its turn without reporting' 10
   sleep 1
@@ -3031,4 +3041,133 @@ STUB
   wait_audit '.task == "'"$id2"'" and .wake_kind == "turn-ended" and .action == "escalate"' 15
   cr second-mate escalations --json | jq -e --arg id "$id2" 'any(.[]; .task == $id and (.summary | contains("replayed-probe-turn-end")))'
   cr second-mate stop >/dev/null
+}
+
+@test "Review-16 P1 daemon regression: cloud/cluster CLIs and unknown programs fast-escalate with 0 stub calls" {
+  local rid id calls="$BATS_TEST_TMPDIR/r16-p1-calls.log" stub="$BATS_TEST_TMPDIR/sm-r16-p1.sh"
+  rid="$(cr rule add --topic r16-prose "Reviews may run read-only checks outside the worktree")"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\t%s\n' "\$CHARTROOM_SECOND_MATE_TASK" "\${CHARTROOM_SECOND_MATE_PERMIT_ID:-}" >>"$calls"
+"\$CHARTROOM_BIN" permit answer "\$CHARTROOM_SECOND_MATE_TASK/\$CHARTROOM_SECOND_MATE_PERMIT_ID" once --by second-mate --ruling "$rid" --note "should never run" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  : >"$calls"
+  cr second-mate start >/dev/null
+
+  write_permit_card "$id" p-16000001 "commander:unlisted" "no rule covers it" "aws ec2 terminate-instances --instance-ids i-0123"
+  wait_audit '.task == "'"$id"'" and .ref == "p-16000001" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-16000001$' "$calls"
+
+  write_permit_card "$id" p-16000002 "commander:unlisted" "no rule covers it" "kubectl -n app delete pod x"
+  wait_audit '.task == "'"$id"'" and .ref == "p-16000002" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-16000002$' "$calls"
+
+  write_permit_card "$id" p-16000003 "commander:unlisted" "no rule covers it" "terraform -chdir=infra destroy -auto-approve"
+  wait_audit '.task == "'"$id"'" and .ref == "p-16000003" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-16000003$' "$calls"
+
+  write_permit_card "$id" p-16000004 "commander:unlisted" "no rule covers it" "totally-unknown-tool --safe"
+  wait_audit '.task == "'"$id"'" and .ref == "p-16000004" and .tier == "fast-escalate"' 15
+  ! grep -q $'\tp-16000004$' "$calls"
+
+  cr second-mate stop >/dev/null
+}
+
+@test "Review-16 P2 regression: lost probe wake survives fast crash-restart and clean stop mid-judgment" {
+  local stub="$BATS_TEST_TMPDIR/sm-r16-p2.sh" started="$BATS_TEST_TMPDIR/r16-p2-started"
+  cat >"$stub" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "$BATS_TEST_TMPDIR/r16-p2-hang" ]]; then
+  touch "$started"
+  sleep 20
+fi
+"\$CHARTROOM_BIN" second-mate escalate --task "\$CHARTROOM_SECOND_MATE_TASK" --reason stuck --summary "handled-lost-probe" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  # Part A (R16-A/B): dead headless pid -> pid_watch logs note: lost: -> kill -9 during coalesce ->
+  # fast restart (before XO sees down) MUST replay and handle the lost wake!
+  local id1; id1="$(new_task --backend headless:claude)"
+  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  set_meta "$id1" ".dispatched = \"$now\" | .pid = 999999"
+
+  export CHARTROOM_SECOND_MATE_COALESCE=60
+  cr second-mate start >/dev/null
+  # Establish XO filtered cursor (@sm=up).
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  wait_event "$id1" 'note: lost: worker process vanished without an exit record \(pid 999999\)' 10
+  sleep 1
+  local smpid wpid i
+  smpid="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
+  wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  kill -9 "$smpid" "$wpid" 2>/dev/null || true
+  for i in $(seq 1 20); do kill -0 "$smpid" 2>/dev/null || break; sleep 0.1; done
+
+  # Fast restart with COALESCE=0 (no XO watch in between) must replay the lost note!
+  export CHARTROOM_SECOND_MATE_COALESCE=0
+  cr second-mate start >/dev/null
+  wait_audit '.task == "'"$id1"'" and .wake_kind == "lost" and .action == "escalate"' 15
+  cr second-mate escalations --json | jq -e --arg id "$id1" 'any(.[]; .task == $id and (.summary | contains("handled-lost-probe")))'
+
+  # Part B: clean `second-mate stop` while a handler is mid-judgment on a lost wake must escalate it!
+  touch "$BATS_TEST_TMPDIR/r16-p2-hang"
+  local id2; id2="$(new_task --backend headless:claude)"
+  set_meta "$id2" ".dispatched = \"$now\" | .pid = 999998"
+  for i in $(seq 1 60); do [[ -f "$started" ]] && break; sleep 0.25; done
+  [ -f "$started" ]
+  cr second-mate stop >/dev/null
+  cr second-mate escalations --json | jq -e --arg id "$id2" 'any(.[]; .task == $id and (.summary | contains("lost")))'
+}
+
+@test "Review-16 P3 regression: herdr silent turn-end during second-mate outage surfaces immediately on XO fallback" {
+  use_fake herdr
+  export FAKE_HERDR_DIR="$BATS_TEST_TMPDIR/fake-herdr-r16p3"
+  mkdir -p "$FAKE_HERDR_DIR/agents"
+  herdr_sock_up
+  local stub="$BATS_TEST_TMPDIR/sm-r16-p3.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub"
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  local id; id="$(new_task --backend herdr:claude)"
+  local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  set_meta "$id" ".dispatched = \"$now\" | .herdr_pane = \"w1:p1\" | .herdr_tab = \"w1:t1\""
+  echo "w1:p1 w1:t1 working" >"$FAKE_HERDR_DIR/agents/$id"
+
+  cr second-mate start >/dev/null
+  # Wait for second-mate's child watch to record @state:<id> working in .watch-cursor.second-mate.
+  local i
+  for i in $(seq 1 40); do
+    grep -q "^@state:${id}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate" 2>/dev/null && break
+    sleep 0.25
+  done
+  grep -q "^@state:${id}	working" "$CHARTROOM_HOME/.watch-cursor.second-mate"
+
+  # Establish XO filtered cursor (@sm=up; drops @state lines from .watch-cursor).
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+
+  # Outage: kill daemon and transition herdr agent working -> idle while second-mate is down.
+  local smpid wpid
+  smpid="$(cat "$CHARTROOM_HOME/second-mate/service.pid")"
+  wpid="$(cat "$CHARTROOM_HOME/second-mate/watch.pid")"
+  kill -9 "$smpid" "$wpid" 2>/dev/null || true
+  for i in $(seq 1 20); do kill -0 "$smpid" 2>/dev/null || break; sleep 0.1; done
+  echo "w1:p1 w1:t1 idle" >"$FAKE_HERDR_DIR/agents/$id"
+
+  # XO fallback round MUST surface BOTH [second-mate down] AND the herdr silent turn-end wake!
+  run cr watch --once --timeout 4
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[second-mate down]"* ]]
+  [[ "$output" == *"herdr: agent stopped its turn without reporting"* ]]
+  cr second-mate stop >/dev/null 2>&1 || true
 }
