@@ -271,13 +271,17 @@ are stable from 0.1.0.
     option that runs a script.
   - Also still escalating: a write target or `cd` operand holding a parameter operator or a zsh
     modifier (`"${HOME:-/u/me}/bin/git"`, `"${CHARTROOM_HOME:?}/focus.json"`, `"${f%.txt}.bak"`,
-    `$HOME:a`), whose value or default the policy cannot place; a browser, pager or editor variable
-    set anywhere on the line (`BROWSER=/tmp/b.sh gh run view 1 --web` runs `b.sh`); `aws` and `az`
+    `$HOME:a`), whose value or default the policy cannot place, and a value the line gives a
+    variable through one (`D="${CHARTROOM_HOME:?}"; cd "$D"`, a loop's value, `${D:=...}`); a
+    browser, pager or editor variable, or the config that names one (`GH_CONFIG_DIR`,
+    `XDG_CONFIG_HOME`, `HOME`), set anywhere on the line (`BROWSER=/tmp/b.sh gh run view 1 --web`
+    runs `b.sh`); `aws` and `az`
     with the other machines; and a secret named anywhere on the line, read or unread (the worker's
     secret paths, `.aws`, `.azure`, `.gnupg`, `.kube`, `.docker`, gh's `hosts.yml`,
-    `gh auth token`). The record names cover every name chartroom writes under its home or
-    `permits/` (`focus.json`, `rulings.ndjson`, `.live-ruling-rules.json`, a card's `p-<id>.json`
-    and its `.answer.json`, `.late.json` or `.escalated.json`, ...), and a test derives them from
+    `gh auth token`). The record names cover every name chartroom writes below its home
+    (`focus.json`, `rulings.ndjson`, `.live-ruling-rules.json`, a card's `p-<id>.json` and its
+    `.answer.json`, `.late.json` or `.escalated.json`, a task's `messages/` and `plan.md`, the
+    second mate's `audit.ndjson` and `heartbeat.json`, locks, ...), and a test derives them from
     the source and from a live home.
   - It fails closed: an error inside the predicate only refuses the widening, and the fence
     refuses a Bash verdict that carries no classes (the policy's fallback for an error it caught).
