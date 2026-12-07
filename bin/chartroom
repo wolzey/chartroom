@@ -2942,17 +2942,28 @@ cmd_doctor() {
   local added="${CR_PATH_ADDED[*]:-}" hname hcfg=""
   hname="$(home_name_of "$CR_HOME")"
   [[ -f "$CR_HOME_CONFIG" ]] && hcfg="$CR_HOME_CONFIG"
+  # A missing OS sandbox does not fail doctor. jq and git are the only required tools.
+  local sline sstat swhy
+  sline="$(sandbox_probe_line)"
+  if [[ "$sline" == ok ]]; then
+    sstat=ok; swhy=""
+  else
+    sstat=no
+    swhy="${sline#no}"; swhy="${swhy#$'\t'}"
+    [[ -n "$swhy" ]] || swhy=unavailable
+  fi
   if [[ $json -eq 1 ]]; then
     printf '%s\n' "${rows[@]}" | jq -s --arg v "$CR_VERSION" --arg h "$CR_HOME" --arg hs "$CR_HOME_SOURCE" --arg o "$CR_BACKEND_ORDER" --arg auto "$first_ok" --arg harness "$CR_HARNESS" \
       --arg bv "$BASH_VERSION" --arg bp "$BASH" --arg bf "$CR_BASH_FROM" --arg added "$added" \
       --argjson app "$(app_doctor_brief_json)" --argjson pdf "$(page_doctor_json)" --arg hname "$hname" --arg hcfg "$hcfg" --arg ws "$CR_WORKSPACE" \
       --argjson agy "$(agy_doctor_json)" --argjson agents "$(spread_doctor_json)" --argjson agent_nodes "$(spread_doctor_nodes)" \
       --argjson usage "$(usage_rows_json)" --argjson grok "$(grok_doctor_json)" \
-      --argjson sm "$(second_mate_snapshot_json)" \
+      --argjson sm "$(second_mate_snapshot_json)" --arg sstat "$sstat" --arg swhy "$swhy" \
       '{version:$v,home:$h,home_source:$hs,home_name:(if $hname=="" then null else $hname end),
         home_config:(if $hcfg=="" then null else $hcfg end),workspace:$ws,harness:$harness,
         bash:{version:$bv,path:$bp,rerun_from:(if $bf=="" then null else $bf end)},
         path:{thin:($added!=""),added:($added|split(" ")|map(select(.!="")))},
+        sandbox: (if $sstat == "ok" then {status:"ok"} else {status:"no", reason:$swhy} end),
         order:($o|split(" ")),auto:(if $auto=="" then null else $auto end),app:$app,pdf:$pdf,second_mate:$sm,agents:($agents + {agy:($agents.agy + $agy), grok:($agents.grok + $grok)}),agent_nodes:$agent_nodes,usage:$usage,backends:.}'
   else
     echo "chartroom $CR_VERSION"
@@ -2979,6 +2990,7 @@ cmd_doctor() {
     spread_doctor_nodes | jq -r '.[] | .node as $n | .agents | to_entries[] | "agent:    \($n) / \(.key): signed in=\(.value.signed_in), usable=\(.value.usable)\(if .value.reason != "" then " (\(.value.reason))" else "" end)"'
     usage_doctor_lines
     second_mate_doctor_line
+    if [[ "$sstat" == ok ]]; then echo "sandbox:  ok"; else echo "sandbox:  no ($swhy)"; fi
     node_doctor_line
     fleet_doctor_line
     device_doctor_line

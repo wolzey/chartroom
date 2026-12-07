@@ -15,6 +15,7 @@ are stable from 0.1.0.
   - Reduced loaded-host flapping: raised default `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` to `180` s (with mid-round `[@tick]` heartbeats) and added `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` (default `120` s) so `watch --once` holds transient `[second-mate down]` flaps that recover within ~2 min without double-waking the XO.
 
 ### Added
+- **Claude Bash OS sandbox.** `CHARTROOM_CLAUDE_SANDBOX` (`auto`, `on`, or `off`; default `auto`) wraps only the Bash tool in Claude Code's OS sandbox when the machine's probe is ok. `auto` follows the probe, `on` refuses the launch when the probe is not ok, and `off` leaves Bash unsandboxed. A sandboxed Claude Bash line with no high-risk class is allowed (`local:sandboxed`). Secrets, money, controls, production, flags, outward calls, writes outside the work roots, and pattern kills still stop. `chartroom doctor` and `chartroom nodes` report the probe, and a node dispatch carries the resolved `on` or `off`.
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
   - `status_rows` carries a cached `landed` flag (per-task `.landed.json`) for ship tasks in

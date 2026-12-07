@@ -245,7 +245,9 @@ machine with none (the Beelink, November 2026), the first grok worker there make
 grok sessions ask once per new folder. Tested against grok's documented payload; the live proof of
 the guard hook itself remains to be run on a grok worker.
 
-Not guarded: headless runs, subagents and joined sessions.
+Not guarded: headless runs, subagents and joined sessions. The pattern-kill guard is separate
+from Claude Code's OS sandbox. That sandbox does cover `headless:claude` Bash, and every other
+Claude runner, when `CHARTROOM_CLAUDE_SANDBOX` resolves to on (see headless:claude).
 
 **The brief is never typed at a dialog.** The text is dropped and Enter answers the dialog
 (verified on tmux, codex-cli 0.158.0). Dispatch exits 0 and says the worker is waiting. hc passes
@@ -501,6 +503,7 @@ Verified on agy 1.5.18 in hc 0.1.21 on macOS and hc 0.1.22 on Linux (November 20
   approve it. A steer is `submitted, not verified`: agy takes it (hc's `working`, or a turn), but
   with no prompt hook its text is not checked.
 - **Limits** (also in doctor). Hooks classify tool calls; they are not an operating-system sandbox.
+  Claude's Bash OS sandbox is not applied to agy.
   The shared shell policy does not inspect scripts or resolve symlink targets. An agy process
   failure or an agy hook timeout can prevent a reply, so the configured hook timeout must outlast
   the broker wait. Arbitrary plugin and subagent tool inheritance has not been verified; plugins require cards,
@@ -636,7 +639,8 @@ layout follow grok's docs and binary strings and remain unverified live.
   scouts `workspace-write` with network on and `--add-dir <task record>`; ship tasks
   `$CHARTROOM_CODEX_SHIP_SANDBOX` (default `danger-full-access`, because `workspace-write`
   refuses `.git` writes in recent codex, so a sandboxed worker cannot commit). The `sandbox`
-  setting (`chartroom set <id> sandbox=<mode>`) wins.
+  setting (`chartroom set <id> sandbox=<mode>`) wins. This is Codex's sandbox, not Claude's
+  Bash OS sandbox (`CHARTROOM_CLAUDE_SANDBOX`).
 - Thread id from the first `thread.started` event; `steer` after the run runs
   `codex exec … resume <thread> "<message>"` with the full conversation (verified).
 - `model` / `effort` in meta map to `-m` and `model_reasoning_effort`; a task with no model gets the
@@ -650,6 +654,13 @@ layout follow grok's docs and binary strings and remain unverified live.
   --replay-user-messages --session-id <uuid>` (the id is pre-assigned and stored in meta), with
   `--permission-mode` (default `acceptEdits`), `--allowedTools` (`CHARTROOM_CLAUDE_ALLOWED_TOOLS`)
   and `--add-dir <task record>`.
+- The same settings file carries Claude Code's `sandbox` block when `CHARTROOM_CLAUDE_SANDBOX`
+  (`auto`, `on`, or `off`; default `auto`) resolves to on. `auto` follows the machine's probe
+  (`chartroom doctor` prints `sandbox:`). `on` refuses the launch when the probe is not ok.
+  The block wraps only Bash (`autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`,
+  `failIfUnavailable: true`, `excludedCommands: ["chartroom *"]`). `--permission-mode`,
+  `--allowedTools` and `--add-dir` stay as they are. This is not Codex's `sandbox` setting.
+  A node dispatch sends the resolved `on` or `off` so the guest does not probe again.
 - stdin is a FIFO the wrapper holds open, so `steer` mid-run writes another user message; it
   counts as delivered when claude replays it on stdout (verified; a message queued mid-turn is
   folded into that turn). When the stream ends on a `result` with nothing new for 3s, the

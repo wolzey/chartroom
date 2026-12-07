@@ -524,7 +524,9 @@ All the rules live in one file. **First match wins:**
     is unread.
 - A Bash line the policy fails to read is carded, but the guards that read its text alone still
   deny it (the permit store, the task's control files, a permit answer or the second mate's
-  commands).
+  commands). When that Bash runs inside Claude Code's OS sandbox, the unreadable line is allowed
+  (`local:sandboxed`) unless those guards or a high-risk word (secrets, money, controls,
+  production, flags, outward) match.
 - Code given inline is never local: `python3 -c`, `node -e`, `perl -e`, or a heredoc or stdin
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,
@@ -566,9 +568,10 @@ All the rules live in one file. **First match wins:**
 - A grant never covers a command with git's global options before the subcommand (`-C`, `-c`),
   nor one xargs, find or fd feeds words to (`echo main | xargs git push origin`).
 
-It is a policy classifier for routine work, not a sandbox. What it cannot read never becomes an
-allow, only a card or no opinion. To change a rule, edit `lib/permit.jq`. `test/permit.bats` has
-the table of example calls and their verdicts.
+It is a policy classifier for routine work. What it cannot read never becomes an allow, only a
+card or no opinion, except a Claude Bash line inside Claude Code's OS sandbox: that line is
+`local:sandboxed` unless its text hits a guard or a high-risk class. To change a rule, edit
+`lib/permit.jq`. `test/permit.bats` has the table of example calls and their verdicts.
 
 ## The record and the audit trail
 
@@ -613,8 +616,9 @@ permit: refused Bash "chartroom permit answer p-1a2b once" (guard:self-answer)
 
 ## Security, and what it is not
 
-The worker runs as the same Unix user as the XO and the app, so this is a set of layers, not a
-sandbox:
+The worker runs as the same Unix user as the XO and the app, so the policy is a set of layers.
+Claude's Bash can also run inside Claude Code's OS sandbox (below). The policy itself is not
+that sandbox:
 - **The record is out of the worker's reach.** It is not under `tasks/<id>/` or the worktree. A
   tool call that touches it is denied in `PreToolUse`, before Claude's own flow.
 - **`permit answer`, `grant` and `revoke` refuse a worker.** A worker is detected by its
@@ -635,8 +639,17 @@ sandbox:
   Claude's flow, because a timed-out `PreToolUse` does not block. The hold therefore denies itself
   before its timeout (the settings give `CHARTROOM_PERMIT_WAIT_SECONDS` + 60).
 
-A real boundary, Claude Code's sandbox with the record unreadable from a worker's Bash, is a
-planned follow-up.
+Claude Code's OS sandbox wraps a Claude worker's Bash when `CHARTROOM_CLAUDE_SANDBOX` is `auto`
+(the default: on when this machine's sandbox probe is ok) or `on` (refuse the launch when the
+probe is not ok). `off` leaves Bash unsandboxed, and an unsandboxed worker keeps every verdict
+above. The settings block sets `failIfUnavailable`, denies unsandboxed Bash, and excludes
+`chartroom *` so events and artifacts still reach the store; the PreToolUse hook still
+classifies those. Sandboxed Bash with no high-risk class is `local:sandboxed`, including lines
+the reader cannot parse. These still card or deny: secrets, money, controls, production, flags,
+outward calls (including `git push` hidden in an unclosed quote), file writes outside the work
+roots, and pattern kills. agy and Codex do not use this block. Codex keeps its own `sandbox`
+setting. `chartroom doctor` and `chartroom nodes` report the probe. A node dispatch carries the
+resolved `on` or `off`.
 
 ## What Claude Code does here (verified on 2.1.330)
 

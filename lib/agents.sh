@@ -262,24 +262,187 @@ codex_guard_args() {
 # card) and PermissionDenied (auto mode's refusals are recorded). Their timeout outlasts the card's
 # wait, so chartroom always answers before Claude would give up on the hook: a PreToolUse hook that
 # times out does not block the call.
+
+# lib/nodeprobe.sh, run in its own bash so its kv/have/canon and set -u stay there.
+sandbox_probe_file() {
+  local root="${CR_ROOT:-}"
+  if [[ -z "$root" ]]; then root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; fi
+  printf '%s' "$root/lib/nodeprobe.sh"
+}
+# ok, or no<TAB>reason. The reason has no tab.
+sandbox_probe_line() {
+  local lib line
+  lib="$(sandbox_probe_file)"
+  [[ -f "$lib" ]] || { printf 'no\t%s' "sandbox probe is missing"; return 0; }
+  line="$(NODEPROBE_LIB=1 bash -c 'source "$1"; sandbox_probe' _ "$lib" 2>/dev/null | awk -F '\t' '$1 == "sandbox" { print; exit }' || true)"
+  case "$line" in
+    sandbox$'\t'ok) printf ok ;;
+    sandbox$'\t'no$'\t'*) printf 'no\t%s' "${line#sandbox$'\t'no$'\t'}" ;;
+    sandbox$'\t'no) printf 'no\tunavailable' ;;
+    *) printf 'no\tsandbox probe returned nothing' ;;
+  esac
+}
+# ok or no, from a probe's text (a device heartbeat). A missing line is not ok.
+sandbox_status_of_text() {
+  awk -F '\t' '$1 == "sandbox" { if ($2 == "ok") print "ok"; else print "no"; found = 1; exit } END { if (!found) print "no" }'
+}
+# emit, skip, or refuse<TAB>reason. CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 means a brain already
+# resolved on or off for this machine; do not probe again (auto with that flag skips).
+claude_sandbox_mode() {
+  local mode="${CR_CLAUDE_SANDBOX:-auto}" line why
+  case "$mode" in
+    off) printf skip; return 0 ;;
+    on|auto) ;;
+    *) die "CHARTROOM_CLAUDE_SANDBOX must be auto, on or off (got $mode)" ;;
+  esac
+  if [[ "${CHARTROOM_CLAUDE_SANDBOX_CHECKED:-}" == 1 ]]; then
+    if [[ "$mode" == on ]]; then printf emit; else printf skip; fi
+    return 0
+  fi
+  line="$(sandbox_probe_line)"
+  if [[ "$line" == ok ]]; then printf emit; return 0; fi
+  why="${line#no}"; why="${why#$'\t'}"; [[ -n "$why" ]] || why="unavailable"
+  if [[ "$mode" == on ]]; then printf 'refuse\t%s' "$why"; else printf skip; fi
+}
+# on or off for a device, from its heartbeat probe. Return 1 when mode is on and the probe is not ok.
+claude_sandbox_resolved() { # <device id>
+  local mode="${CR_CLAUDE_SANDBOX:-auto}" probe st
+  case "$mode" in
+    off) printf off; return 0 ;;
+    on|auto) ;;
+    *) die "CHARTROOM_CLAUDE_SANDBOX must be auto, on or off (got $mode)" ;;
+  esac
+  probe="$(fleet_device_json "$1" | jq -r '.probe // ""')"
+  st="$(printf '%s\n' "$probe" | sandbox_status_of_text)"
+  if [[ "$st" == ok ]]; then printf on
+  elif [[ "$mode" == on ]]; then return 1
+  else printf off
+  fi
+}
+
+# NUL-separated absolute paths from CHARTROOM_SANDBOX_ALLOW_WRITE (colon or whitespace).
+sandbox_extra_writes() {
+  local extra="${CR_SANDBOX_ALLOW_WRITE:-${CHARTROOM_SANDBOX_ALLOW_WRITE:-}}" p oldifs
+  extra="${extra//:/ }"
+  oldifs="$IFS"
+  IFS=' '
+  # shellcheck disable=SC2086 # colon- or whitespace-separated on purpose
+  set -- $extra
+  IFS="$oldifs"
+  for p in "$@"; do
+    [[ -n "$p" ]] || continue
+    # Quoted so each pattern stays a literal tilde. Case patterns otherwise expand ~.
+    # shellcheck disable=SC2088
+    case "$p" in
+      '~') p="$HOME" ;;
+      '~/'*) p="$HOME/${p#\~/}" ;;
+    esac
+    [[ "$p" == /* ]] && printf '%s\0' "$p"
+  done
+}
+# Other registered homes, and each one's permits directory. The current home is skipped.
+sandbox_other_home_reads() {
+  declare -F homes_entries >/dev/null 2>&1 || return 0
+  [[ -n "${CR_HOMES_FILE:-}" && -f "$CR_HOMES_FILE" ]] || return 0
+  local p cur pp
+  cur="$(cd "${CR_HOME:-/}" 2>/dev/null && pwd -P || printf '%s' "${CR_HOME:-}")"
+  while IFS=$'\t' read -r _ p; do
+    [[ "$p" == /* ]] || continue
+    pp="$(cd "$p" 2>/dev/null && pwd -P || printf '%s' "$p")"
+    [[ -n "$cur" && ( "$pp" == "$cur" || "$p" == "${CR_HOME:-}" ) ]] && continue
+    printf '%s\0' "$p" "$p/permits"
+  done < <(homes_entries)
+}
+json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
+
+# Claude Code's sandbox settings. The block wraps only the Bash tool: auth, the keychain,
+# transcripts and PreToolUse stay outside it. excludedCommands is "chartroom *" and not the bare
+# word: Claude matches a pattern with no wildcard as the bare command only, so the bare word
+# would leave `chartroom event` sandboxed and unable to reach the store. A pattern with a star
+# matches the command with or without arguments. Every command in one call must match, or the
+# whole call stays sandboxed. The PreToolUse guard still classifies chartroom itself.
+# failIfUnavailable is true whenever this block is written, so a worker recorded as sandboxed
+# cannot fall back to an unsandboxed Bash. Mode on also refuses the launch when the probe is not ok.
+claude_sandbox_object() { # <id> -> JSON object
+  local id="$1" wt td common allow denyw denyr
+  wt="$(meta "$id" worktree 2>/dev/null || true)"
+  td="$(tdir "$id")"
+  common=""
+  if [[ -n "$wt" && -d "$wt" ]]; then
+    common="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$common" && "$common" != /* ]]; then
+      common="$(cd "$wt" && cd "$common" 2>/dev/null && pwd -P || true)"
+    fi
+  fi
+  mkdir -p "$HOME/.npm" "$HOME/.cache" "$HOME/.cargo" "$HOME/go/pkg/mod" 2>/dev/null || true
+  if [[ "$(uname -s)" == Darwin ]]; then mkdir -p "$HOME/Library/Caches" 2>/dev/null || true; fi
+  allow="$(
+    {
+      if [[ "$wt" == /* ]]; then printf '%s\0' "$wt"; fi
+      if [[ "$common" == /* ]]; then printf '%s\0' "$common"; fi
+      if [[ "$td" == /* ]]; then printf '%s\0' "$td"; fi
+      printf '%s\0' /tmp /private/tmp /var/folders /private/var/folders
+      if [[ "${TMPDIR:-}" == /* ]]; then printf '%s\0' "${TMPDIR%/}"; fi
+      printf '%s\0' "$HOME/.npm" "$HOME/.cache" "$HOME/Library/Caches" "$HOME/go/pkg/mod" "$HOME/.cargo"
+      sandbox_extra_writes
+    } | json_paths
+  )"
+  denyw="$(
+    {
+      if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh"; fi
+      if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
+      if [[ "${CR_DB:-}" == /* ]]; then printf '%s\0' "$CR_DB"; fi
+      if [[ "$common" == /* ]]; then printf '%s\0' "$common/hooks" "$common/config"; fi
+      printf '%s\0' "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile" "$HOME/.gitconfig"
+    } | json_paths
+  )"
+  denyr="$(
+    {
+      printf '%s\0' "$HOME/.ssh" "$HOME/.aws" "$HOME/.kube" "$HOME/.config/gcloud" \
+        "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json"
+      if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
+      sandbox_other_home_reads
+    } | json_paths
+  )"
+  jq -n --argjson allowWrite "$allow" --argjson denyWrite "$denyw" --argjson denyRead "$denyr" \
+    '{enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+      excludedCommands: ["chartroom *"],
+      filesystem: {allowWrite: $allowWrite, denyWrite: $denyWrite, denyRead: $denyRead},
+      network: {allowLocalBinding: true}}'
+}
+
 claude_settings_file() { # <id> [all|prompt|headless] -> path
-  local id="$1" mode="${2:-all}" f h
+  local id="$1" mode="${2:-all}" f h sm sb
   f="$(tdir "$id")/claude-settings.json"
   h="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") hook $id"
+  sm="$(claude_sandbox_mode)"
+  case "$sm" in
+    refuse*)
+      meta_set_json "$id" sandboxed ""
+      die "CHARTROOM_CLAUDE_SANDBOX=on but this machine has no OS sandbox (${sm#refuse$'\t'})"
+      ;;
+  esac
+  if [[ "$sm" == emit ]]; then sb="$(claude_sandbox_object "$id")"; else sb='{}'; fi
   # Commit and PR attribution off, on every machine (the commander's rule r-cb1b): no Co-Authored-By trailer
   # and no "Generated with" line, whatever the machine's own Claude settings say.
   # A device's guest worker (lib/guest.sh) gets its task folder here rather than by --add-dir:
   # the flag makes Claude ask to add a folder it has not seen, and a guest home is new to it, while
-  # a settings file's additional directory is taken as it is (see claude_common_args)
+  # a settings file's additional directory is taken as it is (see claude_common_args).
+  # The sandbox object is a sibling of hooks, and only when this launch is actually sandboxed.
+  # meta sandboxed is set after the file is written, and cleared when the block is not emitted,
+  # so a recorded sandboxed=1 always matches a settings file that contains the block.
   jq -n --arg stop "$h stop" --arg notif "$h notification" --arg sub "$h prompt-submit" --arg pre "$h pre-tool" \
     --arg guest "${CHARTROOM_GUEST:-}" --arg tdir "$(tdir "$id")" \
-    --arg perm "$h permission" --arg denied "$h denied" --arg mode "$mode" --argjson wait "$((CR_PERMIT_WAIT + 60))" '{includeCoAuthoredBy: false, attribution: {commit: "", pr: ""}} + (if $guest == "1" then {permissions: {additionalDirectories: [$tdir]}} else {} end) + {hooks:(
+    --arg perm "$h permission" --arg denied "$h denied" --arg mode "$mode" --argjson wait "$((CR_PERMIT_WAIT + 60))" \
+    --argjson sandbox "$sb" \
+    '{includeCoAuthoredBy: false, attribution: {commit: "", pr: ""}} + (if $guest == "1" then {permissions: {additionalDirectories: [$tdir]}} else {} end) + {hooks:(
     (if $mode == "all" then {Stop:[{hooks:[{type:"command",command:$stop}]}],
       Notification:[{hooks:[{type:"command",command:$notif}]}]} else {} end)
     + (if $mode != "headless" then {UserPromptSubmit:[{hooks:[{type:"command",command:$sub}]}]} else {} end)
     + {PreToolUse:[{hooks:[{type:"command",command:$pre,timeout:$wait}]}],
        PermissionRequest:[{hooks:[{type:"command",command:$perm,timeout:$wait}]}],
-       PermissionDenied:[{hooks:[{type:"command",command:$denied,timeout:30}]}]})}' >"$f"
+       PermissionDenied:[{hooks:[{type:"command",command:$denied,timeout:30}]}]}) } + (if $sandbox == {} then {} else {sandbox: $sandbox} end)' >"$f"
+  if [[ "$sm" == emit ]]; then meta_set "$id" sandboxed 1; else meta_set_json "$id" sandboxed ""; fi
   printf '%s' "$f"
 }
 

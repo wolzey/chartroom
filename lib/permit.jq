@@ -4,7 +4,9 @@
 #   {event: "pre-tool"|"permission"|"denied"|"agy-pre-tool", tool, input (the tool's input object), sig, cwd,
 #    roots: {worktree, task_dir, scratch, permits, user_home, db},
 #    branch (the task's branch), current_branch (the worktree's; "" when not looked up),
-#    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null}
+#    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null,
+#    sandboxed (true when this Claude worker's Bash runs in Claude Code's OS sandbox; absent is false.
+#               The tool's own input is `input`; sandboxed is this query field, never $in.sandboxed)}
 # Output: {verdict: "allow"|"deny"|"card"|"none", rule, why}
 #
 # The rules, first match wins:
@@ -20,7 +22,8 @@
 #                          `outward` and a task grant covers each one: grant:<name> allow
 #   5. local:*      allow  only for "permission" (a prompt Claude would show): reads anywhere, a
 #                          web search, and writes, tests, installs, local git, a dev server,
-#                          scratch files inside the worktree, the task dir, the scratchpad and /tmp
+#                          scratch files inside the worktree, the task dir, the scratchpad and /tmp.
+#                          A sandboxed Bash line with no high-risk class is local:sandboxed on every event.
 #   6. otherwise    card for "permission" and "agy-pre-tool"; none for "pre-tool"
 #                   (Claude's own flow decides). agy uses the same local rules as permission.
 #
@@ -29,8 +32,11 @@
 # newlines, with the commands nested in it, `sh -c '...'`, `eval` and a heredoc fed to a shell read
 # too, each command named by its first word past VAR=value and wrappers (env, timeout, xargs, ...).
 # A line it cannot be sure of (an unclosed quote, a heredoc with no end) is the commander's to
-# look at (elsewhere). It is a classifier for routine work, not a sandbox: a script a shell gets
-# from a file, a pipe or a variable is not read, and what it cannot read never becomes an allow.
+# look at (elsewhere), unless sandboxed is true: then that Bash line is allowed (local:sandboxed)
+# unless its text alone hits a guard or a high-risk class (secrets, money, controls, production,
+# flags, outward). It is a classifier for routine work, not a sandbox: a script a shell gets
+# from a file, a pipe or a variable is not read, and what it cannot read never becomes an allow
+# except under that OS sandbox.
 
 def lc: ascii_downcase;
 def esc: gsub("(?<c>[.+?^$()\\[\\]{}|\\\\*])"; "\\\(.c)");
@@ -3300,6 +3306,31 @@ def bash_tracked_writes($segs; $R):
      cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
      exec_paths: (.exec_paths | unique), outside_exec, unresolved_cwd};
 
+# A crude scan of the raw command, for a sandboxed line the reader could not parse.
+# An unclosed quote can hide `git push`; the words are still in the text. Null when nothing matches.
+# Not used for an unsandboxed line: that one stays commander:elsewhere.
+# Defined before decide: jq does not see a later def.
+def guard_risky:
+  (.input.command // "") as $cmd
+  | if ($cmd | test("sk_live_|rk_live_|api\\.stripe\\.com|(^|[^A-Za-z0-9_./-])stripe([^A-Za-z0-9_./-]|$)"))
+      then {verdict: "card", rule: "commander:money", why: "Stripe"}
+    elif ($cmd | test("(^|[^A-Za-z0-9_.-])(\\.ssh/|\\.aws/|id_rsa|\\.env)([^A-Za-z0-9_.-]|$)"))
+      then {verdict: "card", rule: "commander:secrets", why: "a secret path"}
+    elif ($cmd | test("(^|[^A-Za-z0-9_./-])ldcli([^A-Za-z0-9_./-]|$)"))
+      then {verdict: "card", rule: "commander:flags", why: "the feature-flag service"}
+    elif ($cmd | test("(^|[^A-Za-z0-9_./-])kubectl[[:space:]]+(apply|create|delete|patch|replace|exec)([^A-Za-z0-9_-]|$)"))
+      then {verdict: "card", rule: "commander:production", why: "kubectl"}
+    elif ($cmd | test("(^|[^A-Za-z0-9_./-])git[[:space:]]+([^;&|\n]*[[:space:]]+)?push([^A-Za-z0-9_-]|$)"))
+      then {verdict: "card", rule: "commander:outward", why: "git push"}
+    elif ($cmd | test("(^|[^A-Za-z0-9_./-])gh[[:space:]]+(pr|issue|release|repo|api)([^A-Za-z0-9_-]|$)"))
+      then {verdict: "card", rule: "commander:outward", why: "a GitHub write"}
+    elif (($cmd | test("(^|[^A-Za-z0-9_./-])(curl|wget)[[:space:]]"))
+          and ($cmd | test("-X[[:space:]]*(POST|PUT|PATCH|DELETE)|--data|--json"))
+          and ($cmd | test("https?://"))
+          and ($cmd | test("https?://(localhost|127\\.0\\.0\\.1)([^0-9]|$)") | not))
+      then {verdict: "card", rule: "commander:outward", why: "an HTTP write"}
+    else null end;
+
 # ---------------------------------------------------------------- the decision
 
 def decide:
@@ -3378,20 +3409,29 @@ def decide:
                                    or (($cmd | test("\\$\\{?HOME")) and (($R.user_home // "") | test("[[:space:]*?\\[]"))))
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
       ) as $m
+      # Sandboxed Bash keeps the high-risk classes and drops elsewhere and local confinement.
+      # $m itself stays, for inspect_classes and ruling_allow. Absent or false leaves $gate = $m.
+      | (if $q.sandboxed == true and $tool == "Bash"
+         then [$m[] | select(.class | IN("secrets", "money", "controls", "production", "flags", "outward"))]
+         else $m end) as $gate
       | (
-          if ($m | length) > 0 then
+          if $q.sandboxed == true and $tool == "Bash" and ($gate | length) == 0
+            then (if any($m[]; .kind == "a command line the policy cannot read")
+                    then (($q | guard_risky) // {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"})
+                    else {verdict: "allow", rule: "local:sandboxed", why: "Bash runs inside Claude's OS sandbox"} end)
+          elif ($gate | length) > 0 then
               # Each match needs a grant that covers it: an outward one by its own grant, a production
               # or flags one by prod-read when its commands only read. Then the line's other
               # commands must be ones the local rule would pass, so a grant never carries an
               # unread command along (`git push origin <branch>; rm -rf ~/x`).
-              [$m[] | if .class == "outward" then {g: grant_for($R; $q.grants // []; $segs), segs: [.seg]}
+              [$gate[] | if .class == "outward" then {g: grant_for($R; $q.grants // []; $segs), segs: [.seg]}
                 elif $tool == "Bash" and (.class | IN("production", "flags")) and (($q.grants // []) | index("prod-read"))
                      and (match_segs($segs) as $ms | ($ms | length) > 0 and ($ms | all(seg_reads)))
                   then {g: "prod-read", segs: match_segs($segs)}
                 else {g: null} end] as $c
               | if ($c | all(.g != null)) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $prodread then cloud_reads($segs) else [] end))))
                   then {verdict: "allow", rule: "grant:\([$c[].g] | unique | join(","))", why: "the task's grant covers it"}
-                else ([$m[] | select(.class != "outward")] + [$m[] | select(.class == "outward")] | first) as $f
+                else ([$gate[] | select(.class != "outward")] + [$gate[] | select(.class == "outward")] | first) as $f
                   | {verdict: "card", rule: "commander:\($f.class)", why: $f.kind}
                 end
             # 5. local, only for a prompt Claude would show
@@ -3455,10 +3495,15 @@ def guard_text:
 
 # The verdict, and for Bash what an "always" answer would cover. A Bash line the policy fails on
 # is the commander's to look at: with no verdict the hook would say nothing, and the line would run.
-# The guards it meets by its text alone still deny it (guard_text).
+# The guards it meets by its text alone still deny it (guard_text). A sandboxed line with no
+# guard and no high-risk word is allowed (local:sandboxed); an unsandboxed one stays elsewhere.
 (if .tool == "Bash" then . + {_bash: (try bash_read catch null)} else . end) as $q
 | (try ($q | decide)
    catch (if $q.tool == "Bash" and $q.event != "denied"
-          then ((try ($q | guard_text) catch null) // {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"})
+          then (if $q.sandboxed == true
+                then ((try ($q | guard_text) catch null) // (try ($q | guard_risky) catch null)
+                      // {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"})
+                else ((try ($q | guard_text) catch null) // {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"})
+                end)
           else error end))
 | if $q.tool == "Bash" then . + {offer: (try (($q.input.command // "") as $c | always_offer($c; $q._bash.segs // ($c | segments))) catch null)} else . end

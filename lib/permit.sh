@@ -187,8 +187,13 @@ permit_query() { # <id> <event> <payload>
   [[ -n "$tool" ]] || return 1
   meta_path "$id"; [[ -n "$META_PATH" ]] || return 1
   store_uid_of # STORE_DB: the database the home's records went into (the policy guards it)
-  local base="" project="" bprefix="" repo="" prs="" kind="" review_of="" task_project="" is_review=false rr='[]'
-  { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // "")' "$META_PATH") || return 1
+  local base="" project="" bprefix="" repo="" prs="" kind="" review_of="" task_project="" is_review=false rr='[]' be="" sb="" sandboxed_json=false
+  { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; IFS= read -r be; IFS= read -r sb; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // ""), (.backend // ""), ((.sandboxed // "") | tostring)' "$META_PATH") || return 1
+  # Thin policy only for a Claude worker whose launch actually wrote the OS sandbox block.
+  # A leftover sandboxed=1 must not thin agy, Codex or any other backend.
+  case "$be" in
+    *claude) [[ "$sb" == 1 || "$sb" == true ]] && sandboxed_json=true ;;
+  esac
   task_project="${project%/}"; task_project="${task_project##*/}"
   [[ -n "$review_of" ]] && is_review=true
   rr="$(permit_ruling_rules_json)"
@@ -218,12 +223,13 @@ permit_query() { # <id> <event> <payload>
     --arg branch "$branch" --arg cur "$cur" --argjson grants "$(permit_grants_json "$id")" \
     --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
     --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
-    --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" '
+    --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" \
+    --argjson sandboxed "$sandboxed_json" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
-     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}' <<<"$payload"
+     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules, sandboxed: $sandboxed}' <<<"$payload"
 }
 
 # The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,

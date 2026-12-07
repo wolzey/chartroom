@@ -603,3 +603,57 @@ EOF
   grep -qx CHARTROOM_NODE_CLONE=on "$CHARTROOM_NODE_CONFIG"
   run cr node limits here --clone maybe; [ "$status" -ne 0 ]
 }
+
+sandbox_probe_out() {
+  env "$@" bash -c 'NODEPROBE_LIB=1; source "$1"; sandbox_probe' _ "$REPO_ROOT/lib/nodeprobe.sh"
+}
+
+@test "sandbox probe: the host answer is ok or a tab-free reason, and fakes cover both operating systems" {
+  local line reason se bw
+  line="$(sandbox_probe_out)"
+  [[ "$line" == $'sandbox\tok' || "$line" == sandbox$'\t'no$'\t'* ]]
+  if [[ "$line" == sandbox$'\t'no$'\t'* ]]; then
+    reason="${line#sandbox$'\t'no$'\t'}"
+    [[ -n "$reason" && "$reason" != *$'\t'* ]]
+  fi
+  se="$BATS_TEST_TMPDIR/sandbox-exec"
+  printf '%s\n' '#!/bin/sh' 'echo ok' >"$se"; chmod +x "$se"
+  [ "$(sandbox_probe_out CR_SANDBOX_OS=Darwin CR_SANDBOX_EXEC="$se")" = $'sandbox\tok' ]
+  printf '%s\n' '#!/bin/sh' 'echo boom >&2' 'exit 1' >"$se"
+  line="$(sandbox_probe_out CR_SANDBOX_OS=Darwin CR_SANDBOX_EXEC="$se")"
+  [[ "$line" == $'sandbox\tno\t'*boom* ]]
+  [[ "${line#sandbox$'\t'no$'\t'}" != *$'\t'* ]]
+  [ "$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true)" = $'sandbox\tno\tbwrap is missing' ]
+  bw="$BATS_TEST_TMPDIR/bwrap"
+  printf '%s\n' '#!/bin/sh' 'exit 0' >"$bw"; chmod +x "$bw"
+  [ "$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_SOCAT="$BATS_TEST_TMPDIR/no-socat")" = $'sandbox\tno\tsocat is missing' ]
+  printf '%s\n' '#!/bin/sh' 'echo "bwrap: setting up uid map: Permission denied" >&2' 'echo apparmor >&2' 'exit 1' >"$bw"
+  line="$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_BWRAP_PACKAGED="$bw" CR_SOCAT=/usr/bin/true)"
+  [[ "$line" == *"/etc/apparmor.d/bwrap"* && "$line" == *"profile bwrap /usr/bin/bwrap flags=(unconfined)"* ]]
+  line="$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_BWRAP_PACKAGED=/usr/bin/bwrap CR_SOCAT=/usr/bin/true)"
+  [[ "$line" == *"kernel.apparmor_restrict_unprivileged_userns"* ]]
+  [ "$(sandbox_probe_out CR_SANDBOX_OS=FreeBSD)" = $'sandbox\tno\tno OS sandbox probe for FreeBSD' ]
+}
+
+@test "doctor and nodes: a missing sandbox is reported and does not fail the command" {
+  CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true run cr doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"sandbox:  no (bwrap is missing)"* ]]
+  [[ "$output" == *"node:     not a node"* ]]
+  CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true run cr doctor --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .sandbox.status <<<"$output")" = no ]
+  [ "$(jq -r .sandbox.reason <<<"$output")" = "bwrap is missing" ]
+  se="$BATS_TEST_TMPDIR/sandbox-exec"
+  printf '%s\n' '#!/bin/sh' 'echo ok' >"$se"; chmod +x "$se"
+  CR_SANDBOX_OS=Darwin CR_SANDBOX_EXEC="$se" run cr doctor
+  [[ "$output" == *"sandbox:  ok"* ]]
+  CR_SANDBOX_OS=Darwin CR_SANDBOX_EXEC="$se" run cr doctor --json
+  [ "$(jq -c .sandbox <<<"$output")" = '{"status":"ok"}' ]
+  CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true run cr nodes
+  [[ "$output" == *"studio: sandbox no (bwrap is missing)"* ]]
+  CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true run cr nodes --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.nodes[0].sandbox.status' <<<"$output")" = no ]
+  [ "$(jq -r '.nodes[0].sandbox.reason' <<<"$output")" = "bwrap is missing" ]
+}

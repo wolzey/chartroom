@@ -437,7 +437,16 @@ guest_dispatch() { # <payload>
     jq -cn --argjson a "$attempt" --argjson o "$(wc -l <"$(guest_log_file "$g" "$id")" | tr -d ' ')" \
       --argjson at "$(date +%s)" '{attempt: $a, off: $o, files: {}, cards: [], at: $at}' >"$g/.push/$id.json"
   fi
-  guest_run "$home" dispatch "$id"
+  guest_apply_sandbox "$p" "$home" "$id"
+}
+# The brain already resolved on or off for this machine. A missing value leaves the guest on its own auto.
+guest_apply_sandbox() { # <payload> <home> <id>
+  local cs
+  cs="$(jq -r '.claude_sandbox // ""' <<<"$1")"
+  case "$cs" in
+    on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 guest_run "$2" dispatch "$3" ;;
+    *) guest_run "$2" dispatch "$3" ;;
+  esac
 }
 
 # Why this machine takes no such task now, or nothing.

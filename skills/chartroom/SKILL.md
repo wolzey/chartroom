@@ -689,6 +689,7 @@ the XO of its own home only.
     `chartroom set <id> sandbox=<mode>` before dispatch.
   - Claude headless: `--permission-mode acceptEdits` plus `CHARTROOM_CLAUDE_ALLOWED_TOOLS`
     (default includes Bash). Per task: `chartroom new --permission <mode>`.
+    Claude's Bash OS sandbox is `CHARTROOM_CLAUDE_SANDBOX` (`auto`, `on`, or `off`), separate from Codex `sandbox=`. Details are in backends.md.
   - Interactive sessions use the agent's own settings unless `--permission` is given.
   Never widen a scout's permissions without the commander's word, and record a lasting
   posture preference as a ruling (`chartroom rule add`).

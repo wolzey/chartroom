@@ -152,6 +152,7 @@ NODES_ROW_JQ='
          | eval_rec($unow; $ulim; $uwarn; $ustale; $ucool; $upeers)
          | {key: .agent, value: {status, plan, account, sampled_at, windows, reason, limit_reached, hit_limit,
               state, near, stale, hit_active, hit_state, hit_note, out, out_resets_at, out_reason}}] | from_entries),
+       sandbox: ((one("sandbox")[1] // "") as $st | if $st == "ok" then {status:"ok"} elif $st == "no" then {status:"no", reason:(one("sandbox")[2] // "" | if . == "" then null else . end)} else null end),
        checkouts: (one("checkouts")[1] | n), checkouts_scanned: (one("checkouts")[1] != "-"),
        repos: [$r[] | select(.[0] == "checkout") | {remote: .[1], path: .[2], fetch_age_s: (.[3] | n)} + (if (.[4] // "-") == "-" then {} else {flags: (.[4] | split(","))} end)]}
       | .checkouts_listed = ((.checkouts // 0) == 0 or (.repos | length) > 0)
@@ -309,6 +310,8 @@ cmd_nodes() {
   # agents out of subscription usage, with their reset time
   jq -r '.nodes[] | select(.contact == "ok") | .machine as $m | (.usage // {}) | to_entries[]
     | select(.value.out == true) | "\($m): \(.value.out_reason // "\(.key) is out of usage\(if .value.out_resets_at then " (resets \(.value.out_resets_at))" else "" end)")"' <<<"$doc"
+  jq -r '.nodes[] | select(.contact == "ok" and (.sandbox | type) == "object") | .machine as $m | .sandbox as $s
+    | if $s.status == "ok" then "\($m): sandbox ok" else "\($m): sandbox no (\($s.reason // "unavailable"))" end' <<<"$doc"
   if jq -e 'any(.nodes[]; .budgets.cpu != null)' <<<"$doc" >/dev/null; then
     echo "a node at either limit (the % after \"of\") takes no new task; chartroom node limits <name|here> 80/70 sets its CPU/memory limits. UTIL: how full it would be with one more worker"
   fi

@@ -226,6 +226,13 @@ load_config() {
   cfg_set CR_CLAUDE_PERMISSION CLAUDE_PERMISSION '' ''
   cfg_set CR_CLAUDE_HEADLESS_PERMISSION CLAUDE_HEADLESS_PERMISSION '' acceptEdits
   cfg_set CR_CLAUDE_ALLOWED_TOOLS CLAUDE_ALLOWED_TOOLS '' 'Bash Read Edit Write Glob Grep WebFetch WebSearch'
+  # Claude Code's per-Bash OS sandbox (Seatbelt or bubblewrap). auto: on when this machine's
+  # sandbox probe is ok. on: refuse to launch when it is not. off: do not sandbox. Not Codex's
+  # meta key "sandbox" (codex_sandbox_args).
+  cfg_set CR_CLAUDE_SANDBOX CLAUDE_SANDBOX '' auto
+  [[ "$CR_CLAUDE_SANDBOX" =~ ^(auto|on|off)$ ]] || die "CHARTROOM_CLAUDE_SANDBOX must be auto, on or off (got $CR_CLAUDE_SANDBOX)"
+  # Extra allowWrite paths for that sandbox, colon- or whitespace-separated. A leading ~ is the home.
+  cfg_set CR_SANDBOX_ALLOW_WRITE SANDBOX_ALLOW_WRITE '' ''
   cfg_set CR_COMMAND COMMAND '' ''
   cfg_set CR_DELIVER_WAIT DELIVER_WAIT '' 8
   cfg_set CR_JOIN_ACK_WAIT JOIN_ACK_WAIT '' 20

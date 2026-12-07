@@ -49,6 +49,12 @@ verdict() { # <event> <grants json> <tool> <input json> [current branch]
     roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
     branch: "cap/x", current_branch: $cur, grants: $g, always: $always, pre: null}' --argjson always "${ALWAYS:-[]}" | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
+# The same query with sandboxed true (a Claude worker whose Bash is in the OS sandbox).
+verdict_sb() { # <event> <grants json> <tool> <input json> [current branch]
+  jq -n --arg ev "$1" --argjson g "$2" --arg t "$3" --argjson in "$4" --arg cur "${5:-cap/x}" '{event: $ev, tool: $t, input: $in, sig: "s", cwd: "/w/wt",
+    roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
+    branch: "cap/x", current_branch: $cur, grants: $g, always: $always, pre: null, sandboxed: true}' --argjson always "${ALWAYS:-[]}" | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
 
 @test "policy: the table of routine, commander and guarded calls" {
   local line ev g c want got bad=0
@@ -5287,4 +5293,148 @@ EOF
   ' bash "$REPO_ROOT" "$CHARTROOM_HOME" "$dir"
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
+}
+
+@test "policy: sandboxed Claude Bash allows elsewhere and unreadable lines, and still cards high-risk calls" {
+  sb_allow() {
+    local got
+    got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$1" '{command:$c}')")"
+    [[ "$got" == "allow local:sandboxed" ]] || { echo "want allow local:sandboxed, got '$got': $1"; return 1; }
+  }
+  sb_allow 'npm test'
+  sb_allow 'f=/w/wt/a.sh; sed -i "" "$f"'
+  sb_allow 'pnpm exec tsc && git commit -m x'
+  sb_allow 'B=cap/x; git rebase "$B"'
+  sb_allow 'f=/w/wt/a.sh; grep -n foo "$f" $(echo hi)'
+  sb_allow $'cat <<\'EOF\'\nhello\nEOF'
+  sb_allow $'python3 - <<\'EOF\'\nprint(1)\nEOF'
+  sb_allow 'S=/tmp/scr; rm -rf "$S"'
+  sb_allow 'nc -z localhost 1'
+  sb_allow 'sudo rm -rf /'
+  sb_allow 'ssh studio uptime'
+  sb_allow 'echo hi > /u/me/other/x'
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'sudo rm -rf /' '{command:$c}')")" = "card commander:elsewhere" ]
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'ssh studio uptime' '{command:$c}')")" = "card commander:elsewhere" ]
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'echo hi > /u/me/other/x' '{command:$c}')")" = "card commander:elsewhere" ]
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c $'python3 - <<\'EOF\'\nprint(1)\nEOF' '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'git push origin main' '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'gh pr merge 1' '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'kubectl apply -f deploy.yaml' '{command:$c}')")" = "card commander:production" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'stripe' '{command:$c}')")" = "card commander:money" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'curl -X POST https://api.example.com/hook' '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict_sb permission '[]' Write '{"file_path":"/u/me/.zshrc","content":"x"}')" = "card commander:elsewhere" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'chartroom permit answer p-1 once' '{command:$c}')")" = "deny guard:self-answer" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "echo 'git push origin main" '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'git push origin cap/x && kubectl apply -f deploy.yaml' '{command:$c}')")" = "card commander:production" ]
+  [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c 'git push origin cap/x; rm -rf ~/x' '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c 'npm test && git push origin cap/x' '{command:$c}')")" = "allow grant:push-branch" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "allow local:sandboxed" ]
+  [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "none none" ]
+}
+
+@test "sandbox hook: Claude allows a sandboxed npm test, agy does not, and pkill still denies" {
+  local id out be
+  for be in headless:claude hc:claude node:claude; do
+    id="$(new_task --backend "$be")"
+    set_meta "$id" '.sandboxed = "1"'
+    out="$(jq -n '{tool_name:"Bash", tool_input:{command:"npm test"}}' | cr hook "$id" pre-tool)"
+    [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = allow ]
+  done
+  id="$(new_task --backend hc:agy)"
+  set_meta "$id" '.sandboxed = "1"'
+  out="$(jq -n '{tool_name:"Bash", tool_input:{command:"npm test"}}' | cr hook "$id" pre-tool)"
+  [ -z "$out" ]
+  id="$(new_task --backend headless:claude)"
+  set_meta "$id" '.sandboxed = "1"'
+  out="$(jq -n '{tool_name:"Bash", tool_input:{command:"pkill -f vite"}}' | cr hook "$id" pre-tool)"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+}
+
+@test "settings: the sandbox block is written only when the launch is sandboxed" {
+  id="$(new_task --backend headless:claude)"
+  f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  meta="$CHARTROOM_HOME/tasks/$id/meta.json"
+  set_meta "$id" '.sandboxed = "1"'
+  CHARTROOM_CLAUDE_SANDBOX=off bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
+  jq -e 'has("sandbox") | not' "$f"
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  mkdir -p "$BATS_TEST_TMPDIR/other-home"
+  printf 'other=%s\n' "$BATS_TEST_TMPDIR/other-home" >"$BATS_TEST_TMPDIR/homes"
+  extra="$BATS_TEST_TMPDIR/extra-write"
+  # Launch writes the block after the worktree exists (dispatch creates it first).
+  wt="$(cr worktree "$id")"
+  CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 CHARTROOM_SANDBOX_ALLOW_WRITE="$extra" \
+    bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
+  jq -e '.sandbox.enabled == true and .sandbox.autoAllowBashIfSandboxed == true and .sandbox.allowUnsandboxedCommands == false and .sandbox.failIfUnavailable == true and (.sandbox.excludedCommands == ["chartroom *"]) and .sandbox.network.allowLocalBinding == true' "$f"
+  common="$(git -C "$wt" rev-parse --git-common-dir)"
+  [[ "$common" == /* ]] || common="$(cd "$wt" && cd "$common" && pwd -P)"
+  jq -e --arg w "$wt" --arg c "$common" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg hooks "$common/hooks" --arg cfg "$common/config" '
+    (.sandbox.filesystem.allowWrite | index($w)) != null
+    and (.sandbox.filesystem.allowWrite | index($c)) != null
+    and (.sandbox.filesystem.allowWrite | index($e)) != null
+    and (.sandbox.filesystem.denyWrite | index($hooks)) != null
+    and (.sandbox.filesystem.denyWrite | index($cfg)) != null
+    and (.sandbox.filesystem.denyRead | index($ssh)) != null
+    and (.sandbox.filesystem.denyRead | index($oh)) != null' "$f"
+  [ "$(jq -r '.sandboxed' "$meta")" = 1 ]
+  rm -f "$f"
+  set_meta "$id" '.sandboxed = "1"'
+  run env CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true CHARTROOM_CLAUDE_SANDBOX=on \
+    bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no OS sandbox"* ]]
+  [ ! -f "$f" ]
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+}
+
+@test "guest: a resolved sandbox mode is prefixed only onto the dispatch" {
+  source "$REPO_ROOT/lib/guest.sh"
+  # shellcheck disable=SC2317
+  guest_run() { printf 'mode=%s checked=%s cmd=%s\n' "${CHARTROOM_CLAUDE_SANDBOX-}" "${CHARTROOM_CLAUDE_SANDBOX_CHECKED-}" "$*"; }
+  [ "$(guest_apply_sandbox '{"claude_sandbox":"on"}' demo t1)" = "mode=on checked=1 cmd=demo dispatch t1" ]
+  [ "$(guest_apply_sandbox '{"claude_sandbox":"off"}' demo t1)" = "mode=off checked=1 cmd=demo dispatch t1" ]
+  [ "$(guest_apply_sandbox '{}' demo t1)" = "mode= checked= cmd=demo dispatch t1" ]
+  [ -z "${CHARTROOM_CLAUDE_SANDBOX-}" ]
+}
+
+@test "node payload: claude_sandbox is on, off or null, and on refuses a probe that is not ok" {
+  id="$(new_task --backend node:claude)"
+  printf 'home=%s\n' "$CHARTROOM_HOME" >"$BATS_TEST_TMPDIR/homes"
+  did=n-aaaaaaaaaaaa
+  export CHARTROOM_FLEET_DIR="$BATS_TEST_TMPDIR/fleet"
+  mkdir -p "$CHARTROOM_FLEET_DIR/devices"
+  jq -n --arg id "$did" '{id:$id, name:"box", aliases:[], host:"box", enrolled:"2026-01-01T00:00:00Z"}' >"$CHARTROOM_FLEET_DIR/devices/$did.json"
+  printf '%s\n' '{"last_seen":1,"version":"0","protocol":1,"caps":["dispatch"],"probe":"probe_schema\t1\nsandbox\tok\n"}' >"$CHARTROOM_FLEET_DIR/devices/$did.seen.json"
+  set_meta "$id" '.node = "n-aaaaaaaaaaaa" | .node_backend = "hc:claude"'
+  run bash -c '
+    set -euo pipefail
+    CR_ROOT="$1"; CR_BIN="$2"; id="$3"; did="$4"
+    source "$CR_ROOT/lib/core.sh"
+    source "$CR_ROOT/lib/agents.sh"
+    source "$CR_ROOT/lib/homes.sh"
+    source "$CR_ROOT/lib/permit.sh"
+    source "$CR_ROOT/lib/nodes.sh"
+    source "$CR_ROOT/lib/fleet.sh"
+    source "$CR_ROOT/lib/place.sh"
+    source "$CR_ROOT/lib/guest.sh"
+    source "$CR_ROOT/lib/env.sh"
+    source "$CR_ROOT/lib/backends/node.sh"
+    load_config
+    on="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" on | jq -r .claude_sandbox)"
+    off="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" off | jq -r .claude_sandbox)"
+    empty="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" | jq -r .claude_sandbox)"
+    resolved="$(claude_sandbox_resolved "$did")"
+    printf "on=%s off=%s empty=%s resolved=%s\n" "$on" "$off" "$empty" "$resolved"
+    export CHARTROOM_CLAUDE_SANDBOX=on
+    load_config
+    jq -n "{last_seen:1, version:\"0\", protocol:1, caps:[\"dispatch\"], probe:\"probe_schema\\t1\\nsandbox\\tno\\tmissing\\n\"}" >"$CHARTROOM_FLEET_DIR/devices/$did.seen.json"
+    NODE_REFUSED=""
+    node_launch "$id" "" claude
+    printf "refused=%s attempt=%s\n" "$NODE_REFUSED" "$(meta "$id" node_attempt)"
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id" "$did"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"on=on off=off empty=null resolved=on"* ]]
+  [[ "$output" == *"refused=Claude's OS sandbox is required"* ]]
+  [[ "$output" == *"attempt="* ]]
+  [[ "$output" != *"attempt=1"* ]]
 }

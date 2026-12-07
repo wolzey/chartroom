@@ -58,10 +58,14 @@
 #                          $CR_PROBE_PROJECT, or every one, its age not read, with CR_PROBE_CHECKOUTS=1;
 #                          FLAGS: "cloned" for one chartroom cloned here itself (lib/guest.sh), and
 #                          "cloned,env" for such a one that has an env file, else "-")
+#   sandbox ok | sandbox no REASON   (macOS Seatbelt, or Linux bubblewrap and socat. REASON has no
+#                          tab or newline. ok: this machine can sandbox a Claude Bash tool.)
 # Settings it reads: CHARTROOM_NODE_CONFIG (default ${XDG_CONFIG_HOME:-~/.config}/chartroom/node),
 # CR_PROBE_PROJECT (a canonical remote, host/owner/repo, to look for among the checkouts),
-# CR_PROBE_CHECKOUTS=1 (list them all), CR_PROBE_SAMPLE (seconds its own CPU sample takes, 3), and
-# HC_SOCKET / HC_SESSION / XDG_STATE_HOME as hc reads them.
+# CR_PROBE_CHECKOUTS=1 (list them all), CR_PROBE_SAMPLE (seconds its own CPU sample takes, 3),
+# CR_SANDBOX_OS (Darwin or Linux, else uname), CR_SANDBOX_EXEC (default /usr/bin/sandbox-exec),
+# CR_BWRAP / CR_SOCAT (default the ones on PATH), CR_BWRAP_PACKAGED (default /usr/bin/bwrap, the
+# path Ubuntu's AppArmor profile covers), and HC_SOCKET / HC_SESSION / XDG_STATE_HOME as hc reads them.
 
 set -u
 
@@ -218,6 +222,67 @@ mem_used_pct() { # <mem bytes>
   elif [[ -r /proc/meminfo ]]; then
     awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { if (t > 0 && a > 0) printf "%.0f", (t - a) * 100 / t }' /proc/meminfo
   fi
+}
+
+# One line, no tab or newline in the reason.
+sandbox_clean() { tr '\t\r\n' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-300; }
+
+# OS sandbox for a Claude Bash tool. sandbox<TAB>ok, or sandbox<TAB>no<TAB><reason>.
+# macOS: sandbox-exec exists and a Seatbelt profile can deny a write. Linux: bwrap and socat
+# exist and `bwrap --ro-bind / / true` runs. An AppArmor user-namespace refusal names the fix.
+sandbox_probe() {
+  local os err rc reason se bw so packaged
+  os="${CR_SANDBOX_OS:-$(uname -s 2>/dev/null || echo -)}"
+  err="$(mktemp 2>/dev/null || printf '/tmp/cr-sandbox.%s' "$$")"
+  : >"$err" || true
+  case "$os" in
+    Darwin)
+      se="${CR_SANDBOX_EXEC:-/usr/bin/sandbox-exec}"
+      if [[ ! -x "$se" ]]; then
+        kv sandbox no "sandbox-exec is missing"
+      else
+        rc=0
+        bounded 10 "$se" -p '(version 1) (allow default) (deny file-write* (subpath "/etc"))' /bin/echo ok >"$err" 2>&1 || rc=$?
+        if [[ $rc -eq 0 ]] && grep -qx 'ok' "$err"; then
+          kv sandbox ok
+        else
+          reason="$(sandbox_clean <"$err")"
+          [[ -n "$reason" ]] || reason="sandbox-exec smoke test failed"
+          kv sandbox no "$reason"
+        fi
+      fi
+      ;;
+    Linux)
+      if [[ -n "${CR_BWRAP:-}" ]]; then bw="$CR_BWRAP"; else bw="$(command -v bwrap 2>/dev/null || true)"; fi
+      if [[ -n "${CR_SOCAT:-}" ]]; then so="$CR_SOCAT"; else so="$(command -v socat 2>/dev/null || true)"; fi
+      if [[ -z "$bw" || ! -x "$bw" ]]; then
+        kv sandbox no "bwrap is missing"
+      elif [[ -z "$so" || ! -x "$so" ]]; then
+        kv sandbox no "socat is missing"
+      else
+        rc=0
+        bounded 10 "$bw" --ro-bind / / true >"$err" 2>&1 || rc=$?
+        if [[ $rc -eq 0 ]]; then
+          kv sandbox ok
+        else
+          if grep -qiE 'apparmor|permission denied|userns|user namespace|Operation not permitted' "$err"; then
+            packaged="${CR_BWRAP_PACKAGED:-/usr/bin/bwrap}"
+            if [[ "$bw" == "$packaged" ]]; then
+              reason="bubblewrap cannot create a user namespace (Ubuntu 24.04 AppArmor). Write 'profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, include if exists <local/bwrap> }' to /etc/apparmor.d/bwrap, then systemctl reload apparmor"
+            else
+              reason="bubblewrap cannot create a user namespace. bwrap is not /usr/bin/bwrap; set sysctl kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile for this binary"
+            fi
+          else
+            reason="$(sandbox_clean <"$err")"
+            [[ -n "$reason" ]] || reason="bwrap --ro-bind / / true failed"
+          fi
+          kv sandbox no "$reason"
+        fi
+      fi
+      ;;
+    *) kv sandbox no "no OS sandbox probe for ${os}" ;;
+  esac
+  rm -f "$err"
 }
 
 # The whole probe is one function, read in full before any of it runs: under `bash -s` the
@@ -450,9 +515,16 @@ probe_main() {
     kv checkouts -
   fi
 
+  sandbox_probe
+
   cpu="" secs=""; IFS=' ' read -r cpu secs <&9 || true; exec 9<&-
   kv cpu_use "$(num_or_dash "$cpu")" "$(num_or_dash "$secs")"
 }
 
-probe_main </dev/null
-exit 0
+# Sourced with NODEPROBE_LIB=1 so a caller can run sandbox_probe without the rest of the probe,
+# and without this file's functions replacing the caller's. The probe itself is never sourced
+# into chartroom: it would override kv, have and canon, and it sets -u.
+if [[ -z "${NODEPROBE_LIB:-}" ]]; then
+  probe_main </dev/null
+  exit 0
+fi
