@@ -694,6 +694,12 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
     echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
   fi
+  # A Bash card the policy cannot fully read, confined to the task's worktree, task folder and
+  # scratchpad with nothing outward or destructive in it, read or unread: the second mate's to
+  # judge (lib/permit.jq's second_mate_may_judge holds the whole rule).
+  if [[ "$tool" == Bash ]] && jq -e '.may_judge.ok == true' >/dev/null 2>&1 <<<"$v"; then
+    return 1
+  fi
   # Any match of secrets, money, controls, sudo or remote machine anywhere on the line is always forbidden.
   bad="$(jq -r '
     [.classes[]? | select((.class | IN("secrets", "money", "controls"))

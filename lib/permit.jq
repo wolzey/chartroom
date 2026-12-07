@@ -2408,31 +2408,209 @@ def sm_safe_seg:
   elif (.head | IN(sm_safe_ro_util_heads[])) then true
   elif (.head | IN(sm_safe_dev_heads[])) then (publish_kind == null)
   else false end;
-def second_mate_unreadable($cmd; $segs; $tw; $R):
+# Every reason the second mate's fence finds a Bash line unreadable, in this order, as {key, why}:
+# [] when it reads the whole line. (second_mate_unreadable is the first; second_mate_may_judge
+# tells the reasons apart.)
+def second_mate_unreadable_all($cmd; $segs; $tw; $R):
   work_roots($R) as $wr
-  | if ($segs | any(.unread == true)) then
-      "command line could not be reliably parsed by the policy"
-    elif ($cmd | test("`|\\$\\(|<\\(|>\\(|<<|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")) then
-      "command uses shell substitution, heredoc or unreadable quoting"
-    elif ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate|stdbuf|noglob|nocorrect)[[:space:]]+-")) then
-      "command passes flags to a shell wrapper"
-    elif ($segs | any(.xargs or (.head | IN(shells[], "eval", "source", ".")))) then
-      "command invokes a shell, eval, source or xargs that the policy cannot read"
-    elif ($segs | any((.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
-                      and ((.args | any(inline_code_flag)) or (.args | length) == 0))) then
-      "command runs inline interpreter code that the policy cannot read"
-    elif ($segs | any(.head == "git" and ((.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
-                                          or (.env | any(test("^GIT_")))))) then
-      "command overrides git config, alias or environment (GIT_*)"
-    elif ($segs | any((.env | any(test(exec_env_var)))
-                      or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
-                          and (.args | any(test(exec_env_var)))))) then
-      "command overrides execution-altering environment variables"
-    elif ($tw.exec_paths | any(under_any($wr) | not)) then
-      "command invokes a script or binary outside the task's work roots"
-    elif ($tw.outside_exec == true) then
-      "command runs outside the task's work roots"
-    else null end;
+  | [ (if ($segs | any(.unread == true)) then
+         {key: "unparsed", why: "command line could not be reliably parsed by the policy"} else empty end),
+      (if ($cmd | test("`|\\$\\(|<\\(|>\\(|<<|\\$'|\\\\[\"']|\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")) then
+         {key: "substitution", why: "command uses shell substitution, heredoc or unreadable quoting"} else empty end),
+      (if ($cmd | test("(^|[[:space:];&|(])(env|sudo|doas|exec|command|builtin|nohup|nice|time|timeout|gtimeout|setsid|caffeinate|stdbuf|noglob|nocorrect)[[:space:]]+-")) then
+         {key: "wrapper-flags", why: "command passes flags to a shell wrapper"} else empty end),
+      (if ($segs | any(.xargs or (.head | IN(shells[], "eval", "source", ".")))) then
+         {key: "shell", why: "command invokes a shell, eval, source or xargs that the policy cannot read"} else empty end),
+      (if ($segs | any((.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
+                       and ((.args | any(inline_code_flag)) or (.args | length) == 0))) then
+         {key: "inline-code", why: "command runs inline interpreter code that the policy cannot read"} else empty end),
+      (if ($segs | any(.head == "git" and ((.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
+                                           or (.env | any(test("^GIT_")))))) then
+         {key: "git-override", why: "command overrides git config, alias or environment (GIT_*)"} else empty end),
+      (if ($segs | any((.env | any(test(exec_env_var)))
+                       or ((.head | IN("export", "declare", "typeset", "local", "readonly", "unset"))
+                           and (.args | any(test(exec_env_var)))))) then
+         {key: "exec-env", why: "command overrides execution-altering environment variables"} else empty end),
+      (if ($tw.exec_paths | any(under_any($wr) | not)) then
+         {key: "outside-script", why: "command invokes a script or binary outside the task's work roots"} else empty end),
+      (if ($tw.outside_exec == true) then
+         {key: "outside-cwd", why: "command runs outside the task's work roots"} else empty end) ];
+def second_mate_unreadable($cmd; $segs; $tw; $R): first(second_mate_unreadable_all($cmd; $segs; $tw; $R)[] | .why) // null;
+
+# ---------------------------------------------------------------- the second mate's unreadable cards
+# (Only the second mate's fence asks for these, through inspect_classes: no verdict reads them.)
+
+# The directories a plain read may reach outside the task's roots.
+def sm_system_roots: ["/usr", "/bin", "/sbin", "/etc", "/private/etc", "/opt", "/System", "/Library", "/Applications", "/dev", "/proc", "/sys", "/nix"];
+# Where a path of bash_tracked_writes stands: {s: "known", p} for one it resolved, or for the
+# directory an absolute one names before its variable (/tmp/s/$f: /tmp/s); {s: "unknown"} for one
+# relative to a directory the line lost, or with no directory before its variable ($D/x, /$D);
+# {s: "outside"} for ~user (another user's home), or a .. past the variable, which can climb out of
+# that directory.
+def sm_place:
+  if startswith("/__unresolved__/") then
+    .[16:] as $x
+    | if ($x | startswith("~")) then {s: "outside", p: $x}
+      elif ($x | startswith("/")) then
+        ($x | sub("[$`][\\s\\S]*$"; "")) as $head
+        | ($head | sub("/[^/]*$"; "")) as $d
+        | if ($x[($head | length):] | test("(^|/)\\.\\.(/|$)")) then {s: "outside", p: $x}
+          elif $d == "" then {s: "unknown"}
+          else {s: "known", p: ($d | normpath)} end
+      else {s: "unknown"} end
+  else {s: "known", p: .} end;
+# A path the line cannot place that names, by its own words, one of chartroom's records or a
+# worker's controls, where the line could be in chartroom's home or a task folder: the home's
+# (permits, tasks, worktrees, second-mate, rulings.log, config, commander.md, AGENTS.md, ...), a
+# task's (meta.json, claude-settings.json, launch.sh, events.log, grants.json, report.md, ...) or a
+# worktree's (.claude, .mcp.json, .git, .agents, .gemini).
+def sm_record_name:
+  test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research)(/|$)"; "i")
+  or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
+  or test("(^|/)\\.(claude|agents|gemini|git)(/|$)"; "i");
+# An interpreter's code on the line itself: a heredoc's body, or the string after -c or -e.
+def sm_code_on_line:
+  ((.args | any(startswith("<<"))) or (.args | any(IN("-c", "-e", "-E", "--eval", "-p", "--print", "-pe", "-ne", "-lne", "-le"))))
+  and (.args | any(IN("-r", "--require")) | not);
+# One command of a line the second mate may judge, by its kind alone (where its paths lead is
+# second_mate_may_judge's to check): inline code on the line; a command or verb the reader could not
+# read, unless it is a program whose verb decides whether it pushes or publishes (git, gh, a package
+# manager, an infra CLI); a cd, pushd or popd (where it leads is checked apart); otherwise one the
+# local rule passes, run in the worktree with every path, redirect, unresolved word ($X, $(...)) and
+# script it names taken as a place inside it.
+def sm_seg_ok($q; $R):
+  ((if ($R.worktree // "") != "" then $R.worktree else $R.task_dir end) // "") as $base
+  | ($base + "/__second_mate__") as $ph
+  # (a word as path_args reads it: a path, an --opt=<path> value, or an option-glued -C/dir)
+  | def placed:
+      def pathy: . != "" and (test("[[:space:]]") | not) and (startswith("-") | not) and (test("://") | not)
+                 and (test("^[A-Za-z0-9.+_-]+@[A-Za-z0-9.-]+:") | not)
+                 and (startswith("/") or startswith("~") or startswith("./") or startswith("../") or . == ".." or test("/"));
+      if test("[$`]") then (if test("^--?[A-Za-z0-9_-]+=") then sub("=[\\s\\S]*$"; "=") + $ph else $ph end)
+      elif test("^--?[A-Za-z0-9_-]+=") then (capture("^(?<o>--?[A-Za-z0-9_-]+=)(?<v>[\\s\\S]*)$") | .o + (if (.v | pathy) then $ph else .v end))
+      elif test("^-[A-Za-z](/|~|\\.\\.?(/|$))") then .[0:2] + $ph
+      elif pathy then $ph
+      else . end;
+    if (.head | IN("cd", "pushd", "popd")) and .unread != true then true
+    elif .unread == true then
+      (.head | IN(infra_heads[], "git", "gh", "glab", "hub", "npm", "pnpm", "yarn", "bun", "npx", "bunx", "pnpx", "cargo", "gem", "twine",
+                  "poetry", "mvn", "gradle", "dotnet", "make", "just", "rake", "bundle")) | not
+    elif (.head | test("^(python[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl|php|lua|osascript|Rscript)$"))
+         and ((.args | any(inline_code_flag)) or (.args | length) == 0) then sm_code_on_line
+    elif $base == "" then false
+    else
+      (.args |= map(placed) | .redirs |= map($ph) | .ins |= map($ph)
+       | if (.path | test("/")) and (.path | startswith("@") | not) then .path = $ph + "/" + .head else . end) as $s
+      | $q | ._bash = {segs: [$s], steps: ["start"]} | bash_local($R + {cwd: $base})
+    end;
+# A word, read with its quotes and backslashes taken out, for an outward or destructive act: a push,
+# publish, deploy or delete; an HTTP write (a method, or a data or upload flag); a gh write; another
+# machine.
+def sm_outward_text:
+  gsub("[\"'\\\\]"; "")
+  | test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
+    or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
+    or test("(^|[[:space:]])(-X|--request|--method)[[:space:]=]*(post|put|patch|delete)"; "i")
+    or test("(^|[[:space:]])--(data|data-[a-z]+|form|form-string|upload-file|post-data|post-file|body-data|body-file)([=[:space:]]|$)")
+    or test("(^|[^A-Za-z0-9])gh[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)")
+    or test("(^|[^A-Za-z0-9])gh[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)");
+# Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
+def sm_encoded_text:
+  test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
+# The first delete or move whose target the line cannot place (rm, rmdir, mv, unlink or shred given a
+# $X or $(...) it does not resolve, or a relative path once its directory is lost), or git cleaning,
+# resetting or checking out where its directory is lost; null when there is none.
+def sm_unplaced_delete($segs; $tw; $R):
+  reduce $segs[] as $s ({v: init_vars($R), bad: null};
+    if .bad != null then .
+    else
+      reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
+      | .v as $vars
+      | if ($s.head | IN("rm", "rmdir", "mv", "unlink", "shred")) then
+          ([$s.args[] | select(startswith("-") | not) | expand_vars($vars)
+            | select(test("[$`]") or ($tw.unresolved_cwd and ((startswith("/") or startswith("~")) | not)))] | first) as $t
+          | if $t != null then .bad = "\($s.head) \($t)" else . end
+        elif $s.head == "git" and $tw.unresolved_cwd and (($s | git_sub | .sub) | IN("clean", "reset", "restore", "checkout", "switch", "stash", "rm", "mv")) then
+          .bad = "git \($s | git_sub | .sub)"
+        else . end
+    end)
+  | .bad;
+# The second mate may judge a Bash card the policy cannot fully read, approving it or handing it to
+# the XO as it judges any card (the commander's ruling of 2026-12-06), when the line stays in the
+# task's own places and nothing outward or destructive can be in it, read or unread:
+#   - it is unreadable only by a $(...), `...`, heredoc or odd quoting, a command or verb the reader
+#     could not read, inline code whose text is on the line, or a cd, variable or path it cannot
+#     resolve: never by a shell, source, eval or xargs (their script is not on the line), a
+#     wrapper's flags, git's config, alias or GIT_* overrides, or a variable that changes how
+#     programs run;
+#   - its classes are only the "elsewhere" ones that come of that (a command line or value the
+#     policy cannot read, a write outside the worktree), and no command runs behind a wrapper;
+#   - each command it reads passes sm_seg_ok (the local rule, or inline code on the line);
+#   - the whole line names no push, publish, deploy or delete, HTTP write, gh write or other
+#     machine (sm_outward_text), and holds no escaped or decoded text, so none can hide in what
+#     the policy cannot read;
+#   - every path it can place (sm_place) is inside the worktree, the task folder or the scratchpad
+#     (the temp roots), or for a plain read a system directory; nothing in chartroom's home outside
+#     the task's own folder and worktree; a cd or a script it runs inside the roots; once a write
+#     target is one it cannot place, every path it can place inside the roots; and no delete or
+#     move of a path it cannot place (sm_unplaced_delete). A path it cannot place does not by
+#     itself stop the card: that is the point.
+# {ok: true, why} when the second mate may judge it; {ok: false, why} when the usual fence decides.
+def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
+  def no($w): {ok: false, why: $w};
+  second_mate_unreadable_all($cmd; $segs; $tw; $R) as $ur
+  | ([$R.worktree, $R.task_dir] + tmp_roots | map(select(. != null and . != ""))) as $roots
+  | cr_home($R) as $home
+  | (($tw.non_ro_paths + $tw.wpaths) | unique) as $w
+  | ($tw.cd_dirs // []) as $c
+  | ($tw.exec_paths // []) as $e
+  # (the files it reads with <, where the line can place them)
+  | [$segs[] | (.ins // [])[] | select(test("[$`]") | not)
+     | if startswith("/") or startswith("~") then resolve("/"; $R.user_home)
+       elif $tw.unresolved_cwd then empty
+       else . as $i | ([$R.cwd] + $c)[] | select(. != null and . != "") as $d | $i | resolve($d; $R.user_home) end] as $ins
+  | (($tw.all_paths + $w + $c + $e + $ins) | unique) as $a
+  | ($a - $w - $c - $e) as $r
+  | (($ur | length) > 0 or $tw.unresolved_cwd or ($a | any(startswith("/__unresolved__/")))
+     or ($m | any(.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read"))))) as $unread
+  | ([$ur[] | select(.key | IN("wrapper-flags", "shell", "git-override", "exec-env"))] | first) as $bad_reason
+  | ([$m[] | select((.class == "elsewhere" and (.kind | IN("a command line the policy cannot read", "a value the policy cannot read",
+                                                               "a file outside the worktree", "a write outside the worktree"))) | not)] | first) as $bad_class
+  | ([$segs[] | .wrappers[]?] | first) as $wrapped
+  | ([$segs[] | select(sm_seg_ok($q; $R) | not)] | first) as $bad_seg
+  | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
+  | ([$a[] | sm_place | select(.s == "known") | .p
+      | select($home != "" and under($home) and ((under($R.worktree // "") or under($R.task_dir // "")) | not))] | first) as $in_home
+  | ([$c[] | select(under_any($roots) | not)] | first) as $bad_cd
+  | ([$e[] | sm_place | if .s == "known" then (.p | select(under_any($roots) | not)) else "a script the policy cannot place" end] | first) as $bad_exec
+  | ([$w[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots) | not)] | first) as $bad_write
+  | ($w | any(sm_place | .s != "known")) as $unplaced_write
+  | ([$a[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots) | not)] | first) as $beyond
+  | ([$r[] | sm_place | select(.s == "known") | .p | select(under_any($roots + dev_roots + sm_system_roots) | not)] | first) as $bad_read
+  | sm_unplaced_delete($segs; $tw; $R) as $bad_delete
+  # (what a path it cannot place, or a cd it cannot follow, names by its own words from its first
+  # unresolved word on: /tmp/s/$f/meta.json names $f/meta.json, $D/x and a relative path all of it)
+  | ([($a[] | select(startswith("/__unresolved__/")) | .[16:]),
+      ($segs[] | select(.head | IN("cd", "pushd")) | .args[] | select(test("[$`]")))]
+     | map(if startswith("/") then (sub("[$`][\\s\\S]*$"; "") | sub("/[^/]*$"; "") | length) as $n | .[$n:] else . end
+           | select(sm_record_name)) | first) as $record
+  | if ($unread | not) then no("the policy reads the whole line")
+    elif $bad_reason != null then no($bad_reason.why)
+    elif $bad_class != null then no("commander:\($bad_class.class) (\($bad_class.kind))")
+    elif $wrapped != null then no("runs a command behind the precommand wrapper '\($wrapped)'")
+    elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
+    elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
+    elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work")
+    elif $outside != null then no("names \($outside), a place the policy can only tell is outside the task's roots")
+    elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
+    elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records or a worker's controls")
+    elif $bad_cd != null then no("moves into \($bad_cd), outside the task's worktree, task folder and scratchpad")
+    elif $bad_exec != null then no("runs \($bad_exec), outside the task's worktree, task folder and scratchpad")
+    elif $bad_write != null then no("writes \($bad_write), outside the task's worktree, task folder and scratchpad")
+    elif $unplaced_write and $beyond != null then no("writes a target the policy cannot place on a line that also names \($beyond), outside the task's roots")
+    elif $bad_read != null then no("reads \($bad_read), outside the task's roots and the system's directories")
+    elif $bad_delete != null then no("deletes or moves what the policy cannot place (\($bad_delete))")
+    else {ok: true, why: "unreadable, but confined to the task's worktree, task folder and scratchpad, with nothing outward or destructive in it"} end;
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
   | if ($mt.tool // null) != null and $mt.tool != $tool then null
@@ -2724,6 +2902,7 @@ def decide:
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
       | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true and $tool == "Bash" then . + {may_judge: second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R)} else . end
     end;
 
 # The guards a Bash line meets by its text alone, for a line the policy failed to read: its
