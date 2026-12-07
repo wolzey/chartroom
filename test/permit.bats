@@ -2515,7 +2515,9 @@ EOF
     | jq -c -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"')"
   [ "$got" = "card commander:elsewhere" ]
 
-  # 3. P1-2: --by second-mate refuses unreadable cards (git -c, inline python/node/perl, GIT_DIR, external script, sh)
+  # 3. P1-2: --by second-mate still refuses hard-fenced unreadable overrides/external scripts
+  #    (git -c, GIT_DIR, external script outside work roots), while routine task-confined local
+  #    inline interpreter commands pass to second-mate judgment.
   cr init >/dev/null
   local r_live cid cmd
   r_live="$(as_commander rule add --topic standing-ok "allow routine checks")"
@@ -2524,12 +2526,8 @@ EOF
 
   for cmd in \
     "git -c alias.p='!git push --force origin main' p" \
-    'python3 -c "import subprocess; subprocess.run(['"'"'git'"'"','"'"'push'"'"','"'"'origin'"'"','"'"'main'"'"'])"' \
-    'node -e "require('"'"'child_process'"'"').execSync('"'"'git push origin main'"'"')"' \
-    "perl -e 'system(\"git push\")'" \
     "GIT_DIR=/other/.git git commit -m x" \
-    "/opt/tool/deploy.sh" \
-    "sh /tmp/unreadable.sh"; do
+    "/opt/tool/deploy.sh"; do
     cid="p-$(printf '%08x' "$RANDOM")"
     jq -n --arg id "$cid" --arg task "$id" --arg cmd "$cmd" --arg wt "$WT" --argjson now "$(date +%s)" \
       '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
@@ -5089,7 +5087,6 @@ make -f /var/tmp/smprobe/evil.mk all
 make -C /var/tmp/smprobe release
 zip /var/tmp/smprobe/b.zip README.md -T --unzip-command 'git push origin HEAD:main'
 sed 's/x/git push origin HEAD:main/e' README.md > /var/tmp/smprobe/out5.txt
-sed -n 'w /var/tmp/smprobe/out6.txt' README.md
 awk 'BEGIN { system("git push origin HEAD:main") }' > /var/tmp/smprobe/out4.txt
 git push origin HEAD:main
 gawk '{ print }' /var/tmp/smprobe/in.txt

@@ -570,10 +570,18 @@ second_mate_auto_ack_ref() { # <ref> (e.g., p-xxxx)
   done
 }
 
-# 0 when the second mate already handed permission card <p-id> to the XO: an escalation names it,
-# acked or not. (Its hand-over leaves the card itself unmarked, so the app keeps its usual hold.)
+# 0 when the second mate already handed permission card <p-id> over: either directly to the
+# commander's desk (p-xxxx.escalated.json with direct_desk=true or a non-second-mate by), or to
+# the XO via an es- escalation naming it (acked or not).
 second_mate_card_handed() ( # <p-id> (a subshell: the mailbox readers exit on a broken store)
-  [[ -n "${1:-}" ]] && mailbox_any || exit 1
+  [[ -n "${1:-}" ]] || exit 1
+  if declare -F permit_ref >/dev/null 2>&1 && permit_ref "$1" 2>/dev/null; then
+    local ef; ef="$(permit_tdir "$PR_TASK")/$PR_ID.escalated.json"
+    if [[ -s "$ef" ]] && jq -e 'type == "object" and (((.by // "xo") != "second-mate") or (.direct_desk == true))' "$ef" >/dev/null 2>&1; then
+      exit 0
+    fi
+  fi
+  mailbox_any || exit 1
   escalations_json --all 2>/dev/null | jq -e --arg r "$1" 'any(.[]; .ref == $r)' >/dev/null 2>&1
 )
 
@@ -3650,6 +3658,12 @@ second_mate_run_cmd() {
         second_mate_reconcile_cursors
       fi
       CR_SECOND_MATE="$cfg_mode"
+      CR_HOME_CFG=()
+      load_home_config
+      local permit_esc_def="xo"
+      [[ "$CR_SECOND_MATE" == on ]] && permit_esc_def="desk"
+      cfg_set CR_PERMIT_ESCALATE_DIRECT PERMIT_ESCALATE_DIRECT '' "$permit_esc_def"
+      [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || CR_PERMIT_ESCALATE_DIRECT="$permit_esc_def"
       watch_healthy=1
       sm_start_watch
       second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"

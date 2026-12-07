@@ -51,11 +51,12 @@ def artifact_held($f; $owner_card):
   elif $owner_card != null then ($owner_card.in_focus == false)
   else ({project: (.project // null), title: (.title // "")} | focus_item($f) | not) end;
 
-# The XO handed this card to the commander (`chartroom permit escalate`). A missing `by` counts as
-# the XO, the same way the pusher reads it. The second mate hands a card to the XO. A boolean
-# `escalated` is not a hand-over.
+# A card handed directly to the commander (`chartroom permit escalate` by the XO, or by the
+# second mate with direct_desk=true). A missing `by` counts as the XO, the same way the pusher
+# reads it. A legacy second-mate record without direct_desk, or a boolean `escalated`, is not a
+# hand-over.
 def permit_xo_handover:
-  (.escalated | type) == "object" and ((.escalated.by // "xo") != "second-mate");
+  (.escalated | type) == "object" and (((.escalated.by // "xo") != "second-mate") or (.escalated.direct_desk == true));
 
 # An open card is past the hold the pusher uses: its age has reached the hold, or it is blocking
 # and the clock has no more than the hold left. No created time fails open onto the desk. `$now`

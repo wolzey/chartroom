@@ -102,7 +102,7 @@ function PermitBody({ it, note, setNote, noteRef, busy, onAct, toast, onDoneArti
     <p class="perm-lead">${M.permitLead(it)}</p>
     <p class="muted perm-why">Asked because ${M.permitReason(it)}${it.project ? html`<span class="perm-repo"> · in <b>${it.project}</b></span>` : null}
       <span class="perm-left"> · <${Clock} it=${it} /></span></p>
-    ${it.escalated ? html`<p class="perm-xo"><b>The XO left this one to you.</b>${it.escalated.note ? " " + it.escalated.note : ""}</p>` : null}
+    ${it.escalated ? html`<p class="perm-xo"><b>${it.escalated.by === "second-mate" ? "The second mate" : "The XO"} left this one to you.</b>${it.escalated.note ? " " + it.escalated.note : ""}</p>` : null}
     ${!it.blocking && it.reason_denied ? html`<p class="faint perm-note">Auto mode refused it first (${it.reason_denied.replace(/^\[|\]$/g, "")}).</p>` : null}
     <div class=${"perm-call" + (showCmd ? " open" : "")}>
       <code class="perm-line" title=${fl.line}>${fl.line}</code>

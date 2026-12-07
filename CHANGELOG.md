@@ -6,6 +6,13 @@ are stable from 0.1.0.
 
 ## [Unreleased]
 
+### Changed
+- **Direct-to-desk permission escalation and second-mate local judgment:**
+  - Added `CHARTROOM_PERMIT_ESCALATE_DIRECT` (`desk|xo`, defaulting to `desk` when `CHARTROOM_SECOND_MATE=on`, else `xo`). In `desk` mode, `chartroom permit escalate --by second-mate` writes `p-xxxx.escalated.json` with `direct_desk: true` and skips emitting `[second-mate es-xxxx] ... (permit)` wakes to the main session while keeping `guard:self-answer` tampering as a `--breaking` alert to both the desk and the main session, and keeping open cards passively visible in `chartroom status` and `chartroom permit ls`.
+  - Updated `lib/route.jq`, `lib/app/snapshot.jq`, `lib/lanes.jq`, `lib/app/server.py`, and `app/src/needs.js` so permission cards with `escalated.direct_desk == true` surface immediately on the App Desk (`Needs me`) and trigger Web Push without the 120 s hold (while legacy second-mate escalation records without `direct_desk` still keep the hold).
+  - Updated `permit_card()` and `permit_second_mate_forbidden()` to pass the card's actual `scratchpad_dir` into policy evaluation and allow routine task-confined `commander:elsewhere` / `commander:unlisted` local commands (such as `sed -i`, `awk`, `git commit`/`rebase`, `pnpm`, `grep`, `cat <<EOF`, `python3` in the worktree/scratchpad, and loopback `nc -z localhost`) to reach second-mate judgment instead of fast-escalating, while keeping hard fast-escalation for `guard:*`, `commander:secrets`, `commander:money`, `commander:controls`, `commander:production`, `commander:flags`, `commander:outward`, cloud/cluster/infra CLIs, non-local network clients, unknown programs/tools, precommand wrappers, explicit write targets outside the task's work roots, protected write locations, and access inside `$CR_HOME` outside the task's own work roots.
+  - Updated `templates/second-mate-prompt.md` and `docs/second-mate.md` with clear guidance for judging routine local commands and direct-to-desk escalation routing.
+
 ### Fixed
 - **Second mate Stage 2 follow-ups and flap mitigation:**
   - Retry-card answers (`permit_tell_worker`) now reach busy workers without `--if-unchanged` preemption once `permit_write_once` wins, escalate to the XO if steer delivery fails, and routine policy-allowed calls no longer falsely abort normal `--if-unchanged` steers.
