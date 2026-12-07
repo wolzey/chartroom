@@ -2255,7 +2255,8 @@ cmd_watch() {
   # the logs and task records that changed since the last scan started (a changed record, such
   # as a dispatch or a close, brings the full round forward), the stream's lines and the relay
   # mailbox.
-  local full=1 next=0 due wait r covered=0 verify=0 vnext=0 hc_open=${#hc_ids[@]} cur last_cur=$'\x01' SM_FALLBACK_SCAN=0
+  local full=1 next=0 due wait r covered=0 verify=0 vnext=0 hc_open=${#hc_ids[@]} cur last_cur=$'\x01' SM_FALLBACK_SCAN=0 sm_last_tick_ms=0 sm_tick_ivl_ms=5000
+  (( WATCH_IVL_MS < sm_tick_ivl_ms )) && sm_tick_ivl_ms=$WATCH_IVL_MS
   vnext=$((start + WATCH_SLOW_MS)) # the snapshot is fresh: the first check comes a slow interval on
   while true; do
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
@@ -2408,6 +2409,12 @@ cmd_watch() {
       fi
     fi
     clock_ms
+    if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]]; then
+      if (( sm_last_tick_ms == 0 || NOW_MS - sm_last_tick_ms >= sm_tick_ivl_ms )); then
+        printf '[@tick:%s]\n' "$((NOW_MS / 1000))"
+        sm_last_tick_ms=$NOW_MS
+      fi
+    fi
     if [[ $once -eq 1 ]]; then
       [[ $WOKE -eq 1 ]] && exit 0
       if (( timeout > 0 && NOW_MS - start >= timeout * 1000 )); then echo "chartroom: watch timed out after ${timeout}s with no wakes" >&2; exit 124; fi
@@ -2415,6 +2422,7 @@ cmd_watch() {
     # Wait for a ring until the next round is due: the full one, or the light one.
     due=$next; (( due <= NOW_MS + WATCH_IVL_MS )) || due=$((NOW_MS + WATCH_IVL_MS))
     if [[ "$WATCH_ROLE" == first-mate ]] && (( due > NOW_MS + 30000 )); then due=$((NOW_MS + 30000)); fi
+    if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]] && (( due > NOW_MS + 10000 )); then due=$((NOW_MS + 10000)); fi
     wait=$((due - NOW_MS))
     if [[ $once -eq 1 ]] && (( timeout > 0 && start + timeout * 1000 - NOW_MS < wait )); then wait=$((start + timeout * 1000 - NOW_MS)); fi
     if (( wait > 0 )); then

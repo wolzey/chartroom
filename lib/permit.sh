@@ -642,13 +642,15 @@ permit_require_live_ruling() { # <r-id>
 # Mechanical fence for --by second-mate: re-evaluates the card's actual call through
 # lib/permit.jq (with inspect_classes=true) so EVERY matched class across the entire command line is
 # checked, never just the card's headline rule. Allows answering when chartroom's policy positively
-# allows the call (local:*, grant:prod-read, or the cited ruling's own permit rule) OR when the
-# call falls in commander:unlisted or commander:elsewhere (safe outside-worktree reads/writes) with
-# no forbidden class anywhere on the line, so a live standing ruling can cover it by judgment
-# (plan Decision 2). Every other class (guard:*, secrets, money, controls, outward, production and
-# flags writes, sudo/remote hosts, unsafe write targets, unreadable lines/scripts, precommand
-# wrappers) is forbidden. Prints the refusal reason and returns 0 when forbidden; returns 1 when
-# eligible.
+# allows the call (local:* or the cited ruling's own structured permit rule) OR when the call falls
+# in commander:unlisted or commander:elsewhere (safe outside-worktree reads/writes) with no
+# forbidden class anywhere on the line, so a live standing ruling can cover it by judgment
+# (ruling r-9f49, 2026-12-03, superseding earlier plan text on prod-read: production — including
+# production reads — stays fenced and goes to the XO). Every other class (guard:*, secrets, money,
+# controls, outward, non-local HTTP calls, production and flags, sudo/remote hosts, unsafe write
+# targets including shell rc/profile files, ~/.gitconfig, outside .git/hooks or .git/config, ~/bin
+# and PATH dirs, unreadable lines/scripts, precommand wrappers) is forbidden. Prints the refusal
+# reason and returns 0 when forbidden; returns 1 when eligible.
 permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   local id="$1" card="$2" ruling="${3:-}" card_rule wt="" branch="" base="" project="" kind="" review_of="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
   card_rule="$(jq -r '.rule // ""' <<<"$card")"
@@ -695,27 +697,40 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
   fi
+  # Any network call (curl/wget/http/xh/httpie) to a non-local host counts as outward for second-mate.
+  local nl_http
+  nl_http="$(jq -r '[.non_local_http[]?] | first // empty' <<<"$v")"
+  if [[ -n "$nl_http" ]]; then
+    echo "commander:outward (network call via $nl_http to a non-local host) requires the commander; escalate instead"; return 0
+  fi
   # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
-  # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets dirs.
+  # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
+  # shell rc/profile, global git/tool config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
   local bad_write
-  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" '
+  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg uh "$HOME" --arg path_env "${PATH:-}" '
     def under($r): $r != "" and (. == $r or startswith($r + "/"));
-    def unsafe_target($uh):
-      . == "" or . == "/" or ($uh != "" and . == $uh)
-      or test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)")
-      or test("^/(var|Users|home|private|private/var)$")
-      or test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))")
-      or test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)")
-      or ($uh != "" and under($uh + "/Library"));
-    ((.wpaths // []) + (.tool_write_paths // [])) as $wp
+    def path_dirs: ($path_env | split(":") | map(select(length > 1 and startswith("/")) | sub("/+$"; "")));
+    def unsafe_target($uh; $pds):
+      . as $p
+      | $p == "" or $p == "/" or ($uh != "" and $p == $uh)
+      or ($p | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"))
+      or ($p | test("^/(var|Users|home|private|private/var)$"))
+      or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"))
+      or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"))
+      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"))
+      or ($p | test("/\\.git/(hooks|config|info)(/|$)"))
+      or ($uh != "" and (($p | under($uh + "/Library")) or ($p | under($uh + "/bin")) or ($p | under($uh + "/.local/bin"))))
+      or ($pds | any(. as $d | $p | under($d)));
+    path_dirs as $pds
+    | ((.wpaths // []) + (.tool_write_paths // [])) as $wp
     | ((.non_ro_paths // []) + $wp) as $nrp
     | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
     | if ($ap | any(startswith("/__unresolved__/"))) then
         "path or write target after an unresolved cd or variable requires the commander; escalate instead"
       elif $home != "" and ($ap | any(under($home) and ((under($wt) or under($td)) | not))) then
         "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
-      elif ($nrp | any(((under($wt) or under($td)) | not) and unsafe_target($uh))) then
-        "write target in a protected system, agent-config, Library or secrets directory requires the commander; escalate instead"
+      elif ($nrp | any(((under($wt) or under($td)) | not) and unsafe_target($uh; $pds))) then
+        "write target in a protected system, shell/git config, PATH, agent-config, Library or secrets location requires the commander; escalate instead"
       else empty end' <<<"$v")"
   if [[ -n "$bad_write" ]]; then
     echo "$bad_write"; return 0
@@ -734,25 +749,25 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$wrapped" ]]; then
     echo "the call runs a command behind the precommand wrapper '$wrapped'; escalate instead"; return 0
   fi
-  # Eligibility check: re-evaluate the call as a permission prompt with only the read-only
-  # prod-read grant and the cited ruling's own permit rules. Eligible when:
-  #   1. chartroom's policy allows it as local work (local:*), a verified production read
-  #      (grant:prod-read), or under the cited ruling's own permit rule; OR
+  # Eligibility check: re-evaluate the call as a permission prompt with no implicit grants and
+  # only the cited ruling's own structured permit rules. Eligible when:
+  #   1. chartroom's policy allows it as local work (local:*) or under the cited ruling's own
+  #      structured permit rule; OR
   #   2. the call is commander:unlisted or commander:elsewhere (safe outside-worktree file/write)
   #      with no forbidden class (outward, production, flags, secrets, money, controls) anywhere on
-  #      the line, so a live standing ruling may cover it by judgment (plan Decision 2).
+  #      the line, so a live standing ruling may cover it by judgment (ruling r-9f49, 2026-12-03).
   local tproj="${project%/}" rr qa va vrule vverdict non_eligible
   tproj="${tproj##*/}"
   # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)
   rr="$(permit_ruling_rules_json 2>/dev/null | jq -c --arg r "$ruling" '[.[]? | select($r == "" or .ruling == $r)]' 2>/dev/null)" || rr='[]'
   [[ -n "$rr" ]] || rr='[]'
   qa="$(jq -c --argjson rr "$rr" --arg tkind "$kind" --argjson is_review "$([[ -n "$review_of" ]] && echo true || echo false)" --arg tproj "$tproj" '
-    .event = "permission" | .grants = ["prod-read"] | .always = [] | .pre = null | .ruling_rules = $rr
+    .event = "permission" | .grants = [] | .always = [] | .pre = null | .ruling_rules = $rr
     | .task_kind = $tkind | .is_review = $is_review | .task_project = $tproj | del(.inspect_classes)' <<<"$q")" || { echo "could not build policy query"; return 0; }
   va="$(permit_decide "$qa" 2>/dev/null)" || va='{}'
   vverdict="$(jq -r '.verdict // ""' <<<"$va" 2>/dev/null || true)"
   vrule="$(jq -r '.rule // ""' <<<"$va" 2>/dev/null || true)"
-  if [[ "$vverdict" == allow ]] && [[ "$vrule" == local:* || "$vrule" == grant:prod-read || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
+  if [[ "$vverdict" == allow ]] && [[ "$vrule" == local:* || ( -n "$ruling" && "$vrule" == "ruling:$ruling" ) || ( -z "$ruling" && "$vrule" == ruling:* ) ]]; then
     return 1
   fi
   non_eligible="$(jq -r '[.classes[]? | select(.class != "elsewhere")] | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
