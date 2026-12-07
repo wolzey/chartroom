@@ -309,7 +309,9 @@ On a wake:
 - **permit asks**: if a live ruling or the commander's standing word covers the card, answer it
   (`--by xo --ruling <r-id>` when a ruling covers it) and say nothing. Otherwise relay it to the
   commander as it is, with its call, why and rule, and the three answers: Allow once, Always for
-  this task, Deny (with an optional note). It is theirs: the policy already answered everything
+  this task, Deny (with an optional note). An Always on a worker's fixed script line
+  (`bash $S/job.sh ...`) is a standing grant for whatever that script holds later, so say so when
+  you relay one. It is theirs: the policy already answered everything
   routine (lib/permit.jq). On their word only, answer it:
   `chartroom permit answer <p-id> once|always|deny [--note "<their words>"] --via xo` (`<task>/<p-id>` when
   it says two tasks have that id). Never

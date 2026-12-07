@@ -232,23 +232,25 @@ are stable from 0.1.0.
     the worktree and scratchpad) never goes in the script: it runs on its own line, with its own
     card.
   - `chartroom watch` wakes with `[second-mate down]` only once the service has stayed stopped or
-    stale for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (new, 300; `0` is the old behaviour). Until
+    stale for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (new, 300; `0` takes a down at once, with no grace and no allowance for sleep, and leaves the rest of this list as it is). Until
     then the stream stays filtered, and a service back within that window picks up from its
     committed cursor, so a restart wakes no one. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
     filter at once.
   - A heartbeat gap the machine's sleep explains is not a down: the gap is dated from the
     machine's last wake (macOS `kern.waketime`, or a clock jump the watch saw across its own wait).
-  - `[second-mate back]` comes only after a down the XO was told of.
-  - The fall-back stream no longer replays what was delivered or settled. It never rewinds below
-    where the XO's full stream stood when it went filtered, so a task the second mate never handled
-    is not replayed from its first line. It also skips lines the filtered stream already printed
-    (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards the second mate
-    already handed the XO.
+  - `[second-mate back]` comes only after a down that cursor's XO was told of. Each cursor keeps
+    this, and the grace's start, on its own `@sm` line, so a client home's XO is told what it saw.
+  - The fall-back stream no longer replays what was settled. It skips lines the filtered stream
+    already printed (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards
+    the second mate already handed the XO.
   - A state wake (stall, lost worker, machine not heard from, prompt up, usage-limit stop, failed
     revive, waiting window run out) or a second-mate escalation of a state (`stuck`, `blocked`),
     matching the last one the XO was given for the same task, with no other wake for the task and
-    nothing new in its log since, is not given again; a held-back escalation is skipped and stays
+    nothing new in its log since, is not given again. Its words are compared exactly but for ISO
+    times, durations and ages, so a new prompt or a usage stop resetting at another hour is news; a
+    state the second mate logged from a probe (`note: probe:`) matches its note, and probe lines and
+    the second mate's own nudges and card answers are not news; a held-back escalation is skipped and stays
     open, never acked. Worker reports, turn ends, hc's own error wake, cards, escalations of a
     card, decision, review or verified done, breaking lines, the commander's words and relays are
     never held back; an agent's error the second mate escalates is `blocked`, and held back like
