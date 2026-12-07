@@ -96,14 +96,18 @@ if _sm_detect_worker_ancestor; then _SM_IN_WORKER=1; fi
 
 # Run <cmd...> double-forked outside this process tree, preserving stdout, stderr, and exit code.
 run_detached_cmd() {
-  local o="$BATS_TEST_TMPDIR/det.$$.$RANDOM" rc=1
+  local o="$BATS_TEST_TMPDIR/det.$$.$RANDOM" rc=1 fd
   mkfifo "$o.done"
-  ( ( set +e; "$@" >"$o.out" 2>"$o.err"; printf '%s\n' "$?" >"$o.rc"; : >"$o.done" ) 3>&- & )
-  cat "$o.done" >/dev/null
-  cat "$o.out"
-  cat "$o.err" >&2
-  rc="$(cat "$o.rc" 2>/dev/null || echo 1)"
-  [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+  exec {fd}<>"$o.done"
+  ( ( set +e; exec {fd}>&-; "$@" >"$o.out" 2>"$o.err"; printf '%s\n' "$?" >"$o.rc"; [[ -p "$o.done" ]] && printf 'done\n' >"$o.done" 2>/dev/null ) 3>&- & )
+  if ! read -r -t 60 -u "$fd" _; then
+    echo "run_detached_cmd timed out after 60s: $*" >&2
+  fi
+  exec {fd}>&-
+  cat "$o.out" 2>/dev/null || true
+  cat "$o.err" >&2 2>/dev/null || true
+  rc="$(cat "$o.rc" 2>/dev/null || echo 124)"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=124
   rm -f "$o.out" "$o.err" "$o.rc" "$o.done"
   return "$rc"
 }

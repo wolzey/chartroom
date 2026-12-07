@@ -806,6 +806,7 @@ def name_unread:
              | if test("^-[A-Za-z]*" + $o + "$") then ($a[$k + 1] // "") elif test("^-[A-Za-z]*" + $o + ".") then sub("^-[A-Za-z]*?" + $o; "") else empty end;
              ident | not)
      elif $h == "getopts" then ($a[1] // "x") | ident | not
+     elif $h == "set" then any($a[]; test("^-[^-]*k") or . == "keyword")
      else false end)
   or any((.env // [])[], $a[]; contains("${") and test("\\$\\{(![A-Za-z_][A-Za-z0-9_]*|\\([^)]*P[^)]*\\)[A-Za-z_][A-Za-z0-9_]*):{0,2}="));
 # A command that sets git's config by the environment for what runs after it: GIT_CONFIG_PARAMETERS,
@@ -3123,7 +3124,7 @@ def second_mate_unreadable($cmd; $segs; $tw; $R):
                           | ($a | any(test("^-[^-]*v.*\\$")))
                             or ([range(0; ($a | length) - 1) | select(($a[.] | test("^-[^-]*v$")) and ($a[. + 1] | contains("$")))] | length > 0)))
                       or (.head == "for" and ((.args[0] // "") | test(exec_env_var) or contains("$")))
-                      or (.head == "set" and (.args | any(test("^-[^-]*a") or . == "allexport"))))) then
+                      or (.head == "set" and (.args | any(test("^-[^-]*[ak]") or . == "allexport" or . == "keyword"))))) then
       "command overrides execution-altering environment variables"
     elif ($tw.exec_paths | any(under_any($wr) | not)) then
       "command invokes a script or binary outside the task's work roots"

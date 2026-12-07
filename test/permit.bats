@@ -27,13 +27,17 @@ card_id() { basename "$(card_file)" .json; }
 # The commander's answer, from a process outside this one's tree, as their own terminal is: a test
 # run by a chartroom worker would otherwise be (rightly) refused as that worker.
 as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$$.$RANDOM" rc=1
+  local o="$BATS_TEST_TMPDIR/commander.$$.$RANDOM" rc=1 fd
   mkfifo "$o.done"
-  ( ( set +e; "$CHARTROOM" "$@" >"$o.out" 2>&1; printf '%s\n' "$?" >"$o.rc"; : >"$o.done" ) 3>&- & )
-  cat "$o.done" >/dev/null
-  cat "$o.out"
-  rc="$(cat "$o.rc" 2>/dev/null || echo 1)"
-  [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+  exec {fd}<>"$o.done"
+  ( ( set +e; exec {fd}>&-; "$CHARTROOM" "$@" >"$o.out" 2>&1; printf '%s\n' "$?" >"$o.rc"; [[ -p "$o.done" ]] && printf 'done\n' >"$o.done" 2>/dev/null ) 3>&- & )
+  if ! read -r -t 60 -u "$fd" _; then
+    echo "as_commander timed out after 60s: $*" >&2
+  fi
+  exec {fd}>&-
+  cat "$o.out" 2>/dev/null || true
+  rc="$(cat "$o.rc" 2>/dev/null || echo 124)"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=124
   rm -f "$o.out" "$o.rc" "$o.done"
   return "$rc"
 }
@@ -5195,6 +5199,10 @@ EOF
     'set -ae; FOO=1; git diff' \
     'set -eao pipefail; printf -vGIT_EXTERNAL_DIFF /var/tmp/evil.sh; git diff' \
     'set -ae; for GIT_EXTERNAL_DIFF in /var/tmp/evil.sh; do git diff; done' \
+    'set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -ek; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -o keyword; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh' \
+    'set -k; git log -p GIT_PAGER=/var/tmp/evil.sh' \
     'printf -v PATH /var/tmp/evil; ls' \
     'printf -vPATH /var/tmp/evil; ls' \
     'printf -v $N /var/tmp/evil; ls' \
@@ -5230,6 +5238,11 @@ EOF
   cid="$(write_fu_card commander:unlisted Bash '{"command":"git diff"}')"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -eq 0 ]
+
+  # Worker-side policy also cards set -k and set -o keyword (cold review 4 P2-1).
+  [ "$(verdict pre-tool '[]' Bash '{"command":"set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
+  [ "$(verdict pre-tool '[]' Bash '{"command":"set -o keyword; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
+  [ "$(verdict permission '[]' Bash '{"command":"set -k; git diff GIT_EXTERNAL_DIFF=/var/tmp/evil.sh"}')" = "card commander:elsewhere" ]
 
   # Review-23 P3-3: ~/.bash_aliases (and ~/.zsh_aliases, ~/.shrc) are protected shell startup files.
   local rc_file
