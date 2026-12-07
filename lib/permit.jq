@@ -3231,7 +3231,9 @@ def sm_unplaced_names($segs):
       reduce ($vals | to_entries[]) as $e ([.];
         [.[] as $w | if ($w | test("\\$(\\{" + $e.key + "\\}|" + $e.key + "([^A-Za-z0-9_]|$))"))
                      then $w, ($e.value[] as $v | $w | gsub("\\$(\\{" + $e.key + "\\}|" + $e.key + "(?=[^A-Za-z0-9_]|$))"; $v))
-                     else $w end]) | .[];
+                     else $w end]
+        # (too many to read: an error, which refuses the widening rather than letting it through)
+        | if length > 200 then error("too many values to put in") else . end) | .[];
   reduce $segs[] as $s ({lost: false, chain: "", names: []};
     .names += [$s | words | select(test("[$`]")) | sm_unplaced_text]
     | if ($s.head | IN("cd", "pushd")) then
