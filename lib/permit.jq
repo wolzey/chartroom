@@ -3151,16 +3151,24 @@ def sm_place:
       else {s: "unknown"} end
   else {s: "known", p: .} end;
 # A path the line cannot place that names, by its own words, one of chartroom's records, a worker's
-# controls or a protected file, wherever the line may be: the home's (permits, tasks, worktrees,
-# second-mate, rulings.log, config, commander.md, AGENTS.md, .changed, .park-ref, .radar, ...), a task's (meta.json,
-# claude-settings.json, launch.sh, events.log, grants.json, report.md, ...), a worktree's (.claude,
-# .mcp.json, .git, .agents, .gemini), or a user's (a shell's rc or profile file, .gitconfig, .netrc,
-# a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...), or a git hook.
+# controls or a protected file, wherever the line may be:
+#   - every name chartroom writes directly under its home or under permits/ (test/permit.bats derives
+#     them from the source and from a live home, and fails when one is missing here): its folders
+#     (permits, tasks, worktrees, second-mate, records, requests, permits/<task>/pre, ...), its files
+#     (rulings.log, config, commander.md, AGENTS.md, focus.json, snoozes.ndjson, ...), its dotfiles
+#     (.changed, .park-ref, .push, .brain, ...), and in permits/ a task's cards and their answers
+#     (p-<id>.json, .answer.json, .late.json, .escalated.json), grants.json, always.ndjson,
+#     rulings.ndjson and .live-ruling-rules.json;
+#   - a task's (meta.json, claude-settings.json, launch.sh, events.log, report.md, ...), a worktree's
+#     (.claude, .mcp.json, .git, .agents, .gemini), or a user's (a shell's rc or profile file,
+#     .gitconfig, .netrc, a package manager's rc, .ssh, .aws, .kube, .gnupg, .config, .local, ...),
+#     or a git hook.
 def sm_record_name:
-  test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research)(/|$)"; "i")
+  test("(^|/)(permits|tasks|worktrees|second-mate|handoffs|inbox|initiatives|questions|relays|usage|research|records|requests|pre)(/|$)"; "i")
+  or test("(^|/)(focus\\.json|rulings\\.ndjson|\\.live-ruling-rules\\.json|snoozes\\.ndjson|keeps\\.ndjson|drops\\.ndjson|config\\.tmp|p-[A-Za-z0-9]+(\\.(answer|late|escalated))?\\.json(\\.tmp[^/]*)?)$"; "i")
   or test("(^|/)(rulings\\.log|config|commander\\.md|captain\\.md|projects\\.md|agents\\.md|claude\\.md|inbox\\.md|sweep\\.log|meta\\.json|claude-settings\\.json|launch\\.sh|events\\.log|brief\\.md|report\\.md|links\\.ndjson|grants\\.json|always\\.ndjson|second-mate-state\\.json|second-mate\\.md|\\.sm-lock|\\.stall|\\.home-id|\\.watch-cursor[^/]*|\\.mcp\\.json|settings(\\.local)?\\.json|hooks\\.json|chartroom\\.db[^/]*)$"; "i")
   or test("(^|/)\\.(claude|agents|gemini|git|codex|grok|ssh|aws|kube|gnupg|docker|config|local|radar)(/|$)"; "i")
-  or test("(^|/)\\.(changed|dashboard\\.log|home-id|park-ref|watch-cursor[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
+  or test("(^|/)\\.(changed|dashboard\\.log|dashboard\\.pid|home-id|park-ref|push|brain|migrating|watch-sm-state|watch-cursor[A-Za-z0-9.-]*|xo-handoff-woke)$"; "i")
   or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|yarnrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i")
   or test("(^|/)hooks/(applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|update|proc-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|sendemail-validate|fsmonitor-watchman|p4-[a-z-]+)$"; "i");
 # One command of a line the second mate may judge, by its kind alone (where its paths lead is
@@ -3210,25 +3218,50 @@ def sm_seg_ok($q; $R): sm_seg_ok_pre($q; $R; sm_line_pre($q.input.command // "")
 #   - a gh write;
 #   - another machine: ssh, scp, sftp, mosh, nc, ncat, netcat, socat, telnet, ftp, rsync, rclone,
 #     and the cluster and cloud tools kubectl, helm, terraform, tofu, pulumi, ansible,
-#     ansible-playbook, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
+#     ansible-playbook, aws, az, gcloud, gsutil, doctl, flyctl, heroku, vercel, netlify, wrangler.
 # (Not a word split or built at run time, "$(printf pu)sh", nor a library call such as
 # shutil.move: no word check reads those.)
 def sm_outward_words:
   test("(^|[^A-Za-z0-9])(push|publish|deploy|delete|ssh|scp|sftp)([^A-Za-z0-9]|$)"; "i")
     or test("(^|[^A-Za-z0-9_-])(rm|rmdir|unlink|shred|truncate|rmtree|rimraf|rmSync|rmdirSync|unlinkSync)([^A-Za-z0-9_.-]|$)")
-    or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)")
+    or test("(^|[^A-Za-z0-9_.-])(mosh|nc|ncat|netcat|socat|telnet|ftp|rsync|rclone|kubectl|helm|terraform|tofu|pulumi|ansible|ansible-playbook|aws|az|gcloud|gsutil|doctl|flyctl|heroku|vercel|netlify|wrangler)([^A-Za-z0-9_.-]|$)")
     or test("(^|[^A-Za-z0-9])(POST|PUT|PATCH|DELETE)([^A-Za-z0-9]|$)")
     or test("(^|[[:space:]])(-X|--request|--method)[[:space:]=]*(post|put|patch|delete)"; "i")
     or test("(^|[[:space:]])--(data|data-[a-z]+|form|form-string|upload-file|json|post-data|post-file|body-data|body-file)([=[:space:]]|$)")
     or (test("(^|[^A-Za-z0-9_.-])(curl|wget)([^A-Za-z0-9_.-]|$)") and test("(^|[[:space:]])-[A-Za-z]*[dFTK]"))
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+(pr|issue|release|repo|gist|label|secret|variable|workflow|run|ruleset|project|ssh-key|gpg-key|codespace|cache)[[:space:]]+(create|merge|comment|review|close|edit|ready|reopen|delete|rerun|cancel|run|enable|disable|upload|set|sync|fork|rename|archive|unarchive|transfer|lock|unlock|pin|unpin|develop|add|remove)([^A-Za-z0-9]|$)")
     or test("(^|[^A-Za-z0-9])gh[[:space:]]+api[[:space:]][^\\n;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([=[:space:]]|$)");
-def sm_outward_text:
-  (explode | map(select(. != 34 and . != 39 and . != 92)) | implode | sm_outward_words)
+# (the line's two readings, for a check f of its words)
+def sm_read_twice(f):
+  (explode | map(select(. != 34 and . != 39 and . != 92)) | implode | f)
   or (index("\\") != null
       and (explode | map(select(. != 34 and . != 39)) | implode | split("\\")
            | .[0] + " " + (.[1:] | map(if test("^[A-Za-z0-9]") then .[1:] else . end) | join(" "))
-           | sm_outward_words));
+           | f));
+def sm_outward_text: sm_read_twice(sm_outward_words);
+# A secret or credential named anywhere on the line, read the same two ways: a secret's path as the
+# worker's own check reads one (secret_text: .env, .ssh/, id_rsa, .aws/credentials, .netrc, .npmrc,
+# a .pem, ...), a credentials directory or file (.ssh, .aws, .azure, .gnupg, .kube, .docker,
+# .git-credentials, .pgpass, gh's hosts.yml), or a command that prints a token (gh auth token,
+# gh auth status -t).
+def sm_secret_words:
+  secret_text
+  or test("(^|[^A-Za-z0-9_-])\\.(ssh|aws|azure|gnupg|kube|docker)(/|[^A-Za-z0-9_.-]|$)"; "i")
+  or test("(^|[^A-Za-z0-9_-])\\.(netrc|git-credentials|pgpass|npmrc|pypirc)([^A-Za-z0-9_.-]|$)"; "i")
+  or test("(^|/)gh/hosts\\.ya?ml"; "i")
+  or test("(^|[^A-Za-z0-9])gh[[:space:]]+auth[[:space:]]+(token|status[^\\n;&|]*[[:space:]](-[A-Za-z]*t|--show-token))([^A-Za-z0-9-]|$)");
+def sm_secret_text: sm_read_twice(sm_secret_words);
+# A word holding a parameter expansion that is more than a plain name: an operator after the name
+# (${HOME:-/u/me}, ${X:?}, ${X-}, ${X:=y}, ${X:+y}, ${X#y}, ${X,,}, ${X:0}), or a zsh modifier
+# ($HOME:a). The reader puts in only $X and ${X}, so such a word stays raw text, and its value, or
+# the operator's word, may be chartroom's home or a protected place that the plain $HOME form of the
+# same line would have shown.
+def sm_param_op:
+  test("\\$\\{(?![A-Za-z_][A-Za-z0-9_]*\\})")
+  or test("\\$[A-Za-z_][A-Za-z0-9_]*:[A-Za-z]");
+# A variable naming a program that gh, git or another tool runs for it: a browser (gh --web), a
+# pager (gh under GH_FORCE_TTY, git, man) or an editor.
+def sm_runner_var: "(GH_BROWSER|BROWSER|GH_PAGER|GIT_PAGER|MANPAGER|PAGER|GH_EDITOR|GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GH_FORCE_TTY)";
 # Text written so that no word of it can be read: escapes (\x.., \u...., octal) and decoders.
 def sm_encoded_text:
   test("\\\\(x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|[0-3][0-7][0-7])|(^|[^A-Za-z0-9])(base64|b64decode|atob|fromCharCode|unhexlify)([^A-Za-z0-9]|$)|xxd[[:space:]]+-[A-Za-z]*r");
@@ -3442,6 +3475,12 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
   | ([$segs[] | select(.head == "ln") | .args[] | select((startswith("-") | not)
        and (test("[$`]") or ($tw.unresolved_cwd and ((startswith("/") or startswith("~")) | not))))] | first) as $unplaced_link
   | sm_runs_data($cmd; $segs) as $runs_data
+  # (a browser, pager or editor the line sets: BROWSER=/tmp/b.sh gh run view 1 --web runs b.sh)
+  | ([$segs[] | set_words | select(names_var(sm_runner_var))] + [$cmd | match("(?:^|[^A-Za-z0-9_])(" + sm_runner_var + "[+]?=)").captures[0].string]
+     | first) as $runner_var
+  # (a write target, or a cd operand, holding a parameter operator or a zsh modifier: never widened)
+  | ([($w[] | select(startswith("/__unresolved__/")) | .[16:]), ($segs[] | select(.head | IN("cd", "pushd")) | .args[]?)]
+     | map(select(sm_param_op)) | first) as $param_op
   | ([$a[] | sm_place | select(.s == "outside") | .p] | first) as $outside
   | ([$a[] | sm_place | select(.s == "known") | .p
       | select($home != "" and under($home) and ((under($R.worktree // "") or under($R.task_dir // "")) | not))] | first) as $in_home
@@ -3466,6 +3505,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif ($cmd | sm_outward_text) then no("names a push, publish, deploy, delete, HTTP write, gh write or other machine, which the part the policy cannot read may carry")
     elif ($cmd | sm_encoded_text) then no("holds escaped or decoded text, which could carry a push or a delete unread")
     elif $runs_data != null then no("runs code a value may hold (\($runs_data)), which the part the policy cannot read may carry")
+    elif $runner_var != null then no("sets \($runner_var | sub("[+]?=[\\s\\S]*$"; "")), a browser, pager or editor that gh or another program on the line runs")
     elif $unsafe_prog != null then no("runs '\(if ($unsafe_prog.path // "") != "" then $unsafe_prog.path else $unsafe_prog.head end)', which is not on the second mate's safe list of programs")
     elif $bad_seg != null then no("runs '\(if ($bad_seg.head // "") != "" then $bad_seg.head else $bad_seg.path end)', which is not local work the policy passes")
     elif $tar_script != null then no("gives tar an option that runs a script")
@@ -3473,6 +3513,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $in_home != null then no("touches \($in_home), in chartroom's home outside this task's folder and worktree")
     elif $record != null then no("names \($record) where the policy cannot place it: it may be one of chartroom's records, a worker's controls or a protected file")
     elif $climb != null then no("climbs from a place the policy cannot follow (\($climb)): a .., a dirname, or a path stripped or rewritten, may reach chartroom's home or another task's worktree")
+    elif $param_op != null then no("writes or moves into \($param_op), which a parameter operator or modifier leaves for the shell to place: its value or default may be chartroom's home or a protected place")
     elif $bad_cd != null then no("moves into \($bad_cd), outside the task's worktree, task folder and scratchpad")
     elif $bad_exec != null then no("runs \($bad_exec), outside the task's worktree, task folder and scratchpad")
     elif $bad_write != null then no("writes \($bad_write), outside the task's worktree, task folder and scratchpad")
@@ -3480,6 +3521,7 @@ def second_mate_may_judge($q; $cmd; $segs; $tw; $m; $R):
     elif $bad_read != null then no("reads \($bad_read), outside the task's roots and the system's directories")
     elif $bad_delete != null then no("deletes or moves what the policy cannot place (\($bad_delete))")
     elif $unplaced_link != null then no("links to or from \($unplaced_link), which the policy cannot place")
+    elif ($cmd | sm_secret_text) then no("names a secret or credential (a credentials file, gh auth token), which the part the policy cannot read may carry")
     else {ok: true, why: "unreadable, but confined to the task's worktree, task folder and scratchpad, with nothing outward or destructive in it"} end;
 def ruling_match_one($q; $R; $tool; $paths; $cmd; $segs; $m; $rest):
   . as $rr | (.match // {}) as $mt
