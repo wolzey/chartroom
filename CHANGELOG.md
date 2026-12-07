@@ -275,7 +275,8 @@ are stable from 0.1.0.
     any other. The record is kept in the watch's cursor (`@said:` lines), so it commits with it:
     a client home's gate round never acked gives the same wakes again, and each cursor has its own.
   - An escalation that is only an agent's error (the second mate's fail-safe escalation of hc's
-    error wake alone, reason `blocked`) for a task since resumed or finished is acked, not given.
+    error wake alone, reason `blocked`, plain or as a probe's `note: probe:` line) for a task since
+    resumed or finished is acked, not given.
     One that carries a worker's decision, blocked report or question is always given, and a steer
     counts as resuming only once the agent took it.
   - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a

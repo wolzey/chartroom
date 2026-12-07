@@ -280,8 +280,10 @@ load_config() {
   cfg_set CR_SECOND_MATE_MAX_CONCURRENT SECOND_MATE_MAX_CONCURRENT '' 3
   cfg_set CR_SECOND_MATE_MAX_RETRIES SECOND_MATE_MAX_RETRIES '' 2
   [[ "$CR_SECOND_MATE_HEARTBEAT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_HEARTBEAT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_HEARTBEAT must be whole seconds >= 1"
-  [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ && "$CR_SECOND_MATE_STALE" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
+  [[ "$CR_SECOND_MATE_STALE" =~ ^[0-9]+$ ]] && (( 10#$CR_SECOND_MATE_STALE >= 1 )) || die "CHARTROOM_SECOND_MATE_STALE_SECONDS must be whole seconds >= 1"
   [[ "$CR_SECOND_MATE_DOWN" =~ ^[0-9]+$ ]] || die "CHARTROOM_SECOND_MATE_DOWN_SECONDS must be whole seconds >= 0"
+  # (in base 10 from here on: the watch uses them bare in arithmetic, where 0300 would be octal)
+  CR_SECOND_MATE_STALE=$((10#$CR_SECOND_MATE_STALE)) CR_SECOND_MATE_DOWN=$((10#$CR_SECOND_MATE_DOWN))
   (( 10#$CR_SECOND_MATE_HEARTBEAT < 10#$CR_SECOND_MATE_STALE )) || die "CHARTROOM_SECOND_MATE_HEARTBEAT ($CR_SECOND_MATE_HEARTBEAT) must be less than CHARTROOM_SECOND_MATE_STALE_SECONDS ($CR_SECOND_MATE_STALE)"
   [[ "$CR_SECOND_MATE_TIMEOUT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_TIMEOUT" -ge 5 ]] || die "CHARTROOM_SECOND_MATE_TIMEOUT must be whole seconds >= 5"
   [[ "$CR_SECOND_MATE_MAX_CONCURRENT" =~ ^[0-9]+$ && "$CR_SECOND_MATE_MAX_CONCURRENT" -ge 1 ]] || die "CHARTROOM_SECOND_MATE_MAX_CONCURRENT must be a whole number >= 1"

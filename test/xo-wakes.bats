@@ -461,6 +461,41 @@ sm_is() { # <state> [note...]
   [ "$(count "ship it now?")" -eq 1 ]
 }
 
+@test "a down threshold with a leading zero is read in base 10" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  # 0300 is 300 s (not octal 192): a 250-second gap is still within the grace.
+  heartbeat 250; woke 7200
+  CHARTROOM_SECOND_MATE_DOWN_SECONDS=0300 run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate down]")" -eq 0 ]
+  # 090 is 90 s (not an arithmetic error that skips the grace): a 60-second gap is within it.
+  heartbeat 60
+  CHARTROOM_SECOND_MATE_DOWN_SECONDS=090 run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  [ "$(count "value too great")" -eq 0 ]
+  sm_is up
+}
+
+@test "the second mate's escalation of a prompt is compared by its prompt, exactly" {
+  fake_second_mate; heartbeat 0
+  local id e1 e2 e3; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  e1="$(escalate --task "$id" --reason stuck --summary "Auto-escalated (awaiting-input): judgment timed out after 90s — 2026-12-07T07:13:13Z agent: awaiting-input: claude asks to run timeout 5m npm test")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $e1]")" -eq 1 ]
+  # Another prompt that differs only by a duration: news.
+  e2="$(escalate --task "$id" --reason stuck --summary "Auto-escalated (awaiting-input): judgment timed out after 90s — 2026-12-07T07:20:13Z agent: awaiting-input: claude asks to run timeout 9m npm test")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate $e2]")" -eq 1 ]
+  # The same prompt again, the reason it came another: held back.
+  e3="$(escalate --task "$id" --reason stuck --summary "Auto-escalated (awaiting-input): handler died — 2026-12-07T07:31:13Z agent: awaiting-input: claude asks to run timeout 9m npm test")"
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+}
+
 # A client home's XO gets its wakes through the brain's gate: `watch --once` on a private copy of
 # the home's cursor, committed only on the client's ack (lib/brain.sh). A round whose link drops
 # before the ack must leave nothing behind, so the next round gives the same wakes again.
@@ -545,24 +580,31 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
 
 @test "a stale escalation of an agent's error, for a task resumed or finished since, is acked and not given" {
   fake_second_mate; heartbeat 0
-  local a b esa esb
-  a="$(quiet_task)"; b="$(quiet_task)"
+  local a b c esa esb esc
+  a="$(quiet_task)"; b="$(quiet_task)"; c="$(quiet_task)"
   run cr watch --once --timeout 1
-  # a: finished (its done put it in review) before the escalation reached the XO.
+  # a and c: finished (a done puts a task in review) before the escalation reached the XO.
   cr event "$a" done "the parser is fixed" >/dev/null
+  cr event "$c" done "the importer is fixed" >/dev/null
   run cr watch --once --timeout 1
-  esa="$(escalate --task "$a" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — hc: agent reported an error; read its screen")"
+  # The shape the second mate writes now: the wake as the probe that saw it logged it (its time,
+  # `note: probe:`), as in the error escalations a home's inbox holds since probe wakes are logged.
+  esa="$(escalate --task "$a" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — 2026-12-07T07:13:13Z note: probe: hc: agent reported an error; read its screen (chartroom peek $a)")"
+  # The plain shape, from before probe wakes were logged.
+  esc="$(escalate --task "$c" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — hc: agent reported an error; read its screen (chartroom peek $c)")"
   # b: still in trouble, nothing since: given.
-  esb="$(escalate --task "$b" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — hc: agent reported an error; read its screen")"
+  esb="$(escalate --task "$b" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — 2026-12-07T07:13:13Z note: probe: hc: agent reported an error; read its screen (chartroom peek $b)")"
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "$esa")" -eq 0 ]
+  [ "$(count "$esc")" -eq 0 ]
   [ "$(count "[second-mate $esb]")" -eq 1 ]
-  [ "$(cr second-mate escalations --json | jq --arg e "$esa" '[.[] | select(.id == $e)] | length')" -eq 0 ]
+  [ "$(cr second-mate escalations --json | jq --arg a "$esa" --arg c "$esc" '[.[] | select(.id == $a or .id == $c)] | length')" -eq 0 ]
   # A fresh watch start replays the open ones: still only b's, once.
   rm -f "$CHARTROOM_HOME/.watch-cursor"
   run cr watch --once --timeout 2
   [ "$(count "$esa")" -eq 0 ]
+  [ "$(count "$esc")" -eq 0 ]
   [ "$(count "[second-mate $esb]")" -eq 1 ]
   # A steer logged but not taken (refused at a dialog, or never confirmed) resumed nothing: b's
   # escalation is still given.
@@ -586,7 +628,7 @@ gate_ack() { mv "$BATS_TEST_TMPDIR/$1" "$CHARTROOM_HOME/.watch-cursor"; } # <nam
   run cr watch --once --timeout 1
   # A batch the second mate could not handle: a worker's decision and hc's error, in one escalation
   # (its real shape: each item tagged with its kind). The worker then waits on the answer.
-  esd="$(escalate --task "$d" --reason decision --summary "Auto-escalated (decision, failed): handler died — [decision] ship the migration tonight or wait for the DBA?; [failed] hc: agent reported an error; read its screen (chartroom peek $d)")"
+  esd="$(escalate --task "$d" --reason decision --summary "Auto-escalated (decision, failed): handler died — [decision] ship the migration tonight or wait for the DBA?; [failed] 2026-12-07T07:13:13Z note: probe: hc: agent reported an error; read its screen (chartroom peek $d)")"
   # The same batch as a blocked one (a worker's blocked report and the error).
   ese="$(escalate --task "$e" --reason blocked --summary "Auto-escalated (blocked, failed): handler died — [blocked] the staging database refuses my login; [failed] hc: agent reported an error; read its screen (chartroom peek $e)")"
   sleep 1
