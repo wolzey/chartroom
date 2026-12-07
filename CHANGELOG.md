@@ -258,7 +258,8 @@ are stable from 0.1.0.
   - The fall-back stream no longer replays what a full-stream XO read in an earlier outage with no
     start since: every rewind floors at `second-mate/xo-consumed.tsv`, as a fresh cursor's did. A
     client home's XO counts too: the brain's gate records its round once the client acks it (or it
-    printed nothing), if that round committed a down or an off.
+    printed nothing), if that round committed a down or an off. The floor is the home's: what one
+    XO had in an outage is not replayed to another XO's cursor of the same home.
   - The fall-back stream no longer replays what was settled. It skips lines the filtered stream
     already printed (`[breaking]`, `guard:self-answer`), cards answered or run out since, and cards
     the second mate already handed the XO.
@@ -276,9 +277,12 @@ are stable from 0.1.0.
     never held back; an agent's error the second mate escalates is `blocked`, and held back like
     any other. The record is kept in the watch's cursor (`@said:` lines), so it commits with it:
     a client home's gate round never acked gives the same wakes again, and each cursor has its own.
+    A closed task's records leave the cursor.
   - An escalation that is only an agent's error (the second mate's fail-safe escalation of hc's
     error wake alone, reason `blocked`, plain or as a probe's `note: probe:` line) for a task since
-    resumed or finished is acked, not given.
+    resumed or finished is acked, not given. Resumed is counted from the error's own time when the
+    summary carries it (the probe's), not only from the escalation's, and a steer of the second
+    mate's own before it escalated is not a resume.
     One that carries a worker's decision, blocked report or question is always given, and a steer
     counts as resuming only once the agent took it.
   - The XO skill states the silence rule: a routine wake (a card answered, a stale alert acked, a

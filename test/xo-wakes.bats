@@ -682,6 +682,46 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
   [ "$(open_es "$e" blocked)" = "[\"$ese\"]" ]
 }
 
+@test "a stale error is dated from the error itself when its summary carries the probe's time" {
+  fake_second_mate; heartbeat 0
+  local a b c esa esb esc t_err t_mid
+  a="$(quiet_task)"; b="$(quiet_task)"; c="$(quiet_task)"
+  run cr watch --once --timeout 1
+  t_err="$(jq -rn --argjson t "$(( $(date +%s) - 300 ))" '$t | todate')"
+  t_mid="$(jq -rn --argjson t "$(( $(date +%s) - 120 ))" '$t | todate')"
+  # a: a report after the error, before the escalation came: resumed.
+  printf '%s progress: back on the parser after the error\n' "$t_mid" >>"$(log_of "$a")"
+  # b: a report in the error's own second is not after it.
+  printf '%s progress: the importer is starting\n' "$t_err" >>"$(log_of "$b")"
+  # c: the second mate's own steer, taken, before it gave up and escalated: its handling, no resume.
+  printf '%s steered: [second-mate] retry the failing step\n%s agent: prompt-received sig=ab12 len=24\n' "$t_mid" "$t_mid" >>"$(log_of "$c")"
+  esa="$(escalate --task "$a" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — $t_err note: probe: hc: agent reported an error; read its screen (chartroom peek $a)")"
+  esb="$(escalate --task "$b" --reason blocked --summary "Auto-escalated (failed): judgment timed out after 90s — $t_err note: probe: hc: agent reported an error; read its screen (chartroom peek $b)")"
+  esc="$(escalate --task "$c" --reason blocked --summary "Auto-escalated (failed): handler died — $t_err note: probe: hc: agent reported an error; read its screen (chartroom peek $c)")"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "$esa")" -eq 0 ]
+  [ "$(count "[second-mate $esb]")" -eq 1 ]
+  [ "$(count "[second-mate $esc]")" -eq 1 ]
+}
+
+@test "a closed task's records of what was said leave the cursor" {
+  local id es; id="$(quiet_task)"
+  run cr watch --once --timeout 1
+  printf '%s agent: out-of-usage: claude resets 4pm; available: none\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  run cr watch --once --timeout 3
+  [ "$(count "agent: out-of-usage")" -eq 1 ]
+  fake_second_mate; heartbeat 0
+  es="$(escalate --task "$id" --reason stuck --summary "the build machine has not been heard from for 12 min")"
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate $es]")" -eq 1 ]
+  grep -q "^@said:$id"$'\t' "$CHARTROOM_HOME/.watch-cursor"
+  grep -q "^@said:es:$id:stuck"$'\t' "$CHARTROOM_HOME/.watch-cursor"
+  cr close "$id" >/dev/null
+  run cr watch --once --timeout 2
+  [ "$(grep -c '^@said:' "$CHARTROOM_HOME/.watch-cursor")" -eq 0 ]
+}
+
 @test "an always answer on the brief's fixed script line covers every later run, whatever the script holds" {
   local wt s line out p
   id="$(new_task --backend command --command "$STUB {id}")"

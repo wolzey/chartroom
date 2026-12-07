@@ -2083,14 +2083,22 @@ wake_forget() { unset "SAID[$1]"; } # <subject>: the XO was given something else
 # probe: hc: ...`); one that carries anything else, a worker's decision or question in the same
 # batch, is never acked here.
 ESC_ERROR_ONLY_RE='^Auto-escalated \(failed\): [^[]* — ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z? note: probe: )?hc: agent reported an error; read its screen( \(chartroom peek [A-Za-z0-9_.-]+\))?$'
+# Since the error itself when the summary carries its time (its probe's log line: the escalation
+# comes 90 s or more after it), strictly after that second, which is the error's own; else since
+# the escalation. Before the escalation, a steer of the second mate's own is its handling of the
+# error, which it gave up on, not a resume.
+ESC_ERROR_AT_RE=' — ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) note: probe: hc: agent reported an error;'
 escalation_stale() { # <task> <escalated at> <reason> <summary>
-  [[ -n "$1" && "$3" == blocked && "$4" =~ $ESC_ERROR_ONLY_RE ]] && task_exists "$1" || return 1
+  local from="$2" strict=0
+  [[ -n "$1" && "$3" == blocked && "$4" =~ $ESC_ERROR_ONLY_RE ]] || return 1
+  if [[ "$4" =~ $ESC_ERROR_AT_RE && ( -z "$2" || ! "${BASH_REMATCH[1]}" > "$2" ) ]]; then from="${BASH_REMATCH[1]}" strict=1; fi
+  task_exists "$1" || return 1
   case "$(state_of "$1")" in closed|review|done) return 0 ;; esac
   [[ "$(live_of "$1" 2>/dev/null)" != working ]] || return 0
-  events_path "$1"; [[ -f "$EVENTS_PATH" && -n "$2" ]] || return 1
-  awk -v at="$2" '$1 < at { next }
+  events_path "$1"; [[ -f "$EVENTS_PATH" && -n "$from" ]] || return 1
+  awk -v from="$from" -v strict="$strict" -v at="$2" '$1 < from || (strict && $1 == from) { next }
     $2 ~ /^(progress|decision|blocked|done|failed|waiting):$/ || ($2 == "note:" && $3 ~ /^(dispatched|revived)/) { f = 1 }
-    $2 == "steered:" { s = 1 }
+    $2 == "steered:" && !($3 == "[second-mate]" && $1 < at) { s = 1 }
     s && $2 == "agent:" && $3 ~ /^prompt-received/ { f = 1 }
     END { exit !f }' "$EVENTS_PATH"
 }
@@ -2558,7 +2566,7 @@ cmd_watch() {
   watch_ms CHARTROOM_STALL_MINUTES "$CR_STALL_MINUTES" STALL_SECS; STALL_SECS=$((STALL_SECS * 60 / 1000))
   watch_ms CHARTROOM_STALL_BUSY_MAX_MINUTES "$CR_STALL_BUSY_MAX" STALL_BUSY_SECS; STALL_BUSY_SECS=$((STALL_BUSY_SECS * 60 / 1000))
   shopt -s nullglob
-  local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now; clock_ms; start=$NOW_MS
+  local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now said_t; clock_ms; start=$NOW_MS
   mkdir -p "$CR_HOME/tasks"
   WATCH_SM_STATE="" WATCH_SM_QUIET=0 WATCH_SM_SINCE=0 SM_LINE=""
   if [[ $once -eq 1 && -z "$cursor" ]]; then cursor="$CURSOR_FILE"; [[ -f "$CURSOR_FILE" ]] || new_cursor=1; ensure_cursor; fi
@@ -2759,7 +2767,12 @@ cmd_watch() {
         [[ -n "${HST[$id]}" ]] || continue
         cur+="@state:$id"$'\t'"${HST[$id]}"$'\t'"${HC_TURNS[$id]:-}"$'\n'
       done
-      for id in "${!SAID[@]}"; do cur+="@said:$id"$'\t'"${SAID[$id]}"$'\n'; done
+      for id in "${!SAID[@]}"; do
+        # (a closed task's records go with it: kept, they would only grow every cursor)
+        said_t="${id#es:}"; said_t="${said_t%%:*}"
+        if is_closed "$said_t"; then unset "SAID[$id]"; continue; fi
+        cur+="@said:$id"$'\t'"${SAID[$id]}"$'\n'
+      done
       if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_STATE" ]]; then
         watch_sm_line; cur+="$SM_LINE"$'\n'
       elif [[ "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ]]; then
