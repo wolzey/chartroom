@@ -6,6 +6,14 @@ are stable from 0.1.0.
 
 ## [Unreleased]
 
+### Fixed
+- **Second mate Stage 2 follow-ups and flap mitigation:**
+  - Retry-card answers (`permit_tell_worker`) now reach busy workers without `--if-unchanged` preemption once `permit_write_once` wins, escalate to the XO if steer delivery fails, and routine policy-allowed calls no longer falsely abort normal `--if-unchanged` steers.
+  - Steered `command`/`headless` workers and `review_kick` cold-review launches spawn detached (`setsid` + double-fork), with `AbandonProcessGroup=true` (LaunchAgent) and `KillMode=process` (systemd) so service stops, timeouts, and watch restarts do not kill workers or in-flight cold reviews.
+  - Hardened the second-mate mechanical fence (`exec_env_var` covers `GIT_*`/`LD_*`/`DYLD_*`/`HOME`/`XDG_CONFIG_HOME` across `export`, `declare`, `printf -v`, `read`, `mapfile`, `readarray`, and `set -a`/`set -o allexport`; write-target protection includes `~/.bash_aliases`/`~/.zsh_aliases`/`~/.shrc`; sandbox hook denies dotfile/secret globs, `*.env` reads, and mismatched `chartroom` binaries on `PATH`).
+  - Replaced check-then-remove stale-lock recovery for symlink locks (`.sm-state.lock`, `.committed.lock`, `.audit.lock`, `.sm-lock`) with `flock`-serialized atomic `rename(2)` takeover (including reused PIDs owned by another user).
+  - Reduced loaded-host flapping: raised default `CHARTROOM_SECOND_MATE_WATCH_STALE_SECONDS` to `180` s (with mid-round `[@tick]` heartbeats) and added `CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS` (default `120` s) so `watch --once` holds transient `[second-mate down]` flaps that recover within ~2 min without double-waking the XO.
+
 ### Added
 - Landed ship work routes to **FYI · Shipped** (row A13 in `lib/route.jq`) and cold reviews close
   with their parent:
@@ -251,8 +259,10 @@ are stable from 0.1.0.
     committed cursor, so a restart wakes no one. The grace counts from the last heartbeat, and a
     stale heartbeat a clean stop takes away leaves it counting from the last one the watch read. Routine wakes wait up to the threshold before the
     XO gets them while the service is truly dead. A daemon alive in another mode still drops the
-    filter at once; a beat that lands while the watch reads the heartbeat (the first after a
-    sleep) is up, not another mode.
+    filter with no grace; a beat that lands while the watch reads the heartbeat (the first after a
+    sleep) is up, not another mode. `watch --once`'s hold (`CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS`,
+    counted from when its cursor first saw the service not up) applies on top: a down needs both
+    past.
   - The time the machine slept is not counted toward a down: the part of every known sleep after
     the service was last heard from (macOS `kern.sleeptime` to `kern.waketime`, each time a watch
     reads them, or a clock jump a watch saw across its own wait or its own start, kept in
@@ -494,6 +504,22 @@ are stable from 0.1.0.
     `usage --json` and `nodes --json` carry it as `hit_state` (`active`, `cleared`, `stale`) and
     `hit_note`, and the app's Usage card says it in words. Nothing is said of a cleared stop on a
     row that is out, and a row that is not known keeps its reason first.
+  - A node whose reads keep failing is judged by the other machines. Its heartbeat carries the
+    error and when that failed read was recorded; a failure from before the stop does not count.
+    A stop written where that machine has no reading yet is judged the same way, including one
+    the node wrote itself: the heartbeat marks that placeholder.
+  - A Claude statusline names no sample time, so a reading piped from it never clears its own
+    stop. It keeps the record clock for age and is marked undated. One written with the bare
+    label does not hand that stop to another account: the stop stands. A reading that names an
+    account is still cleared by that account. A payload time is kept only when it parses and is
+    at most two minutes ahead; a number at or above 1e12 is epoch milliseconds. A time from
+    before the stop does not clear it; one from after, with room, does. While an undated reading
+    still holds a live stop, the next routine refresh still reads the dated API.
+  - A heartbeat flag this chartroom does not know is ignored. A failed read whose recorded time
+    is missing does not let the other machines judge that node.
+  - Codex readings are labeled by the rate-limit payload's accountId, the ChatGPT workspace
+    (personal or team). Seats of one workspace share that label.
+  - The app's Usage card no longer puts a cleared stop on a machine that never had one.
 - Workspace, directory-flag, `--`-prefixed, and wrapper-launched package publishes (`yarn npm publish`, `yarn workspaces foreach`/`run`, `yarn workspace`, `npm -w`/`--workspace`/`--prefix`/`-C`/`--`, `pnpm -r`/`--filter`/`recursive`, `npm run -w ... deploy`, `npm exec`/`corepack` publish launches, and `npm` publish/unpublish/deprecate abbreviations) now card as `commander:outward` without removing existing cards or over-carding workspace builds and tests.
 - The permission hook failed open: when the policy errored or ran past Claude's hook timeout, the hook printed nothing
   and the call ran with no card, so a worker in bypass mode could run `git push` or `npm publish` unchecked. The policy

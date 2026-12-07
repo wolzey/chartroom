@@ -57,6 +57,7 @@ fi
 CR_BASH_FROM="${_CHARTROOM_REEXEC:-}" # what this run was re-run from, for doctor
 unset _CHARTROOM_REEXEC               # workers' own chartroom calls must be free to re-run
 set -euo pipefail
+unset CR_PERMIT_TELL_INTERNAL; CR_PERMIT_TELL_INTERNAL=0
 
 _self="${BASH_SOURCE[0]}"
 if readlink -f / >/dev/null 2>&1; then _self="$(readlink -f "$_self")"
@@ -1554,7 +1555,7 @@ cmd_steer() {
   [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   local id="$1" inbox="" by="xo" if_unchanged=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
-  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 ]]; then
+  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
     if [[ "${1:-}" == --inbox ]]; then inbox=--inbox; shift; fi
   else
     while [[ $# -gt 0 ]]; do
@@ -1575,24 +1576,26 @@ cmd_steer() {
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
-    if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
-      die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
-    fi
-    local exp_off="" parent_t=""
-    if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
-      if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
-        parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+    if [[ "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
+      if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
+        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
       fi
-      if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
-        exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
-      elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
-        exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
+      local exp_off="" parent_t=""
+      if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+        if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
+          parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
+        fi
+        if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+          exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
+        elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
+          exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
+        fi
+      elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
+        exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
       fi
-    elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
-      exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
-    fi
-    if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
-      die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
+      if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
+        die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
+      fi
     fi
   fi
   [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
@@ -1626,7 +1629,7 @@ cmd_steer() {
         if [[ "$by" == second-mate ]]; then
           new_ev="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (steered: \[second-mate\] |permit: (allowed|denied) p-[0-9a-f]{4,16} (once |always for this task )?(\(late, after it [a-z]+\) )?by second-mate \(via second-mate)' <<<"$new_ev" || true)"
         fi
-        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) ' <<<"$new_ev"; then
+        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) p-[0-9a-f]{4,16}( |:)' <<<"$new_ev"; then
           log_event "$id" note "aborted stale steer (by $by): task changed since byte $if_unchanged"
           warn "aborted stale steer on $id: task received new events or steers since byte $if_unchanged"
           task_unlock "$id"; trap - EXIT; exit 78
@@ -1651,7 +1654,7 @@ cmd_steer() {
   ) || rc=$?
   STEER_LOG_PREFIX=""
   task_unlock "$id"; trap - EXIT
-  if [[ $rc -eq 0 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
+  if [[ $rc -eq 0 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action steer "$id" "" "$msg" "$id"
   fi
   return "$rc"
@@ -2509,6 +2512,7 @@ watch_sm_check() {
     WATCH_FILTERED=1
     WATCH_PROBES=0
     WATCH_SM_STATE="up"; WATCH_SM_SINCE=0; WATCH_SM_BEAT=0
+    WATCH_SM_DOWN_SINCE=""
     if [[ "$sm_prev" == down && "${WATCH_SM_QUIET:-0}" -ne 1 ]]; then
       printf '[second-mate back] service running (pid %s); watch returned to filtered stream\n' "$(second_mate_heartbeat_pid)"
       WOKE=1
@@ -2516,10 +2520,21 @@ watch_sm_check() {
     WATCH_SM_QUIET=0
     return 0
   fi
+  local now_s taken=0 hold=0
+  printf -v now_s '%(%s)T' -1
+  # (a cursor that first looks while another persisted XO cursor already took the outage over)
+  if [[ -z "$sm_prev" && $on_record -eq 1 ]] && second_mate_xo_already_down; then taken=1; fi
+  # watch --once holds a down for CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS from when this cursor first
+  # saw the service not up (@sm_down), so a brief flap or restart wakes no one. It is on top of the
+  # grace below, counted from the last heartbeat, sleep not counted: a down needs both past.
+  if [[ "${WATCH_ONCE:-0}" == 1 ]] && (( CR_SECOND_MATE_DOWN_HOLD > 0 )) &&
+    [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 && $taken -eq 0 ) ]]; then
+    hold=1
+    [[ -n "${WATCH_SM_DOWN_SINCE:-}" ]] || WATCH_SM_DOWN_SINCE=$now_s
+  fi
   if [[ "$sm_prev" == up || ( -z "$sm_prev" && $on_record -eq 1 ) ]] && (( CR_SECOND_MATE_DOWN > 0 )) &&
-    (( other_mode == 0 )) && ! { [[ -z "$sm_prev" ]] && second_mate_xo_already_down; }; then
-    local now_s since slept
-    printf -v now_s '%(%s)T' -1
+    (( other_mode == 0 && taken == 0 )); then
+    local since slept
     since="$(second_mate_heartbeat_epoch)"
     if [[ -n "$since" ]]; then
       WATCH_SM_BEAT=$since
@@ -2548,9 +2563,14 @@ watch_sm_check() {
       return 0
     fi
   fi
+  if (( hold == 1 && now_s - WATCH_SM_DOWN_SINCE < CR_SECOND_MATE_DOWN_HOLD )); then
+    WATCH_FILTERED=1; WATCH_PROBES=0; WATCH_SM_STATE="${sm_prev:-up}"
+    return 0
+  fi
   WATCH_FILTERED=0
   WATCH_PROBES=1
   WATCH_SM_STATE="down"; WATCH_SM_SINCE=0; WATCH_SM_BEAT=0
+  WATCH_SM_DOWN_SINCE=""
   # (a down is the XO's to hear of only where it is printed below: any other way into it, from off,
   # from nothing on record or behind another cursor's takeover, is quiet and brings no back)
   [[ "$sm_prev" == down ]] || WATCH_SM_QUIET=1
@@ -2560,7 +2580,7 @@ watch_sm_check() {
     watch_sm_rewind
     SM_FALLBACK_SCAN=1
   elif [[ -z "$sm_prev" && $on_record -eq 1 ]]; then
-    if second_mate_xo_already_down; then
+    if (( taken == 1 )); then
       # Another persisted XO cursor already took over this outage: rewind only past bytes no
       # full-stream XO has consumed yet, without repeating [second-mate down] or replaying wakes.
       watch_sm_rewind fresh
@@ -2619,6 +2639,8 @@ cmd_watch() {
   local d m id f size start fresh=1 unseen b i hc_ids=() hc_unseen=() new_cursor=0 ids_was ids_now said_t; clock_ms; start=$NOW_MS
   mkdir -p "$CR_HOME/tasks"
   WATCH_SM_STATE="" WATCH_SM_QUIET=0 WATCH_SM_SINCE=0 SM_LINE=""
+  WATCH_SM_DOWN_SINCE=""
+  WATCH_ONCE="$once"
   if [[ $once -eq 1 && -z "$cursor" ]]; then cursor="$CURSOR_FILE"; [[ -f "$CURSOR_FILE" ]] || new_cursor=1; ensure_cursor; fi
   if [[ -n "$cursor" && -f "$cursor" ]]; then
     fresh=0
@@ -2630,6 +2652,7 @@ cmd_watch() {
           for a in ${b//$'\t'/ }; do
             case "$a" in quiet) WATCH_SM_QUIET=1 ;; since=*) [[ ! "${a#since=}" =~ ^[0-9]+$ ]] || WATCH_SM_SINCE="${a#since=}" ;; esac
           done ;;
+        @sm_down) [[ "$a" =~ ^[0-9]+$ ]] && WATCH_SM_DOWN_SINCE="$a" ;;
         @state:*) SEEN_ST[${id#@state:}]="$a"; SEEN_TURN[${id#@state:}]="$b" ;;
         @said:*) SAID[${id#@said:}]="$a"$'\t'"$b" ;; # (wake_repeat)
         *) OFF[$id]="$a" ;;
@@ -2756,6 +2779,13 @@ cmd_watch() {
             watch_rescan_logged "$id"
           fi
         fi
+        if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]]; then
+          clock_ms
+          if (( sm_last_tick_ms == 0 || NOW_MS - sm_last_tick_ms >= sm_tick_ivl_ms )); then
+            printf '[@tick:%s]\n' "$((NOW_MS / 1000))"
+            sm_last_tick_ms=$NOW_MS
+          fi
+        fi
       done
       if [[ $SM_FALLBACK_SCAN -eq 1 ]]; then watch_sm_rescan_permits; fi
       # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park (lib/park.sh): never a wake.
@@ -2833,6 +2863,9 @@ cmd_watch() {
       elif [[ "$WATCH_ROLE" == full && "$CR_SECOND_MATE" != on ]]; then
         cur+="@sm"$'\t'"off"$'\n'
       fi
+      if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_DOWN_SINCE" ]]; then
+        cur+="@sm_down"$'\t'"$WATCH_SM_DOWN_SINCE"$'\n'
+      fi
       # (a temp file of its own: two watches of one cursor must not take each other's)
       if [[ "$cur" != "$last_cur" ]]; then
         printf '%s' "$cur" >"$cursor.tmp.$$" && mv "$cursor.tmp.$$" "$cursor" && last_cur="$cur"
@@ -2859,6 +2892,11 @@ cmd_watch() {
     # Wait for a ring until the next round is due: the full one, or the light one.
     due=$next; (( due <= NOW_MS + WATCH_IVL_MS )) || due=$((NOW_MS + WATCH_IVL_MS))
     if [[ "$WATCH_ROLE" == first-mate ]] && (( due > NOW_MS + 30000 )); then due=$((NOW_MS + 30000)); fi
+    if [[ "$WATCH_ROLE" == first-mate && -n "$WATCH_SM_DOWN_SINCE" ]]; then
+      local hold_due=$(( (WATCH_SM_DOWN_SINCE + CR_SECOND_MATE_DOWN_HOLD) * 1000 ))
+      (( hold_due < NOW_MS + 1000 )) && hold_due=$((NOW_MS + 1000))
+      (( due > hold_due )) && due=$hold_due
+    fi
     if [[ "$WATCH_ROLE" == second-mate && "${CHARTROOM_SECOND_MATE_EMIT_OFF:-}" == 1 ]] && (( due > NOW_MS + 10000 )); then due=$((NOW_MS + 10000)); fi
     wait=$((due - NOW_MS))
     if [[ $once -eq 1 ]] && (( timeout > 0 && start + timeout * 1000 - NOW_MS < wait )); then wait=$((start + timeout * 1000 - NOW_MS)); fi

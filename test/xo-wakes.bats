@@ -17,6 +17,9 @@ setup() {
   export CHARTROOM_SECOND_MATE=on
   export CHARTROOM_SECOND_MATE_HEARTBEAT=2
   export CHARTROOM_SECOND_MATE_STALE_SECONDS=6
+  # (watch --once's hold from first sight is off here, so these tests see the grace alone; the test
+  # of the two together sets its own)
+  export CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS=0
   export CHARTROOM_WATCH_INTERVAL=1
   use_fake sysctl
   export FAKE_NODE_DIR="$BATS_TEST_TMPDIR/node"; mkdir -p "$FAKE_NODE_DIR/sysctl"
@@ -301,6 +304,38 @@ sm_is() { # <state> [note...]
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [ "$(count "[second-mate down]")" -eq 1 ]
+}
+
+@test "watch --once's hold from first sight and the grace from the last heartbeat: a down needs both past" {
+  fake_second_mate; heartbeat 0
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+  export CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS=60
+  # Gone 6 minutes, the machine awake: past the grace, but this cursor first sees it now.
+  heartbeat 360; woke 7200
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  sm_is up
+  grep -qE $'^@sm_down\t[0-9]+$' "$CHARTROOM_HOME/.watch-cursor"
+  # First seen 2 minutes ago: the hold has run out as well.
+  local c="$CHARTROOM_HOME/.watch-cursor" e=$(( $(date +%s) - 120 ))
+  awk -v e="$e" 'BEGIN { FS = OFS = "\t" } $1 == "@sm_down" { $2 = e } { print }' "$c" >"$c.new" && mv "$c.new" "$c"
+  run cr watch --once --timeout 3
+  [ "$status" -eq 0 ]
+  [ "$(count "[second-mate down]")" -eq 1 ]
+  sm_is down
+  ! grep -q '^@sm_down' "$c"
+  heartbeat 0
+  run cr watch --once --timeout 3
+  [ "$(count "[second-mate back]")" -eq 1 ]
+  # Stale 10 s under a 1 s hold: the hold runs out a round in, but the grace has not.
+  export CHARTROOM_SECOND_MATE_DOWN_HOLD_SECONDS=1
+  heartbeat 10
+  run cr watch --once --timeout 3
+  [ "$status" -eq 124 ]
+  [ "$(count "[second-mate")" -eq 0 ]
+  sm_is up
 }
 
 @test "the fall-back stream replays what no one was given, not what the XO already had or what was settled" {

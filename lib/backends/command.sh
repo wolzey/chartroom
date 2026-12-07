@@ -35,9 +35,8 @@ command_run() { # <id> <wt> <prompt> [steer-message]
   (cd "${wt:-$d}" || exit 1
   second_mate_clear_env
   CHARTROOM_HOME="$CR_HOME" CHARTROOM_TASK="$id" CHARTROOM_STEER="$steer" CHARTROOM_BIN="$CR_BIN" CR_T="$d" CR_E="$(events_append_path "$id")" CR_LINE="$line" \
-    nohup bash -c 'bash -c "$CR_LINE" </dev/null >>"$CR_T/output.log" 2>&1; rc=$?
-      printf "%s exited: command ended (exit %s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >>"$CR_E"' >/dev/null 2>&1 &
-    echo $! >"$d/pid.tmp"; disown || true)
+    spawn_detached "$d/pid.tmp" bash -c 'bash -c "$CR_LINE" </dev/null >>"$CR_T/output.log" 2>&1; rc=$?
+      printf "%s exited: command ended (exit %s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >>"$CR_E"' >/dev/null 2>&1 3>&-)
   local pid; pid="$(cat "$d/pid.tmp")"; rm -f "$d/pid.tmp"
   meta_set "$id" pid "$pid"
   echo "command worker running (pid $pid)"

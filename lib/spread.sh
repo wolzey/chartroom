@@ -172,8 +172,9 @@ review_kick() { # Called by watch, including full rounds after a failed attempt 
   next="$(cat "$d/.review-next" 2>/dev/null || true)"
   [[ "$next" =~ ^[0-9]+$ ]] && (( now_s < next )) && return 0
   echo "$((now_s + 30))" >"$d/.review-next"
-  # A separate process owns the work; a watch --once can return without waiting for Git/Claude.
-  CHARTROOM_HOME="$CR_HOME" nohup "$CR_BIN" review-sync "$1" </dev/null >"$d/review-sync.log" 2>&1 3>&- &
+  # A separate detached session owns the work so a watch --once returns immediately and
+  # restarting the second-mate watch (sm_stop_watch / kill_tree) never kills an in-flight review-sync.
+  CHARTROOM_HOME="$CR_HOME" spawn_detached "" "$CR_BIN" review-sync "$1" </dev/null >"$d/review-sync.log" 2>&1 3>&-
   return 0
 }
 review_verdict() { # Explicit verdict, tolerant of case, punctuation and ordinary phrasing.
