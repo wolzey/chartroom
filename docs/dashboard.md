@@ -48,7 +48,7 @@ every registered home.
 
 | Lane | What lands there |
 |---|---|
-| **Needs you** | routed by `lib/route.jq` (shared with `todo.jq` and `lib/app/snapshot.jq`): non-review tasks in `decision`, `blocked`, `failed` or `review` (in that order; `review` is a worker's finished work awaiting your look: a PR to review or a report to read, unless it is a landed ship task with no open ask, which goes to **FYI · Shipped**), any `--breaking` task or `[breaking]` draft (even on a cold review, landed work or an open ask), the "Waiting on ..." items in `inbox.md`, and open message/runbook drafts whose owner has no open ask; non-breaking cold reviews (`review_of` set), `awaiting-input`, recorded chat approvals and non-breaking drafts owned by an open ask stay off the desk |
+| **Needs you** | routed by `lib/route.jq` (shared with `todo.jq` and `lib/app/snapshot.jq`): non-review tasks in `decision`, `blocked`, `failed` or `review` (in that order; `review` is a worker's finished work awaiting your look: a PR to review or a report to read, unless it is a landed ship task with no open ask, which goes to **FYI · Shipped**), any `--breaking` task or `[breaking]` draft (even on a cold review, landed work or an open ask), the "Waiting on ..." items in `inbox.md`, open message/runbook drafts whose owner has no open ask, a posted card, proposed initiative stories, and a permission card the router has put on the desk (it replaces a decision that is not breaking, and that decision stays visible when the card is opened; a card still inside the hold is on none of Needs me, the board or `chartroom todo`, a snoozed item is left off the board and `chartroom todo`, and a dropped task or inbox ask leaves the board and `chartroom todo`); non-breaking cold reviews (`review_of` set), `awaiting-input`, recorded chat approvals and non-breaking drafts owned by an open ask stay off the desk |
 | **In progress** | `working`, `drafting` and `awaiting-input` tasks (a prompt for the second mate or XO to handle), and `waiting` ones: a worker that ended its turn right after a `waiting` event, inside its window (the item shows what it waits on and until when) |
 | **On hold** | `stopped-silent` and `waiting-overdue` tasks; non-breaking cold reviews in `failed`, `blocked` or `decision` (finished cold reviews in `review` or `done` stay out of the lanes, under their parent task); tasks whose last event (other than their own `waiting` event) says they wait on a person ("waiting on/for", "awaiting review", "pending approval", "on hold"); done tasks whose open PR still needs someone's review |
 | **Ready for you** | `done` tasks (ones you accepted) that are not closed yet |
@@ -78,6 +78,14 @@ such as `n-21ba` when two open tasks share one), or an inbox item's `i-7f3a` tag
 needs from you. `chartroom resolve <id>` maps any short or full id back. Inbox items get their
 tag from `chartroom inbox add [--project P] <text>` (or `chartroom inbox tag` for lines written by
 hand); it never changes as other items come and go.
+
+## For later
+
+An untagged line under "Waiting on the commander" stays on the board and `chartroom todo`,
+and off Needs me, until it is tagged. Needs me needs a short id, and a line written by hand
+has none until `chartroom inbox tag`. Tagging that line when the board is read is not done.
+
+A daily FYI digest is not sent. There is no setting and no scheduler.
 
 ## Every question carries its project
 
