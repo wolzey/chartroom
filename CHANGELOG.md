@@ -285,7 +285,10 @@ are stable from 0.1.0.
     tsc`, `npm exec --package=evil-pkg -- tsc`, `pnpm --package=evil-pkg dlx tsc` (and `bunx -p`, `bun x --package`)
     checked only the bin's name against the list, and ran the fetched package. The package is now read as
     `npx <pkg>` reads it: an unlisted one cards (`npx -p typescript tsc` too, as `npx typescript` does), and
-    `npx -p eslint eslint .` stays local. So is npm's package set by the environment (`npm_config_package=evil-pkg npx
+    `npx -p eslint eslint .` stays local. That holds for a `--package` after `npm exec`'s or `npm x`'s command, up to a `--`
+    (`npm exec tsc --package=evil-pkg`; npm reads its options anywhere before one), and for `--package` spelled with
+    any number of leading dashes, which npm and npx strip (`npx ---package=evil-pkg tsc`, `npx -package=evil-pkg tsc`, and
+    to npx, `--p=evil-pkg`); `npx tsc --package=x` and `npm exec tsc -- --package=x` stay local. So is npm's package set by the environment (`npm_config_package=evil-pkg npx
     tsc`, in any case, as a prefix, an assignment or by `export`; one whose value cannot be read cards), and the package
     `uvx --from` or `uv tool run --from` names (`uvx --from evil-pkg pytest`). A spec with a `:` before its first `/` (`npx github:o/r`,
     `npx https://host/x.tgz`, `npx git+https://host/r.git`, `npx -y git+ssh://host/r`, `npx file:../x`), and an
@@ -297,7 +300,8 @@ are stable from 0.1.0.
     or a `<module>@<version>` for `go run` (also past a flag that may take a value, `go run -debug-trace t
     example.com/x@latest`), cards as a package the policy does not list, whatever its last name (a
     listed program's, or a wrapper's such as `npm:time`); `deno run https://host/git push --force origin main` is a push.
-    `go run .` and `deno run main.ts` stay local. These card at the prompt, as `npx create-vite app` does.
+    `go run .` and `deno run main.ts` stay local, and so does a local script given a URL past a permission flag
+    (`deno run -A main.ts http://localhost:8000`: deno's permission flags take a value only after an `=`). These card at the prompt, as `npx create-vite app` does.
 - A worker could still push, publish or run another outward command with no card, through these forms. Each now cards,
   on both hooks and with or without grants (docs/permits.md, "How Bash is read"):
   - **A value that vanishes or splits.** A value the reader skips reads as one word only when it is quoted, a bare

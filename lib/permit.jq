@@ -794,9 +794,10 @@ def name_unread:
              .w // empty);
            sub("\\?[\\s\\S]*$"; "") | ident | not)
      elif ($h | IN("printf", "print", "wait")) then
-       # (the value of -v, or wait's -p, among the options before the first other word)
+       # (the value of -v, or wait's -p, among the options before the first other word or a --:
+       # printf -- '-v\n' prints -v)
        (if $h == "wait" then "p" else "v" end) as $o
-       | ($a | first(range(0; length) as $k | select(.[$k] | startswith("-") | not) | $k) // length) as $e
+       | ($a | first(range(0; length) as $k | select((.[$k] | startswith("-") | not) or .[$k] == "--") | $k) // length) as $e
        | any(range(0; $e) as $k | $a[$k]
              | if test("^-[A-Za-z]*" + $o + "$") then ($a[$k + 1] // "") elif test("^-[A-Za-z]*" + $o + ".") then sub("^-[A-Za-z]*?" + $o; "") else empty end;
              ident | not)
@@ -1124,10 +1125,19 @@ def launched:
           (if .on then $o | del(.w) else $o end) as $oo
           | .i as $from | ($w | opt_walk_st($oo; $from)) as $st | [$st.at[] | .i] as $ws
           # (-p and --package among the options this walk read, before the launcher's command or
-          # past its exec or dlx; kept only when it turns out to fetch)
-          | .pv += (if $pj then [range($from; $st.i) as $k | $w[$k] as $x
-                     | if $x == "--package" or ($x == "-p" and $h != "npm") then (select($k + 1 < ($w | length)) | {i: ($k + 1), p: ""})
-                       elif ($x | startswith("--package=")) then {i: $k, p: "--package"}
+          # past its exec or dlx; kept only when it turns out to fetch. npm reads its options
+          # anywhere before a --, so npm exec|x's are also the words after its command, up to the
+          # first --: npm exec tsc --package=<pkg> installs <pkg>. npx puts a -- before the
+          # command, so npx tsc --package=x is tsc's. npm and npx strip every leading dash before
+          # they match an option: ---package=<pkg> and -package=<pkg> are --package, and to npx,
+          # --p=<pkg> is -p; npm's own -p, in any spelling, is --parseable)
+          | (if .on and $h == "npm" then
+               (first(range($from; $w | length) as $k | select($w[$k] == "--") | $k) // ($w | length)) as $dd
+               | if $dd < $st.i then $st.i else $dd end
+             else $st.i end) as $pe
+          | .pv += (if $pj then [range($from; $pe) as $k | $w[$k] as $x
+                     | if ($x | test("^-+package$")) or ($x == "-p" and $h != "npm") or ($h == "npx" and ($x | test("^-+p$"))) then (select($k + 1 < ($w | length)) | {i: ($k + 1), p: ""})
+                       elif ($x | test("^-+package=")) or ($h == "npx" and ($x | test("^-+p="))) then {i: $k, p: ($x | sub("=[\\s\\S]*$"; ""))}
                        elif $h != "npm" and ($x | test("^-p.")) then {i: $k, p: "-p"}
                        else empty end]
                    # (uvx's, and uv tool run's, is --from: uvx --from <pkg> <bin>)
@@ -1345,8 +1355,12 @@ def launch_extra($w; $r; $v):
       | cmd_words($w; $r; $v; [range($ci + 1; $n)]; if $h == "yarn" then "argv0" else "join" end)
     elif $h == "deno" then
       # (deno 2 runs a script given with no command, deno -A https://host/x.ts, as deno run does)
-      ((verb_at[] | select($a[.] == "run") | . as $vi | $a | opt_walk(verb_opts("deno"); $vi + 1)[] | .i),
-       (verb_at[] | select($a[.] | test("^[A-Za-z][A-Za-z0-9+.-]*:") and (test("^file:"; "i") | not)))) as $si
+      # (deno's permission flags take a value only after an =, --allow-net=host: -A, --allow-all,
+      # --allow-<x> or --deny-<x> alone takes none, so the word after it is the script, and deno
+      # run -A main.ts https://host/x runs main.ts; any other flag may take the next word)
+      {b: [$a[] | select(test("^(-A|--(allow|deny)-[a-z][a-z0-9-]*)$"))], v: []} as $do
+      | ((verb_at[] | select($a[.] == "run") | . as $vi | $a | opt_walk($do; $vi + 1)[] | .i),
+         ($a | opt_walk($do; 0)[] | .i | select($a[.] | test("^[A-Za-z][A-Za-z0-9+.-]*:") and (test("^file:"; "i") | not)))) as $si
       | $a[$si] as $s
       | {chk: ($si + 1)},
         # (npm:<package>[/<bin>] is fetched, as npx -p <package> <bin> is: its bin gets its direct

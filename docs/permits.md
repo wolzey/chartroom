@@ -385,8 +385,14 @@ All the rules live in one file. **First match wins:**
       read as `npx <pkg>` reads it: `npx -p evil-pkg tsc` and `npx -p typescript tsc` card as
       unlisted, as `npx evil-pkg` and `npx typescript` do, and `npx -p eslint eslint .` stays
       local, as `npx eslint .` does. A scoped package, a wrapper's name or a spec there cards
-      as a package. (npm's own `-p` is `--parseable`.) Like `npx create-vite app`, these card
-      at the prompt (`PermissionRequest`); `PreToolUse` gives them no opinion.
+      as a package. (npm's own `-p` is `--parseable`.) npm reads its options anywhere before a
+      `--`, so a `--package` after `npm exec`'s or `npm x`'s command is read too:
+      `npm exec tsc --package=evil-pkg` cards. npx puts a `--` before the command, so
+      `npx tsc --package=x` and `npm exec tsc -- --package=x` hand it to `tsc` and stay local.
+      npm and npx strip every leading dash before they match an option, so `---package=<pkg>`
+      and `-package=<pkg>` are `--package`, and to npx, `--p=<pkg>` is `-p`. Like
+      `npx create-vite app`, these card at the prompt (`PermissionRequest`); `PreToolUse` gives
+      them no opinion.
     - npm also takes the package from the environment: `npm_config_package=<pkg> npx <bin>`
       (in any case, as npm reads its config names) installs and runs `<pkg>` as `-p` does. So
       a value set on the line is read as `-p <pkg>` is, whether it is a prefix, an assignment
@@ -403,7 +409,11 @@ All the rules live in one file. **First match wins:**
       words past them are still read as a command. After a `go run` flag that is in neither of
       the policy's lists of go's flags (`-debug-trace <file>` is hidden), the next word may be
       its value, so both words after it are read for the module
-      (`go run -debug-trace t example.com/x@latest`). `deno run main.ts`, `go run .` and
+      (`go run -debug-trace t example.com/x@latest`). deno's permission flags take a value
+      only after an `=` (`--allow-net=host`). So the word after `-A`, `--allow-all`,
+      `--allow-<x>` or `--deny-<x>` alone is the script, and a URL past it is the script's
+      argument: `deno run -A main.ts http://localhost:8000` stays local. After another deno
+      flag, either of the next two words may be the script. `deno run main.ts`, `go run .` and
       `go run ./cmd/x` run the worktree's own code and stay local.
   - **A Python launcher that fetches a package** does the same: `uvx`, its long form
     `uv tool run`, and `pipx run`. A program the policy does not list cards as `unlisted`
