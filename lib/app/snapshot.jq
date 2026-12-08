@@ -119,10 +119,10 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
       desc: $p.desc, why: ($p.why // ""), cwd: ($p.cwd // ""), rule: $p.rule, reason: $p.reason, pattern: $p.pattern,
       reason_denied: ($p.reason_denied // null), summary: $p.desc, live: $t.live, state: $t.state,
       artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route == "fold")],
-      # the XO handed it over (permit escalate): listed and pushed at once, and the card says so.
-      # (The second mate hands cards to the XO, never to the commander: an old record of its own is
-      # no hand-over.)
-      escalated: (if $p.escalated and ($p.escalated.by // "xo") != "second-mate" then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
+      # handed directly to the commander (by the XO, or direct_desk by the second mate): listed and
+      # pushed at once, and the card says so. A legacy second-mate record without direct_desk is no
+      # hand-over.
+      escalated: (if ($p | permit_xo_handover) then ({at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} + (if $p.escalated.direct_desk == true then {direct_desk: true} else {} end)) else null end),
       breaking: false, held: $t.held}}] as $permit_routed
 | [$permit_routed[] | select(.where == "desk") | .item] as $permits
 | [$permit_routed[] | select(.where == "below") | .item] as $holding_items

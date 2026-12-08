@@ -46,6 +46,7 @@ setup() {
       (sig({escalated: {note: "yours"}}) | route(at(1000; 120))),
       (sig({escalated: {}}) | route(at(1000; 120))),
       (sig({escalated: {by: "second-mate"}}) | route(at(1000; 120))),
+      (sig({escalated: {by: "second-mate", direct_desk: true, note: "push needs commander"}}) | route(at(1000; 120))),
       (sig({escalated: true}) | route(at(1000; 120))),
       (sig({review_of: "t-parent"}) | route(at(1000; 120))),
       (sig({review_of: "t-parent"}) | route(at(1120; 120))),
@@ -56,7 +57,7 @@ setup() {
       (sig({blocking: false, expires_epoch: 1000}) | route(at(1000; 120))),
       (sig({}) | route(at(1000; 0)))
     ] | map([.rule, .route])')"
-  [ "$out" = '[["C0","below"],["C5","desk"],["C4","desk"],["C4","desk"],["C4","desk"],["C0","below"],["C0","below"],["C0","below"],["C5","desk"],["C5","desk"],["C5","desk"],["hour","desk"],["hour","desk"],["C0","below"],["C5","desk"]]' ]
+  [ "$out" = '[["C0","below"],["C5","desk"],["C4","desk"],["C4","desk"],["C4","desk"],["C0","below"],["C4","desk"],["C0","below"],["C0","below"],["C5","desk"],["C5","desk"],["C5","desk"],["hour","desk"],["hour","desk"],["C0","below"],["C5","desk"]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {

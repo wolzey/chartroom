@@ -805,11 +805,11 @@ class Pusher:
 
     @staticmethod
     def handed_on(it):
-        """The XO's hand-over of a card to the commander, or None. The second mate never addresses
-        the commander: a record of its own (from before it handed cards to the XO instead) keeps
-        the card on the usual hold, like any other."""
+        """A direct hand-over of a card to the commander (by the XO, or direct_desk by the
+        second mate), or None. A legacy second-mate record without direct_desk keeps the card
+        on the usual hold."""
         e = it.get("escalated")
-        return e if isinstance(e, dict) and e.get("by") != "second-mate" else None
+        return e if isinstance(e, dict) and (e.get("by") != "second-mate" or e.get("direct_desk") is True) else None
 
     def due(self, it, first, now=None):
         """When an item seen first at `first` is pushed (epoch seconds).
@@ -903,7 +903,8 @@ class Pusher:
             body = "%s · %s" % (home, it.get("title") or "")
             e = self.handed_on(it)
             if e:
-                body += " · the XO left this one to you" + (": " + e["note"] if e.get("note") else "")
+                who = "the second mate" if e.get("by") == "second-mate" else "the XO"
+                body += (" · %s left this one to you" % who) + (": " + e["note"] if e.get("note") else "")
             return {"title": ("Allow %s?" % (it.get("desc") or "a call"))[:100], "body": body[:180],
                     "tag": key, "url": "/#/n/" + quote(key, safe="")}
         title = str(it.get("title") or "Chartroom")

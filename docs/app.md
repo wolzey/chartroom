@@ -241,13 +241,13 @@ The page never waits on a verb:
 
 ## Permission cards
 
-A Claude worker's tool call that chartroom's policy would not answer by itself waits on the commander as a permission card (the permission broker: `lib/permit.sh`, `docs/permits.md`). An open card stays off Needs me for `CHARTROOM_APP_PUSH_HOLD` seconds (120 by default), the same hold the push uses, so the second mate or the XO can answer it first. It is listed once that hold has passed, once the XO escalates it (`chartroom permit escalate`), or once less than the hold is left on its clock. That includes a card on a cold review. A card that expired or lapsed stays for the same hour as before. The board and `chartroom todo` list that same card. Opening it shows the decision only when that decision is still the task's last event. It is not ticked off the list: it clears when it is answered with `chartroom permit answer <p-id> once|always|deny`. In Needs me:
+A Claude worker's tool call that chartroom's policy would not answer by itself waits on the commander as a permission card (the permission broker: `lib/permit.sh`, `docs/permits.md`). An open card stays off Needs me for `CHARTROOM_APP_PUSH_HOLD` seconds (120 by default), the same hold the push uses, so the second mate or the XO can answer it first. It is listed once that hold has passed, once the XO or the second mate escalates it directly to the desk (`chartroom permit escalate`), or once less than the hold is left on its clock. That includes a card on a cold review. A card that expired or lapsed stays for the same hour as before. The board and `chartroom todo` list that same card. Opening it shows the decision only when that decision is still the task's last event. It is not ticked off the list: it clears when it is answered with `chartroom permit answer <p-id> once|always|deny`. In Needs me:
 
 - **What it shows.**
   - **The lead:** what the worker wants, in a sentence ("Wants to use your Azure login to read who can approve deploys"), from its own description and the rule.
   - **Why it came to you, in plain words:** "Asked because it uses your Azure login", with the repo and the time left. It never shows the rule code.
   - **The call:** its first line that does something; Show command unfolds the whole call, never cut.
-  - **An escalated card:** "The XO left this one to you", with the XO's note.
+  - **An escalated card:** "The XO left this one to you" or "The second mate left this one to you", with the escalation note.
 - **The clock.** A countdown to the broker's deny (15 minutes by default). A retry card, for a call auto mode already refused, says so instead.
 - **The answers.** One row: Allow once, Always for this task, Deny, and a note. Under the row, what Always covers, in a few words ("any command starting with `git push`", or "this exact command"), never less than it allows. The note goes to the worker with a deny, and with an allow on a retry card.
   - The first answer wins. A second one fails with the broker's own words, which name the first.

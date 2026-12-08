@@ -89,23 +89,39 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   and checks every matched class (never just the card's headline rule): it may answer a call when
   chartroom's policy allows it as local work (`local:*`) or under the cited ruling's own structured
   permit rule (`chartroom rule permit`), **or** when the call falls in `commander:unlisted` or
-  `commander:elsewhere` with no forbidden class anywhere on the line **and** every program in the
-  Bash command is on the explicit known-safe allowlist (read-only tools, plain shell/local file
-  utilities, direct test runners, linters, formatters, and type checkers; or a safe file tool
-  outside protected targets) so a live standing ruling can cover it by judgment. **Unknown means forbidden**: any program not on the
-  allowlist (including cloud/cluster/infra CLIs such as `aws`, `gcloud`, `az`, `kubectl`, `helm`,
-  `terraform`, `pulumi`, `flyctl`, `vercel`, and unknown tools), any network client (`curl`, `wget`,
-  `http`, `xh`, `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`, `WebFetch`, ...), any `mcp__*` or
-  unknown tool, and everything else is refused and must be escalated (`permit escalate --by
-  second-mate`, which hands the card to the XO and keeps the app's push hold): `guard:*`,
-  `commander:secrets`, `commander:money`, `commander:controls` (including `crontab`, `launchctl`,
-  `systemctl`, `at`, `chsh`, `defaults write`), `sudo`, protected write targets (system dirs, shell
-  rc/profile files, `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
+  `commander:elsewhere` with no forbidden class anywhere on the line **and** uses known local tools
+  without explicit paths outside the task's work roots (`{worktree, task_dir, scratchpad, /tmp}`,
+  plus plain non-heredoc writes to `/var/tmp` when every command is on the known-safe allowlist):
+  read-only tools, plain shell/local file utilities, `sed`/`awk` without write/exec scripts, local
+  git commands (`commit`, `rebase`, `fetch`, `pull`), package/build/test runners, local scripts
+  inside `{worktree, task_dir, scratchpad}`, inline local interpreter code (`python3 -c`, `node -e`,
+  `perl -e`, `ruby -e`), bare-variable or relative-path write targets with no protected prefix or
+  suffix (these reach the second mate's judgment model unverified by static parsing), loopback
+  `nc -z localhost`, or safe file tools outside protected targets. **Unknown means forbidden**: any
+  unknown program or tool (including `mcp__*`), any cloud/cluster/infra CLI (`aws`, `gcloud`, `az`,
+  `kubectl`, `helm`, `terraform`, `pulumi`, `flyctl`, `vercel`, ...), any network client (`curl`,
+  `wget`, `http`, `xh`, non-loopback or interactive `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`,
+  `WebFetch`, ...), `open`/`xdg-open`, remote-fetching git subcommands (`git clone`, `git ls-remote`,
+  `git submodule add`), global/user package installers (`npm install -g`, `go install`,
+  `cargo install`, `uv tool install`, `pip install --user`), and everything else is refused and must
+  be escalated (`permit escalate --by second-mate`, which by default in `desk` mode writes
+  `p-xxxx.escalated.json` with `direct_desk: true` so the commander's Desk surfaces and pushes the
+  card immediately with zero main-session wakes; set `CHARTROOM_PERMIT_ESCALATE_DIRECT=xo` to hand
+  the card to the XO and keep the app's push hold): `guard:*`, `commander:secrets`,
+  `commander:money`, `commander:controls` (including `crontab`, `launchctl`, `systemctl`, `at`,
+  `chsh`, `defaults write`), `sudo`, protected write targets (system dirs, shell rc/profile files,
+  `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
   agent-config/Library/secrets dirs, or chartroom-home paths outside the task's work roots —
-  compared case-insensitively), unreadable lines/scripts, commands behind a precommand wrapper
-  (`sudo`, `doas`, `env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `timeout`,
-  `gtimeout`, `setsid`, `xargs`, `caffeinate`, `noglob`, `nocorrect`, `stdbuf`), and any `outward`, `production` (including
-  production reads) or `flags` call not covered by an explicit structured ruling rule.
+  including variable-bearing targets with a protected prefix or suffix, compared case-insensitively),
+  git/env overrides (`git -c`, `GIT_*`, `PATH`, `LD_PRELOAD`, `BASH_ENV`, ...), variable-picked or
+  unreadable publish/package-manager subcommands, piped shells (`... | sh`/`bash`/`zsh`),
+  `sed`/`awk` write/exec or variable-held scripts, external scripts outside `{worktree, task_dir,
+  scratchpad}`, unresolved directory changes (`cd`, `git -C`, `make -C`), destructive git
+  (`reset --hard`, `clean -f`, `checkout -- .`, `branch -D`, `stash drop`), commands exceeding 4000
+  characters, commands behind a precommand wrapper (`sudo`, `doas`, `env`, `exec`, `command`,
+  `builtin`, `nice`, `nohup`, `time`, `timeout`, `gtimeout`, `setsid`, `xargs`, `caffeinate`,
+  `noglob`, `nocorrect`, `stdbuf`), and any `outward`, `production` (including production reads) or
+  `flags` call not covered by an explicit structured ruling rule.
   `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
   cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
   Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always
@@ -670,14 +686,20 @@ and rewrites shared refs. An unsandboxed worker still cards every `update-ref`, 
 git common directory, other than this worker's own git dir and its own branch ref, still
 cards. These still card or deny: secrets, money, controls, production, flags, outward
 calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh` that
-runs outside the sandbox), file writes outside the work roots, and pattern kills. The
-block sets no `allowedDomains`. A headless worker in `acceptEdits` therefore has no
-direct outbound network from sandboxed Bash. `git push` and `gh` are excluded, so those
-calls already run outside the sandbox. A network request that stays inside the sandbox
-does not raise a permission card. Configurable domains and an outward broker for that
-request are Phase 2. agy and Codex do not use this block. Codex keeps its own
+runs outside the sandbox), file writes outside the work roots, and pattern kills. The block's `network.allowedDomains` lists the package registries and GitHub read
+hosts a sandboxed Bash call can reach without a prompt: `registry.npmjs.org`,
+`registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`,
+`sum.golang.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `rubygems.org`,
+`github.com`, `objects.githubusercontent.com` and `raw.githubusercontent.com`.
+`CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames. The value `none`
+omits `allowedDomains`. Omitting the key does not deny other hosts: Claude asks, and
+that ask is a permission card when the broker is in front. This block does not set a
+strict deny. `~/.ssh`, `~/.config/gh` and `~/.netrc` stay on `denyRead`, so sandboxed
+Bash has no GitHub credentials. `git push` and `gh` stay excluded and run outside the
+sandbox. agy and Codex do not use this block. Codex keeps its own
 `sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
-dispatch carries the resolved `on` or `off`.
+dispatch carries the resolved `on` or `off`, and the brain's `sandbox_allow_domains`
+so the guest uses that list.
 
 ## What Claude Code does here (verified on 2.1.330)
 

@@ -440,13 +440,27 @@ guest_dispatch() { # <payload>
   guest_apply_sandbox "$p" "$home" "$id"
 }
 # The brain already resolved on or off for this machine. A missing value leaves the guest on its own auto.
+# sandbox_allow_domains, when the payload has the key, is the brain's list (empty means the defaults).
 guest_apply_sandbox() { # <payload> <home> <id>
-  local cs
-  cs="$(jq -r '.claude_sandbox // ""' <<<"$1")"
-  case "$cs" in
-    on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 guest_run "$2" dispatch "$3" ;;
-    *) guest_run "$2" dispatch "$3" ;;
-  esac
+  local cs pass domains
+  { IFS= read -r cs; IFS= read -r pass; IFS= read -r domains; } < <(jq -r '
+    (.claude_sandbox // ""),
+    (if has("sandbox_allow_domains") then "1" else "0" end),
+    (.sandbox_allow_domains // "")' <<<"$1")
+  if [[ "$pass" == 1 ]]; then
+    case "$cs" in
+      on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+        CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
+        guest_run "$2" dispatch "$3" ;;
+      *) CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
+        guest_run "$2" dispatch "$3" ;;
+    esac
+  else
+    case "$cs" in
+      on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 guest_run "$2" dispatch "$3" ;;
+      *) guest_run "$2" dispatch "$3" ;;
+    esac
+  fi
 }
 
 # Why this machine takes no such task now, or nothing.

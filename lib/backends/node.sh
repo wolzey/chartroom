@@ -124,7 +124,7 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
     --arg model "$(task_model "$id" "$(meta "$id" node_backend | cut -d: -f2)")" --rawfile brief "$(tdir "$id")/brief.md" --arg brain_home "$CR_HOME" --arg tilde "${CR_HOME/#"$HOME"/\~}" \
     --argjson grants "$(permit_grants_json "$id")" --argjson attempt "$2" --arg ws "$CR_WORKSPACE" --arg over "${3:-0}" \
     --arg tools "$(place_tools "$id")" --slurpfile c "$f" --argjson r "$4" --arg setup "$(place_setup "$id")" --arg pins "$(place_pins "$id")" --arg bin "$CR_BIN" \
-    --arg cs "${5:-}" \
+    --arg cs "${5:-}" --arg domains "${CR_SANDBOX_ALLOW_DOMAINS:-}" \
     '{home: $home, id: $id, title: $title, kind: $kind, project: $project, base: $base, branch: $branch, backend: $backend,
       plan_gate: ($plan_gate == "1"), permission: $permission, model: $model, brief: $brief, brain_home: $brain_home,
       brain_home_tilde: (if $tilde == $brain_home then "" else $tilde end),
@@ -132,6 +132,7 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
       needs: {agent: ($backend | split(":") | .[1] // ""), tools: ($tools | split("\n") | map(select(length > 0))), repos: [], pins: ($pins | split("\n") | map(select(length > 0)))},
       repos: $r.repos, prefix: $r.prefix, setup: $setup, brain_bin: $bin,
       claude_sandbox: (if $cs == "on" or $cs == "off" then $cs else null end),
+      sandbox_allow_domains: $domains,
       carry: $c[0].carry, files: $c[0].files}'
   rm -f "$f"
 }

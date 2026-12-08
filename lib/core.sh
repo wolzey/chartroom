@@ -233,6 +233,9 @@ load_config() {
   [[ "$CR_CLAUDE_SANDBOX" =~ ^(auto|on|off)$ ]] || die "CHARTROOM_CLAUDE_SANDBOX must be auto, on or off (got $CR_CLAUDE_SANDBOX)"
   # Extra allowWrite paths for that sandbox, colon- or whitespace-separated. A leading ~ is the home.
   cfg_set CR_SANDBOX_ALLOW_WRITE SANDBOX_ALLOW_WRITE '' ''
+  # Extra allowedDomains for that sandbox, comma-separated hostnames. none omits the key.
+  # Empty keeps the default registries. Omitting the key does not deny other hosts.
+  cfg_set CR_SANDBOX_ALLOW_DOMAINS SANDBOX_ALLOW_DOMAINS '' ''
   cfg_set CR_COMMAND COMMAND '' ''
   cfg_set CR_DELIVER_WAIT DELIVER_WAIT '' 8
   cfg_set CR_JOIN_ACK_WAIT JOIN_ACK_WAIT '' 20
@@ -286,6 +289,13 @@ load_config() {
   done
   [[ -n "$_sma_norm" ]] || die "CHARTROOM_SECOND_MATE_AGENTS must list at least one agent (claude, codex, agy, grok)"
   CR_SECOND_MATE_AGENTS="$_sma_norm"
+  # Where second-mate permission escalations go: desk (write p-xxxx.escalated.json with
+  # direct_desk=true and emit zero main-session wakes; default when CHARTROOM_SECOND_MATE=on)
+  # or xo (emit es-xxxx to the XO's stream and keep the app's push hold).
+  local permit_esc_def="xo"
+  [[ "$CR_SECOND_MATE" == on ]] && permit_esc_def="desk"
+  cfg_set CR_PERMIT_ESCALATE_DIRECT PERMIT_ESCALATE_DIRECT '' "$permit_esc_def"
+  [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || die "CHARTROOM_PERMIT_ESCALATE_DIRECT must be desk or xo (got $CR_PERMIT_ESCALATE_DIRECT)"
   cfg_set CR_SECOND_MATE_MODEL SECOND_MATE_MODEL '' opus
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
   cfg_set CR_SECOND_MATE_PERMIT_MODEL SECOND_MATE_PERMIT_MODEL '' ''

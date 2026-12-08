@@ -666,14 +666,20 @@ layout follow grok's docs and binary strings and remain unverified live.
   `git fetch`, `git pull`, `git ls-remote` and `gh`. A line that matches is judged by the
   unsandboxed policy. Each of those has to be its own Bash call: a chain stays sandboxed,
   and so does `git -C` before the verb. Headless Bash uses the same block; the exclusion
-  still goes through the permission hook. There is no `allowedDomains` list. In
-  `acceptEdits` a sandboxed Bash call has no direct outbound network. `git push` and
-  `gh` are already excluded, so they run outside the sandbox. The sandbox does not
-  raise a permission card for a network request that stays inside. Configurable domains
-  and an outward broker for that request are Phase 2.
+  still goes through the permission hook. `network.allowedDomains` lists the package
+  registries and GitHub read hosts (`registry.npmjs.org`, `registry.yarnpkg.com`,
+  `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`,
+  `crates.io`, `static.crates.io`, `index.crates.io`, `rubygems.org`, `github.com`,
+  `objects.githubusercontent.com`, `raw.githubusercontent.com`).
+  `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames, and `none`
+  omits the key. A host that is not listed asks, which reaches a permission card.
+  Omitting the key is not a silent deny. `~/.ssh`, `~/.config/gh` and `~/.netrc` stay
+  on `denyRead`, so sandboxed Bash has no GitHub credentials. `git push` and `gh`
+  stay excluded and run outside the sandbox.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
-  A node dispatch sends the resolved `on` or `off` so the guest does not probe again.
+  A node dispatch sends the resolved `on` or `off`, and `sandbox_allow_domains`, so the
+  guest does not probe again and uses the brain's domain list.
 - stdin is a FIFO the wrapper holds open, so `steer` mid-run writes another user message; it
   counts as delivered when claude replays it on stdout (verified; a message queued mid-turn is
   folded into that turn). When the stream ends on a `result` with nothing new for 3s, the

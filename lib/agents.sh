@@ -400,11 +400,30 @@ claude_sandbox_exclusions() {
       else [] end)'
 }
 
+# The domain spec for sandboxed Bash. none omits allowedDomains. Empty keeps the defaults.
+# A brain that already chose the spec sets CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1,
+# and an empty value then means defaults even when this machine's own config says otherwise.
+# Without that flag, an empty environment variable is unset, so the home config still applies.
+sandbox_domain_spec() {
+  local spec
+  if [[ "${CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN:-}" == 1 ]]; then
+    spec="${CHARTROOM_SANDBOX_ALLOW_DOMAINS-}"
+  else
+    spec="${CR_SANDBOX_ALLOW_DOMAINS:-}"
+  fi
+  spec="${spec#"${spec%%[![:space:]]*}"}"
+  spec="${spec%"${spec##*[![:space:]]}"}"
+  printf '%s' "$spec"
+}
+
 # Claude Code's sandbox settings. The block wraps only the Bash tool: auth, the keychain,
 # transcripts and PreToolUse stay outside it.
 # failIfUnavailable is true whenever this block is written, including when the mode is auto,
 # so a worker recorded as sandboxed cannot fall back to an unsandboxed Bash. Mode on also
 # refuses the launch when the probe is not ok.
+# network.allowedDomains is the default package registries and GitHub read hosts, plus
+# CHARTROOM_SANDBOX_ALLOW_DOMAINS. none omits the key. A host that is not listed asks
+# (a permission card when the broker is in front). This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
   local id="$1" wt td common allow denyw denyr excl
   wt="$(meta "$id" worktree 2>/dev/null || true)"
@@ -449,18 +468,34 @@ claude_sandbox_object() { # <id> -> JSON object
   denyr="$(
     {
       printf '%s\0' "$HOME/.ssh" "$HOME/.aws" "$HOME/.kube" "$HOME/.config/gcloud" \
-        "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json"
+        "$HOME/.config/gh" "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json"
       if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       sandbox_other_home_reads
     } | json_paths
   )"
   excl="$(claude_sandbox_exclusions)"
-  jq -n --argjson allowWrite "$allow" --argjson denyWrite "$denyw" --argjson denyRead "$denyr" \
-    --argjson excluded "$excl" \
-    '{enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
-      excludedCommands: $excluded,
-      filesystem: {allowWrite: $allowWrite, denyWrite: $denyWrite, denyRead: $denyRead},
-      network: {allowLocalBinding: true}}'
+  local spec obj
+  spec="$(sandbox_domain_spec)"
+  # A bad hostname must fail the launch. jq's error() is that failure.
+  obj="$(jq -n --argjson allowWrite "$allow" --argjson denyWrite "$denyw" --argjson denyRead "$denyr" \
+    --argjson excluded "$excl" --arg spec "$spec" '
+    def host: test("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
+    def defaults:
+      ["registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org",
+       "proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
+       "rubygems.org", "github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"];
+    (if $spec == "none" then "none" elif $spec == "" then "defaults" else "extra" end) as $mode
+    | (if $mode == "extra" then
+        ($spec | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)))
+      else [] end) as $more
+    | if ($more | any((host | not) or (length > 253))) then error("bad domain") else
+        (defaults + $more | reduce .[] as $d ([]; if index($d) then . else . + [$d] end)) as $domains
+        | {enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
+           excludedCommands: $excluded,
+           filesystem: {allowWrite: $allowWrite, denyWrite: $denyWrite, denyRead: $denyRead},
+           network: ({allowLocalBinding: true} + (if $mode == "none" then {} else {allowedDomains: $domains} end))}
+      end')" || die "CHARTROOM_SANDBOX_ALLOW_DOMAINS must be comma-separated hostnames, or none"
+  printf '%s\n' "$obj"
 }
 
 claude_settings_file() { # <id> [all|prompt|headless] -> path
@@ -480,7 +515,7 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
       die "CHARTROOM_CLAUDE_SANDBOX=on but this machine has no OS sandbox (${sm#refuse$'\t'})"
       ;;
   esac
-  if [[ "$sm" == emit ]]; then sb="$(claude_sandbox_object "$id")"; else sb='{}'; fi
+  if [[ "$sm" == emit ]]; then sb="$(claude_sandbox_object "$id")" || exit 1; else sb='{}'; fi
   # Commit and PR attribution off, on every machine (the commander's rule r-cb1b): no Co-Authored-By trailer
   # and no "Generated with" line, whatever the machine's own Claude settings say.
   # A device's guest worker (lib/guest.sh) gets its task folder here rather than by --add-dir:
