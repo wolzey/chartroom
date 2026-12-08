@@ -148,6 +148,11 @@ herdr_launch() { # <id> <wt> <agent>
   else
     mapfile -t extra < <(interactive_argv "$id" "$agent" "$([[ "$agent" == claude ]] && echo prompt || echo 0)" | tail -n +2)
   fi
+  # The pane export above runs before argv, so sandboxed is known only now.
+  # The unset stays in that shell, the same way the home export does.
+  if [[ "$agent" == claude && "$(meta "$id" sandboxed 2>/dev/null || true)" == 1 ]]; then
+    herdr pane run "$pane" unset NPM_TOKEN NODE_AUTH_TOKEN
+  fi
   [[ ${#extra[@]} -gt 0 ]] && start+=(-- "${extra[@]}")
   # agent_not_ready: the agent came up but is blocked at a startup dialog (usually the folder
   # trust prompt). herdr keeps the name for read/send-keys, so carry on to the trust handling

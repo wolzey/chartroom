@@ -3900,6 +3900,66 @@ def sandbox_git_verb_hidden:
   .head == "git"
   and ((((git_sub).sub) | test("[$`]"))
        or (git_cfg_keys | any(ascii_downcase | startswith("alias."))));
+# A refspec that updates a local ref: a colon (src:dst, including a delete) or a leading +.
+def sandbox_refspec_writes:
+  startswith("+") or contains(":");
+# git fetch / pull options that take the next word. --recurse-submodules is optional, so
+# its next word stays an operand. A glued =value is not a separate word.
+def sandbox_fetch_long_val:
+  IN("depth", "deepen", "shallow-since", "shallow-exclude", "refmap", "jobs",
+     "server-option", "negotiation-tip", "filter", "upload-pack", "refspec");
+# Short cluster for fetch/pull. u and p are --update-head-ok and --prune. j and o take
+# the rest of the cluster, or the next word when nothing remains. A u or p after j or o
+# is that option's value, not a flag (git fetch -ju is jobs=u).
+def sandbox_fetch_short($w):
+  ($w[1:] | explode) as $cs
+  | reduce range(0; $cs | length) as $i (
+      {stop: false, hit: false, need: false};
+      if .stop then .
+      else
+        ([$cs[$i]] | implode) as $ch
+        | if ($ch == "u" or $ch == "p") then .hit = true
+          elif ($ch == "j" or $ch == "o") then
+            (if ($i + 1) < ($cs | length) then .stop = true else .need = true | .stop = true end)
+          else . end
+      end);
+# fetch and pull are excluded, so they run outside the sandbox and allowWrite does not
+# stop them. Card the forms that write a local ref. Ordinary `git fetch origin` and
+# `git pull` do not match. Unsandboxed verdicts do not use this.
+def sandbox_fetch_writes_local:
+  if .head != "git" then false
+  else (git_sub) as $g
+  | if ($g.sub | IN("fetch", "pull") | not) then false
+    else
+      reduce ($g.sargs // [])[] as $w (
+        {dd: false, take: "", remote: false, hit: false};
+        if .hit then .
+        elif .take == "skip" then .take = ""
+        elif .take == "refspec" then
+          if ($w | sandbox_refspec_writes) then .hit = true else .take = "" end
+        elif .dd or ($w | startswith("-") | not) or $w == "-" then
+          if ((.remote | not) and ($w == "." or ($w | sandbox_refspec_writes)))
+             or (.remote and ($w | sandbox_refspec_writes)) then .hit = true
+          else .remote = true end
+        elif $w == "--" then .dd = true
+        elif $w == "--update-head-ok" or ($w | startswith("--update-head-ok=")) then .hit = true
+        elif $w == "--prune" or ($w | startswith("--prune=")) then .hit = true
+        elif ($w | startswith("--refspec=")) then
+          if ($w | sub("^--refspec="; "") | sandbox_refspec_writes) then .hit = true else . end
+        elif ($w | startswith("--")) then
+          ($w | sub("^--"; "") | sub("=.*$"; "")) as $name
+          | if ($w | contains("=")) then .
+            elif $name == "refspec" then .take = "refspec"
+            elif ($name | sandbox_fetch_long_val) then .take = "skip"
+            else . end
+        elif ($w | startswith("-")) then
+          sandbox_fetch_short($w) as $sh
+          | .hit = ($sh.hit // false)
+          | if ($sh.need // false) then .take = "skip" else . end
+        else . end)
+      | .hit
+    end
+  end;
 # True when any segment is an excluded head. The thin allow does not apply: the unsandboxed
 # verdict stands, including its cards. Claude's excludedCommands may still sandbox the line.
 def sandbox_holds_excluded:
@@ -4084,6 +4144,11 @@ def decide:
                 else ([$gate[] | select(.class != "outward")] + [$gate[] | select(.class == "outward")] | first) as $f
                   | {verdict: "card", rule: "commander:\($f.class)", why: $f.kind}
                 end
+            # fetch and pull are excluded heads, so $hold is true and the thin cards above
+            # never see them. The forms that write a local ref still have to card. A line
+            # that already has a class kept that card. Ordinary fetch and pull fall through.
+            elif $q.sandboxed == true and $tool == "Bash" and any($segs[]; sandbox_fetch_writes_local)
+              then {verdict: "card", rule: "commander:elsewhere", why: "git fetch or pull that writes a local ref"}
             # 5. local, only for a prompt Claude would show
             elif $q.event == "pre-tool" then {verdict: "none", rule: "none", why: ""}
             elif (file_tools | index($tool)) and ($paths | length) > 0 and ((write_tools | index($tool)) == null or ($paths | all(under_any(work_roots($R)))))

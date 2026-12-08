@@ -13,11 +13,15 @@
 write_launcher() { # <id> <wt> [--forward] <argv...>
   local id="$1" wt="$2" fwd=""; shift 2
   [[ "${1:-}" == --forward ]] && { fwd=1; shift; }
-  local d f; d="$(tdir "$id")"; f="$d/launch.sh"
+  local d f drop=""; d="$(tdir "$id")"; f="$d/launch.sh"
+  # Sandboxed Bash inherits this process. Dropping the tokens here reaches the agent.
+  # An unset inside claude_settings_file does not: that function runs in a substitution.
+  [[ "$(meta "$id" sandboxed 2>/dev/null || true)" == 1 ]] && drop=1
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 1\n' "$wt"
     printf 'unset CHARTROOM_SECOND_MATE_RUN CHARTROOM_SECOND_MATE_SHADOW CHARTROOM_SECOND_MATE_TASK CHARTROOM_SECOND_MATE_WAKE_KIND CHARTROOM_SECOND_MATE_SNAP_OFF CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF CHARTROOM_SECOND_MATE_MODEL CHARTROOM_SECOND_MATE_PROMPT_FILE CHARTROOM_SECOND_MATE_SYSTEM_FILE CHARTROOM_SECOND_MATE_CONTEXT_FILE CHARTROOM_SECOND_MATE_ACTION_FILE CHARTROOM_SECOND_MATE_PERMIT_ID CHARTROOM_SECOND_MATE_PERMIT_IDS CHARTROOM_SECOND_MATE_PARENT_PID SM_PGID_FILE; export CHARTROOM_HOME=%q CHARTROOM_TASK=%q PATH=%q\n' "$CR_HOME" "$id" "$PATH"
+    [[ -z "$drop" ]] || printf 'unset NPM_TOKEN NODE_AUTH_TOKEN\n'
     printf '%q ' "$@"; [[ -z "$fwd" ]] || printf '"$@"'; printf '\n'
     printf 'rc=$?\n'
     printf 'printf "%%s exited: agent session ended (exit %%s)\\n" "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" "$rc" >>%q\n' "$(events_append_path "$id")"

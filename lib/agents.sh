@@ -358,11 +358,61 @@ sandbox_other_home_reads() {
 }
 json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
 
+# First Claude settings file that would widen the sandbox this launch writes, or empty.
+# Absent files are ignored. A file that exists and cannot be read, or is not JSON, fails
+# closed: Claude merges user, project, and managed settings into the block, and an unread
+# file could be the one that adds excluded commands, write paths, or domains.
+# Prints the path, or unreadable:<path> / malformed:<path>.
+claude_sandbox_widen() { # <id>
+  local id="$1" wt cfg f rc
+  wt="$(meta "$id" worktree 2>/dev/null || true)"
+  cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  local -a files=()
+  files=("$cfg/settings.json" "$cfg/settings.local.json")
+  if [[ -n "$wt" ]]; then
+    files+=("$wt/.claude/settings.json" "$wt/.claude/settings.local.json")
+  fi
+  files+=("/Library/Application Support/ClaudeCode/managed-settings.json" "/etc/claude-code/managed-settings.json")
+  for f in "${files[@]}"; do
+    [[ -e "$f" ]] || continue
+    if [[ ! -r "$f" ]]; then
+      printf 'unreadable:%s' "$f"
+      return 0
+    fi
+    # A non-empty list widens. A value that is not an array is treated as widening.
+    # permissions.allow widens only for Edit( and WebFetch( entries; any other allow
+    # rule is left alone. Empty arrays do not widen.
+    if jq -e '
+      def listed:
+        if . == null then false
+        elif type == "array" then length > 0
+        else true end;
+      def allow_listed:
+        if . == null then false
+        elif type != "array" then true
+        else any(type == "string" and test("^(Edit|WebFetch)\\(")) end;
+      ((.sandbox.excludedCommands // null) | listed)
+      or ((.sandbox.filesystem.allowWrite // null) | listed)
+      or ((.sandbox.network.allowedDomains // null) | listed)
+      or ((.permissions.allow // null) | allow_listed)
+    ' "$f" >/dev/null 2>&1; then
+      printf '%s' "$f"
+      return 0
+    else
+      rc=$?
+      if [[ "$rc" -ne 1 ]]; then
+        printf 'malformed:%s' "$f"
+        return 0
+      fi
+    fi
+  done
+}
+
 # Dies in the caller's shell when mode is on and this machine has no OS sandbox.
 # A die inside $(...) or < <(...) exits only that substitution, and the launcher
 # would start Claude with an empty --settings path. Call this before building argv.
 claude_sandbox_gate() { # <id>
-  local sm
+  local sm widen
   sm="$(claude_sandbox_mode)" || exit 1
   # claude_settings_file often runs inside $(...). Remember the probe here so that
   # substitution does not probe again, and so a pass then a fail cannot hand it "".
@@ -375,6 +425,19 @@ claude_sandbox_gate() { # <id>
       die "CHARTROOM_CLAUDE_SANDBOX=on but this machine has no OS sandbox (${sm#refuse$'\t'})"
       ;;
   esac
+  # Only when this launch would write the block. auto records the file and continues
+  # unsandboxed. on dies here, in the launcher shell, before argv is built.
+  if [[ "$sm" == emit ]]; then
+    widen="$(claude_sandbox_widen "$1")" || exit 1
+    if [[ -n "$widen" ]]; then
+      meta_set_json "$1" sandboxed ""
+      if [[ "${CR_CLAUDE_SANDBOX:-auto}" == on ]]; then
+        die "CHARTROOM_CLAUDE_SANDBOX=on but Claude settings widen the sandbox ($widen)"
+      fi
+      log_event "$1" note "Claude settings widen the sandbox ($widen); launching without the OS sandbox"
+      CLAUDE_SANDBOX_MODE=skip
+    fi
+  fi
 }
 
 # Patterns Claude matches against the text of a Bash call. Not "chartroom *": that would
@@ -541,7 +604,7 @@ claude_sandbox_object() { # <id> -> JSON object
 }
 
 claude_settings_file() { # <id> [all|prompt|headless] -> path
-  local id="$1" mode="${2:-all}" f h sm sb
+  local id="$1" mode="${2:-all}" f h sm sb widen
   f="$(tdir "$id")/claude-settings.json"
   h="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") hook $id"
   # Reuse the gate's probe for this task. A direct call, or another task, still probes.
@@ -557,6 +620,19 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
       die "CHARTROOM_CLAUDE_SANDBOX=on but this machine has no OS sandbox (${sm#refuse$'\t'})"
       ;;
   esac
+  # The gate already turned emit into skip when it logged the note. A direct call
+  # still has to refuse here, or a settings write could record sandboxed=1.
+  if [[ "$sm" == emit ]]; then
+    widen="$(claude_sandbox_widen "$id")" || exit 1
+    if [[ -n "$widen" ]]; then
+      meta_set_json "$id" sandboxed ""
+      if [[ "${CR_CLAUDE_SANDBOX:-auto}" == on ]]; then
+        die "CHARTROOM_CLAUDE_SANDBOX=on but Claude settings widen the sandbox ($widen)"
+      fi
+      log_event "$id" note "Claude settings widen the sandbox ($widen); launching without the OS sandbox"
+      sm=skip
+    fi
+  fi
   if [[ "$sm" == emit ]]; then sb="$(claude_sandbox_object "$id")" || exit 1; else sb='{}'; fi
   # Commit and PR attribution off, on every machine (the commander's rule r-cb1b): no Co-Authored-By trailer
   # and no "Generated with" line, whatever the machine's own Claude settings say.

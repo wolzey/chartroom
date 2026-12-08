@@ -590,7 +590,11 @@ All the rules live in one file. **First match wins:**
   temp directory does not. allowWrite inside the git common dir is the object store, this
   worktree's git dir, and this task's branch ref, its lock file, and its reflog. It does
   not include `refs/heads/main`, `packed-refs`, or another worktree's directory, so the
-  sandbox does stop a write there. The cards still cover a command whose path is not a
+  sandbox does stop a write there when the command runs inside it. An excluded
+  `git fetch` or `git pull` runs outside that sandbox. While sandboxed, one that
+  passes `--update-head-ok` or `-u`, `--prune` or `-p`, names the remote `.`, or
+  passes a refspec containing `:` or starting with `+` still cards. Ordinary
+  `git fetch origin` and `git pull` do not. The cards still cover a command whose path is not a
   literal the sandbox can see.
 - **git told a config that may run a program** cards `commander:elsewhere` on both hooks, for a
   read as for any other subcommand. Many config keys name a program git runs as it reads:
@@ -720,7 +724,11 @@ environment, and briefs name the absolute binary with no prefix. Claude strips
 bare `xargs`. A nested option value, such as
 `git ls-remote --upload-pack=<script>`, does not put an excluded command back inside.
 A line Claude excludes, and a line the policy refuses to thin, is judged by the
-unsandboxed policy, not `local:sandboxed`.
+unsandboxed policy, not `local:sandboxed`. While sandboxed, `git fetch` or `git pull`
+that passes `--update-head-ok` or `-u`, `--prune` or `-p`, names the remote `.`, or
+passes a refspec containing `:` or starting with `+` still cards, because those
+commands run outside the sandbox and allowWrite does not stop them. Ordinary
+`git fetch origin` and `git pull` do not.
 Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
 `local:sandboxed`, including lines the reader cannot parse, except git that deletes
 shared refs, the stash, or objects outside the worktree, which still cards, as do
@@ -742,11 +750,20 @@ sandboxed Bash call can reach without a prompt: `registry.npmjs.org`,
 `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`,
 `sum.golang.org`, `static.crates.io`, `index.crates.io`,
 `objects.githubusercontent.com` and `raw.githubusercontent.com`. `github.com`,
-`crates.io` and `rubygems.org` are not in that list.
+`crates.io` and `rubygems.org` are not in that list. `registry.npmjs.org` and
+`registry.yarnpkg.com` are allowed for installs. `~/.npmrc` stays on `denyRead`,
+and a sandboxed launch unsets `NPM_TOKEN` and `NODE_AUTH_TOKEN`.
 `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames. The value `none`
 omits `allowedDomains`. Omitting the key does not deny other hosts: Claude asks, and
 that ask is a permission card when the broker is in front. This block does not set a
-strict deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`,
+strict deny. Thin mode stays off when another Claude settings file widens the sandbox:
+a non-empty `sandbox.excludedCommands`, `sandbox.filesystem.allowWrite`, or
+`sandbox.network.allowedDomains`, or a `permissions.allow` entry matching `Edit(` or
+`WebFetch(`. That covers the user settings directory (`CLAUDE_CONFIG_DIR`, or
+`~/.claude`), the worktree's `.claude/settings.json` and `settings.local.json`, and
+the managed settings files. A file that exists and cannot be read, or is not JSON,
+does the same. `auto` launches without the block and logs which file. `on` refuses
+the launch. Empty lists do not widen it. `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`,
 `~/.config/git/credentials`, `~/.gnupg`, `~/.vault-token`, `~/.claude/.credentials.json`,
 `~/.config/op`, `~/.cargo/credentials`, `~/.cargo/credentials.toml`,
 `~/.gem/credentials` and `~/.yarnrc.yml` stay on `denyRead`. That denies those files.

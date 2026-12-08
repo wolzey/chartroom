@@ -5443,7 +5443,9 @@ EOF
     'git ls-remote origin && sh /w/wt/x.sh' \
     'git fetch origin > /tmp/l' \
     'gh pr view 1 > /tmp/out' \
-    'npm test && git push origin cap/x'
+    'npm test && git push origin cap/x' \
+    'git pull --rebase origin main' \
+    'git pull origin main'
   do
     sb_same permission "$c"
     sb_same pre-tool "$c"
@@ -5646,6 +5648,10 @@ EOF
 
 @test "settings: the sandbox block is written only when the launch is sandboxed" {
   id="$(new_task --backend headless:claude)"
+  mkdir -p "$BATS_TEST_TMPDIR/empty-claude"
+  # Keep this test off the machine's own Claude settings. A later exclusion there
+  # would refuse thin mode, which is the product, and would fail this assertion.
+  export CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude"
   f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
   meta="$CHARTROOM_HOME/tasks/$id/meta.json"
   set_meta "$id" '.sandboxed = "1"'
@@ -5803,6 +5809,8 @@ EOF
     # A function sees its own positional parameters, so the path lives in a name.
     probe_count="$5"
     : > "$probe_count"
+    mkdir -p "$probe_count.empty"
+    export CLAUDE_CONFIG_DIR="$probe_count.empty"
     sandbox_probe_line() { printf x >> "$probe_count"; printf ok; }
     claude_sandbox_gate "$id" || exit 1
     claude_settings_file "$id" headless >/dev/null
@@ -5813,6 +5821,152 @@ EOF
   [[ "$output" == *"probes=2"* ]]
   [[ "$output" == *"mode=emit"* ]]
   jq -e '.sandbox.enabled == true and (.sandbox.network.allowedDomains | length) == 10' "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+}
+
+@test "policy: sandboxed git fetch or pull that writes a local ref cards" {
+  local c got uns
+  for c in \
+    'git fetch --update-head-ok . HEAD:main' \
+    'git fetch . HEAD:other-task' \
+    'git fetch --prune origin' \
+    'git fetch -p origin' \
+    'git fetch -u' \
+    'git fetch --all --prune' \
+    'git pull -p' \
+    'git fetch origin HEAD:main' \
+    'git fetch origin +refs/heads/main:refs/heads/main'
+  do
+    got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "card commander:elsewhere" ]] || { echo "want card, got '$got': $c"; return 1; }
+    got="$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "card commander:elsewhere" ]] || { echo "want pre-tool card, got '$got': $c"; return 1; }
+    uns="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$uns" == "allow local:bash" ]] || { echo "unsandboxed changed '$uns': $c"; return 1; }
+    uns="$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$uns" == "none none" ]] || { echo "unsandboxed pre-tool changed '$uns': $c"; return 1; }
+  done
+  # A quiet fetch, a rebase pull, and ls-remote's "." are not this card.
+  for c in \
+    'git fetch origin' \
+    'git pull' \
+    'git pull --rebase origin main' \
+    'git fetch --prune-tags origin' \
+    'git fetch -ju origin' \
+    "git ls-remote --upload-pack='sh /w/wt/x.sh' ."
+  do
+    got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    uns="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "$uns" ]] || { echo "sandboxed '$got' != unsandboxed '$uns': $c"; return 1; }
+  done
+}
+
+@test "sandbox: external Claude settings that widen the sandbox keep thin mode off" {
+  local id wt f meta log
+  id="$(new_task --backend headless:claude)"
+  wt="$(cr worktree "$id")"
+  mkdir -p "$wt/.claude" "$BATS_TEST_TMPDIR/empty-claude"
+  printf '%s\n' '{"sandbox":{"excludedCommands":["docker *"]}}' >"$wt/.claude/settings.json"
+  f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  meta="$CHARTROOM_HOME/tasks/$id/meta.json"
+  log="$CHARTROOM_HOME/tasks/$id/events.log"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/agents.sh"
+    CR_BIN="$2"
+    load_config
+    id="$3"
+    sandbox_probe_line() { printf ok; }
+    export CHARTROOM_CLAUDE_SANDBOX=auto
+    claude_sandbox_gate "$id" || exit 1
+    claude_settings_file "$id" headless >/dev/null
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -eq 0 ]
+  jq -e 'has("sandbox") | not' "$f"
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  grep -F "note: Claude settings widen the sandbox ($wt/.claude/settings.json)" "$log"
+  [ "$(grep -c 'widen the sandbox' "$log")" -eq 1 ]
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+    bash -c 'source "$1/lib/core.sh"; source "$1/lib/agents.sh"; CR_BIN="$2"; load_config; id="$3"; claude_sandbox_gate "$id" || exit 1; mapfile -t argv < <(interactive_argv "$id" claude prompt); printf "argv:%s\n" "${argv[*]}"' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"widen the sandbox"* ]]
+  [[ "$output" == *"$wt/.claude/settings.json"* ]]
+  [[ "$output" != *"argv:"* ]]
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  [ "$(grep -c 'widen the sandbox' "$log")" -eq 1 ]
+  printf '%s\n' '{"sandbox":{"excludedCommands":[],"filesystem":{"allowWrite":[]},"network":{"allowedDomains":[]}},"permissions":{"allow":["Bash(npm test)"]}}' >"$wt/.claude/settings.json"
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+    bash -c 'source "$1/lib/core.sh"; source "$1/lib/agents.sh"; CR_BIN="$2"; load_config; claude_settings_file "$3" headless >/dev/null' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -eq 0 ]
+  jq -e '.sandbox.enabled == true' "$f"
+  [ "$(jq -r '.sandboxed' "$meta")" = 1 ]
+  printf '%s\n' '{' >"$wt/.claude/settings.json"
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/agents.sh"
+    CR_BIN="$2"
+    load_config
+    id="$3"
+    sandbox_probe_line() { printf ok; }
+    export CHARTROOM_CLAUDE_SANDBOX=auto
+    claude_sandbox_gate "$id" || exit 1
+    claude_settings_file "$id" headless >/dev/null
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -eq 0 ]
+  jq -e 'has("sandbox") | not' "$f"
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  grep -F "malformed:$wt/.claude/settings.json" "$log"
+  printf '%s\n' '{"permissions":{"allow":["Edit(/tmp/x)"]}}' >"$wt/.claude/settings.json"
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+    bash -c 'source "$1/lib/core.sh"; source "$1/lib/agents.sh"; CR_BIN="$2"; load_config; claude_settings_file "$3" headless >/dev/null' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"widen the sandbox"* ]]
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  printf '%s\n' '{}' >"$wt/.claude/settings.json"
+  chmod 000 "$wt/.claude/settings.json"
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/agents.sh"
+    CR_BIN="$2"
+    load_config
+    id="$3"
+    sandbox_probe_line() { printf ok; }
+    export CHARTROOM_CLAUDE_SANDBOX=auto
+    claude_sandbox_gate "$id" || exit 1
+    claude_settings_file "$id" headless >/dev/null
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  chmod 644 "$wt/.claude/settings.json" || true
+  [ "$status" -eq 0 ]
+  jq -e 'has("sandbox") | not' "$f"
+  grep -F "unreadable:$wt/.claude/settings.json" "$log"
+}
+
+@test "sandbox: a sandboxed launcher drops npm publish tokens" {
+  local id wt
+  id="$(new_task --backend hc:claude)"
+  wt="$(cr worktree "$id")"
+  run bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/session.sh"
+    load_config
+    id="$2"
+    wt="$3"
+    meta_set "$id" sandboxed 1
+    f="$(write_launcher "$id" "$wt" echo hi)"
+    grep -q "unset NPM_TOKEN NODE_AUTH_TOKEN" "$f" || { echo "missing unset in $f"; exit 1; }
+    meta_set_json "$id" sandboxed ""
+    f2="$(write_launcher "$id" "$wt" echo hi)"
+    if grep -q "unset NPM_TOKEN NODE_AUTH_TOKEN" "$f2"; then echo "unset present when not sandboxed"; exit 1; fi
+    grep -q "unset NPM_TOKEN NODE_AUTH_TOKEN" "$1/lib/backends/headless.sh"
+    grep -q "unset NPM_TOKEN NODE_AUTH_TOKEN" "$1/lib/backends/herdr.sh"
+    n="$(awk "/second_mate_clear_env/,/spawn_detached/" "$1/lib/backends/headless.sh" | grep -c "export CHARTROOM_HOME=")"
+    [ "$n" -eq 2 ]
+  ' bash "$REPO_ROOT" "$id" "$wt"
+  [ "$status" -eq 0 ]
 }
 
 @test "sandbox: permit test and the second mate see sandboxed and the chartroom paths" {

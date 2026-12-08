@@ -83,6 +83,10 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   # Briefs name the absolute bin with no CHARTROOM_HOME= prefix. The policy treats
   # a leading NAME=value as stripped, so the worker must already have the home.
   export CHARTROOM_HOME="$CR_HOME"
+  # The settings file is already written. A sandboxed child must not inherit publish tokens.
+  if [[ "$(meta "$id" sandboxed 2>/dev/null || true)" == 1 ]]; then
+    unset NPM_TOKEN NODE_AUTH_TOKEN
+  fi
   CR_T="$d" CR_E="$(events_append_path "$id")" CR_CLAUDE="$b" spawn_detached "$d/pid.tmp" bash -c '
     "$CR_CLAUDE" "$@" <"$CR_T/stdin.fifo" >>"$CR_T/claude.jsonl" 2>>"$CR_T/claude.err" &
     cpid=$!

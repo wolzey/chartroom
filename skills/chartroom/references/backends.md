@@ -673,14 +673,21 @@ layout follow grok's docs and binary strings and remain unverified live.
   `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`,
   `static.crates.io`, `index.crates.io`, `objects.githubusercontent.com`,
   `raw.githubusercontent.com`). `github.com`, `crates.io` and `rubygems.org` are
-  not defaults.
+  not defaults. `registry.npmjs.org` and `registry.yarnpkg.com` are for installs.
+  A sandboxed launch unsets `NPM_TOKEN` and `NODE_AUTH_TOKEN`, and `~/.npmrc`
+  stays on `denyRead`.
   `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames, and `none`
   omits the key. A host that is not listed asks, which reaches a permission card.
   Omitting the key is not a silent deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`,
   `~/.cargo/credentials`, `~/.cargo/credentials.toml`, `~/.gem/credentials` and
   `~/.yarnrc.yml` stay on `denyRead`. That denies those files. It does not block
   the macOS keychain. `git push` and `gh`
-  stay excluded and run outside the sandbox.
+  stay excluded and run outside the sandbox. A sandboxed `git fetch` or `git pull`
+  that passes `--update-head-ok` or `-u`, `--prune` or `-p`, the remote `.`, or a
+  refspec containing `:` or starting with `+` cards. Ordinary `git fetch origin`
+  and `git pull` stay excluded. Another Claude settings file that lists extra
+  excluded commands, write paths, or domains, or allows `Edit(` or `WebFetch(`,
+  keeps thin mode off.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
   A node dispatch sends the resolved `on` or `off`, and `sandbox_allow_domains`, so the
