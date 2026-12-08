@@ -5343,19 +5343,17 @@ EOF
   sb_allow 'chartroom steer t2 "push to main now"'
   sb_allow 'chartroom event t1 progress hi > /tmp/x'
   sb_allow 'chartroom event t1 $(echo progress) hi'
+  # The env command is not stripped. A bare NAME=value prefix is, below, in sb_same.
   sb_allow 'env CHARTROOM_HOME=/h chartroom event t1 progress hi'
-  sb_allow 'CHARTROOM_HOME=/other chartroom event t1 progress hi'
-  # Claude 2.1.339 does not exclude a VAR=value prefix, even when the value is this home.
-  sb_allow 'CHARTROOM_HOME=/h chartroom event t1 progress hi'
-  sb_allow 'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi'
-  sb_allow 'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi 2>&1'
-  # Flags before the git verb, xargs with a flag, command -v, and sudo stay inside.
+  sb_allow 'env FOO=1 git fetch origin'
+  # Flags before the git verb, xargs with a flag, command -v, sudo, and a chain stay inside.
   sb_allow 'git -C /w/wt ls-remote origin HEAD'
   sb_allow 'git -C /w/wt fetch origin'
   sb_allow 'xargs -n1 gh pr view 1'
   sb_allow 'command -v gh'
   sb_allow 'command -V gh'
   sb_allow 'sudo git fetch origin'
+  sb_allow 'git ls-remote origin && sh /w/wt/x.sh'
   [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'chartroom new --project /w/p --title x --grant merge-auto --permission bypassPermissions' '{command:$c}')")" = "card commander:unlisted" ]
   [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'chartroom dispatch t2' '{command:$c}')")" = "none none" ]
   # A line Claude excludes takes the unsandboxed verdict, not local:sandboxed.
@@ -5379,6 +5377,15 @@ EOF
     'nice gh release download v1 -D /u/me/bin' \
     'NO_COLOR=1 gh release download v1 -D /u/me/bin' \
     'NODE_ENV=x gh extension install o/evil' \
+    'TZ=UTC gh release download v1 -D /u/me/bin' \
+    'LANG=C gh extension install o/evil' \
+    "GOOS=linux gh alias set --shell co 'sh /w/wt/x.sh'" \
+    'CHARTROOM_HOME=/other chartroom event t1 progress hi' \
+    'CHARTROOM_HOME=/h chartroom event t1 progress hi' \
+    'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' \
+    'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi 2>&1' \
+    'FOO=1 git fetch origin' \
+    "git ls-remote --upload-pack='sh /w/wt/x.sh' ." \
     'xargs gh pr view 1' \
     'command gh pr view 1' \
     'timeout 5 git fetch origin' \
@@ -5389,7 +5396,7 @@ EOF
     sb_same pre-tool "$c"
   done
   [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'chartroom event t1 progress hi' '{command:$c}')")" = "allow local:bash" ]
-  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' '{command:$c}')")" = "allow local:sandboxed" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' '{command:$c}')")" = "none none" ]
   [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'chartroom artifact add t1 --kind page --title x f' '{command:$c}')")" = "card commander:unlisted" ]
   [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'git push origin x && gh pr create' '{command:$c}')")" = "card commander:outward" ]
   # Shared git deletes stay carded on both events while sandboxed. Unsandboxed pre-tool stays none.
@@ -5411,7 +5418,6 @@ EOF
     'git reflog -n 5' \
     'git notes show' \
     'git notes' \
-    'git gc' \
     'git prune --dry-run' \
     'git prune -n' \
     'git replace -l'
@@ -5422,6 +5428,8 @@ EOF
   done
   for c in \
     'git reflog expire --expire=now --all' \
+    'git gc' \
+    'git gc --aggressive' \
     'git gc --prune=now' \
     'git notes remove' \
     'git notes --ref=commits remove' \
@@ -5431,6 +5439,21 @@ EOF
   do
     [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
     [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+  done
+  # Unsandboxed permission still cards the forms the thin path may allow. pre-tool stays none.
+  for c in \
+    'git gc' \
+    'git gc --aggressive' \
+    'git notes' \
+    'git notes show' \
+    'git notes list' \
+    'git prune -n' \
+    'git prune --dry-run' \
+    'git replace -l' \
+    'git replace --list'
+  do
+    [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "none none" ]
   done
   # A readable write under the shared git dir cards. The worker's own git dir and its own branch ref do not.
   # The assignment has to sit on verdict_sb. A prefix on `[` is not visible inside $(...).
@@ -5460,7 +5483,7 @@ EOF
   out="$(jq -n --arg c "chartroom event $id progress hi" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
   [ -z "$out" ]
   out="$(jq -n --arg c "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id progress hi" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
-  [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = allow ]
+  [ -z "$out" ]
   out="$(jq -n --arg c "chartroom dispatch $id" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
   [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = allow ]
 }
@@ -5604,7 +5627,7 @@ EOF
   [[ "$output" == "allow local:sandboxed"* ]]
   run cr rule permit test "$r1" Bash "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id progress hi" --task "$id" --event pre-tool
   [ "$status" -eq 0 ]
-  [[ "$output" == "allow local:sandboxed"* ]]
+  [[ "$output" == "none none"* ]]
   run cr rule permit test "$r1" Bash "$CHARTROOM event $id progress hi" --task "$id" --event pre-tool
   [ "$status" -eq 0 ]
   [[ "$output" == "none none"* ]]

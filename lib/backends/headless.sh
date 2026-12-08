@@ -78,8 +78,8 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   # it once the stream ends on a `result` with nothing new for 3s, then ends claude.
   (cd "$wt" || exit 1
   second_mate_clear_env
-  # Briefs name the absolute bin with no CHARTROOM_HOME= prefix. Claude 2.1.339 does not
-  # exclude a VAR=value prefix, so the worker must already have the home.
+  # Briefs name the absolute bin with no CHARTROOM_HOME= prefix. The policy treats
+  # a leading NAME=value as stripped, so the worker must already have the home.
   export CHARTROOM_HOME="$CR_HOME"
   CR_T="$d" CR_E="$(events_append_path "$id")" CR_CLAUDE="$b" spawn_detached "$d/pid.tmp" bash -c '
     "$CR_CLAUDE" "$@" <"$CR_T/stdin.fifo" >>"$CR_T/claude.jsonl" 2>>"$CR_T/claude.err" &

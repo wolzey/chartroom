@@ -660,8 +660,9 @@ layout follow grok's docs and binary strings and remain unverified live.
   The block wraps only Bash (`autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`,
   `failIfUnavailable: true` in `auto` as well as `on`). `excludedCommands` names
   `chartroom event`, `artifact add` and `attachment add` as the bare name and the absolute
-  binary. A `CHARTROOM_HOME=` prefix is not excluded on Claude 2.1.339; the launcher
-  exports `CHARTROOM_HOME` and briefs omit the prefix. Also excluded: `git push`,
+  binary. The policy treats a leading `NAME=value` as stripped, so a prefixed excluded
+  command is judged unsandboxed. The launcher exports `CHARTROOM_HOME` and briefs omit
+  the prefix. `env NAME=value` stays sandboxed. Also excluded: `git push`,
   `git fetch`, `git pull`, `git ls-remote` and `gh`. A line that matches is judged by the
   unsandboxed policy. Each of those has to be its own Bash call: a chain stays sandboxed,
   and so does `git -C` before the verb. Headless Bash uses the same block; the exclusion

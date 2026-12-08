@@ -1872,7 +1872,12 @@ def segments($depth; $all):
     | [ ($c[] | select(.only != true) | del(.script)),
         (if $depth >= sh_cap then (if ($nest | length) > 0 or ([$g | sh_scripts] | length) > 0 or any($c[]; .script != null) then unread_seg else empty end)
          else ($nest[] | segments($depth + 1; $feeds)[]),
-              (($g | sh_scripts | segments($depth + 1; $all)[]), ($c[] | .script // empty | segments($depth + 1; false)[])
+              (($g | sh_scripts | segments($depth + 1; $all)[]) | if $ng then .ng = true else . end),
+              # A script taken from an option value (git ls-remote --upload-pack=..., git --exec).
+              # It is not a second command of the line. sandbox_excluded ignores it, so it cannot
+              # put an excluded outer command back inside the sandbox.
+              (($c[] | .script // empty | segments($depth + 1; false)[])
+               | .from_script = true
                | if $ng then .ng = true else . end) end) ]
   else
     (if type == "string" then sh_read($all) else . end) as $l
@@ -2865,8 +2870,9 @@ def init_vars($R):
   | {HOME: $R.user_home} + (if $ch != "" then {CHARTROOM_HOME: $ch, CR_HOME: $ch} else {} end);
 
 # git deleting shared refs, the stash, or objects other worktrees share. The OS sandbox's
-# allowWrite includes the git common dir, so thin mode still cards these. Read-only forms
-# (reflog, notes show, plain gc) do not: only the verbs that delete or expire do.
+# allowWrite includes the git common dir, so thin mode still cards these. Read-only reflog
+# and notes show do not. A plain git gc does: gc prunes by default and rewrites shared refs.
+# Unsandboxed workers do not use this list. They keep the broader refusal in bash_local_wr.
 def git_shared_delete:
   .head == "git" and (git_sub as $g
     | ($g.sub == "branch" and ($g.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
@@ -2877,7 +2883,7 @@ def git_shared_delete:
     # Read-only reflog (show, a ref, a leading flag) is git_readonly. drop, expire and delete are not.
     or ($g.sub == "reflog" and (git_readonly | not))
     or ($g.sub == "notes" and ($g.sargs | any(IN("add", "copy", "append", "edit", "remove", "prune", "merge"))))
-    or ($g.sub == "gc" and ($g.sargs | any(test("^--prune(=|$)"))))
+    or ($g.sub == "gc")
     or ($g.sub == "prune" and (($g.sargs | any(. == "-n" or . == "--dry-run")) | not))
     or ($g.sub == "replace" and (
          ($g.sargs | any(test("^(-d|--delete|-f|--force)$")))
@@ -2968,11 +2974,19 @@ def bash_local_wr($R; $covered; $wr):
                 or ($s.args | length) == 0)
         then .ok = false
       # git told to run something else (an alias, a config, an environment override), or deleting
-      # what other worktrees share: refs and the stash.
+      # what other worktrees share: refs and the stash. This is the unsandboxed rule. Thin mode
+      # uses git_shared_delete instead, which still allows a read-only reflog, notes show, a
+      # dry-run prune and a list-only replace. Every update-ref, reflog, gc, prune, replace and
+      # notes stays refused here, including a plain git gc and git prune -n.
       elif $s.head == "git" and (($s.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
            or ($s.env | any(test("^GIT_"))))
         then .ok = false
-      elif $s | git_shared_delete then .ok = false
+      elif $s.head == "git" and ($s | git_sub | (.sub == "branch" and (.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
+           or (.sub == "stash" and ((.sargs[0] // "") | IN("drop", "pop", "clear")))
+           or (.sub == "tag" and (.sargs | any(test("^(-d|--delete|-f|--force)$"))))
+           or (.sub == "worktree" and ((.sargs[0] // "") | IN("remove", "prune", "move")))
+           or (.sub | IN("update-ref", "reflog", "gc", "prune", "replace", "notes")))
+        then .ok = false
       elif $s.head == "git" and ($s | git_sub | .sub | test("^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$")) then .ok = false
       elif $s | pm_publishes then .ok = false
       elif ($s | npm_stage_kind) != null then .ok = false
@@ -3375,16 +3389,17 @@ def guard_risky:
       then {verdict: "card", rule: "commander:outward", why: "an HTTP write"}
     else null end;
 
-# Assignments Claude 2.1.339 strips before excludedCommands. Anything else, including
-# CHARTROOM_HOME=, keeps the call inside the sandbox. The docs name NODE_ENV; NO_COLOR is
-# the other one verified on that version. The rest of the unpublished list is not guessed.
-def sandbox_safe_assign: test("^(NO_COLOR|NODE_ENV)=");
+# Any leading NAME=value may be stripped before excludedCommands. Claude 2.1.339 strips
+# TZ, LANG and GOOS. A name it keeps, including FOO and CHARTROOM_HOME, is still treated
+# as stripped: an excluded command with a prefix takes the unsandboxed verdict. The env
+# command itself is a wrapper, not an assignment, and is not stripped.
+def sandbox_safe_assign: test("^[A-Za-z_][A-Za-z0-9_]*=");
 # Wrappers Claude strips before matching. Bare xargs is one of them; xargs with a flag is not
 # (xargs_opt). command -v/-V is a lookup (command_query), not a stripped wrapper.
 def sandbox_claude_stripped:
   IN("timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "xargs");
-# True when this segment has a wrapper or assignment Claude would NOT strip, so the call
-# stays sandboxed even if the command past it is excluded.
+# True when this segment has a wrapper Claude would NOT strip, so the call stays sandboxed
+# even if the command past it is excluded. A NAME=value prefix does not: it may be stripped.
 def sandbox_wrap_blocks:
   (.sudo // false)
   or (.command_query // false)
@@ -3393,8 +3408,8 @@ def sandbox_wrap_blocks:
   or ((.wrappers // []) | any(sandbox_claude_stripped | not));
 # One segment matches an excludedCommands entry: chartroom event / artifact add /
 # attachment add (bare name or the absolute bin), or a bare `git push` / `git fetch` /
-# `git pull` / `git ls-remote` / `gh`. A VAR=value prefix other than a known-safe assignment
-# stays sandboxed. `git push *` does not match flags before the verb (`git -C x push`).
+# `git pull` / `git ls-remote` / `gh`. A leading NAME=value is peeled before the match.
+# `git push *` does not match flags before the verb (`git -C x push`).
 def sandbox_seg_match($bin):
   . as $s
   | if ($s | sandbox_wrap_blocks) or ($s.head // "") == "" then false
@@ -3406,10 +3421,10 @@ def sandbox_seg_match($bin):
               or (($s.args[0] // "") == "attachment" and ($s.args[1] // "") == "add"))
       then true
     else false end;
-# Peel the same safe assignments and bare wrappers the segment match ignores, so an
-# unreadable `nice gh ...` is not thinned. Stop at a wrapper Claude keeps sandboxed.
+# A leading assignment, quoted or not, then the same bare wrappers the segment match ignores.
+# Stop at a wrapper Claude keeps sandboxed.
 def sandbox_text_peel:
-  if test("^(NO_COLOR|NODE_ENV)=[^[:space:]]+[[:space:]]+") then sub("^(NO_COLOR|NODE_ENV)=[^[:space:]]+[[:space:]]+"; "") | sandbox_text_peel
+  if test("^[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]+") then sub("^[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]+"; "") | sandbox_text_peel
   elif test("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+") then sub("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+"; "") | sandbox_text_peel
   elif test("^(timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+") then sub("^(timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+"; "") | sandbox_text_peel
   elif test("^command[[:space:]]+-[A-Za-z]*[vV]([^A-Za-z]|$)") then .
@@ -3436,11 +3451,13 @@ def sandbox_excluded_text:
       | map(select(. != "")) as $parts
       | ($parts | length) > 0 and ($parts | all(sandbox_text_piece))
     end;
-# True when Claude would run this line outside the sandbox (every segment matches an
+# True when Claude would run this line outside the sandbox (every outer segment matches an
 # excludedCommands entry, and nothing keeps the call sandboxed: cd, a substitution, a file
 # redirect, sudo, eval, xargs with a flag, a wrapper Claude does not strip). A stripped
-# wrapper (nice, bare xargs, command without -v) does not. A line the reader marks unread
-# still counts when the text looks excluded, so a parse failure is not thinned.
+# wrapper (nice, bare xargs, command without -v) does not. A script read from an option
+# value (from_script) is not an outer command: git ls-remote --upload-pack=<script> stays
+# excluded. A line the reader marks unread still counts when the text looks excluded, so a
+# parse failure is not thinned.
 def sandbox_hard_inside($segs):
   (.input.command // "") as $cmd
   | ($cmd | test("`|\\$\\("))
@@ -3453,8 +3470,9 @@ def sandbox_excluded:
   | (.input.command // "") as $cmd
   | (._bash.segs // ($cmd | segments)) as $segs
   | ($q.chartroom_bin // "") as $bin
-  | if $q | sandbox_hard_inside($segs) then false
-    elif ($segs | length) > 0 and ($segs | all(sandbox_seg_match($bin))) then true
+  | [$segs[] | select(.from_script != true)] as $outer
+  | if $q | sandbox_hard_inside($outer) then false
+    elif ($outer | length) > 0 and ($outer | all(sandbox_seg_match($bin))) then true
     elif any($segs[]; .unread == true) or ($segs | length) == 0 then ($q | sandbox_excluded_text)
     else false end;
 

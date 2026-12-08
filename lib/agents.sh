@@ -381,8 +381,10 @@ claude_sandbox_gate() { # <id>
 # also take `chartroom new`, `dispatch`, `set` and `steer` out of the sandbox, and the thin
 # rule would then allow them as if they still ran inside it. A pattern with no wildcard is
 # the bare command only, so each entry ends in " *". An absolute path does not match a bare
-# name. A VAR=value prefix does not match on Claude 2.1.339, including CHARTROOM_HOME=:
-# the call stays inside the sandbox. The worker already has CHARTROOM_HOME in its environment,
+# name. Claude 2.1.339 strips some NAME=value prefixes (TZ, LANG, GOOS) and keeps others.
+# The policy treats any leading NAME=value as stripped, so a prefixed excluded command is
+# judged unsandboxed. The env command is not stripped. The worker already has CHARTROOM_HOME
+# in its environment,
 # and briefs name the absolute bin with no prefix. `git push *`, `git fetch *`, `git pull *`,
 # `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach GitHub. Flags
 # before the git verb (`git -C <dir> fetch`) do not match, and neither does a chain
