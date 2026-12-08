@@ -480,8 +480,10 @@ cmd_new() {
 brief_report_steps() { # <id>
   local id="$1" d spool; d="$(tdir "$1")"; spool="$(events_append_path "$1")"
   cat <<EOF
-2. Report status by appending events. Prefer the helper (\`chartroom\` if it is on your PATH):
-     CHARTROOM_HOME=$CR_HOME $CR_BIN event $id <kind> "<one line>"
+2. Report status by appending events. Prefer the helper (\`chartroom\` if it is on your PATH).
+   \`CHARTROOM_HOME\` is already set. Do not put \`CHARTROOM_HOME=...\` in front of the command:
+   a VAR=value prefix stays inside the sandbox.
+     $CR_BIN event $id <kind> "<one line>"
    Fallback if the helper fails:
      printf '%s <kind>: <text>\n' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $spool
    Kinds: \`progress\` (sparingly, milestones only), \`decision\` (a choice only the human can make:
@@ -515,6 +517,9 @@ brief_report_steps() { # <id>
    Never put anything outward-facing, destructive or needing a grant in the script: git push,
    gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad.
    Run each such command on its own command line, so its card shows the commander what it does.
+   \`git push\`, \`git fetch\`, \`git pull\` and \`git ls-remote\` must be that own line too: a chain
+   such as \`npm test && git push\` stays inside the sandbox, and so does \`git -C <dir>\` before
+   the verb. Run git from the worktree with the verb first.
 3. Before \`done\` or \`failed\`, write $d/report.md containing: outcome; what changed
    (files, commits) or what you found; validation you actually ran with real results (never claim
    a check you did not run); risks and open questions.
@@ -523,11 +528,11 @@ brief_report_steps() { # <id>
    and can print: the same content as an HTML body (headings, lists, tables, and the classes
    \`$CR_BIN artifact template --body\` shows; no scripts, nothing loaded from elsewhere; images
    as files beside it), then
-     CHARTROOM_HOME=$CR_HOME $CR_BIN artifact add $id --kind page --title "<one line>" --description "<one line>" <file>
+     $CR_BIN artifact add $id --kind page --title "<one line>" --description "<one line>" <file>
    and name the ref it prints in your \`done\` event (\`... (page <ref>)\`). Never put a secret in a
    page: say where one is kept instead.
    Screenshots, recordings or logs that show what you built or tested go on the task's ticket:
-     CHARTROOM_HOME=$CR_HOME $CR_BIN attachment add $id --caption "<what it shows>" <file>
+     $CR_BIN attachment add $id --caption "<what it shows>" <file>
 EOF
 }
 

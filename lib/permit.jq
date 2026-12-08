@@ -575,6 +575,11 @@ def strip_wrappers:
     | .w |= .[1:] | .n = ((.n // 0) + 1) | .ol = true
     | until((.w | length) == 0 or (.ol | not);
         .w[0] as $x
+        # Claude strips bare xargs only. A flag (xargs -n1) stays in the sandbox, so the
+        # exclusion match can tell it from `xargs gh`. command -v and command -V are lookups,
+        # not the command, and Claude does not strip them.
+        | (if $h == "xargs" and ($x == "--" or ($x | startswith("-"))) then .xargs_opt = true else . end)
+        | (if $h == "command" and ($x | test("^-[A-Za-z]*[vV]([^A-Za-z]|$)")) then .command_query = true else . end)
         | if $x == "--" then .ow += [.n] | .w |= .[1:] | .n += 1 | .ol = false
           elif ($x | test("^--.")) then
             ($x | sub("=[\\s\\S]*$"; "")) as $nm | ($x | contains("=")) as $eq | (($nm | length) >= 4) as $pre
@@ -1623,6 +1628,8 @@ def seg_launch($raw; $val; $cx; $d):
                wrappers: ($cur.wrappers + [$cur.head] + ($sw.wrapped // [])), path: (($wr.w[0] // "") | sub("@[^@/]*$"; "")), args: $wr.w[1:], redirs: [], ins: [],
                ng: (($cur.ng // false) or ($sw.cd // false) or ($x.nd // false) or $rd)}
        + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
+       + (if (($cur.xargs_opt // false) or ($sw.xargs_opt // false)) then {xargs_opt: true} else {} end)
+       + (if (($cur.command_query // false) or ($sw.command_query // false)) then {command_query: true} else {} end)
        # (a reading that is a fetched package, deno run https://host/x.ts or go run mod@v1, is never local)
        + (if $x.pkg // false then {pkg: true} else {} end)
      # (a program a fetching launcher runs may be a package from the registry, npx git -C $DIR
@@ -1680,6 +1687,8 @@ def seg_cmd($vals; $cx):
   | select(($wr.w | length) > 0 or ($sw.env | length) > 0 or ($redirs | length) > 0 or ($ins | length) > 0 or $wr.unread or ($wr.valx | length) > 0)
   | {env: $sw.env, sudo: $sw.sudo, xargs: $sw.xargs, wrappers: ($sw.wrapped // []), path: ($wr.w[0] // ""), head: (($wr.w[0] // "") | split("/") | last // ""), args: $wr.w[1:],
      redirs: $redirs, ins: $ins}
+    + (if $sw.xargs_opt // false then {xargs_opt: true} else {} end)
+    + (if $sw.command_query // false then {command_query: true} else {} end)
     + (if $sw.cd // false then {ng: true} else {} end)
     + (if $wr.unread then {unread: true} else {} end) + (if ($wr.valx | length) > 0 then {valx: $wr.valx} else {} end)
   # (one command read as more than seg_max commands, the many readings of a pathological chain,
@@ -2856,13 +2865,39 @@ def init_vars($R):
   | {HOME: $R.user_home} + (if $ch != "" then {CHARTROOM_HOME: $ch, CR_HOME: $ch} else {} end);
 
 # git deleting shared refs, the stash, or objects other worktrees share. The OS sandbox's
-# allowWrite includes the git common dir, so thin mode still cards these.
+# allowWrite includes the git common dir, so thin mode still cards these. Read-only forms
+# (reflog, notes show, plain gc) do not: only the verbs that delete or expire do.
 def git_shared_delete:
-  .head == "git" and (git_sub | (.sub == "branch" and (.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
-    or (.sub == "stash" and ((.sargs[0] // "") | IN("drop", "pop", "clear")))
-    or (.sub == "tag" and (.sargs | any(test("^(-d|--delete|-f|--force)$"))))
-    or (.sub == "worktree" and ((.sargs[0] // "") | IN("remove", "prune", "move")))
-    or (.sub | IN("update-ref", "reflog", "gc", "prune", "replace", "notes")));
+  .head == "git" and (git_sub as $g
+    | ($g.sub == "branch" and ($g.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
+    or ($g.sub == "stash" and (($g.sargs[0] // "") | IN("drop", "pop", "clear")))
+    or ($g.sub == "tag" and ($g.sargs | any(test("^(-d|--delete|-f|--force)$"))))
+    or ($g.sub == "worktree" and (($g.sargs[0] // "") | IN("remove", "prune", "move")))
+    or ($g.sub == "update-ref")
+    # Read-only reflog (show, a ref, a leading flag) is git_readonly. drop, expire and delete are not.
+    or ($g.sub == "reflog" and (git_readonly | not))
+    or ($g.sub == "notes" and ($g.sargs | any(IN("add", "copy", "append", "edit", "remove", "prune", "merge"))))
+    or ($g.sub == "gc" and ($g.sargs | any(test("^--prune(=|$)"))))
+    or ($g.sub == "prune" and (($g.sargs | any(. == "-n" or . == "--dry-run")) | not))
+    or ($g.sub == "replace" and (
+         ($g.sargs | any(test("^(-d|--delete|-f|--force)$")))
+         or ((($g.sargs | any(. == "-l" or . == "--list")) | not)
+             and (($g.sargs | map(select(startswith("-") | not)) | length) > 0)))));
+# A readable write under the git common dir, outside this worker's own git dir and not exactly
+# its own branch ref. Empty when the common dir is unknown, so a query that does not name one
+# is unchanged. allowWrite still contains the common dir; this is the card thin mode would drop.
+def sandbox_shared_git_write($R):
+  ($R.git_common // "") as $c
+  | if $c == "" then false
+    else
+      ((.redirs // []) + (.wpaths // [])) | any(
+        . as $p
+        | if ($p | unres_kind) != null then false
+          elif ($p | under($c) | not) then false
+          elif ($R.git_own // "") as $own | ($own != "" and ($p | under($own))) then false
+          elif ($R.branch // "") != "" and $p == ($c + "/refs/heads/" + $R.branch) then false
+          else true end)
+    end;
 
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
@@ -3340,33 +3375,58 @@ def guard_risky:
       then {verdict: "card", rule: "commander:outward", why: "an HTTP write"}
     else null end;
 
+# Assignments Claude 2.1.339 strips before excludedCommands. Anything else, including
+# CHARTROOM_HOME=, keeps the call inside the sandbox. The docs name NODE_ENV; NO_COLOR is
+# the other one verified on that version. The rest of the unpublished list is not guessed.
+def sandbox_safe_assign: test("^(NO_COLOR|NODE_ENV)=");
+# Wrappers Claude strips before matching. Bare xargs is one of them; xargs with a flag is not
+# (xargs_opt). command -v/-V is a lookup (command_query), not a stripped wrapper.
+def sandbox_claude_stripped:
+  IN("timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "xargs");
+# True when this segment has a wrapper or assignment Claude would NOT strip, so the call
+# stays sandboxed even if the command past it is excluded.
+def sandbox_wrap_blocks:
+  (.sudo // false)
+  or (.command_query // false)
+  or ((.xargs // false) and (.xargs_opt // false))
+  or ((.env // []) | any(sandbox_safe_assign | not))
+  or ((.wrappers // []) | any(sandbox_claude_stripped | not));
 # One segment matches an excludedCommands entry: chartroom event / artifact add /
-# attachment add (bare name, the absolute bin, or CHARTROOM_HOME=<home> in front of either),
-# or a bare `git push` / `gh`. Any other env prefix stays sandboxed: the pattern does not
-# include it. `git push *` does not match flags before push (`git -C x push`).
-def sandbox_seg_match($bin; $home):
+# attachment add (bare name or the absolute bin), or a bare `git push` / `git fetch` /
+# `git pull` / `git ls-remote` / `gh`. A VAR=value prefix other than a known-safe assignment
+# stays sandboxed. `git push *` does not match flags before the verb (`git -C x push`).
+def sandbox_seg_match($bin):
   . as $s
-  | (if ($s.env // []) == [] then ""
-     elif ($home != "") and ($s.env | length) == 1 and $s.env[0] == ("CHARTROOM_HOME=" + $home) then "home"
-     else "other" end) as $pre
-  | if $pre == "other" or ($s.head // "") == "" then false
-    elif $pre == "" and $s.path == "git" and ($s.args[0] // "") == "push" then true
-    elif $pre == "" and $s.path == "gh" then true
+  | if ($s | sandbox_wrap_blocks) or ($s.head // "") == "" then false
+    elif $s.path == "git" and (($s.args[0] // "") | IN("push", "fetch", "pull", "ls-remote")) then true
+    elif $s.path == "gh" then true
     elif (($s.path == "chartroom") or ($bin != "" and $s.path == $bin))
          and ((($s.args[0] // "") == "event")
               or (($s.args[0] // "") == "artifact" and ($s.args[1] // "") == "add")
               or (($s.args[0] // "") == "attachment" and ($s.args[1] // "") == "add"))
       then true
     else false end;
+# Peel the same safe assignments and bare wrappers the segment match ignores, so an
+# unreadable `nice gh ...` is not thinned. Stop at a wrapper Claude keeps sandboxed.
+def sandbox_text_peel:
+  if test("^(NO_COLOR|NODE_ENV)=[^[:space:]]+[[:space:]]+") then sub("^(NO_COLOR|NODE_ENV)=[^[:space:]]+[[:space:]]+"; "") | sandbox_text_peel
+  elif test("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+") then sub("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+"; "") | sandbox_text_peel
+  elif test("^(timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+") then sub("^(timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+"; "") | sandbox_text_peel
+  elif test("^command[[:space:]]+-[A-Za-z]*[vV]([^A-Za-z]|$)") then .
+  elif test("^command[[:space:]]+") then sub("^command[[:space:]]+"; "") | sandbox_text_peel
+  elif test("^xargs[[:space:]]+-") then .
+  elif test("^xargs[[:space:]]+") then sub("^xargs[[:space:]]+"; "") | sandbox_text_peel
+  else . end;
 # A crude reading of the raw text, for a line the segment reader could not finish.
 # True only when every piece looks like an exclusion and nothing forces the call to stay
 # sandboxed (a substitution or a file redirect). A card is safer than the thin allow.
 def sandbox_text_piece:
-  test("^git[[:space:]]+push([[:space:]]|$)")
-  or test("^gh([[:space:]]|$)")
-  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+event([[:space:]]|$)")
-  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+artifact[[:space:]]+add([[:space:]]|$)")
-  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+attachment[[:space:]]+add([[:space:]]|$)");
+  sandbox_text_peel
+  | test("^git[[:space:]]+(push|fetch|pull|ls-remote)([[:space:]]|$)")
+    or test("^gh([[:space:]]|$)")
+    or test("^([^[:space:]]*/)?chartroom[[:space:]]+event([[:space:]]|$)")
+    or test("^([^[:space:]]*/)?chartroom[[:space:]]+artifact[[:space:]]+add([[:space:]]|$)")
+    or test("^([^[:space:]]*/)?chartroom[[:space:]]+attachment[[:space:]]+add([[:space:]]|$)");
 def sandbox_excluded_text:
   ((.input.command // "") | gsub("[0-9]*>>&?[0-9-]+"; " ") | gsub("&>>?[0-9-]*"; " ")) as $c
   | if ($c | test("`|\\$\\(|<|>")) then false
@@ -3378,13 +3438,14 @@ def sandbox_excluded_text:
     end;
 # True when Claude would run this line outside the sandbox (every segment matches an
 # excludedCommands entry, and nothing keeps the call sandboxed: cd, a substitution, a file
-# redirect, sudo, eval, xargs, a wrapper). A line the reader marks unread still counts when
-# the text looks excluded, so a parse failure is not thinned.
+# redirect, sudo, eval, xargs with a flag, a wrapper Claude does not strip). A stripped
+# wrapper (nice, bare xargs, command without -v) does not. A line the reader marks unread
+# still counts when the text looks excluded, so a parse failure is not thinned.
 def sandbox_hard_inside($segs):
   (.input.command // "") as $cmd
   | ($cmd | test("`|\\$\\("))
     or any($segs[];
-        (.sudo // false) or (.xargs // false) or ((.wrappers // []) | length) > 0
+        sandbox_wrap_blocks
         or (.ng // false) or ((.redirs // []) | length) > 0 or ((.ins // []) | length) > 0
         or (.head | IN("cd", "pushd", "popd", "sudo", "doas", "eval", "xargs")));
 def sandbox_excluded:
@@ -3392,9 +3453,8 @@ def sandbox_excluded:
   | (.input.command // "") as $cmd
   | (._bash.segs // ($cmd | segments)) as $segs
   | ($q.chartroom_bin // "") as $bin
-  | ($q.chartroom_home // "") as $home
   | if $q | sandbox_hard_inside($segs) then false
-    elif ($segs | length) > 0 and ($segs | all(sandbox_seg_match($bin; $home))) then true
+    elif ($segs | length) > 0 and ($segs | all(sandbox_seg_match($bin))) then true
     elif any($segs[]; .unread == true) or ($segs | length) == 0 then ($q | sandbox_excluded_text)
     else false end;
 
@@ -3403,7 +3463,8 @@ def sandbox_excluded:
 def decide:
   . as $q
   | (.roots + {cwd: (.cwd // .roots.worktree), branch: (.branch // ""), current_branch: (.current_branch // ""),
-               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // [])}) as $R
+               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // []),
+               git_common: (.git_common // ""), git_own: (.git_own // "")}) as $R
   | (.tool // "") as $tool | (.input // {}) as $in
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
@@ -3487,6 +3548,9 @@ def decide:
           if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
                and any($segs[]; git_shared_delete)
             then {verdict: "card", rule: "commander:unlisted", why: "git deleting shared refs, the stash, or objects outside this worktree"}
+          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
+               and ($tw | sandbox_shared_git_write($R))
+            then {verdict: "card", rule: "commander:elsewhere", why: "a write under the shared git directory"}
           elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
             then (if any($m[]; .kind == "a command line the policy cannot read")
                     then (if $q | sandbox_excluded_text

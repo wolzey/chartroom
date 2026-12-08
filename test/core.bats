@@ -423,7 +423,9 @@ EOF
 @test "the brief carries the protocol with the event helper path" {
   id="$(new_task --backend command --command "$STUB {id}")"
   b="$CHARTROOM_HOME/tasks/$id/brief.md"
-  grep -q "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id" "$b"
+  grep -q "$CHARTROOM event $id" "$b"
+  # A VAR=value prefix is not excluded. The brief must not tell the worker to add one.
+  ! grep -q "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id" "$b"
   grep -q "Do NOT push" "$b"
   # and how to write an event: a headline first, the labelled parts, the rest in report.md
   grep -q "How to write one: a headline first, at most ~140 characters" "$b"

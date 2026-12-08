@@ -647,18 +647,30 @@ Claude Code's OS sandbox wraps a Claude worker's Bash when `CHARTROOM_CLAUDE_SAN
 probe is not ok). `off` leaves Bash unsandboxed, and an unsandboxed worker keeps every verdict
 above. The settings block sets `failIfUnavailable` whenever it is written, including when
 the mode is `auto`, and denies unsandboxed Bash. It excludes `chartroom event`,
-`chartroom artifact add` and `chartroom attachment add` (the bare name, the absolute
-chartroom binary, and a `CHARTROOM_HOME=<home>` prefix on either), plus `git push` and
-`gh`, so those calls can reach the store and GitHub. A line Claude excludes is judged by
-the unsandboxed policy, not `local:sandboxed`. Sandboxed Bash that stays inside the
-sandbox, with no high-risk class, is `local:sandboxed`, including lines the reader cannot
-parse, except git that deletes shared refs, the stash, or objects outside the worktree,
-which still cards. These still card or deny: secrets, money, controls, production, flags,
-outward calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh`
-that runs outside the sandbox), file writes outside the work roots, and pattern kills.
-agy and Codex do not use this block. Codex keeps its own `sandbox` setting. `chartroom
-doctor` and `chartroom nodes` report the probe. A node dispatch carries the resolved `on`
-or `off`.
+`chartroom artifact add` and `chartroom attachment add` (the bare name and the absolute
+chartroom binary), plus `git push`, `git fetch`, `git pull`, `git ls-remote` and `gh`,
+so those calls can reach the store and GitHub. A `VAR=value` prefix is not excluded on
+Claude 2.1.339, including `CHARTROOM_HOME=`. The worker already has `CHARTROOM_HOME` in
+its environment, and briefs name the absolute binary with no prefix. Claude strips
+`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `noglob` and a bare
+`xargs`, plus the known-safe assignments `NODE_ENV` and `NO_COLOR`, before that match.
+`command -v`, `xargs` with a flag, `sudo`, `eval` and any other assignment stay inside.
+Every command in the call must match, so `npm test && git push` stays sandboxed even
+when the policy would allow the push, and `git -C <dir>` before the verb stays sandboxed.
+A line Claude excludes is judged by the unsandboxed policy, not `local:sandboxed`.
+Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
+`local:sandboxed`, including lines the reader cannot parse, except git that deletes
+shared refs, the stash, or objects outside the worktree, which still cards. Read-only
+`git reflog`, `git notes show` and a plain `git gc` do not. A readable write under the
+git common directory, other than this worker's own git dir and its own branch ref, still
+cards. These still card or deny: secrets, money, controls, production, flags, outward
+calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh` that
+runs outside the sandbox), file writes outside the work roots, and pattern kills. The
+block sets no `allowedDomains`. A headless worker in `acceptEdits` therefore has no
+outbound network from sandboxed Bash, and a network request inside the sandbox does not
+raise a permission card. agy and Codex do not use this block. Codex keeps its own
+`sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
+dispatch carries the resolved `on` or `off`.
 
 ## What Claude Code does here (verified on 2.1.330)
 

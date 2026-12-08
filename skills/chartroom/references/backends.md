@@ -659,10 +659,15 @@ layout follow grok's docs and binary strings and remain unverified live.
   (`chartroom doctor` prints `sandbox:`). `on` refuses the launch when the probe is not ok.
   The block wraps only Bash (`autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`,
   `failIfUnavailable: true` in `auto` as well as `on`). `excludedCommands` names
-  `chartroom event`, `artifact add` and `attachment add` in the brief's
-  `CHARTROOM_HOME=<home> <absolute bin>` form (and the bare and absolute forms), plus
-  `git push` and `gh`. A line that matches is judged by the unsandboxed policy. Headless
-  Bash uses the same block; the exclusion still goes through the permission hook.
+  `chartroom event`, `artifact add` and `attachment add` as the bare name and the absolute
+  binary. A `CHARTROOM_HOME=` prefix is not excluded on Claude 2.1.339; the launcher
+  exports `CHARTROOM_HOME` and briefs omit the prefix. Also excluded: `git push`,
+  `git fetch`, `git pull`, `git ls-remote` and `gh`. A line that matches is judged by the
+  unsandboxed policy. Each of those has to be its own Bash call: a chain stays sandboxed,
+  and so does `git -C` before the verb. Headless Bash uses the same block; the exclusion
+  still goes through the permission hook. There is no `allowedDomains` list. In
+  `acceptEdits` a sandboxed Bash call has no outbound network, and the sandbox does not
+  raise a permission card for that network request.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
   A node dispatch sends the resolved `on` or `off` so the guest does not probe again.

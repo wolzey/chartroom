@@ -350,6 +350,9 @@ sandbox_other_home_reads() {
     [[ "$p" == /* ]] || continue
     pp="$(cd "$p" 2>/dev/null && pwd -P || printf '%s' "$p")"
     [[ -n "$cur" && ( "$pp" == "$cur" || "$p" == "${CR_HOME:-}" ) ]] && continue
+    # A registered home that contains this one (…/chartroom over …/chartroom/personal)
+    # would denyRead the current home. A home nested under this one still is denied.
+    [[ -n "$cur" && "$cur" == "$pp"/* ]] && continue
     printf '%s\0' "$p" "$p/permits"
   done < <(homes_entries)
 }
@@ -361,6 +364,11 @@ json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
 claude_sandbox_gate() { # <id>
   local sm
   sm="$(claude_sandbox_mode)" || exit 1
+  # claude_settings_file often runs inside $(...). Remember the probe here so that
+  # substitution does not probe again, and so a pass then a fail cannot hand it "".
+  # Do not print the mode: mapfile would capture it.
+  CLAUDE_SANDBOX_MODE="$sm"
+  CLAUDE_SANDBOX_MODE_FOR="$1"
   case "$sm" in
     refuse*)
       meta_set_json "$1" sandboxed ""
@@ -373,26 +381,20 @@ claude_sandbox_gate() { # <id>
 # also take `chartroom new`, `dispatch`, `set` and `steer` out of the sandbox, and the thin
 # rule would then allow them as if they still ran inside it. A pattern with no wildcard is
 # the bare command only, so each entry ends in " *". An absolute path does not match a bare
-# name, and a VAR=value prefix matches only a pattern that includes that prefix. Briefs run
-# `CHARTROOM_HOME=<home> <absolute bin> event` (and the same shape for artifact add and
-# attachment add). `git push *` and `gh *` leave those calls out so SSH and gh can reach
-# GitHub; the policy still judges them unsandboxed. Every command in one call must match.
+# name. A VAR=value prefix does not match on Claude 2.1.339, including CHARTROOM_HOME=:
+# the call stays inside the sandbox. The worker already has CHARTROOM_HOME in its environment,
+# and briefs name the absolute bin with no prefix. `git push *`, `git fetch *`, `git pull *`,
+# `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach GitHub. Flags
+# before the git verb (`git -C <dir> fetch`) do not match, and neither does a chain
+# (`npm test && git push`): every command in the call must match. The policy still judges
+# an excluded line unsandboxed.
 claude_sandbox_exclusions() {
-  local home="${CR_HOME:-}" bin="${CR_BIN:-}"
-  jq -n --arg home "$home" --arg bin "$bin" '
-    ["chartroom event *", "chartroom artifact add *", "chartroom attachment add *", "git push *", "gh *"]
+  local bin="${CR_BIN:-}"
+  jq -n --arg bin "$bin" '
+    ["chartroom event *", "chartroom artifact add *", "chartroom attachment add *",
+     "git push *", "git fetch *", "git pull *", "git ls-remote *", "gh *"]
     + (if $bin != "" then
         ["\($bin) event *", "\($bin) artifact add *", "\($bin) attachment add *"]
-      else [] end)
-    + (if $home != "" then
-        ["CHARTROOM_HOME=\($home) chartroom event *",
-         "CHARTROOM_HOME=\($home) chartroom artifact add *",
-         "CHARTROOM_HOME=\($home) chartroom attachment add *"]
-        + (if $bin != "" then
-            ["CHARTROOM_HOME=\($home) \($bin) event *",
-             "CHARTROOM_HOME=\($home) \($bin) artifact add *",
-             "CHARTROOM_HOME=\($home) \($bin) attachment add *"]
-          else [] end)
       else [] end)'
 }
 
@@ -463,7 +465,13 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
   local id="$1" mode="${2:-all}" f h sm sb
   f="$(tdir "$id")/claude-settings.json"
   h="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") hook $id"
-  sm="$(claude_sandbox_mode)"
+  # Reuse the gate's probe for this task. A direct call, or another task, still probes.
+  # A refused mode still dies here: the gate is what keeps that die in the launcher shell.
+  if [[ "${CLAUDE_SANDBOX_MODE_FOR:-}" == "$id" && -n "${CLAUDE_SANDBOX_MODE+x}" ]]; then
+    sm="$CLAUDE_SANDBOX_MODE"
+  else
+    sm="$(claude_sandbox_mode)"
+  fi
   case "$sm" in
     refuse*)
       meta_set_json "$id" sandboxed ""
