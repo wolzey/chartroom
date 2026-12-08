@@ -74,6 +74,7 @@ case "$cmd" in
     f="$S/panes/${1//:/_}"; [[ -f "$f" ]] || err pane_not_found "pane $1 not found"; read -r tab cwd <"$f"
     jq -cn --arg p "$1" --arg t "$tab" --arg c "$cwd" '{result: {pane: {pane_id: $p, tab_id: $t, cwd: $c}}}' ;;
   "pane close") f="$S/panes/${1//:/_}"; [[ -f "$f" ]] || err pane_not_found "pane $1 not found"; rm -f "$f" ;;
+  "pane run") : ;;
   *) err unknown "unknown command $cmd" ;;
 esac
 exit 0

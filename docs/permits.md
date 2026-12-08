@@ -703,15 +703,17 @@ chartroom binary), plus `git push`, `git fetch`, `git pull`, `git ls-remote` and
 so those calls can reach the store and GitHub. The policy treats any leading `NAME=value`
 as stripped before that match, so a prefixed excluded command takes the unsandboxed
 verdict. Claude 2.1.339 strips `TZ`, `LANG` and `GOOS`; a name it keeps is still judged
-unsandboxed. The `env` command is not stripped, so `env CHARTROOM_HOME=... chartroom event`
-stays inside. The worker already has `CHARTROOM_HOME` in its environment, and briefs name
-the absolute binary with no prefix. Claude strips `timeout`, `time`, `nice`, `nohup`,
-`stdbuf`, `command`, `builtin`, `noglob` and a bare `xargs`. `command -v`, `xargs` with a
-flag, `sudo` and `eval` stay inside. A nested option value, such as
+unsandboxed. Claude's excludedCommands still match only a Bash call that is exactly
+those commands. The policy is stricter: a line that contains one of those heads
+anywhere, including `env`, a chain, `git -C`, a redirect, `sudo` or `xargs`, takes
+the unsandboxed verdict. `command -v` stays inside, and so do `chartroom new`,
+`dispatch`, `set` and `steer`. The worker already has `CHARTROOM_HOME` in its
+environment, and briefs name the absolute binary with no prefix. Claude strips
+`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `noglob` and a
+bare `xargs`. A nested option value, such as
 `git ls-remote --upload-pack=<script>`, does not put an excluded command back inside.
-Every command in the call must match, so `npm test && git push` stays sandboxed even
-when the policy would allow the push, and `git -C <dir>` before the verb stays sandboxed.
-A line Claude excludes is judged by the unsandboxed policy, not `local:sandboxed`.
+A line Claude excludes, and a line the policy refuses to thin, is judged by the
+unsandboxed policy, not `local:sandboxed`.
 Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
 `local:sandboxed`, including lines the reader cannot parse, except git that deletes
 shared refs, the stash, or objects outside the worktree, which still cards. Read-only

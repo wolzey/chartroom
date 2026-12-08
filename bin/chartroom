@@ -517,9 +517,10 @@ brief_report_steps() { # <id>
    Never put anything outward-facing, destructive or needing a grant in the script: git push,
    gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad.
    Run each such command on its own command line, so its card shows the commander what it does.
-   \`git push\`, \`git fetch\`, \`git pull\` and \`git ls-remote\` must be that own line too: a chain
-   such as \`npm test && git push\` stays inside the sandbox, and so does \`git -C <dir>\` before
-   the verb. Run git from the worktree with the verb first.
+   \`git push\`, \`git fetch\`, \`git pull\` and \`git ls-remote\` are judged unsandboxed
+   whenever the Bash line contains one of them, including a chain, \`env\`, \`git -C\`
+   or a redirect. Claude's own exclusion still matches only a call that is exactly that
+   command. Run git from the worktree with the verb first.
 3. Before \`done\` or \`failed\`, write $d/report.md containing: outcome; what changed
    (files, commits) or what you found; validation you actually ran with real results (never claim
    a check you did not run); risks and open questions.

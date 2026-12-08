@@ -32,7 +32,9 @@ launch_codex() { # <id> <wt> <prompt> [resume-thread]
   args=(exec --json -C "$wt" "${sb[@]}" "${mo[@]}" -o "$d/final.md")
   if [[ -n "$thread" ]]; then args+=(resume "$thread" "$prompt"); else args+=("$prompt"); fi
   # Detached on purpose: the worker must outlive the XO's session.
+  # Briefs omit a CHARTROOM_HOME= prefix. This wrapper has to export the home.
   (second_mate_clear_env
+  export CHARTROOM_HOME="$CR_HOME"
   CR_T="$d" CR_E="$(events_append_path "$id")" spawn_detached "$d/pid.tmp" bash -c 'codex "$@" </dev/null >>"$CR_T/codex.jsonl" 2>>"$CR_T/codex.err"; rc=$?
     printf "%s exited: codex process ended (exit %s)\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >>"$CR_E"' \
     _ "${args[@]}" >/dev/null 2>&1 3>&-)

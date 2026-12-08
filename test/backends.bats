@@ -363,6 +363,7 @@ herdr_trust_screen() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"herdr claude worker running"* ]]
   [ "$(grep -c "^agent start $id " "$FAKE_HERDR_DIR/calls.log")" -eq 1 ]
+  grep -q "^pane run .* export CHARTROOM_HOME=" "$FAKE_HERDR_DIR/calls.log"
   grep -q "^agent send-keys $id down$" "$FAKE_HERDR_DIR/calls.log"
   grep -q "^agent send-keys $id enter$" "$FAKE_HERDR_DIR/calls.log"
   grep -q "^agent prompt $id Read the brief at" "$FAKE_HERDR_DIR/calls.log"

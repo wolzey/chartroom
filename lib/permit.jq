@@ -3093,21 +3093,32 @@ def git_shared_delete:
          ($g.sargs | any(test("^(-d|--delete|-f|--force)$")))
          or ((($g.sargs | any(. == "-l" or . == "--list")) | not)
              and (($g.sargs | map(select(startswith("-") | not)) | length) > 0)))));
+# Exact paths a sandboxed write must not replace. The own-dir exemption would otherwise
+# allow the redirect files inside this worktree's git dir. The worktree gitfile is not
+# under the common dir at all. .claude is the directory; .mcp.json is one file.
+def sandbox_git_redirect($R):
+  ($R.worktree // "") as $wt
+  | ($R.git_own // "") as $own
+  | [ (if $wt != "" then $wt + "/.git", $wt + "/.mcp.json" else empty end),
+      (if $own != "" then $own + "/commondir", $own + "/gitdir", $own + "/config.worktree" else empty end) ];
 # A readable write under the git common dir, outside this worker's own git dir and not exactly
-# its own branch ref. Empty when the common dir is unknown, so a query that does not name one
-# is unchanged. allowWrite still contains the common dir; this is the card thin mode would drop.
+# its own branch ref, or one of the redirect paths above. The redirect check runs even when
+# the common dir is unknown, and before the own-dir exemption. allowWrite still contains the
+# common dir; this is the card thin mode would drop.
 def sandbox_shared_git_write($R):
   ($R.git_common // "") as $c
-  | if $c == "" then false
-    else
-      ((.redirs // []) + (.wpaths // [])) | any(
-        . as $p
-        | if ($p | unres_kind) != null then false
-          elif ($p | under($c) | not) then false
-          elif ($R.git_own // "") as $own | ($own != "" and ($p | under($own))) then false
-          elif ($R.branch // "") != "" and $p == ($c + "/refs/heads/" + $R.branch) then false
-          else true end)
-    end;
+  | ($R.worktree // "") as $wt
+  | sandbox_git_redirect($R) as $redir
+  | ((.redirs // []) + (.wpaths // [])) | any(
+      . as $p
+      | if ($p | unres_kind) != null then false
+        elif ($redir | index($p)) != null then true
+        elif $wt != "" and ($p | under($wt + "/.claude")) then true
+        elif $c == "" then false
+        elif ($p | under($c) | not) then false
+        elif ($R.git_own // "") as $own | ($own != "" and ($p | under($own))) then false
+        elif ($R.branch // "") != "" and $p == ($c + "/refs/heads/" + $R.branch) then false
+        else true end);
 
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
@@ -3808,6 +3819,66 @@ def sandbox_excluded:
     elif ($outer | length) > 0 and ($outer | all(sandbox_seg_match($bin))) then true
     elif any($segs[]; .unread == true) or ($segs | length) == 0 then ($q | sandbox_excluded_text)
     else false end;
+# One segment would be an excluded head if it stood alone, after wrappers are peeled.
+# git -C counts (git_sub skips the global flags). Bare gh and chartroom event / artifact add /
+# attachment add count. Absolute /usr/bin/git and /usr/bin/chartroom do not: Claude's
+# `git *` and `chartroom event *` do not match them. command -v/-V is a lookup, not the command.
+# chartroom new, dispatch, set and steer are not this. sudo and xargs -n1 do not block it:
+# the head past them still runs.
+def sandbox_excluded_head($bin):
+  . as $s
+  | if ($s.command_query // false) or ($s.head // "") == "" then false
+    elif $s.path == "git" and (($s | git_sub).sub | IN("push", "fetch", "pull", "ls-remote")) then true
+    elif $s.path == "gh" then true
+    elif (($s.path == "chartroom") or ($bin != "" and $s.path == $bin))
+         and ((($s.args[0] // "") == "event")
+              or (($s.args[0] // "") == "artifact" and ($s.args[1] // "") == "add")
+              or (($s.args[0] // "") == "attachment" and ($s.args[1] // "") == "add"))
+      then true
+    else false end;
+# Peel assignments and wrappers Claude keeps sandboxed, for a line the reader could not finish.
+# Stop at command -v/-V. Then a git verb may sit past global flags.
+def sandbox_text_hold_peel:
+  if test("^[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]+") then sub("^[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]+"; "") | sandbox_text_hold_peel
+  elif test("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+") then sub("^timeout[[:space:]]+[0-9.]+[smhd]?[[:space:]]+"; "") | sandbox_text_hold_peel
+  elif test("^(sudo|doas|env|timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+") then sub("^(sudo|doas|env|timeout|time|nice|nohup|stdbuf|builtin|noglob)[[:space:]]+"; "") | sandbox_text_hold_peel
+  elif test("^command[[:space:]]+-[A-Za-z]*[vV]([^A-Za-z]|$)") then .
+  elif test("^command[[:space:]]+") then sub("^command[[:space:]]+"; "") | sandbox_text_hold_peel
+  elif test("^xargs[[:space:]]+-[^[:space:]]+[[:space:]]+") then sub("^xargs[[:space:]]+-[^[:space:]]+[[:space:]]+"; "") | sandbox_text_hold_peel
+  elif test("^xargs[[:space:]]+") then sub("^xargs[[:space:]]+"; "") | sandbox_text_hold_peel
+  else . end;
+def sandbox_text_git_verb:
+  if test("^(-C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env)[[:space:]]+[^[:space:]]+[[:space:]]+") then sub("^(-C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env)[[:space:]]+[^[:space:]]+[[:space:]]+"; "") | sandbox_text_git_verb
+  elif test("^(-C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env)=[^[:space:]]+[[:space:]]+") then sub("^(-C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env)=[^[:space:]]+[[:space:]]+"; "") | sandbox_text_git_verb
+  elif test("^-[^[:space:]]+[[:space:]]+") then sub("^-[^[:space:]]+[[:space:]]+"; "") | sandbox_text_git_verb
+  else test("^(push|fetch|pull|ls-remote)([[:space:]]|$)") end;
+def sandbox_text_hold_piece:
+  sandbox_text_hold_peel
+  | if test("^git[[:space:]]") then sub("^git[[:space:]]+"; "") | sandbox_text_git_verb
+    else
+      test("^gh([[:space:]]|$)")
+      or test("^chartroom[[:space:]]+event([[:space:]]|$)")
+      or test("^chartroom[[:space:]]+artifact[[:space:]]+add([[:space:]]|$)")
+      or test("^chartroom[[:space:]]+attachment[[:space:]]+add([[:space:]]|$)")
+    end;
+# Any piece of an unread line, not every piece. A redirect or a chain does not hide the head.
+# Not used when the reader finished: a quoted echo of "git fetch" stays an echo.
+def sandbox_holds_excluded_text:
+  ((.input.command // "") | gsub("[0-9]*>>&?[0-9-]+"; " ") | gsub("&>>?[0-9-]*"; " ")) as $c
+  | [$c | gsub("&&"; "\u0000") | gsub("\\|\\|"; "\u0000") | gsub("[;|\n]"; "\u0000") | split("\u0000")[]
+      | gsub("^[[:space:]]+|[[:space:]]+$"; "") | gsub("[<>][^[:space:]]*"; "")]
+  | map(select(. != "")) as $parts
+  | ($parts | length) > 0 and ($parts | any(sandbox_text_hold_piece));
+# True when any segment is an excluded head. The thin allow does not apply: the unsandboxed
+# verdict stands, including its cards. Claude's excludedCommands may still sandbox the line.
+def sandbox_holds_excluded:
+  . as $q
+  | (.input.command // "") as $cmd
+  | (._bash.segs // ($cmd | segments)) as $segs
+  | ($q.chartroom_bin // "") as $bin
+  | if any($segs[]; sandbox_excluded_head($bin)) then true
+    elif any($segs[]; .unread == true) or ($segs | length) == 0 then ($q | sandbox_holds_excluded_text)
+    else false end;
 
 
 # A steer-minted merge: gh pr merge <pr> --squash --match-head-commit <sha>, optional
@@ -3933,20 +4004,23 @@ def decide:
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
       ) as $m
       # Sandboxed Bash keeps the high-risk classes and drops elsewhere and local confinement,
-      # unless Claude's excludedCommands runs the line outside the sandbox: then $gate stays $m
-      # and the unsandboxed verdict stands. $m itself stays, for inspect_classes and ruling_allow.
+      # unless Claude's excludedCommands runs the line outside the sandbox, or any segment is
+      # an excluded head (a chain, env, git -C, a redirect, sudo, xargs). Then $gate stays $m
+      # and the unsandboxed verdict stands. The thin-only cards are not a substitute.
+      # $m itself stays, for inspect_classes and ruling_allow.
       | ($q | sandbox_excluded) as $ex
-      | (if $q.sandboxed == true and $tool == "Bash" and ($ex | not)
+      | ($q | sandbox_holds_excluded) as $hold
+      | (if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not)
          then [$m[] | select(.class | IN("secrets", "money", "controls", "production", "flags", "outward"))]
          else $m end) as $gate
       | (
-          if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
+          if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
                and any($segs[]; git_shared_delete)
             then {verdict: "card", rule: "commander:unlisted", why: "git deleting shared refs, the stash, or objects outside this worktree"}
-          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
+          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
                and ($tw | sandbox_shared_git_write($R))
             then {verdict: "card", rule: "commander:elsewhere", why: "a write under the shared git directory"}
-          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
+          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
             then (if any($m[]; .kind == "a command line the policy cannot read")
                     then (if $q | sandbox_excluded_text
                             then {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"}

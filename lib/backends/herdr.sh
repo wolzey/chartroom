@@ -136,6 +136,9 @@ herdr_launch() { # <id> <wt> <agent>
     pane="$(jq -r .result.root_pane.pane_id <<<"$r")"; tab="$(jq -r .result.tab.tab_id <<<"$r")"
   fi
   meta_set "$id" herdr_workspace "$ws"; meta_set "$id" herdr_tab "$tab"; meta_set "$id" herdr_pane "$pane"; meta_set "$id" agent "$id"
+  # Briefs omit a CHARTROOM_HOME= prefix. herdr agent start has no environment flag, so the
+  # pane shell exports it before the agent starts. The export stays in that shell.
+  herdr pane run "$pane" export "CHARTROOM_HOME=$(printf '%q' "$CR_HOME")"
 
   local start=(agent start "$id" --kind "$agent" --pane "$pane" --timeout 60000) extra=() out i blocked=0
   # herdr starts the agent binary itself; pass the same flags chartroom uses elsewhere.

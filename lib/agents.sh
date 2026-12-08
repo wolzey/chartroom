@@ -386,10 +386,10 @@ claude_sandbox_gate() { # <id>
 # judged unsandboxed. The env command is not stripped. The worker already has CHARTROOM_HOME
 # in its environment,
 # and briefs name the absolute bin with no prefix. `git push *`, `git fetch *`, `git pull *`,
-# `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach GitHub. Flags
-# before the git verb (`git -C <dir> fetch`) do not match, and neither does a chain
-# (`npm test && git push`): every command in the call must match. The policy still judges
-# an excluded line unsandboxed.
+# `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach GitHub.
+# Claude's excludedCommands still match only a whole call that is exactly those commands.
+# The policy does not thin a line that contains one of those heads anywhere (a chain,
+# env, git -C, or a redirect): that line takes the unsandboxed verdict.
 claude_sandbox_exclusions() {
   local bin="${CR_BIN:-}"
   jq -n --arg bin "$bin" '
@@ -425,14 +425,24 @@ sandbox_domain_spec() {
 # CHARTROOM_SANDBOX_ALLOW_DOMAINS. none omits the key. A host that is not listed asks
 # (a permission card when the broker is in front). This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
-  local id="$1" wt td common allow denyw denyr excl
+  local id="$1" wt td common="" dir="" allow denyw denyr excl
   wt="$(meta "$id" worktree 2>/dev/null || true)"
   td="$(tdir "$id")"
-  common=""
+  # Own dir is empty on a primary checkout (dir == common). Same resolution as sandbox_git_dirs.
+  # permit.sh is not sourced yet when the settings file is written.
   if [[ -n "$wt" && -d "$wt" ]]; then
-    common="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null || true)"
-    if [[ -n "$common" && "$common" != /* ]]; then
-      common="$(cd "$wt" && cd "$common" 2>/dev/null && pwd -P || true)"
+    if { IFS= read -r common; IFS= read -r dir; } < <(git -C "$wt" rev-parse --path-format=absolute --git-common-dir --git-dir 2>/dev/null \
+        || git -C "$wt" rev-parse --git-common-dir --git-dir 2>/dev/null); then
+      if [[ -n "$common" && "$common" != /* ]]; then
+        common="$(cd "$wt" && cd "$common" 2>/dev/null && pwd -P || true)"
+      fi
+      if [[ -n "$dir" && "$dir" != /* ]]; then
+        dir="$(cd "$wt" && cd "$dir" 2>/dev/null && pwd -P || true)"
+      fi
+      [[ -n "$common" && "$dir" != "$common" ]] || dir=""
+    else
+      common=""
+      dir=""
     fi
   fi
   # Skip a tool cache when that tool is not installed. .cache has no one tool.
@@ -461,7 +471,11 @@ claude_sandbox_object() { # <id> -> JSON object
       if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh" "$td/second-mate-state.json" "$td/second-mate.md" "$td/.sm-lock"; fi
       if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       if [[ "${CR_DB:-}" == /* ]]; then printf '%s\0' "$CR_DB"; fi
-      if [[ "$common" == /* ]]; then printf '%s\0' "$common/hooks" "$common/config"; fi
+      # The worktree gitfile only. Denying a primary checkout's .git directory would block commits.
+      if [[ -n "$wt" && -f "$wt/.git" ]]; then printf '%s\0' "$wt/.git"; fi
+      if [[ "$dir" == /* ]]; then printf '%s\0' "$dir/commondir" "$dir/gitdir" "$dir/config.worktree"; fi
+      if [[ "$common" == /* ]]; then printf '%s\0' "$common/hooks" "$common/config" "$common/commondir" "$common/config.worktree"; fi
+      if [[ "$wt" == /* ]]; then printf '%s\0' "$wt/.claude" "$wt/.mcp.json"; fi
       printf '%s\0' "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile" "$HOME/.gitconfig"
     } | json_paths
   )"

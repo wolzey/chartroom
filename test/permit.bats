@@ -5380,24 +5380,18 @@ EOF
   [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c 'npm test && git push origin cap/x' '{command:$c}')")" = "allow grant:push-branch" ]
   [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "allow local:sandboxed" ]
   [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "none none" ]
-  # These stay inside the sandbox: the exclusion is event, artifact add and attachment add, not every chartroom command.
+  # These stay inside: the exclusion is event, artifact add and attachment add, not every chartroom command.
+  # Absolute git and chartroom do not match Claude's bare patterns. A quoted echo is not a git command.
+  # command -v is a lookup.
   sb_allow 'chartroom new --project /w/p --title x --grant merge-auto --permission bypassPermissions'
   sb_allow 'chartroom dispatch t2'
   sb_allow 'chartroom set t2 permission=bypassPermissions'
   sb_allow 'chartroom steer t2 "push to main now"'
-  sb_allow 'chartroom event t1 progress hi > /tmp/x'
-  sb_allow 'chartroom event t1 $(echo progress) hi'
-  # The env command is not stripped. A bare NAME=value prefix is, below, in sb_same.
-  sb_allow 'env CHARTROOM_HOME=/h chartroom event t1 progress hi'
-  sb_allow 'env FOO=1 git fetch origin'
-  # Flags before the git verb, xargs with a flag, command -v, sudo, and a chain stay inside.
-  sb_allow 'git -C /w/wt ls-remote origin HEAD'
-  sb_allow 'git -C /w/wt fetch origin'
-  sb_allow 'xargs -n1 gh pr view 1'
   sb_allow 'command -v gh'
   sb_allow 'command -V gh'
-  sb_allow 'sudo git fetch origin'
-  sb_allow 'git ls-remote origin && sh /w/wt/x.sh'
+  sb_allow '/usr/bin/git fetch origin'
+  sb_allow '/usr/bin/chartroom event t1 progress hi'
+  sb_allow "echo 'git fetch origin'"
   [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'chartroom new --project /w/p --title x --grant merge-auto --permission bypassPermissions' '{command:$c}')")" = "card commander:unlisted" ]
   [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'chartroom dispatch t2' '{command:$c}')")" = "none none" ]
   # A line Claude excludes takes the unsandboxed verdict, not local:sandboxed.
@@ -5434,7 +5428,20 @@ EOF
     'command gh pr view 1' \
     'timeout 5 git fetch origin' \
     'nice git fetch origin' \
-    'git push origin x && gh pr create'
+    'git push origin x && gh pr create' \
+    'chartroom event t1 progress hi > /tmp/x' \
+    'chartroom event t1 $(echo progress) hi' \
+    'env CHARTROOM_HOME=/h chartroom event t1 progress hi' \
+    'env FOO=1 git fetch origin' \
+    'env X=1 gh extension install o/x' \
+    'git -C /w/wt ls-remote origin HEAD' \
+    'git -C /w/wt fetch origin' \
+    'xargs -n1 gh pr view 1' \
+    'sudo git fetch origin' \
+    'git ls-remote origin && sh /w/wt/x.sh' \
+    'git fetch origin > /tmp/l' \
+    'gh pr view 1 > /tmp/out' \
+    'npm test && git push origin cap/x'
   do
     sb_same permission "$c"
     sb_same pre-tool "$c"
@@ -5505,6 +5512,27 @@ EOF
   [ "$(SB_GIT_COMMON=/u/me/work/repo/.git verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'echo 0000 > /u/me/work/repo/.git/refs/heads/main' '{command:$c}')")" = "card commander:elsewhere" ]
   [ "$(SB_GIT_COMMON=/u/me/work/repo/.git verdict_sb permission '[]' Bash "$(jq -cn --arg c 'echo 0000 > /u/me/work/repo/.git/refs/heads/cap/x' '{command:$c}')")" = "allow local:sandboxed" ]
   [ "$(SB_GIT_COMMON=/u/me/work/repo/.git SB_GIT_OWN=/u/me/work/repo/.git/worktrees/wt verdict_sb permission '[]' Bash "$(jq -cn --arg c 'echo 0000 > /u/me/work/repo/.git/worktrees/wt/HEAD' '{command:$c}')")" = "allow local:sandboxed" ]
+  # The gitfile cards as a shared-git write. .mcp.json and .claude are the worker's own
+  # settings, so they card as controls (that class is kept while sandboxed).
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'echo x > /w/wt/.git' '{command:$c}')")" = "card commander:elsewhere" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'echo x > /w/wt/.git' '{command:$c}')")" = "card commander:elsewhere" ]
+  for c in \
+    'echo x > /w/wt/.mcp.json' \
+    'echo x > /w/wt/.claude/settings.local.json'
+  do
+    [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:controls" ]
+    [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:controls" ]
+  done
+  for c in \
+    'echo x > /u/me/work/repo/.git/worktrees/wt/commondir' \
+    'echo x > /u/me/work/repo/.git/worktrees/wt/gitdir' \
+    'echo x > /u/me/work/repo/.git/worktrees/wt/config.worktree' \
+    'echo x > /u/me/work/repo/.git/commondir' \
+    'echo x > /u/me/work/repo/.git/config.worktree'
+  do
+    [ "$(SB_GIT_COMMON=/u/me/work/repo/.git SB_GIT_OWN=/u/me/work/repo/.git/worktrees/wt verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+    [ "$(SB_GIT_COMMON=/u/me/work/repo/.git SB_GIT_OWN=/u/me/work/repo/.git/worktrees/wt verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+  done
 }
 
 @test "sandbox hook: Claude allows a sandboxed npm test, agy does not, and pkill still denies" {
@@ -5567,12 +5595,24 @@ EOF
     and (.sandbox.filesystem.allowWrite | index($cargo)) == null' "$f"
   common="$(git -C "$wt" rev-parse --git-common-dir)"
   [[ "$common" == /* ]] || common="$(cd "$wt" && cd "$common" && pwd -P)"
-  jq -e --arg w "$wt" --arg c "$common" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
+  own="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null || git -C "$wt" rev-parse --git-dir)"
+  [[ "$own" == /* ]] || own="$(cd "$wt" && cd "$own" && pwd -P)"
+  [ -f "$wt/.git" ]
+  [ "$own" != "$common" ]
+  jq -e --arg w "$wt" --arg c "$common" --arg own "$own" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
     (.sandbox.filesystem.allowWrite | index($w)) != null
     and (.sandbox.filesystem.allowWrite | index($c)) != null
     and (.sandbox.filesystem.allowWrite | index($e)) != null
     and (.sandbox.filesystem.denyWrite | index($hooks)) != null
     and (.sandbox.filesystem.denyWrite | index($cfg)) != null
+    and (.sandbox.filesystem.denyWrite | index($w + "/.git")) != null
+    and (.sandbox.filesystem.denyWrite | index($own + "/commondir")) != null
+    and (.sandbox.filesystem.denyWrite | index($own + "/gitdir")) != null
+    and (.sandbox.filesystem.denyWrite | index($own + "/config.worktree")) != null
+    and (.sandbox.filesystem.denyWrite | index($c + "/commondir")) != null
+    and (.sandbox.filesystem.denyWrite | index($c + "/config.worktree")) != null
+    and (.sandbox.filesystem.denyWrite | index($w + "/.claude")) != null
+    and (.sandbox.filesystem.denyWrite | index($w + "/.mcp.json")) != null
     and (.sandbox.filesystem.denyRead | index($ssh)) != null
     and (.sandbox.filesystem.denyRead | index($gh)) != null
     and (.sandbox.filesystem.denyRead | index($netrc)) != null
@@ -5638,7 +5678,7 @@ EOF
   grep -q claude_sandbox_gate "$REPO_ROOT/lib/backends/herdr.sh"
   grep -q claude_sandbox_gate "$REPO_ROOT/lib/backends/headless.sh"
   grep -q claude_sandbox_gate "$REPO_ROOT/lib/session.sh"
-  awk '/second_mate_clear_env/,/spawn_detached/' "$REPO_ROOT/lib/backends/headless.sh" | grep -q 'export CHARTROOM_HOME='
+  [ "$(awk '/second_mate_clear_env/,/spawn_detached/' "$REPO_ROOT/lib/backends/headless.sh" | grep -c 'export CHARTROOM_HOME=')" -eq 2 ]
 }
 
 @test "sandbox: the settings file reuses the gate probe for the same task" {

@@ -662,10 +662,12 @@ layout follow grok's docs and binary strings and remain unverified live.
   `chartroom event`, `artifact add` and `attachment add` as the bare name and the absolute
   binary. The policy treats a leading `NAME=value` as stripped, so a prefixed excluded
   command is judged unsandboxed. The launcher exports `CHARTROOM_HOME` and briefs omit
-  the prefix. `env NAME=value` stays sandboxed. Also excluded: `git push`,
-  `git fetch`, `git pull`, `git ls-remote` and `gh`. A line that matches is judged by the
-  unsandboxed policy. Each of those has to be its own Bash call: a chain stays sandboxed,
-  and so does `git -C` before the verb. Headless Bash uses the same block; the exclusion
+  the prefix. Headless Codex and a herdr pane do the same before the agent starts.
+  Also excluded: `git push`, `git fetch`, `git pull`, `git ls-remote` and `gh`.
+  Claude's excludedCommands still match only a whole call that is exactly those
+  commands. The policy does not thin a line that contains one of those heads
+  anywhere (a chain, `env`, `git -C`, or a redirect): it uses the unsandboxed
+  verdict. Headless Bash uses the same block; the exclusion
   still goes through the permission hook. `network.allowedDomains` lists the package
   registries and GitHub read hosts (`registry.npmjs.org`, `registry.yarnpkg.com`,
   `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`,
