@@ -973,7 +973,10 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # Fail closed on unresolved cd, any path inside chartroom's home outside this task's work roots
   # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
   # shell rc/profile, global git/tool config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
-  # Every protection check compares paths case-insensitively (macOS/APFS disks ignore capitals).
+  # For raw /__unresolved__/ variable markers, strip the prefix and still enforce prefix checks when
+  # the remainder starts with /, ~, $HOME, or $CR_HOME/$CHARTROOM_HOME, and enforce protected suffix/
+  # segment checks (rc files, .git/hooks|config|info, .ssh, agent-config, permits/, rulings.log,
+  # second-mate/) in every case. Every protection check compares paths case-insensitively.
   local bad_write
   bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" --arg path_env "${PATH:-}" '
     def lc: ascii_downcase;
@@ -981,15 +984,29 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
     def work_root: under_exact($wt) or under_exact($td) or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
     def path_dirs: ($path_env | split(":") | map(select(length > 1 and startswith("/")) | sub("/+$"; "")));
+    def is_typed_unres: test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/");
+    def norm_unres($uh; $home):
+      if startswith("/__unresolved__/") then
+        ltrimstr("/__unresolved__/")
+        | if $uh != "" and (. == "~" or startswith("~/")) then $uh + (.[1:])
+          elif $uh != "" and test("^\\$(\\{HOME\\}|HOME)(/|$)") then sub("^\\$(\\{HOME\\}|HOME)"; $uh)
+          elif $home != "" and test("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))(/|$)") then sub("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))"; $home)
+          else . end
+      else . end;
+    def unsafe_suffix:
+      test("(^|/)\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"; "i")
+      or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)($|\\$)"; "i")
+      or test("(^|/)\\.git/(hooks|config|info)(/|$)"; "i");
+    def unsafe_cr_suffix:
+      test("(^|/)permits(/|$)|(^|/)rulings\\.log|(^|/)second-mate(/|$)|\\.answer\\.json"; "i")
+      or test("^\\$(\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)/tasks/"; "i");
     def unsafe_target($uh; $pds):
       . as $p
       | $p == "" or $p == "/" or ($uh != "" and ($p | lc) == ($uh | lc))
       or ($p | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"; "i"))
       or ($p | test("^/(var|Users|home|private|private/var)$"; "i"))
       or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"; "i"))
-      or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"; "i"))
-      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
-      or ($p | test("/\\.git/(hooks|config|info)(/|$)"; "i"))
+      or ($p | unsafe_suffix)
       or ($uh != "" and (($p | under_ci($uh + "/Library")) or ($p | under_ci($uh + "/bin")) or ($p | under_ci($uh + "/.local/bin"))))
       or ($pds | any(. as $d | $p | under_ci($d)));
     path_dirs as $pds
@@ -998,9 +1015,23 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
     | if (.unresolved_cwd == true) then
         "path or write target after an unresolved cd requires the commander; escalate instead"
-      elif $home != "" and ($ap | any((startswith("/__unresolved__/") | not) and under_ci($home) and ((under_exact($wt) or under_exact($td)) | not))) then
+      elif ($ap | any((is_typed_unres | not) and (
+            if startswith("/__unresolved__/") then
+              (norm_unres($uh; $home)) as $r
+              | ($r | unsafe_cr_suffix)
+                or ($home != "" and ($r | startswith("/")) and ($r | under_ci($home)) and (($r | under_exact($wt)) or ($r | under_exact($td)) | not))
+            else
+              $home != "" and under_ci($home) and ((under_exact($wt) or under_exact($td)) | not)
+            end))) then
         "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
-      elif ($nrp | any((startswith("/__unresolved__/") | not) and (work_root | not) and unsafe_target($uh; $pds))) then
+      elif ($nrp | any((is_typed_unres | not) and (
+            if startswith("/__unresolved__/") then
+              (norm_unres($uh; $home)) as $r
+              | ($r | unsafe_suffix) or ($r | unsafe_cr_suffix)
+                or (($r | startswith("/")) and (($r | work_root) | not) and ($r | unsafe_target($uh; $pds)))
+            else
+              (work_root | not) and unsafe_target($uh; $pds)
+            end))) then
         "write target in a protected system, shell/git config, PATH, agent-config, Library or secrets location requires the commander; escalate instead"
       else empty end' <<<"$v")"
   if [[ -n "$bad_write" ]]; then
@@ -1018,6 +1049,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       "command overrides git config, alias or environment (GIT_*)",
       "command overrides execution-altering environment variables",
       "command uses an unreadable or variable-picked subcommand/verb",
+      "command pipes runtime input into a shell",
       "command invokes a script or binary outside the task'\''s work roots",
       "command runs outside the task'\''s work roots",
       "command passes flags to a shell wrapper"
@@ -1078,19 +1110,28 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
     # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
     # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
-    out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
+    out_root="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
-      def allowed_unresolved:
-        startswith("/__unresolved__/")
-        and ((test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/") | not)
-             or test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$"));
       def work_or_tmp:
         under_exact($wt) or under_exact($td)
         or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch))
         or under_exact("/tmp") or under_exact("/private/tmp")
         or IN("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd") or startswith("/dev/fd/");
       def var_tmp: under_exact("/var/tmp") or under_exact("/private/var/tmp");
+      def allowed_unresolved:
+        startswith("/__unresolved__/")
+        and (test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$")
+             or ((test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/") | not)
+                 and (ltrimstr("/__unresolved__/") as $r
+                      | if ($r | startswith("/") or . == "~" or startswith("~/") or test("^\\$(\\{HOME\\}|HOME|(\\{?(CR_HOME|CHARTROOM_HOME)\\}?))(/|$)")) then
+                          ($r
+                           | if $uh != "" and (. == "~" or startswith("~/")) then $uh + (.[1:])
+                             elif $uh != "" and test("^\\$(\\{HOME\\}|HOME)(/|$)") then sub("^\\$(\\{HOME\\}|HOME)"; $uh)
+                             elif $home != "" and test("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))(/|$)") then sub("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))"; $home)
+                             else . end)
+                          | work_or_tmp
+                        else true end)));
       ((.wpaths // []) + (.tool_write_paths // [])) as $wp
       | ((.non_ro_paths // []) + $wp) as $nrp
       | ((.all_paths // []) + $nrp) as $ap
