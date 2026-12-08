@@ -5,8 +5,7 @@
 #    roots: {worktree, task_dir, scratch, permits, user_home, db},
 #    branch (the task's branch), current_branch (the worktree's; "" when not looked up),
 #    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null,
-#    repo, prs (pull-request numbers named in the task record),
-#    owned_prs (numbers a coordinator linked; missing means none)}
+#    repo, prs (pull-request numbers named in the task record)}
 # Output: {verdict: "allow"|"deny"|"card"|"none", rule, why}
 #
 # The rules, first match wins:
@@ -2437,14 +2436,22 @@ def api_reply_ok($R):
      // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/reviews$"))
      // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)$"))
      // null) as $m
-  # A review or a PATCH is a new write. Its number has to be one the coordinator linked.
-  # A comment reply still trusts every number the task record mentions.
-  | (if ($p | test("/reviews$|/pulls/[0-9]+$")) then ($R.owned_prs // []) else $prs end) as $nums
-  | ($m != null) and $repo != "" and $m.r == $repo and (($nums | index($m.n)) != null) and ($pos | length) == 1
+  # Every one of these trusts a number the task record names. A review may submit
+  # event=COMMENT. APPROVE and REQUEST_CHANGES stay refused, as does any other event.
+  | ($m != null) and $repo != "" and $m.r == $repo and (($prs | index($m.n)) != null) and ($pos | length) == 1
     and (if ($p | test("/pulls/[0-9]+$")) then ($methods | length) > 0 and ($methods | all(ascii_upcase == "PATCH"))
          else ($methods | all(ascii_upcase == "POST")) end)
-    and ($a | all(. == $pos[0] or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--jq=)") or test("^--(field|raw-field)=(body|in_reply_to)=") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
+    and ($a | all(. == $pos[0]
+         or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$")
+         or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--jq=)")
+         or test("^--(field|raw-field)=(body|in_reply_to)=")
+         or test("^(body|in_reply_to)=")
+         or ((($p | test("/reviews$")) and (test("^event=COMMENT$") or test("^--(field|raw-field)=event=COMMENT$"))))
+         or test("^[.\\[]")))
     and ($s | gh_at_body_ok($R));
+# The exact pulls/<n> path is a PATCH and is open-pr. Comments, replies, and reviews are comment-pr.
+def api_reply_is_patch:
+  ((.args[1:] | positionals_api)[0] // "") | ltrimstr("/") | ascii_downcase | test("/pulls/[0-9]+$");
 # resolveReviewThread, on its own: an inline thread id, or threadId:$var with that variable bound
 # by -f/-F/--field/--raw-field. A # comment or a block string can hide a second field from a
 # brace count, so either one refuses the document. Another mutation in the same document is not this.
@@ -2499,7 +2506,7 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   | if ($s | repo_line_blocked($segs)) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
-    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.owned_prs // [])) and ($s | gh_body_files_ok($R)) then "open-pr"
+    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "open-pr"
     elif $m.kind == "gh-pr-create" and ($grants | index("open-pr")) and ($s | own_repo_only($R.repo)) and $b != ""
          and (($s.args | join(" ")) as $l | if ($l | test("(^|[[:space:]])(-H|--head)([[:space:]=]|$)")) then ($l | test("(^|[[:space:]])(-H|--head)[[:space:]=]+" + ($b | esc) + "([[:space:]]|$)")) else $cur == $b end)
          and ($s | gh_body_files_ok($R))
@@ -2510,8 +2517,11 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
          and ((($s | gh_words)[2:] | positionals | first // "") | test("^#?[0-9]+$") | not)
       then "merge-auto"
     elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "comment-pr"
-    elif $m.kind == "gh api write" and ($s | api_reply_ok($R)) and (($grants | index("comment-pr")) or ($grants | index("open-pr")))
-      then (if ($grants | index("comment-pr")) then "comment-pr" else "open-pr" end)
+    elif $m.kind == "gh api write" and ($s | api_reply_ok($R))
+      then (if ($s | api_reply_is_patch) then
+              (if ($grants | index("open-pr")) then "open-pr" else null end)
+            elif ($grants | index("comment-pr")) then "comment-pr"
+            else null end)
     elif $m.kind == "gh api write" and ($grants | index("comment-pr")) and ($s | api_resolve_ok) then "comment-pr"
     else null end;
 
@@ -3543,8 +3553,7 @@ def mentions_self_answer:
 def decide:
   . as $q
   | (.roots + {cwd: (.cwd // .roots.worktree), branch: (.branch // ""), current_branch: (.current_branch // ""),
-               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // []),
-               owned_prs: (.owned_prs // [])}) as $R
+               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // [])}) as $R
   | (.tool // "") as $tool | (.input // {}) as $in
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd

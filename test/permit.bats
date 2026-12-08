@@ -1158,7 +1158,7 @@ pv() {
   jq -n --argjson g "$1" --arg c "$2" --arg cur "${3:-cap/x-ab12}" '{event: "pre-tool", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
     roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/db"},
     branch: "cap/x-ab12", current_branch: $cur, grants: $g, always: [], pre: null,
-    branch_prefix: "cap/", base_branch: "develop", repo: "acme/proj", prs: ["42"], owned_prs: ["42"]}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+    branch_prefix: "cap/", base_branch: "develop", repo: "acme/proj", prs: ["42"]}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
 @test "grants: push-branch covers each branch the task pushes, never a shared one, its base or another task's; comment-pr covers replies on its own PRs" {
@@ -1188,8 +1188,9 @@ pv() {
   for c in "gh api repos/acme/proj/pulls/42/comments/987/replies -f body='Fixed in the next commit'" \
            "gh api -X POST repos/Acme/Proj/pulls/42/comments/987/replies -f body=ok" "gh api repos/acme/proj/issues/42/comments -f body=thanks" \
            "gh api -X POST repos/acme/proj/pulls/42/comments -f body=hi" "gh api -X POST repos/acme/proj/pulls/42/reviews -f body=hi" \
-           "gh api -X POST repos/acme/proj/pulls/42/reviews --field=body=hi" "gh api -X PATCH repos/acme/proj/pulls/42 --raw-field=body=x" \
-           "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x" \
+           "gh api -X POST repos/acme/proj/pulls/42/reviews --field=body=hi" \
+           "gh api -X POST repos/acme/proj/pulls/42/reviews -f body=hi -f event=COMMENT" \
+           "gh api -X POST repos/acme/proj/pulls/42/reviews --field=event=COMMENT" \
            "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_kw1\"}) { thread { isResolved } } }'"; do
     [ "$(pv "$C" "$c")" = "allow grant:comment-pr" ] || { echo "not allowed: $c -> $(pv "$C" "$c")"; false; }
   done
@@ -1198,14 +1199,20 @@ pv() {
            "gh api repos/acme/proj/pulls/42/comments/987/replies -f body=x -f commit_id=abc" "gh api repos/acme/proj/pulls/42/merge -X PUT" \
            "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'" \
            "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"a\"}) { thread { id } } mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'" \
+           "gh api -X PATCH repos/acme/proj/pulls/42 --raw-field=body=x" "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x" \
            "gh api -X PATCH repos/acme/proj/pulls/42 --field=state=closed" "gh api -X PATCH repos/acme/proj/pulls/42 --raw-field=base=main" \
-           "gh api -X POST repos/acme/proj/pulls/42/reviews --field=event=APPROVE"; do
+           "gh api -X POST repos/acme/proj/pulls/42/reviews --field=event=APPROVE" \
+           "gh api -X POST repos/acme/proj/pulls/42/reviews -f event=REQUEST_CHANGES" \
+           "gh api -X POST repos/acme/proj/pulls/42/comments -f event=COMMENT"; do
     [ "$(pv "$C" "$c")" = "card commander:outward" ] || { echo "not a card: $c -> $(pv "$C" "$c")"; false; }
   done
   [ "$(pv '["push-branch"]' "gh api repos/acme/proj/pulls/42/comments/987/replies -f body=x")" = "card commander:outward" ]
   # A number that is this task's PR is still not merge-auto: that grant is the branch, with --auto.
   [ "$(pv '["merge-auto"]' "gh pr merge 42 --squash --auto")" = "card commander:outward" ]
   [ "$(pv '["open-pr"]' "gh api -X PATCH repos/acme/proj/pulls/42 -f body=x")" = "allow grant:open-pr" ]
+  [ "$(pv '["open-pr"]' "gh api repos/acme/proj/issues/42/comments -f body=hi")" = "card commander:outward" ]
+  [ "$(pv '["open-pr"]' "gh api -X POST repos/acme/proj/pulls/42/comments -f body=hi")" = "card commander:outward" ]
+  [ "$(pv '["open-pr"]' "gh api -X POST repos/acme/proj/pulls/42/reviews -f body=hi -f event=COMMENT")" = "card commander:outward" ]
   [ "$(pv '["open-pr"]' "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_kw1\"}) { thread { isResolved } } }'")" = "card commander:outward" ]
   # A # comment (and a block string) can hide a second mutation from a brace count.
   local q
@@ -1236,21 +1243,17 @@ pv() {
   out="$(hook pre-tool Bash "$(bash_in "gh -R acme/other pr comment --body done")")"; [ "$(decision <<<"$out")" = ask ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:fix/another-branch")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:main")")"; [ "$(decision <<<"$out")" = ask ]
-  # A number only in the report or the event log is a comment, not an edit, a review, or a PATCH.
+  # A number named in the task record is that pull request, with no separate link.
   echo 'https://github.com/Acme/Proj/pull/99' >>"$CHARTROOM_HOME/tasks/$id/report.md"
-  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 99 --title t")")"; [ "$(decision <<<"$out")" = ask ]
-  out="$(hook pre-tool Bash "$(bash_in "gh pr ready 99")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 99 --title t")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr ready 99")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "gh pr comment 99 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
-  out="$(hook pre-tool Bash "$(bash_in "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x")")"; [ "$(decision <<<"$out")" = ask ]
-  out="$(hook pre-tool Bash "$(bash_in "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi")")"; [ "$(decision <<<"$out")" = ask ]
-  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 42 --title t")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi -f event=COMMENT")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh api -X POST repos/acme/proj/pulls/99/reviews -f event=APPROVE")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 42 --title t")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "gh pr comment 42 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
-  # A link the coordinator adds unlocks edit. A link written as the worker does not.
-  cr link "$id" "https://github.com/Acme/Proj/pull/77" >/dev/null
-  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 77 --title t")")"; [ "$(decision <<<"$out")" = allow ]
-  CHARTROOM_TASK="$id" cr link "$id" "https://github.com/Acme/Proj/pull/88" >/dev/null
-  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 88 --title t")")"; [ "$(decision <<<"$out")" = ask ]
-  out="$(hook pre-tool Bash "$(bash_in "gh pr comment 88 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 7 --title t")")"; [ "$(decision <<<"$out")" = ask ]
 }
 
 @test "watch: an awaiting-input line right after a card was answered wakes no one; later, or with none answered, it does" {
@@ -5338,17 +5341,17 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
     '{event:"pre-tool", tool:"Bash", input:{command:$c}, sig:"s", cwd:$cwd,
       roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/u/me", db:"/u/me/db"},
       branch:"cap/x-ab12", current_branch:"cap/x-ab12", grants:$g, always:[], pre:null,
-      branch_prefix:"cap/", base_branch:"develop", repo:$repo, prs:$prs, owned_prs:$prs}' \
+      branch_prefix:"cap/", base_branch:"develop", repo:$repo, prs:$prs}' \
     | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
-# Mentioned numbers and coordinator-linked numbers are separate lists.
-ownq() { # <grants json> <command> <prs json> <owned json>
-  jq -n --argjson g "$1" --arg c "$2" --argjson prs "$3" --argjson owned "$4" \
+# One verdict for a gh call on the task's own repo, with the numbers the record names.
+ownq() { # <grants json> <command> <prs json>
+  jq -n --argjson g "$1" --arg c "$2" --argjson prs "$3" \
     '{event:"pre-tool", tool:"Bash", input:{command:$c}, sig:"s", cwd:"/w/wt",
       roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/u/me", db:"/u/me/db"},
       branch:"cap/x-ab12", current_branch:"cap/x-ab12", grants:$g, always:[], pre:null,
-      branch_prefix:"cap/", base_branch:"develop", repo:"acme/proj", prs:$prs, owned_prs:$owned}' \
+      branch_prefix:"cap/", base_branch:"develop", repo:"acme/proj", prs:$prs}' \
     | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
@@ -5409,14 +5412,19 @@ ownq() { # <grants json> <command> <prs json> <owned json>
   [ "$(pv '["comment-pr"]' "gh pr comment 42 -F -")" = "card commander:outward" ]
   [ "$(pv '["comment-pr"]' "gh pr comment 42 --body-file=-")" = "card commander:outward" ]
   [ "$(pv '["open-pr"]' "gh pr edit --title t")" = "allow grant:open-pr" ]
-  # A number the record mentions, and that nobody linked, still comments. It does not edit.
-  [ "$(ownq '["open-pr","comment-pr"]' "gh pr edit 99 --title t" '["99"]' '[]')" = "card commander:outward" ]
-  [ "$(ownq '["open-pr","comment-pr"]' "gh pr ready 99" '["99"]' '[]')" = "card commander:outward" ]
-  [ "$(ownq '["open-pr","comment-pr"]' "gh pr comment 99 --body hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
-  [ "$(ownq '["comment-pr"]' "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi" '["99"]' '[]')" = "card commander:outward" ]
-  [ "$(ownq '["open-pr"]' "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x" '["99"]' '[]')" = "card commander:outward" ]
-  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/pulls/99/comments -f body=hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
-  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/issues/99/comments -f body=hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
+  # A number the record names edits and patches under open-pr, and comments or submits a comment review under comment-pr.
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr edit 99 --title t" '["99"]')" = "allow grant:open-pr" ]
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr ready 99" '["99"]')" = "allow grant:open-pr" ]
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr comment 99 --body hi" '["99"]')" = "allow grant:comment-pr" ]
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr edit 7 --title t" '["99"]')" = "card commander:outward" ]
+  [ "$(ownq '["comment-pr"]' "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi -f event=COMMENT" '["99"]')" = "allow grant:comment-pr" ]
+  [ "$(ownq '["comment-pr"]' "gh api -X POST repos/acme/proj/pulls/99/reviews -f event=APPROVE" '["99"]')" = "card commander:outward" ]
+  [ "$(ownq '["open-pr"]' "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi" '["99"]')" = "card commander:outward" ]
+  [ "$(ownq '["comment-pr"]' "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x" '["99"]')" = "card commander:outward" ]
+  [ "$(ownq '["open-pr"]' "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x" '["99"]')" = "allow grant:open-pr" ]
+  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/pulls/99/comments -f body=hi" '["99"]')" = "allow grant:comment-pr" ]
+  [ "$(ownq '["open-pr"]' "gh api repos/acme/proj/pulls/99/comments -f body=hi" '["99"]')" = "card commander:outward" ]
+  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/issues/99/comments -f body=hi" '["99"]')" = "allow grant:comment-pr" ]
   [ "$(editq '["comment-pr"]' /w/wt/a/b "cd /tmp && gh api -F body=@../outside.txt repos/acme/proj/pulls/42/comments" acme/proj '["42"]')" = "card commander:outward" ]
 }
 
