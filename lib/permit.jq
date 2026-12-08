@@ -4,11 +4,13 @@
 #   {event: "pre-tool"|"permission"|"denied"|"agy-pre-tool", tool, input (the tool's input object), sig, cwd,
 #    roots: {worktree, task_dir, scratch, permits, user_home, db},
 #    branch (the task's branch), current_branch (the worktree's; "" when not looked up),
-#    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null}
+#    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null,
+#    repo, prs (pull-request numbers named in the task record),
+#    owned_prs (numbers a coordinator linked; missing means none)}
 # Output: {verdict: "allow"|"deny"|"card"|"none", rule, why}
 #
 # The rules, first match wins:
-#   1. guard:*      deny   touching the permit store, answering or granting a permit, rewriting
+#   1. guard:*      deny   touching the permit store, answering, granting, or minting a merge, rewriting
 #                          the task's own control files (meta.json, claude-settings.json, launch.sh,
 #                          and the machine's task store)
 #   -  question     none   AskUserQuestion and ExitPlanMode are questions, not permissions
@@ -2327,15 +2329,17 @@ def gh_abs_in_roots($R):
   else true end;
 def gh_in_roots($R; $cwds):
   . as $p
-  | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not)
+  | $p != "" and $p != "-" and ($p | test("^@") | not) and ($p | test("[$`]") | not)
     and ($cwds | length) > 0
     and ($cwds | all(. as $c | $p | resolve($c; $R.user_home) | under_any(read_roots($R))));
 def gh_body_verb: (gh_words[1] // "") | IN("edit", "create", "comment");
+# "-" is stdin. It is not a file in the read roots, same as body=@-.
+def gh_body_path_ok($R):
+  . as $p
+  | $p != "" and $p != "-" and ($p | test("^@") | not) and ($p | test("[$`]") | not) and ($p | gh_abs_in_roots($R));
 def gh_body_files_ok($R):
   if gh_body_verb | not then true
-  else (gh_body_files) as $fs
-    | $fs | all(. as $p | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not) and ($p | gh_abs_in_roots($R)))
-  end;
+  else (gh_body_files) as $fs | ($fs | all(gh_body_path_ok($R))) end;
 def gh_body_files_at($R; $cwds):
   if gh_body_verb | not then true
   else (gh_body_files) as $fs | ($fs | all(gh_in_roots($R; $cwds))) end;
@@ -2405,7 +2409,9 @@ def push_ok($R):
   | ((.seg.args[0] // "") == "push") # nothing before the subcommand: no -C, -c, --git-dir
     and ($flags | all(test("^(-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|-n|--dry-run|--no-verify|--progress)$|^--force-with-lease(=.+)?$|^--force-if-includes$")))
     and (($pos[0] // "origin") | test("^[A-Za-z0-9._-]+$"))
-    and (if ($pos | length) < 2 then ($cur != "" and ($cur | branch_ok($R)) and ($lease == 0 or ($cur | push_task_dest($R))))
+    # A lease with no refspec takes its destination from push.default and the upstream, not from
+    # the current branch name. The refspec has to be on the line.
+    and (if ($pos | length) < 2 then ($lease == 0 and $cur != "" and ($cur | branch_ok($R)))
          # each refspec: [<src>:]<dst>, never a force (+), a delete (:dst) or a pattern
          else ($pos[1:] | all(. as $r | ($r | test("^[+:]|\\*") | not)
                  and (($r | push_dest($cur)) as $d | $d != "" and ($d | branch_ok($R)) and ($lease == 0 or ($d | push_task_dest($R)))))) end);
@@ -2431,7 +2437,10 @@ def api_reply_ok($R):
      // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)/reviews$"))
      // ($p | capture("^repos/(?<r>[^/]+/[^/]+)/pulls/(?<n>[0-9]+)$"))
      // null) as $m
-  | ($m != null) and $repo != "" and $m.r == $repo and (($prs | index($m.n)) != null) and ($pos | length) == 1
+  # A review or a PATCH is a new write. Its number has to be one the coordinator linked.
+  # A comment reply still trusts every number the task record mentions.
+  | (if ($p | test("/reviews$|/pulls/[0-9]+$")) then ($R.owned_prs // []) else $prs end) as $nums
+  | ($m != null) and $repo != "" and $m.r == $repo and (($nums | index($m.n)) != null) and ($pos | length) == 1
     and (if ($p | test("/pulls/[0-9]+$")) then ($methods | length) > 0 and ($methods | all(ascii_upcase == "PATCH"))
          else ($methods | all(ascii_upcase == "POST")) end)
     and ($a | all(. == $pos[0] or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--jq=)") or test("^--(field|raw-field)=(body|in_reply_to)=") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
@@ -2490,7 +2499,7 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   | if ($s | repo_line_blocked($segs)) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
-    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "open-pr"
+    elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.owned_prs // [])) and ($s | gh_body_files_ok($R)) then "open-pr"
     elif $m.kind == "gh-pr-create" and ($grants | index("open-pr")) and ($s | own_repo_only($R.repo)) and $b != ""
          and (($s.args | join(" ")) as $l | if ($l | test("(^|[[:space:]])(-H|--head)([[:space:]=]|$)")) then ($l | test("(^|[[:space:]])(-H|--head)[[:space:]=]+" + ($b | esc) + "([[:space:]]|$)")) else $cur == $b end)
          and ($s | gh_body_files_ok($R))
@@ -3178,9 +3187,12 @@ def ruling_has_forbidden($m):
 # A guest task on an enrolled node lives under the state dir, as dispatch lays it out:
 # <state>/chartroom/node/guests/<home>/tasks/<id> and .../worktrees/<project>/<id>.
 # That directory is the task's own files. The rest of .local stays unsafe.
+# The /.local/ immediately before state/ is the guest state dir. Another /.local/ earlier
+# (~/.local/bin/.local/state/...) is a look-alike under a protected directory.
 def guest_scope:
-  test("^(.*/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/|$)")
-  or test("^(.*/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/[^/.][^/]*/[a-z][a-z0-9_-]{0,31}(/|$)");
+  (test("/\\.local/.*\\.local/") | not)
+  and (test("/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31}/tasks/[a-z][a-z0-9_-]{0,31}(/|$)")
+       or test("/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31}/worktrees/[^/.][^/]*/[a-z][a-z0-9_-]{0,31}(/|$)"));
 def unsafe_root($R):
   . as $r | cr_home($R) as $ch
   | $r == "" or $r == "/" or $r == ($R.user_home // "")
@@ -3517,12 +3529,22 @@ def steer_merge_hit($R; $tokens):
         else null end
     end;
 
+# Words that answer, grant, or mint on the worker's own behalf. steer and --allow-merge need not
+# be adjacent (steer <id> --allow-merge). A plain steer with no merge flag is not this.
+def mentions_self_answer:
+  . as $w
+  | any(range(0; ($w | length) - 1);
+      ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
+      or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import"))))
+    or (($w | index("steer")) != null and ($w | any(startswith("--allow-merge"))));
+
 # ---------------------------------------------------------------- the decision
 
 def decide:
   . as $q
   | (.roots + {cwd: (.cwd // .roots.worktree), branch: (.branch // ""), current_branch: (.current_branch // ""),
-               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // [])}) as $R
+               branch_prefix: (.branch_prefix // ""), base_branch: (.base_branch // ""), repo: (.repo // ""), prs: (.prs // []),
+               owned_prs: (.owned_prs // [])}) as $R
   | (.tool // "") as $tool | (.input // {}) as $in
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
@@ -3550,11 +3572,8 @@ def decide:
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
     elif ($R.permits // "") != "" and (($cmd | lc | contains($R.permits | lc)) or ($paths | any(under_ci($R.permits))) or ($tw.all_paths | any(under_ci($R.permits))) or (($tool | startswith("mcp__")) and ($text | lc | contains($R.permits | lc))))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
-    elif $segs | any(.args as $a | ([.head] + $a) as $w
-      | any(range(0; ($w | length) - 1);
-          ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
-          or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import")))))
-      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
+    elif $segs | any(.args as $a | ([.head] + $a) | mentions_self_answer)
+      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants, mints a merge or alters chartroom permissions or rulings"}
     # Only the second mate acts as the second mate: a worker never writes its notes, escalations or
     # acks, starts or stops it, or signs a steer or an answer with its name.
     elif $segs | any(([.head] + .args) as $w
@@ -3663,10 +3682,8 @@ def guard_text:
       then {verdict: "deny", rule: "guard:controls", why: "touches the task's agy permission hooks"}
     elif ($R.permits // "") != "" and ($cmd | contains($R.permits))
       then {verdict: "deny", rule: "guard:store", why: "touches chartroom's permit store"}
-    elif any(range(0; ($w | length) - 1);
-           ($w[.] == "permit" and ($w[. + 1] | IN("answer", "grant", "revoke", "escalate")))
-           or ($w[.] == "rule" and ($w[. + 1] | IN("permit", "add", "retire", "import"))))
-      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants or alters chartroom permissions or rulings"}
+    elif ($w | mentions_self_answer)
+      then {verdict: "deny", rule: "guard:self-answer", why: "answers, grants, mints a merge or alters chartroom permissions or rulings"}
     elif any(range(0; ($w | length) - 1);
            ($w[.] == "second-mate" and ($w[. + 1] | IN("ack", "note", "escalate", "stop", "start", "run", "service")))
            or ($w[.] == "--by" and $w[. + 1] == "second-mate"))

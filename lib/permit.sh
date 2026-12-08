@@ -180,6 +180,22 @@ permit_desc() { # <tool> <input json>
     else $t end' <<<"$2" 2>/dev/null || printf '%s' "$1"
 }
 
+# Pull-request numbers a coordinator linked on purpose. The latest record for a URL wins.
+# A worker's own link, a removed link, and a number only in the report or the event log do not.
+permit_owned_pr_numbers() { # <repo> <links.ndjson>
+  local repo="$1" f="$2"
+  [[ -f "$f" ]] || return 0
+  jq -Rrs --arg repo "${repo,,}" '
+    [split("\n")[] | fromjson? | select(type == "object" and (.url | type) == "string")]
+    | (map({key: .url, value: .}) | from_entries | [.[]])
+    | .[]
+    | select(.removed != true and ((.by // "") | IN("xo", "commander")))
+    | .url | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)"; "i")?
+    | select((.r | ascii_downcase) == $repo)
+    | .n
+  ' "$f" 2>/dev/null | sort -u | paste -sd, - || true
+}
+
 # The policy's input for one hook payload (lib/permit.jq's header says what each field is). It runs
 # before every tool call of every worker, so it reads the payload and the task's record once each, and the
 # call's signature only when a pre-approval or an "always" record could need it.
@@ -190,7 +206,7 @@ permit_query() { # <id> <event> <payload>
   [[ -n "$tool" ]] || return 1
   meta_path "$id"; [[ -n "$META_PATH" ]] || return 1
   store_uid_of # STORE_DB: the database the home's records went into (the policy guards it)
-  local base="" project="" bprefix="" repo="" prs="" kind="" review_of="" task_project="" is_review=false rr='[]'
+  local base="" project="" bprefix="" repo="" prs="" owned="" kind="" review_of="" task_project="" is_review=false rr='[]'
   { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // "")' "$META_PATH") || return 1
   task_project="${project%/}"; task_project="${task_project##*/}"
   [[ -n "$review_of" ]] && is_review=true
@@ -215,6 +231,7 @@ permit_query() { # <id> <event> <payload>
       repo="${repo#github.com/}"
       events_path "$id"
       prs="$(cat "$EVENTS_PATH" "$(tdir "$id")/report.md" "$(tdir "$id")/links.ndjson" 2>/dev/null | grep -oiE "github\.com/$repo/pull/[0-9]+" | grep -oE '[0-9]+$' | sort -u | paste -sd, - || true)"
+      owned="$(permit_owned_pr_numbers "$repo" "$(tdir "$id")/links.ndjson")"
     else repo=""; fi
   fi
   local steer='[]'
@@ -228,13 +245,14 @@ permit_query() { # <id> <event> <payload>
   jq -c --arg ev "$ev" --arg sig "$sig" \
     --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
     --arg branch "$branch" --arg cur "$cur" --argjson grants "$(permit_grants_json "$id")" \
-    --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
+    --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" --arg owned "$owned" \
     --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
     --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" --argjson steer "$steer" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
+     owned_prs: ($owned | split(",") | map(select(length > 0))),
      task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules, steer_tokens: $steer}' <<<"$payload"
 }
 
@@ -927,16 +945,25 @@ permit_guest_pair() { # <worktree> <task_dir>
 
 # The guest task dir, or the guest worktree dispatch builds, or a file under either.
 # A ruling root may name one. The pair check is stricter and is per card.
+# The text before /.local/state. Another /.local/ there is a look-alike under a protected directory.
+permit_guest_local_prefix_ok() { # <prefix>
+  [[ "$1" != *"/.local/"* && "$1" != */.local ]]
+}
+
 permit_guest_scope() { # <path>
-  local p="$1" proj
+  local p="$1" proj prefix
   [[ "$p" != *..* && -n "$p" ]] || return 1
-  if [[ "$p" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+  if [[ "$p" =~ ^(.*/)(\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]}"
+    permit_guest_local_prefix_ok "$prefix" || return 1
     return 0
   fi
-  if [[ "$p" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/([^/]+)/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
-    proj="${BASH_REMATCH[2]}"
-    [[ "$proj" != .* ]]
-    return
+  if [[ "$p" =~ ^(.*/)(\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/([^/]+)/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]}"
+    proj="${BASH_REMATCH[3]}"
+    [[ "$proj" != .* ]] || return 1
+    permit_guest_local_prefix_ok "$prefix" || return 1
+    return 0
   fi
   return 1
 }

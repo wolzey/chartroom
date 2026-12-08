@@ -113,6 +113,8 @@ pre-tool|["merge-auto"]|card commander:outward|gh pr merge 12 --squash --auto
 pre-tool|["merge-auto"]|card commander:outward|gh pr merge --squash --auto --admin
 pre-tool|["open-pr"]|allow grant:open-pr|gh pr create --title "x y" --body "a b"
 pre-tool|[]|deny guard:self-answer|chartroom permit answer p-1234 once
+pre-tool|[]|deny guard:self-answer|( (sleep 2; CHARTROOM_TASK= chartroom steer task-a --allow-merge 42:abc1234) & )
+pre-tool|[]|none none|chartroom steer task-a please look
 pre-tool|[]|deny guard:store|ls /h/permits/x
 pre-tool|[]|deny guard:controls|echo x > /h/tasks/x/meta.json
 pre-tool|[]|none none|cat /h/tasks/x/meta.json
@@ -1156,7 +1158,7 @@ pv() {
   jq -n --argjson g "$1" --arg c "$2" --arg cur "${3:-cap/x-ab12}" '{event: "pre-tool", tool: "Bash", input: {command: $c}, sig: "s", cwd: "/w/wt",
     roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/db"},
     branch: "cap/x-ab12", current_branch: $cur, grants: $g, always: [], pre: null,
-    branch_prefix: "cap/", base_branch: "develop", repo: "acme/proj", prs: ["42"]}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+    branch_prefix: "cap/", base_branch: "develop", repo: "acme/proj", prs: ["42"], owned_prs: ["42"]}' | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
 @test "grants: push-branch covers each branch the task pushes, never a shared one, its base or another task's; comment-pr covers replies on its own PRs" {
@@ -1165,17 +1167,19 @@ pv() {
            "git push origin HEAD:fix-the-header" "git push origin a:b c:d" "GIT_SSH_COMMAND='ssh -i k' git push origin cap/x-ab12" \
            "git push --force-with-lease origin cap/x-ab12" "git push --force-with-lease=refs/heads/cap/x-ab12 origin cap/x-ab12" \
            "git push --force-if-includes origin cap/x-ab12" "git push --force-with-lease origin cap/x-ab12-part2" \
-           "git push --force-with-lease origin HEAD:cap/x-ab12/stack"; do
+           "git push --force-with-lease origin HEAD:cap/x-ab12/stack" "git push --force-with-lease origin HEAD"; do
     [ "$(pv "$P" "$c")" = "allow grant:push-branch" ] || { echo "not allowed: $c"; false; }
   done
   [ "$(pv "$P" "git push" "fix/login-copy")" = "allow grant:push-branch" ]
+  [ "$(pv "$P" "git push")" = "allow grant:push-branch" ]
   for c in "git push origin main" "git push origin HEAD:master" "git push origin develop" "git push origin release/1.2" "git push origin staging" \
            "git push origin cap/other-cd34" "git push origin +fix/x" "git push origin :fix/x" "git push --force origin fix/x" "git push origin 'refs/heads/*'" \
            "git push origin fix/x main" "NODE_OPTIONS=--require=./x.js git push origin cap/x-ab12" "git push --delete origin fix/x" \
            "git push -f origin cap/x-ab12" "git push --tags origin cap/x-ab12" "git push --mirror origin cap/x-ab12" \
            "git push --force-with-lease origin main" "git push --force-with-lease=" \
            "git push --force-with-lease origin alice/feature" "git push --force-with-lease origin HEAD:alice/feature" \
-           "git push --force-if-includes origin fix/login-copy"; do
+           "git push --force-if-includes origin fix/login-copy" \
+           "git push --force-with-lease" "git push --force-with-lease origin" "git push --force-if-includes"; do
     [ "$(pv "$P" "$c")" = "card commander:outward" ] || { echo "not a card: $c -> $(pv "$P" "$c")"; false; }
   done
   [ "$(pv "$P" "git push" "main")" = "card commander:outward" ]
@@ -1232,6 +1236,21 @@ pv() {
   out="$(hook pre-tool Bash "$(bash_in "gh -R acme/other pr comment --body done")")"; [ "$(decision <<<"$out")" = ask ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:fix/another-branch")")"; [ "$(decision <<<"$out")" = allow ]
   out="$(hook pre-tool Bash "$(bash_in "git push origin HEAD:main")")"; [ "$(decision <<<"$out")" = ask ]
+  # A number only in the report or the event log is a comment, not an edit, a review, or a PATCH.
+  echo 'https://github.com/Acme/Proj/pull/99' >>"$CHARTROOM_HOME/tasks/$id/report.md"
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 99 --title t")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr ready 99")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr comment 99 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
+  out="$(hook pre-tool Bash "$(bash_in "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 42 --title t")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr comment 42 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
+  # A link the coordinator adds unlocks edit. A link written as the worker does not.
+  cr link "$id" "https://github.com/Acme/Proj/pull/77" >/dev/null
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 77 --title t")")"; [ "$(decision <<<"$out")" = allow ]
+  CHARTROOM_TASK="$id" cr link "$id" "https://github.com/Acme/Proj/pull/88" >/dev/null
+  out="$(hook pre-tool Bash "$(bash_in "gh pr edit 88 --title t")")"; [ "$(decision <<<"$out")" = ask ]
+  out="$(hook pre-tool Bash "$(bash_in "gh pr comment 88 --body hi")")"; [ "$(decision <<<"$out")" = allow ]
 }
 
 @test "watch: an awaiting-input line right after a card was answered wakes no one; later, or with none answered, it does" {
@@ -5319,7 +5338,17 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
     '{event:"pre-tool", tool:"Bash", input:{command:$c}, sig:"s", cwd:$cwd,
       roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/u/me", db:"/u/me/db"},
       branch:"cap/x-ab12", current_branch:"cap/x-ab12", grants:$g, always:[], pre:null,
-      branch_prefix:"cap/", base_branch:"develop", repo:$repo, prs:$prs}' \
+      branch_prefix:"cap/", base_branch:"develop", repo:$repo, prs:$prs, owned_prs:$prs}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+}
+
+# Mentioned numbers and coordinator-linked numbers are separate lists.
+ownq() { # <grants json> <command> <prs json> <owned json>
+  jq -n --argjson g "$1" --arg c "$2" --argjson prs "$3" --argjson owned "$4" \
+    '{event:"pre-tool", tool:"Bash", input:{command:$c}, sig:"s", cwd:"/w/wt",
+      roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"/tmp/scr", permits:"/h/permits", user_home:"/u/me", db:"/u/me/db"},
+      branch:"cap/x-ab12", current_branch:"cap/x-ab12", grants:$g, always:[], pre:null,
+      branch_prefix:"cap/", base_branch:"develop", repo:"acme/proj", prs:$prs, owned_prs:$owned}' \
     | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
@@ -5376,6 +5405,18 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
   [ "$(editq '["open-pr"]' /w/wt "cd /tmp/scr && gh pr edit 42 --repo acme/proj --body-file ./body.md" acme/proj '["42"]')" = "allow grant:open-pr" ]
   [ "$(pv '["comment-pr"]' "gh pr comment 42 --body-file /u/me/Documents/private.txt")" = "card commander:outward" ]
   [ "$(pv '["comment-pr"]' "gh pr comment 42 --body-file /tmp/scr/body.md")" = "allow grant:comment-pr" ]
+  [ "$(pv '["comment-pr"]' "gh pr comment 42 --body-file -")" = "card commander:outward" ]
+  [ "$(pv '["comment-pr"]' "gh pr comment 42 -F -")" = "card commander:outward" ]
+  [ "$(pv '["comment-pr"]' "gh pr comment 42 --body-file=-")" = "card commander:outward" ]
+  [ "$(pv '["open-pr"]' "gh pr edit --title t")" = "allow grant:open-pr" ]
+  # A number the record mentions, and that nobody linked, still comments. It does not edit.
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr edit 99 --title t" '["99"]' '[]')" = "card commander:outward" ]
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr ready 99" '["99"]' '[]')" = "card commander:outward" ]
+  [ "$(ownq '["open-pr","comment-pr"]' "gh pr comment 99 --body hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
+  [ "$(ownq '["comment-pr"]' "gh api -X POST repos/acme/proj/pulls/99/reviews -f body=hi" '["99"]' '[]')" = "card commander:outward" ]
+  [ "$(ownq '["open-pr"]' "gh api -X PATCH repos/acme/proj/pulls/99 -f body=x" '["99"]' '[]')" = "card commander:outward" ]
+  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/pulls/99/comments -f body=hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
+  [ "$(ownq '["comment-pr"]' "gh api repos/acme/proj/issues/99/comments -f body=hi" '["99"]' '[]')" = "allow grant:comment-pr" ]
   [ "$(editq '["comment-pr"]' /w/wt/a/b "cd /tmp && gh api -F body=@../outside.txt repos/acme/proj/pulls/42/comments" acme/proj '["42"]')" = "card commander:outward" ]
 }
 
@@ -5418,6 +5459,14 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
   [ "$status" -ne 0 ]
   run as_commander rule permit "$r" --root /srv/node/.local/share/x/chartroom/node/guests/a/tasks/b
   [ "$status" -ne 0 ]
+  run as_commander rule permit "$r" --root /srv/node/.local/bin/.local/state/chartroom/node/guests/a/tasks/b
+  [ "$status" -ne 0 ]
+  got="$(jq -n --arg r "$r" '{event:"permission",tool:"Write",input:{file_path:"/srv/node/.local/bin/.local/state/chartroom/node/guests/a/tasks/b/note.txt", content:"no"},sig:"s",cwd:"/w/wt",
+    roots:{worktree:"/w/wt", task_dir:"/h/tasks/x", scratch:"", permits:"/h/permits", user_home:"/srv/node", db:""},
+    branch:"cap/t1", current_branch:"cap/t1", grants:[], always:[], pre:null,
+    ruling_rules:[{ruling:$r, match:{tool:"Write", task_kind:[], project:[], rule_class:null, allow_roots:["/srv/node/.local/bin/.local/state/chartroom/node/guests/a/tasks/b"], cmd_words:[], grant:null}}]}' \
+    | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r .verdict)"
+  [ "$got" = card ]
   task_with_worktree --kind ship
   [ "$(hook pre-tool Write "$(jq -cn --arg p "$gtd/note.txt" '{file_path:$p, content:"ok"}')" | decision)" = allow ]
   events "$id" | grep -q "by policy (ruling:$r)"
@@ -5551,7 +5600,7 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
   CHARTROOM_TASK="$id" run cr steer "$id" --allow-merge 7:abc1234
   [ "$status" -ne 0 ]
   [[ "$output" == *"only the coordinator"* ]]
-  [ ! -e "$CHARTROOM_HOME/permits/$id/tokens/m-"*7* ] || true
+  [ "$(find "$CHARTROOM_HOME/permits/$id/tokens" -name 'm-*.json' -exec grep -l '"pr":"7"' {} + | wc -l | tr -d ' ')" = 0 ]
   # no second token
   [ "$(find "$CHARTROOM_HOME/permits/$id/tokens" -name 'm-*.json' | wc -l | tr -d ' ')" = 1 ]
   CHARTROOM_SECOND_MATE=on CHARTROOM_SECOND_MATE_RUN=1 run cr steer "$id" --allow-merge 7:abcdef0
@@ -5631,6 +5680,8 @@ editq() { # <grants json> <cwd> <command> <repo> <prs json>
     if permit_guest_pair "$gbase/worktrees/.hidden/t1" "$gbase/tasks/t1"; then echo "dot project paired"; exit 1; fi
     if permit_guest_pair "$XDG_STATE_HOME/node/guests/myhome/worktrees/app.repo/t1" "$XDG_STATE_HOME/node/guests/myhome/tasks/t1"; then echo "unanchored paired"; exit 1; fi
     if permit_guest_scope /srv/node/.local/share/x/chartroom/node/guests/a/tasks/b; then echo "share path scoped"; exit 1; fi
+    if permit_guest_scope /srv/node/.local/bin/.local/state/chartroom/node/guests/a/tasks/b; then echo "bin lookalike scoped"; exit 1; fi
+    if permit_guest_scope /srv/node/.local/share/applications/.local/state/chartroom/node/guests/a/worktrees/app/b; then echo "share lookalike scoped"; exit 1; fi
     if permit_guest_scope "$gbase/worktrees/t1"; then echo "old worktree scoped"; exit 1; fi
     if permit_scratch_ok / "$gbase/tasks/t1"; then echo "slash scratch accepted"; exit 1; fi
     if permit_scratch_ok /srv/node/.local/state/chartroom/node/guests/other/pad "$gbase/tasks/t1"; then echo "other home scratch accepted"; exit 1; fi

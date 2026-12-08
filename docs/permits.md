@@ -143,7 +143,9 @@ automatically.
   deactivates its permit rule at once, and `chartroom rule add` refuses to supersede a ruling with
   an active permit rule unless `--force` is passed.
 - **Safety fence (enforced at registration and in `lib/permit.jq`).** `guard:*` always wins first
-  (`chartroom rule permit|add|retire|import` and `permit escalate` are denied by `guard:self-answer`).
+  (`chartroom rule permit|add|retire|import`, `permit escalate`, and `chartroom steer`
+  with `--allow-merge` are denied by `guard:self-answer`, including a detached call that clears
+  the worker mark). A plain `chartroom steer <id> "message"` is not that deny.
   Ruling rules can never allow `commander:secrets`, `commander:money`, `commander:controls`, `sudo`,
   remote machines, or any `outward`, `production` or `flags` call except through `--grant prod-read`
   or `--grant comment-pr` (never `push-branch`, `open-pr` or `merge-auto`). Write tools (`Write`,
@@ -151,7 +153,8 @@ automatically.
   system and `/private/*` system directories, `/opt`, `~/.claude`, `~/Library`, `~/.config`,
   bare `~/.local` and `~/.local/bin`, secret directories and `$CR_HOME/permits`. A guest task
   folder on an enrolled node is that task's own files: `*/.local/state/chartroom/node/guests/<home>/tasks/<id>`
-  or `.../worktrees/<project>/<id>`, and files under either. A share path, `worktrees/<id>` with no
+  or `.../worktrees/<project>/<id>`, and files under either. A path with another `/.local/`
+  before `state/chartroom/node/guests` is not that folder. A share path, `worktrees/<id>` with no
   project, and the rest of `.local` stay refused. `--cmd` requires plain words (checked under
   `plain_line`, no shells/wrappers, no outward/infra CLIs, no risky verbs such as `api`/`push`/
   `merge`/`deploy`, no inline-code flags).
@@ -173,10 +176,10 @@ chartroom permit grant <id> open-pr         # permit revoke <id> <name>; permit 
 
 | Grant | Lets through | Never |
 |---|---|---|
-| `push-branch` | `git push [-u] [origin] [<task branch>\|HEAD:<task branch>]`, and a bare `git push` while the worktree is on the task branch. `--force-with-lease` and `--force-if-includes` only when every destination is the task branch or a name stacked on it (`<branch>-*` or `<branch>/*`) | `--force`, `-f`, `--delete`, `--mirror`, `--tags`, a `+` refspec, a `:delete`, a lease of any other branch, the base, or a shared branch |
-| `open-pr` | `gh pr create` for the task branch, and `gh pr edit` / `gh pr ready` on its PR or on a pull-request number named in the task's record. `--body-file` only when the file is inside the read roots (worktree, task dir, scratch, or a temp root), from every directory the command may run in. Outside the worktree, create needs `--head <task branch>`, and edit, ready, and comment need an explicit target. A `gh` call that pins the task's own repository with `-R`/`--repo` may run from a work root such as `<task-dir>/work`; an unpinned `gh` stays in the worktree | `-R/--repo` naming another repository, a body file outside those roots, a create outside the worktree with no `--head` |
+| `push-branch` | `git push [-u] [origin] [<task branch>\|HEAD:<task branch>]`, and a bare `git push` while the worktree is on the task branch. `--force-with-lease` and `--force-if-includes` only when the line names a refspec and every destination is the task branch or a name stacked on it (`<branch>-*` or `<branch>/*`). `HEAD` as that refspec is the current branch | `--force`, `-f`, `--delete`, `--mirror`, `--tags`, a `+` refspec, a `:delete`, a lease with no refspec, a lease of any other branch, the base, or a shared branch |
+| `open-pr` | `gh pr create` for the task branch, and `gh pr edit` / `gh pr ready` on the current branch's PR or on a pull-request number a coordinator linked (`links.ndjson`, `by` of `xo` or `commander`). A number only in `report.md` or `events.log` does not edit. `--body-file` only when the file is inside the read roots (worktree, task dir, scratch, or a temp root), from every directory the command may run in. `--body-file -` and `-F -` are stdin and stay cards. Outside the worktree, create needs `--head <task branch>`, and edit, ready, and comment need an explicit target. A `gh` call that pins the task's own repository with `-R`/`--repo` may run from a work root such as `<task-dir>/work`; an unpinned `gh` stays in the worktree | `-R/--repo` naming another repository, a body file outside those roots, stdin as the body, a number that was not linked by the coordinator, a create outside the worktree with no `--head` |
 | `merge-auto` | `gh pr merge [<task branch>] --squash --auto` | `--admin`, `--merge`, `--rebase`, `--delete-branch`, a PR number, `-R` naming another repository |
-| `comment-pr` | `gh pr comment [<task branch>]`, including `--body-file` inside the read roots. Also a GitHub API reply the task's record names: POST of an issue comment, a pull-request comment, or a review; PATCH of that pull request itself; and a GraphQL `resolveReviewThread` (an inline thread id, or `threadId:$var` with that variable bound by `-f`/`-F`). A glued `--field=` or `--raw-field=` key is only `body` or `in_reply_to`. A `#` comment or a `"""` block string in that GraphQL document is refused. `body=@file` only inside the read roots. `open-pr` covers those REST writes and does not cover `resolveReviewThread` | `-R` naming another repository, another pull request, `state=`, `base=`, `event=`, `@-`, a file outside the read roots |
+| `comment-pr` | `gh pr comment [<task branch>]`, including `--body-file` inside the read roots. `--body-file -` and `-F -` stay cards. Also a GitHub API reply on a pull request the task record names: POST of an issue comment or a pull-request comment. A POST of a review and a PATCH of the pull request need a number a coordinator linked, not one only in `report.md` or `events.log`. A GraphQL `resolveReviewThread` (an inline thread id, or `threadId:$var` with that variable bound by `-f`/`-F`) stays on this grant. A glued `--field=` or `--raw-field=` key is only `body` or `in_reply_to`. A `#` comment or a `"""` block string in that GraphQL document is refused. `body=@file` only inside the read roots, never `body=@-`. `open-pr` covers the REST review and PATCH when the number is linked, and does not cover `resolveReviewThread` | `-R` naming another repository, another pull request, `state=`, `base=`, `event=`, `@-`, stdin as the body, a file outside the read roots, a review or a PATCH of a number that was not linked |
 | `prod-read` | Calls that only read production or the feature-flag service. **curl:** no method but `GET`/`HEAD`, and any file it writes (`-o`, `-D`, `-c`, `--output-dir`) inside the work roots or `/dev/null`. **kubectl:** `get`, `describe`, `logs`, `top`, `events`, `explain`, `config view\|get-contexts`, `rollout status\|history`. **gcloud:** `describe`, `list`, `get-credentials`, `logging read`, `get-iam-policy`. A kubectl or gcloud read is covered on any cluster or project. A curl read is covered only when the call is a production or flags match, since a GET to any other host could carry data out. | A body or upload (`-d`, `--json`, `-F`, `-T`, even with `-G`), a config file (`-K`), a method or word the line cannot read (`-X "$M"`, `curl $OPTS`), a command fed by `xargs`, a secret (any kubectl word naming one, any `--raw`, `gcloud secrets versions access`), `exec`, `port-forward`, `cp`, `ssh`, and anything that changes |
 
 A read-only `gh api graphql` is local, not a grant. Its one `query` field (`-f`, `-F`, `--field`,
@@ -186,10 +189,14 @@ A `mutation` or `subscription` anywhere in that text, including a comment, stays
 
 `chartroom steer <id> --allow-merge <pr>:<sha>` mints a token for one explicit merge,
 `gh pr merge <pr> --squash --match-head-commit <sha>`, optional `--delete-branch`, and `-R` of
-the task's own repository. The token lasts 15 minutes, is single-use, and is written under
+the task's own repository. The sha is 7 to 40 hex characters. GitHub compares a full
+40-character sha, so a shorter one can spend the token and still be rejected there. The token
+lasts 15 minutes, is single-use, and is written under
 `permits/<id>/tokens/`. Using it writes a `.consumed` sidecar and leaves the json in place, so a
 later sync cannot recreate a usable copy. A token that has expired is refused as expired. Only
-the coordinator may mint one (not a worker, and not `--by second-mate`). A node receives the
+the coordinator may mint one (not a worker, and not `--by second-mate`). The policy also denies
+`steer` together with `--allow-merge` as `guard:self-answer`, so a detached call that clears the
+worker mark cannot mint one. A plain steer with a message is not that deny. A node receives the
 token with the permit sync and does not replace a token or a sidecar it already has. The same
 environment gate as a grant applies: `GH_REPO`, `GH_HOST`, `GH_TOKEN`, and the other `GH_*` /
 `GITHUB_*` / `GIT_*` / `HOME` / `XDG_CONFIG_HOME` settings are not covered. A grantless task
