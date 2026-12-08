@@ -20,6 +20,9 @@
 #   <p-id>.late.json     an answer given after the card expired (a one-time pre-approval)
 #   always.ndjson        "Always for this task" patterns
 #   pre/<sig>            one-time pre-approvals of an exact call, by its signature
+#   tokens/m-<8 hex>.json  a steer-minted merge token (15 minutes, one use)
+#   tokens/m-<8 hex>.consumed  written when that token is used; the json stays, so a
+#                          later sync cannot put a usable copy back
 # Every outcome is a `permit:` line in the task's events.log, so the trail says who allowed what.
 # close moves the directory into the task's record (tasks/<id>/permits), where nothing trusts it.
 
@@ -224,9 +227,14 @@ permit_query() { # <id> <event> <payload>
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
     base="${base#origin/}"; base="${base#refs/heads/}"; [[ "$base" =~ ^[0-9a-f]{40}$ ]] && base=""
   fi
-  # The task's repo and the pull requests its record names, only for a GitHub API write a grant could
-  # cover, or a gh call that names a repository (-R/--repo): a grant covers only the task's own.
-  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ||
+  # The task's repo and the pull requests its record names, for a GitHub API write, any
+  # `gh pr` (a number is a target), or a gh call that names a repository (-R/--repo).
+  # A steer merge has no grant, and -R of the task's own repo still has to resolve.
+  local need_repo=0
+  if [[ -s "$pd/grants.json" || "$rr" == *'"grant":"'* ]]; then need_repo=1; fi
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$) ]]; then need_repo=1; fi
+  if [[ "$tool" == Bash && "$need_repo" == 1 && ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ||
+        "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+pr[[:space:]] ||
         ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]] && "$cmd" =~ (^|[[:space:]])(-R|--repo) ) ) ]]; then
     repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
     if [[ "$repo" == github.com/*/* ]]; then
@@ -234,6 +242,10 @@ permit_query() { # <id> <event> <payload>
       events_path "$id"
       prs="$(cat "$EVENTS_PATH" "$(tdir "$id")/report.md" "$(tdir "$id")/links.ndjson" 2>/dev/null | grep -oiE "github\.com/$repo/pull/[0-9]+" | grep -oE '[0-9]+$' | sort -u | paste -sd, - || true)"
     else repo=""; fi
+  fi
+  local steer='[]'
+  if [[ "$tool" == Bash && "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$) ]]; then
+    steer="$(permit_steer_tokens_json "$id")"
   fi
   if [[ -d "$pd/pre" || -s "$pd/always.ndjson" ]]; then
     sig="$(permit_sig "$tool" "$(jq -c '.tool_input // {}' <<<"$payload")")"
@@ -250,13 +262,13 @@ permit_query() { # <id> <event> <payload>
     --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
     --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" \
     --argjson sandboxed "$sandboxed_json" --arg cbin "${CR_BIN:-}" --arg chome "${CR_HOME:-}" \
-    --arg gcommon "$gcommon" --arg gown "$gown" '
+    --arg gcommon "$gcommon" --arg gown "$gown" --argjson steer "$steer" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
      task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules, sandboxed: $sandboxed,
-     chartroom_bin: $cbin, chartroom_home: $chome, git_common: $gcommon, git_own: $gown}' <<<"$payload"
+     chartroom_bin: $cbin, chartroom_home: $chome, git_common: $gcommon, git_own: $gown, steer_tokens: $steer}' <<<"$payload"
 }
 
 # The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,
@@ -309,15 +321,22 @@ permit_card() { # <id> <event> <payload> <verdict json> <blocking 1|0>
   # A Bash line the policy can read offers its commands by their leading words (lib/permit.jq).
   pattern="$(jq -r '.offer // empty | map((.words | join(" ")) + (if .exact then "" else ":*" end)) | join(" ; ")' <<<"$v")"
   [[ -n "$pattern" ]] || pattern="$(permit_pattern "$tool" "$payload" "$sig")"
+  local wt="" scratch="" guest=false
+  meta_path "$id"
+  [[ -n "$META_PATH" && -f "$META_PATH" ]] && wt="$(jq -r '.worktree // ""' "$META_PATH" 2>/dev/null || true)"
+  scratch="$(jq -r '.scratchpad_dir // ""' <<<"$payload" 2>/dev/null || true)"
+  if [[ "${CHARTROOM_GUEST:-}" == 1 || "${CR_HOME:-}" == */chartroom/node/guests/* ]]; then guest=true; fi
   jq -n --arg id "$pid" --arg task "$id" --arg ev "$ev" --arg tool "$tool" --argjson input "$input" --arg sig "$sig" \
     --argjson v "$v" --arg desc "$desc" --arg pattern "$pattern" --argjson now "$now_s" --argjson wait "$CR_PERMIT_WAIT" \
-    --argjson blocking "$blocking" --argjson p "$payload" '
+    --argjson blocking "$blocking" --argjson p "$payload" \
+    --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "${HOME:-}" --argjson guest "$guest" '
     def cap(n): if length > n then .[0:n] + "..." else . end;
     {id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + $wait),
      event: $ev, blocking: ($blocking == 1), tool: $tool, input: $input, sig: $sig, desc: $desc,
      cwd: ($p.cwd // ""), scratchpad_dir: ($p.scratchpad_dir // ""), why: (($input.description // "") | cap(300)), rule: $v.rule, reason: $v.why,
      pattern: $pattern, offer: ($v.offer // null), reason_denied: ($p.reason // null), session_id: ($p.session_id // null),
-     transcript: ($p.transcript_path // null), transcript_off: ($toff | tonumber)}' --arg toff "$(permit_size "$(jq -r '.transcript_path // ""' <<<"$payload")")" >"$d/$pid.json.tmp" &&
+     transcript: ($p.transcript_path // null), transcript_off: ($toff | tonumber),
+     roots: {worktree: $wt, task_dir: $td, scratch: $scratch, user_home: $uh, is_guest: ($guest == true)}}' --arg toff "$(permit_size "$(jq -r '.transcript_path // ""' <<<"$payload")")" >"$d/$pid.json.tmp" &&
     mv "$d/$pid.json.tmp" "$d/$pid.json" || { rm -f "$d/$pid.json.tmp"; return 1; }
   if [[ "$blocking" == 1 ]]; then
     permit_log "$id" "asks $pid: $desc ($(jq -r '.rule' <<<"$v"), $(jq -r '.why' <<<"$v")); waits $(permit_wait_text), then denies. Answer: chartroom permit answer $pid once|always|deny [--note <text>] (always allows \`${pattern:0:160}\` until the task closes)"
@@ -398,7 +417,7 @@ permit_deny_message() { # <answer json> <p-id>
 # events, then a card held here at PreToolUse (on every runner: an "ask" would reach the policy
 # again, in the permission hook), a deny at PermissionRequest, and no retry card after a refusal.
 permit_hook() { # <event> <id> <payload>
-  local ev="$1" id="$2" payload="$3" q="" v="" rc=0 fail="" failwhy="" s verdict="" rule="" why="" always_by="" tool input desc pid ans a r pre_by=""
+  local ev="$1" id="$2" payload="$3" q="" v="" rc=0 fail="" failwhy="" s verdict="" rule="" why="" always_by="" tool input desc pid ans a r pre_by="" src=0
   if ! q="$(permit_query "$id" "$ev" "$payload" 2>/dev/null)" || [[ -z "$q" ]]; then fail=error failwhy="its input could not be built"
   else
     v="$(permit_decide "$q" 2>/dev/null)" || rc=$?
@@ -441,6 +460,21 @@ permit_hook() { # <event> <id> <payload>
       permit_reply "$ev" deny "chartroom refused this: it $why ($rule). A worker may not answer its own permission cards or change chartroom's records; if you need this, post a \`decision\` event saying why."
       permit_log "$id" "refused $desc ($rule)" ;;
     allow)
+      if [[ "$rule" == steer:* ]]; then
+        src=0
+        permit_steer_consume "$id" "${rule#steer:}" || src=$?
+        if (( src == 2 )); then
+          permit_reply "$ev" deny "$(permit_steer_fail_msg 2)"
+          permit_log "$id" "refused $desc (steer token expired)"
+        elif (( src != 0 )); then
+          permit_reply "$ev" deny "$(permit_steer_fail_msg 1)"
+          permit_log "$id" "refused $desc (steer token already used)"
+        else
+          a="by steer token"
+          permit_reply "$ev" allow
+          permit_log "$id" "allowed $desc $a"
+        fi
+      else
       permit_reply "$ev" allow
       case "$rule" in
         preapproved:*)
@@ -461,7 +495,8 @@ permit_hook() { # <event> <id> <payload>
         grant:*) a="by the task's grant (${rule#grant:})" ;;
         *) a="by policy ($rule)" ;;
       esac
-      permit_log "$id" "allowed $desc $a" ;;
+      permit_log "$id" "allowed $desc $a"
+      fi ;;
     card)
       if [[ "$ev" == pre-tool && "$rule" != commander:unjudged && "$(backend_runner "$id")" != headless ]]; then
         # An interactive worker shows a prompt for "ask", which reaches the permission hook.
@@ -917,6 +952,77 @@ permit_require_live_ruling() { # <r-id>
   die "no such ruling: $rid"
 }
 
+# A guest task dir and its worktree, as dispatch builds them. The task dir is
+# <state>/chartroom/node/guests/<home>/tasks/<id>. The worktree is
+# <home>/worktrees/<project>/<id>, or <project>/.worktrees/chartroom_<id> when the
+# project ignores .worktrees. Anything else is not a pair the brain may trust.
+permit_guest_pair() { # <worktree> <task_dir>
+  local wt="$1" td="$2" home id rest proj
+  [[ "$wt" != *..* && "$td" != *..* && "$wt" == /* && "$td" == /* ]] || return 1
+  [[ "$td" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/([a-z][a-z0-9_-]{0,31})$ ]] || return 1
+  home="${BASH_REMATCH[1]}"
+  id="${BASH_REMATCH[2]}"
+  if [[ "$wt" == "$home"/worktrees/*/"$id" ]]; then
+    rest="${wt#"$home"/worktrees/}"
+    proj="${rest%/"$id"}"
+    [[ -n "$proj" && "$proj" != */* && "$proj" != .* ]] || return 1
+    return 0
+  fi
+  [[ "$wt" == */.worktrees/chartroom_"$id" ]]
+}
+
+# The guest task dir, or the guest worktree dispatch builds, or a file under either.
+# A ruling root may name one. The pair check is stricter and is per card.
+# The text before /.local/state. Another /.local/ there is a look-alike under a protected directory.
+permit_guest_local_prefix_ok() { # <prefix>
+  [[ "$1" != *"/.local/"* && "$1" != */.local ]]
+}
+
+permit_guest_scope() { # <path>
+  local p="$1" proj prefix
+  [[ "$p" != *..* && -n "$p" ]] || return 1
+  if [[ "$p" =~ ^(.*/)(\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]}"
+    permit_guest_local_prefix_ok "$prefix" || return 1
+    return 0
+  fi
+  if [[ "$p" =~ ^(.*/)(\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/([^/]+)/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]}"
+    proj="${BASH_REMATCH[3]}"
+    [[ "$proj" != .* ]] || return 1
+    permit_guest_local_prefix_ok "$prefix" || return 1
+    return 0
+  fi
+  return 1
+}
+
+# A scratch dir the brain may forward: absolute, not /, no .., and for a guest card either a
+# temp root or under that guest's home. A forged / would widen every later check.
+permit_scratch_ok() { # <scratch> <anchor>
+  local s="$1" anchor="$2" re home root priv
+  [[ "$s" == /* && "$s" != / && "$s" != *..* ]] || return 1
+  # Temp roots, including the private alias of each. Built so the alias is not a source literal.
+  for root in /tmp /var/folders; do
+    [[ "$s" == "$root" || "$s" == "$root"/* ]] && return 0
+    priv="/private${root}"
+    [[ "$s" == "$priv" || "$s" == "$priv"/* ]] && return 0
+  done
+  re='^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/'
+  [[ "$anchor" =~ $re ]] || return 1
+  home="${BASH_REMATCH[1]}"
+  [[ "$s" == "$home" || "$s" == "$home"/* ]]
+}
+
+# The card's home, only when every guest path sits under it. / is not a home.
+permit_user_home_ok() { # <user_home> <path>...
+  local uh="$1" p
+  shift
+  [[ "$uh" == /* && "$uh" != / && "$uh" != *..* ]] || return 1
+  for p in "$@"; do
+    [[ "$p" == "$uh"/* ]] || return 1
+  done
+}
+
 # Mechanical fence for --by second-mate: re-evaluates the card's actual call through
 # lib/permit.jq (with inspect_classes=true) so EVERY matched class across the entire command line is
 # checked, never just the card's headline rule. Keeps hard fast-escalation for genuinely dangerous /
@@ -959,6 +1065,25 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       prs="$(cat "$EVENTS_PATH" "$(tdir "$id")/report.md" "$(tdir "$id")/links.ndjson" 2>/dev/null | grep -oiE "github\.com/$repo/pull/[0-9]+" | grep -oE '[0-9]+$' | sort -u | paste -sd, - || true)"
     else repo=""; fi
   fi
+  # A guest worker's card names its own worktree and task dir. Use those only when the card says
+  # it is a guest and the two paths are one guest id. The branch lookup above already used the
+  # brain's worktree. A missing or forged pair keeps the brain's paths.
+  local td uh gwt gtd cs cu
+  td="$(tdir "$id")"
+  uh="$HOME"
+  gwt="$(jq -r '.roots.worktree // ""' <<<"$card" 2>/dev/null || true)"
+  gtd="$(jq -r '.roots.task_dir // ""' <<<"$card" 2>/dev/null || true)"
+  if jq -e '.roots.is_guest == true' >/dev/null 2>&1 <<<"$card" && permit_guest_pair "$gwt" "$gtd"; then
+    wt="$gwt"
+    td="$gtd"
+    cs="$(jq -r '.roots.scratch // ""' <<<"$card" 2>/dev/null || true)"
+    cu="$(jq -r '.roots.user_home // ""' <<<"$card" 2>/dev/null || true)"
+    # The task dir is always under the guest home. The worktree may be a project's .worktrees.
+    # A guest card does not keep the brain scratch. A local card keeps the scratch loaded above.
+    scratch=""
+    permit_scratch_ok "$cs" "$gtd" && scratch="$cs"
+    permit_user_home_ok "$cu" "$gwt" "$gtd" && uh="$cu"
+  fi
   store_uid_of
   local q v bad local_nc_ok=0 sandboxed_json=false be="" sb="" gcommon="" gown=""
   if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
@@ -970,7 +1095,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$sandboxed_json" == true && "$tool" == Bash && -n "$wt" && -d "$wt" ]]; then
     { IFS= read -r gcommon; IFS= read -r gown; } < <(sandbox_git_dirs "$wt")
   fi
-  q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
+  q="$(jq -c --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg permits "$(permit_root)" --arg uh "$uh" --arg db "${STORE_DB:-$CR_DB}" \
     --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
     --argjson sandboxed "$sandboxed_json" --arg cbin "${CR_BIN:-}" --arg chome "${CR_HOME:-}" \
     --arg gcommon "$gcommon" --arg gown "$gown" '
@@ -1023,7 +1148,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # segment checks (rc files, .git/hooks|config|info, .ssh, agent-config, permits/, rulings.log,
   # second-mate/) in every case. Every protection check compares paths case-insensitively.
   local bad_write
-  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" --arg path_env "${PATH:-}" '
+  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" --arg path_env "${PATH:-}" '
     def lc: ascii_downcase;
     def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
     def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
@@ -1086,7 +1211,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # inspect EVERY matching unreadable reason so `$(...)`/heredocs never shadow git/env overrides,
   # and fence executed scripts/binaries outside the task's own work roots (never /tmp or /var/folders).
   local unreadable
-  unreadable="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
+  unreadable="$(jq -r --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" '
     def lc: ascii_downcase;
     def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
     def task_root: under_exact($wt) or under_exact($td) or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
@@ -1155,7 +1280,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
     # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
     # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
-    out_root="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
+    out_root="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
       def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
@@ -1307,9 +1432,91 @@ permit_cmd_answer() {
 
 # A task's answers, "always" patterns and pre-approvals as {relative path: content}: what a
 # worker on a device needs of them (lib/backends/node.sh node_permit_sync).
+# Live steer-merge tokens for one task: unexpired, and with no consumed sidecar. Missing dir is [].
+permit_steer_tokens_json() { # <id>
+  local d now f stem one
+  d="$(permit_tdir "$1")/tokens"
+  [[ -d "$d" ]] || { printf '%s' '[]'; return 0; }
+  now="$(date +%s)"
+  local parts=()
+  while IFS= read -r f; do
+    [[ -n "$f" && -f "$f" && ! -e "${f%.json}.consumed" ]] || continue
+    stem="${f##*/}"; stem="${stem%.json}"
+    [[ "$stem" =~ ^m-[0-9a-f]{8}$ ]] || continue
+    one="$(jq -c --arg id "$stem" --argjson now "$now" '
+      select(type == "object" and ((.consumed // false) | not))
+      | select((.id // $id) == $id)
+      | select((.pr // "") | test("^[0-9]+$"))
+      | select((.sha // "") | test("^[0-9a-fA-F]{7,40}$"))
+      | select(((.exp // 0) | tonumber) > $now)
+      | {id: $id, pr, sha: (.sha | ascii_downcase), exp: (.exp | tonumber)}
+    ' "$f" 2>/dev/null)" || one=""
+    [[ -n "$one" ]] && parts+=("$one")
+  done < <(find "$d" -maxdepth 1 -type f -name 'm-*.json' 2>/dev/null | sort)
+  if (( ${#parts[@]} == 0 )); then printf '%s' '[]'; return 0; fi
+  printf '%s\n' "${parts[@]}" | jq -s -c .
+}
+
+# Mark a token used. The json stays, so a later sync cannot put a usable copy back.
+# 0 written, 1 missing or already consumed, 2 expired.
+permit_steer_consume() { # <task id> <token id>
+  local id="$1" tid="$2" d f exp now
+  [[ "$tid" =~ ^m-[0-9a-f]{8}$ ]] || return 1
+  d="$(permit_tdir "$id")/tokens"
+  f="$d/$tid.json"
+  [[ -f "$f" ]] || return 1
+  [[ ! -e "$d/$tid.consumed" ]] || return 1
+  exp="$(jq -r '(.exp // 0) | tonumber' "$f" 2>/dev/null)" || return 1
+  [[ "$exp" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  if (( exp <= now )); then return 2; fi
+  mkdir -p "$d"
+  permit_write_once "$d/$tid.consumed" "$(jq -cn '{at: (now | todate)}')"
+}
+
+# What the hook tells the worker when a token that decided allow cannot be consumed.
+permit_steer_fail_msg() { # <consume status>
+  if [[ "$1" == 2 ]]; then printf '%s' "chartroom refused this: the merge token expired."
+  else printf '%s' "chartroom refused this: the merge token was already used."
+  fi
+}
+
+# Mint one merge token. The caller has already refused a worker and the second mate.
+permit_steer_mint() { # <id> <pr:sha> <by>
+  local id="$1" spec="$2" by="${3:-xo}" pr sha tid d f exp rec i
+  if permit_from_worker || [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || [[ "$by" == second-mate ]]; then
+    die "steer: only the coordinator may mint a merge token"
+  fi
+  [[ "$spec" =~ ^([0-9]+):([0-9a-fA-F]{7,40})$ ]] || die "steer: --allow-merge needs <pr>:<sha> (a pull request number and a 7 to 40 hex commit)"
+  pr="${BASH_REMATCH[1]}"
+  sha="$(printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]')"
+  d="$(permit_tdir "$id")/tokens"
+  mkdir -p "$d"
+  tid="m-$(rand_hex4)$(rand_hex4)"
+  for i in 1 2 3 4 5; do
+    [[ -e "$d/$tid.json" ]] || break
+    tid="m-$(rand_hex4)$(rand_hex4)"
+  done
+  [[ ! -e "$d/$tid.json" ]] || die "steer: could not mint a merge token"
+  exp="$(( $(date +%s) + 900 ))"
+  rec="$(jq -cn --arg id "$tid" --arg pr "$pr" --arg sha "$sha" --arg by "$by" --argjson exp "$exp" \
+    '{id: $id, pr: $pr, sha: $sha, exp: $exp, by: $by, minted: (now | todate)}')"
+  f="$d/$tid.json"
+  permit_write_once "$f" "$rec" || die "steer: could not write the merge token"
+  permit_log "$id" "minted steer token $tid for pull $pr"
+  # Print before the node sync. set -e used to stop here when the sync failed, after the
+  # token was already on disk and before this line.
+  echo "minted merge token $tid for pull $pr (15 minutes, one use)"
+  if [[ "$(backend_runner "$id")" == node ]]; then
+    if ! node_permit_sync "$id"; then
+      permit_log "$id" "could not sync merge token $tid" || true
+    fi
+  fi
+}
+
 permit_sync_files_json() { # <id>
   local d; d="$(permit_tdir "$1")"
-  (cd "$d" 2>/dev/null && find . -maxdepth 2 -type f \( -name 'p-*.answer.json' -o -name 'p-*.late.json' -o -name always.ndjson -o -path './pre/*' \) | sed 's|^\./||') |
+  (cd "$d" 2>/dev/null && find . -maxdepth 2 -type f \( -name 'p-*.answer.json' -o -name 'p-*.late.json' -o -name always.ndjson -o -path './pre/*' -o -path './tokens/m-*.json' -o -path './tokens/m-*.consumed' \) | sed 's|^\./||') |
     while IFS= read -r f; do jq -cn --arg f "$f" --rawfile c "$d/$f" '{($f): $c}'; done | jq -s -c 'add // {}'
 }
 
@@ -1459,7 +1666,7 @@ permit_ruling_usage() {
 
 # Check one normalized path against the root safety fence (shared for raw and resolved paths).
 permit_ruling_check_root_path() { # <raw label> <normalized path>
-  local p="$1" norm="$2" proot
+  local p="$1" norm="$2" proot re
   proot="$(permit_root)"
   if [[ "$norm" == "/" || "$norm" == "$HOME" || "$norm" =~ ^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$) || "$norm" =~ ^/(var|Users|home|private|private/var)$ ]]; then
     die "rule permit: --root '$p' is too broad or a system directory"
@@ -1473,7 +1680,13 @@ permit_ruling_check_root_path() { # <raw label> <normalized path>
   if [[ -n "${CR_HOME:-}" && ( "$norm" == "$CR_HOME" || "$norm" == "$CR_HOME"/* || "$CR_HOME" == "$norm"/* ) ]]; then
     die "rule permit: --root '$p' cannot overlap chartroom's home directory ($CR_HOME)"
   fi
-  if [[ "$norm" =~ /\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$) || "$norm" == "$HOME/Library" || "$norm" == "$HOME/Library/"* ]]; then
+  # A guest task dir lives under .local/state. That directory is the task's files. Drop only
+  # the local alternative for that shape; bare ~/.local and ~/.local/bin stay refused.
+  re='/\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)'
+  if permit_guest_scope "$norm"; then
+    re='/\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config)(/|$)'
+  fi
+  if [[ "$norm" =~ $re || "$norm" == "$HOME/Library" || "$norm" == "$HOME/Library/"* ]]; then
     die "rule permit: --root '$p' cannot target a secrets, agent-config or Library directory"
   fi
 }

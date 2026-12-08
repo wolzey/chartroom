@@ -450,8 +450,9 @@ node_ingest() { # <events|files|permits|bundle>
 }
 
 # An answer given here to a card a device's worker waits on goes to that device: the answer, the
-# task's "always" patterns and its one-time pre-approvals (lib/permit.sh's files), written there
-# only where nothing is yet (the first answer wins there too).
+# task's "always" patterns, its one-time pre-approvals, and steer merge tokens (lib/permit.sh's
+# files), written there only where nothing is yet (the first answer wins there too). A consumed
+# token is a sidecar, so the json is not replaced by a usable copy.
 node_permit_sync() { # <id>
   local id="$1" files; files="$(permit_sync_files_json "$id")"
   [[ -n "$files" ]] || files='{}'

@@ -1557,23 +1557,40 @@ cmd_peek() {
 
 cmd_steer() {
   migrating_guard steer
-  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
-  local id="$1" inbox="" by="xo" if_unchanged=""; shift
+  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] [--allow-merge <pr>:<sha>] <message>"
+  local id="$1" inbox="" by="xo" if_unchanged="" allow_merge=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
+  # Second mate off: only --inbox and --allow-merge are flags. --by stays message text.
   if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
-    if [[ "${1:-}" == --inbox ]]; then inbox=--inbox; shift; fi
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --inbox) inbox=--inbox; shift ;;
+        --allow-merge) [[ $# -ge 2 ]] || die "steer: --allow-merge needs <pr>:<sha>"; [[ -z "$allow_merge" ]] || die "steer: --allow-merge given twice"; allow_merge="$2"; shift 2 ;;
+        *) break ;;
+      esac
+    done
   else
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --inbox) inbox=--inbox; shift ;;
         --by) [[ $# -ge 2 ]] || die "steer: --by needs xo, commander or second-mate"; by="$2"; shift 2 ;;
         --if-unchanged) [[ $# -ge 2 ]] || die "steer: --if-unchanged needs a byte offset"; if_unchanged="$2"; shift 2 ;;
+        --allow-merge) [[ $# -ge 2 ]] || die "steer: --allow-merge needs <pr>:<sha>"; [[ -z "$allow_merge" ]] || die "steer: --allow-merge given twice"; allow_merge="$2"; shift 2 ;;
         --) shift; break ;;
         *) break ;;
       esac
     done
   fi
-  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  # A merge token is the coordinator's. Refuse a worker or the second mate before the
+  # second-mate --if-unchanged requirement, and write nothing.
+  if [[ -n "$allow_merge" ]]; then
+    if permit_from_worker || [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || [[ "$by" == second-mate ]]; then
+      die "steer: only the coordinator may mint a merge token"
+    fi
+    [[ $# -eq 0 ]] || die "steer: --allow-merge takes no message"
+  else
+    [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] [--allow-merge <pr>:<sha>] <message>"
+  fi
   [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
   local canon_id; canon_id="$(cmd_resolve "$id" 2>/dev/null || true)"
   if [[ -n "$canon_id" ]] && task_exists "$canon_id"; then id="$canon_id"; fi
@@ -1607,6 +1624,10 @@ cmd_steer() {
   local msg="$*"
   need_task "$id"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
+  if [[ -n "$allow_merge" ]]; then
+    permit_steer_mint "$id" "$allow_merge" "$by"
+    return 0
+  fi
   local r; r="$(backend_runner "$id")"
   if [[ -n "${CHARTROOM_GATE:-}" && "$r" =~ ^(headless|command)$ ]]; then
     die "steering a $r worker from a client would start its next run in the ssh session, outside this machine's login session: steer $id on the brain itself"
@@ -3134,7 +3155,10 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
                                           deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
-                                          a parked worker is resumed with it)
+                                          a parked worker is resumed with it).
+                                          --allow-merge <pr>:<sha> instead mints a 15-minute
+                                          single-use token for one squash merge of that commit
+                                          (coordinator only; no message)
   chartroom stop <id>                     interrupt a worker
   chartroom set <id> key=value...         a task's settings before dispatch: model, effort,
                                           sandbox, permission (for a file or a store task)

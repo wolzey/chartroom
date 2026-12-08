@@ -554,9 +554,9 @@ device_cmd_close() { # <payload {phase, discard, sha}>
 # nothing is yet (the first answer wins), and the "always" list as the brain has it.
 device_cmd_permit_sync() {
   guest_check "$1" || return
-  local d f; d="$G_DIR/permits/$G_ID"; mkdir -p "$d/pre"
+  local d f; d="$G_DIR/permits/$G_ID"; mkdir -p "$d/pre" "$d/tokens"
   while IFS= read -r f; do
-    [[ "$f" =~ ^(p-[0-9a-f]{4,16}\.(answer|late)\.json|always\.ndjson|pre/[0-9a-f]{6,64})$ ]] || continue
+    [[ "$f" =~ ^(p-[0-9a-f]{4,16}\.(answer|late)\.json|always\.ndjson|pre/[0-9a-f]{6,64}|tokens/m-[0-9a-f]{8}\.(json|consumed))$ ]] || continue
     if [[ "$f" == always.ndjson ]]; then jq -j --arg f "$f" '.files[$f]' <<<"$1" >"$d/.always.tmp" && mv "$d/.always.tmp" "$d/always.ndjson"
     elif [[ ! -e "$d/$f" ]]; then jq -j --arg f "$f" '.files[$f]' <<<"$1" >"$d/$f.tmp" && mv -n "$d/$f.tmp" "$d/$f"; rm -f "$d/$f.tmp"; fi
   done < <(jq -r '.files // {} | keys[]' <<<"$1")

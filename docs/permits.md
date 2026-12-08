@@ -111,8 +111,9 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   `commander:money`, `commander:controls` (including `crontab`, `launchctl`, `systemctl`, `at`,
   `chsh`, `defaults write`), `sudo`, protected write targets (system dirs, shell rc/profile files,
   `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
-  agent-config/Library/secrets dirs, or chartroom-home paths outside the task's work roots —
-  including variable-bearing targets with a protected prefix or suffix, compared case-insensitively),
+  agent-config/Library/secrets dirs, bare `~/.local` and `~/.local/bin`, or chartroom-home paths
+  outside the task's work roots — including variable-bearing targets with a protected prefix or
+  suffix, compared case-insensitively),
   git/env overrides (`git -c`, `GIT_*`, `PATH`, `LD_PRELOAD`, `BASH_ENV`, ...), variable-picked or
   unreadable publish/package-manager subcommands, piped shells (`... | sh`/`bash`/`zsh`),
   `sed`/`awk` write/exec or variable-held scripts, external scripts outside `{worktree, task_dir,
@@ -159,13 +160,19 @@ automatically.
   deactivates its permit rule at once, and `chartroom rule add` refuses to supersede a ruling with
   an active permit rule unless `--force` is passed.
 - **Safety fence (enforced at registration and in `lib/permit.jq`).** `guard:*` always wins first
-  (`chartroom rule permit|add|retire|import` and `permit escalate` are denied by `guard:self-answer`).
+  (`chartroom rule permit|add|retire|import`, `permit escalate`, and `chartroom steer`
+  with `--allow-merge` are denied by `guard:self-answer`, including a detached call that clears
+  the worker mark). A plain `chartroom steer <id> "message"` is not that deny.
   Ruling rules can never allow `commander:secrets`, `commander:money`, `commander:controls`, `sudo`,
   remote machines, or any `outward`, `production` or `flags` call except through `--grant prod-read`
   or `--grant comment-pr` (never `push-branch`, `open-pr` or `merge-auto`). Write tools (`Write`,
   `Edit`, `MultiEdit`, `NotebookEdit`) require at least one `--root`. `--root` rejects `/`, `~`,
   system and `/private/*` system directories, `/opt`, `~/.claude`, `~/Library`, `~/.config`,
-  `~/.local`, secret directories and `$CR_HOME/permits`. `--cmd` requires plain words (checked under
+  bare `~/.local` and `~/.local/bin`, secret directories and `$CR_HOME/permits`. A guest task
+  folder on an enrolled node is that task's own files: `*/.local/state/chartroom/node/guests/<home>/tasks/<id>`
+  or `.../worktrees/<project>/<id>`, and files under either. A path with another `/.local/`
+  before `state/chartroom/node/guests` is not that folder. A share path, `worktrees/<id>` with no
+  project, and the rest of `.local` stay refused. `--cmd` requires plain words (checked under
   `plain_line`, no shells/wrappers, no outward/infra CLIs, no risky verbs such as `api`/`push`/
   `merge`/`deploy`, no inline-code flags).
 - **Audit trail.** A match returns `allow` with rule `ruling:<r-id>` and logs
@@ -186,11 +193,39 @@ chartroom permit grant <id> open-pr         # permit revoke <id> <name>; permit 
 
 | Grant | Lets through | Never |
 |---|---|---|
-| `push-branch` | `git push [-u] [origin] [<task branch>\|HEAD:<task branch>]`, and a bare `git push` while the worktree is on the task branch | `--force`, `--delete`, `--mirror`, `--tags`, another branch |
-| `open-pr` | `gh pr create` for the task branch, and `gh pr edit` / `gh pr ready` on its PR | `-R/--repo` naming another repository |
+| `push-branch` | `git push [-u] [origin] [<task branch>\|HEAD:<task branch>]`, and a bare `git push` while the worktree is on the task branch. `--force-with-lease` and `--force-if-includes` only when the line names a refspec and every destination is the task branch or a name stacked on it (`<branch>-*` or `<branch>/*`). `HEAD` as that refspec is the current branch | `--force`, `-f`, `--delete`, `--mirror`, `--tags`, a `+` refspec, a `:delete`, a lease with no refspec, a lease of any other branch, the base, or a shared branch |
+| `open-pr` | `gh pr create` for the task branch, and `gh pr edit` / `gh pr ready` on the current branch's PR or on a pull-request number the task record names (its events, its report, or its links). Also `PATCH repos/<owner>/<repo>/pulls/<n>` for that number. `--body-file` only when the file is inside the read roots (worktree, task dir, scratch, or a temp root), from every directory the command may run in. `--body-file -` and `-F -` are stdin and stay cards. Outside the worktree, create needs `--head <task branch>`, and edit, ready, and comment need an explicit target. A `gh` call that pins the task's own repository with `-R`/`--repo` may run from a work root such as `<task-dir>/work`; an unpinned `gh` stays in the worktree | `-R/--repo` naming another repository, a body file outside those roots, stdin as the body, a pull-request number the task record does not name, a create outside the worktree with no `--head` |
 | `merge-auto` | `gh pr merge [<task branch>] --squash --auto` | `--admin`, `--merge`, `--rebase`, `--delete-branch`, a PR number, `-R` naming another repository |
-| `comment-pr` | `gh pr comment [<task branch>]` | `-R` naming another repository |
+| `comment-pr` | `gh pr comment [<task branch>]`, including `--body-file` inside the read roots. `--body-file -` and `-F -` stay cards. Also a GitHub API reply on a pull request the task record names: POST of an issue comment, a pull-request comment, or a review. `event=COMMENT` on that review submits it. A GraphQL `resolveReviewThread` (an inline thread id, or `threadId:$var` with that variable bound by `-f`/`-F`) stays on this grant. A glued `--field=` or `--raw-field=` key is only `body` or `in_reply_to`, plus `event=COMMENT` on a review. A `#` comment or a `"""` block string in that GraphQL document is refused. `body=@file` only inside the read roots, never `body=@-`. `open-pr` covers the PATCH of that pull request, and does not cover these comments, the review, or `resolveReviewThread` | `-R` naming another repository, another pull request, `state=`, `base=`, `event=APPROVE`, `event=REQUEST_CHANGES`, `@-`, stdin as the body, a file outside the read roots, a PATCH of the pull request |
 | `prod-read` | Calls that only read production or the feature-flag service. **curl:** no method but `GET`/`HEAD`, and any file it writes (`-o`, `-D`, `-c`, `--output-dir`) inside the work roots or `/dev/null`. **kubectl:** `get`, `describe`, `logs`, `top`, `events`, `explain`, `config view\|get-contexts`, `rollout status\|history`. **gcloud:** `describe`, `list`, `get-credentials`, `logging read`, `get-iam-policy`. A kubectl or gcloud read is covered on any cluster or project. A curl read is covered only when the call is a production or flags match, since a GET to any other host could carry data out. | A body or upload (`-d`, `--json`, `-F`, `-T`, even with `-G`), a config file (`-K`), a method or word the line cannot read (`-X "$M"`, `curl $OPTS`), a command fed by `xargs`, a secret (any kubectl word naming one, any `--raw`, `gcloud secrets versions access`), `exec`, `port-forward`, `cp`, `ssh`, and anything that changes |
+
+A read-only `gh api graphql` is local, not a grant. Its one `query` field (`-f`, `-F`, `--field`,
+or `--raw-field`, including a glued `-fquery=`) may be `query { ... }` or the shorthand `{ ... }`.
+A `mutation` or `subscription` anywhere in that text, including a comment, stays outward, as do
+`-X`/`--method`, `--input`, and `@file`. Other fields may only be variables or `--jq`.
+
+`chartroom steer <id> --allow-merge <pr>:<sha>` mints a token for one explicit merge,
+`gh pr merge <pr> --squash --match-head-commit <sha>`, optional `--delete-branch`, and `-R` of
+the task's own repository. The sha is 7 to 40 hex characters. GitHub compares a full
+40-character sha, so a shorter one can spend the token and still be rejected there. The token
+lasts 15 minutes, is single-use, and is written under
+`permits/<id>/tokens/`. Using it writes a `.consumed` sidecar and leaves the json in place, so a
+later sync cannot recreate a usable copy. A token that has expired is refused as expired. Only
+the coordinator may mint one (not a worker, and not `--by second-mate`). The policy also denies
+`steer` together with `--allow-merge` as `guard:self-answer`, so a detached call that clears the
+worker mark cannot mint one. A plain steer with a message is not that deny. A node receives the
+token with the permit sync and does not replace a token or a sidecar it already has. The same
+environment gate as a grant applies: `GH_REPO`, `GH_HOST`, `GH_TOKEN`, and the other `GH_*` /
+`GITHUB_*` / `GIT_*` / `HOME` / `XDG_CONFIG_HOME` settings are not covered. A grantless task
+still resolves `-R` against the task's own repository. `--force` is not this path: `--admin`,
+`--merge`, `--rebase`, `--auto`, and `-d` stay cards.
+
+A card written on the worker records `roots` (worktree, task dir, scratch, home, and whether
+that worker is a guest). The second mate uses the worktree and task dir only when the card is a
+guest and the two paths are one guest id under `*/.local/state/chartroom/node/guests/<home>/`:
+the task dir is `tasks/<id>`, and the worktree is `worktrees/<project>/<id>` or
+`<project>/.worktrees/chartroom_<id>`. A card for one task does not cover another task's folder.
+Otherwise the second mate keeps the brain's own paths.
 
 A grant covers its own matches only. Production and flags matches are covered by `prod-read`;
 outward-facing ones by the other grants. A command that also touches secrets, money or another
