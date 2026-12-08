@@ -1113,10 +1113,13 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     out_root="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
-      def work_or_tmp:
+      def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
+      def task_root:
         under_exact($wt) or under_exact($td)
-        or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch))
-        or under_exact("/tmp") or under_exact("/private/tmp")
+        or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
+      def work_or_tmp:
+        task_root
+        or ((under_exact("/tmp") or under_exact("/private/tmp")) and (($uh != "" and under_ci($uh)) | not))
         or IN("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd") or startswith("/dev/fd/");
       def var_tmp: under_exact("/var/tmp") or under_exact("/private/var/tmp");
       def allowed_unresolved:
