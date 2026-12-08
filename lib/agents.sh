@@ -355,16 +355,54 @@ sandbox_other_home_reads() {
 }
 json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
 
+# Dies in the caller's shell when mode is on and this machine has no OS sandbox.
+# A die inside $(...) or < <(...) exits only that substitution, and the launcher
+# would start Claude with an empty --settings path. Call this before building argv.
+claude_sandbox_gate() { # <id>
+  local sm
+  sm="$(claude_sandbox_mode)" || exit 1
+  case "$sm" in
+    refuse*)
+      meta_set_json "$1" sandboxed ""
+      die "CHARTROOM_CLAUDE_SANDBOX=on but this machine has no OS sandbox (${sm#refuse$'\t'})"
+      ;;
+  esac
+}
+
+# Patterns Claude matches against the text of a Bash call. Not "chartroom *": that would
+# also take `chartroom new`, `dispatch`, `set` and `steer` out of the sandbox, and the thin
+# rule would then allow them as if they still ran inside it. A pattern with no wildcard is
+# the bare command only, so each entry ends in " *". An absolute path does not match a bare
+# name, and a VAR=value prefix matches only a pattern that includes that prefix. Briefs run
+# `CHARTROOM_HOME=<home> <absolute bin> event` (and the same shape for artifact add and
+# attachment add). `git push *` and `gh *` leave those calls out so SSH and gh can reach
+# GitHub; the policy still judges them unsandboxed. Every command in one call must match.
+claude_sandbox_exclusions() {
+  local home="${CR_HOME:-}" bin="${CR_BIN:-}"
+  jq -n --arg home "$home" --arg bin "$bin" '
+    ["chartroom event *", "chartroom artifact add *", "chartroom attachment add *", "git push *", "gh *"]
+    + (if $bin != "" then
+        ["\($bin) event *", "\($bin) artifact add *", "\($bin) attachment add *"]
+      else [] end)
+    + (if $home != "" then
+        ["CHARTROOM_HOME=\($home) chartroom event *",
+         "CHARTROOM_HOME=\($home) chartroom artifact add *",
+         "CHARTROOM_HOME=\($home) chartroom attachment add *"]
+        + (if $bin != "" then
+            ["CHARTROOM_HOME=\($home) \($bin) event *",
+             "CHARTROOM_HOME=\($home) \($bin) artifact add *",
+             "CHARTROOM_HOME=\($home) \($bin) attachment add *"]
+          else [] end)
+      else [] end)'
+}
+
 # Claude Code's sandbox settings. The block wraps only the Bash tool: auth, the keychain,
-# transcripts and PreToolUse stay outside it. excludedCommands is "chartroom *" and not the bare
-# word: Claude matches a pattern with no wildcard as the bare command only, so the bare word
-# would leave `chartroom event` sandboxed and unable to reach the store. A pattern with a star
-# matches the command with or without arguments. Every command in one call must match, or the
-# whole call stays sandboxed. The PreToolUse guard still classifies chartroom itself.
-# failIfUnavailable is true whenever this block is written, so a worker recorded as sandboxed
-# cannot fall back to an unsandboxed Bash. Mode on also refuses the launch when the probe is not ok.
+# transcripts and PreToolUse stay outside it.
+# failIfUnavailable is true whenever this block is written, including when the mode is auto,
+# so a worker recorded as sandboxed cannot fall back to an unsandboxed Bash. Mode on also
+# refuses the launch when the probe is not ok.
 claude_sandbox_object() { # <id> -> JSON object
-  local id="$1" wt td common allow denyw denyr
+  local id="$1" wt td common allow denyw denyr excl
   wt="$(meta "$id" worktree 2>/dev/null || true)"
   td="$(tdir "$id")"
   common=""
@@ -374,8 +412,15 @@ claude_sandbox_object() { # <id> -> JSON object
       common="$(cd "$wt" && cd "$common" 2>/dev/null && pwd -P || true)"
     fi
   fi
-  mkdir -p "$HOME/.npm" "$HOME/.cache" "$HOME/.cargo" "$HOME/go/pkg/mod" 2>/dev/null || true
-  if [[ "$(uname -s)" == Darwin ]]; then mkdir -p "$HOME/Library/Caches" 2>/dev/null || true; fi
+  # Skip a tool cache when that tool is not installed. .cache has no one tool.
+  # Darwin's Library/Caches is the same kind of cache and is always created.
+  local -a caches=()
+  command -v npm >/dev/null 2>&1 && caches+=("$HOME/.npm")
+  caches+=("$HOME/.cache")
+  if command -v cargo >/dev/null 2>&1; then caches+=("$HOME/.cargo/registry" "$HOME/.cargo/git"); fi
+  command -v go >/dev/null 2>&1 && caches+=("$HOME/go/pkg/mod")
+  if [[ "$(uname -s)" == Darwin ]]; then caches+=("$HOME/Library/Caches"); fi
+  if [[ ${#caches[@]} -gt 0 ]]; then mkdir -p "${caches[@]}" 2>/dev/null || true; fi
   allow="$(
     {
       if [[ "$wt" == /* ]]; then printf '%s\0' "$wt"; fi
@@ -383,13 +428,14 @@ claude_sandbox_object() { # <id> -> JSON object
       if [[ "$td" == /* ]]; then printf '%s\0' "$td"; fi
       printf '%s\0' /tmp /private/tmp /var/folders /private/var/folders
       if [[ "${TMPDIR:-}" == /* ]]; then printf '%s\0' "${TMPDIR%/}"; fi
-      printf '%s\0' "$HOME/.npm" "$HOME/.cache" "$HOME/Library/Caches" "$HOME/go/pkg/mod" "$HOME/.cargo"
+      printf '%s\0' "$HOME/.npm" "$HOME/.cache" "$HOME/Library/Caches" "$HOME/go/pkg/mod" \
+        "$HOME/.cargo/registry" "$HOME/.cargo/git"
       sandbox_extra_writes
     } | json_paths
   )"
   denyw="$(
     {
-      if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh"; fi
+      if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh" "$td/second-mate-state.json" "$td/second-mate.md" "$td/.sm-lock"; fi
       if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       if [[ "${CR_DB:-}" == /* ]]; then printf '%s\0' "$CR_DB"; fi
       if [[ "$common" == /* ]]; then printf '%s\0' "$common/hooks" "$common/config"; fi
@@ -404,9 +450,11 @@ claude_sandbox_object() { # <id> -> JSON object
       sandbox_other_home_reads
     } | json_paths
   )"
+  excl="$(claude_sandbox_exclusions)"
   jq -n --argjson allowWrite "$allow" --argjson denyWrite "$denyw" --argjson denyRead "$denyr" \
+    --argjson excluded "$excl" \
     '{enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true,
-      excludedCommands: ["chartroom *"],
+      excludedCommands: $excluded,
       filesystem: {allowWrite: $allowWrite, denyWrite: $denyWrite, denyRead: $denyRead},
       network: {allowLocalBinding: true}}'
 }

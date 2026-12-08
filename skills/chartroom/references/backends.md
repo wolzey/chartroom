@@ -658,8 +658,13 @@ layout follow grok's docs and binary strings and remain unverified live.
   (`auto`, `on`, or `off`; default `auto`) resolves to on. `auto` follows the machine's probe
   (`chartroom doctor` prints `sandbox:`). `on` refuses the launch when the probe is not ok.
   The block wraps only Bash (`autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`,
-  `failIfUnavailable: true`, `excludedCommands: ["chartroom *"]`). `--permission-mode`,
-  `--allowedTools` and `--add-dir` stay as they are. This is not Codex's `sandbox` setting.
+  `failIfUnavailable: true` in `auto` as well as `on`). `excludedCommands` names
+  `chartroom event`, `artifact add` and `attachment add` in the brief's
+  `CHARTROOM_HOME=<home> <absolute bin>` form (and the bare and absolute forms), plus
+  `git push` and `gh`. A line that matches is judged by the unsandboxed policy. Headless
+  Bash uses the same block; the exclusion still goes through the permission hook.
+  `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
+  Codex's `sandbox` setting.
   A node dispatch sends the resolved `on` or `off` so the guest does not probe again.
 - stdin is a FIFO the wrapper holds open, so `steer` mid-run writes another user message; it
   counts as delivered when claude replays it on stdout (verified; a message queued mid-turn is

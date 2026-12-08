@@ -122,6 +122,8 @@ herdr_brief_waits() { # <id> <agent> <tab>
 
 herdr_launch() { # <id> <wt> <agent>
   local id="$1" wt="$2" agent="$3" ws pane tab
+  # Die here, in this shell, before a tab exists and before argv is read from a substitution.
+  if [[ "$agent" == claude ]]; then claude_sandbox_gate "$id"; fi
   # (A worker that is not signed in would sit at agy's sign-in screen with its brief unread.)
   if [[ "$agent" == agy ]]; then local why; why="$(agy_login_why)" || die "$why"; fi
   if [[ "$agent" == grok ]]; then local why; grok_mode_check "$id"; why="$(grok_login_why)" || die "$why"; fi

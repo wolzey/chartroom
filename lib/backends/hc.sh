@@ -218,6 +218,9 @@ hc_confirm_brief() { # <id> <text> <events.log offset before launch>
 
 hc_launch() { # <id> <wt> <agent>
   local id="$1" wt="$2" agent="$3" argv=() launcher task tab out t before rc=0
+  # Die here, in this shell, before a terminal exists. interactive_argv's settings
+  # write runs in a substitution and cannot stop this function.
+  if [[ "$agent" == claude ]]; then claude_sandbox_gate "$id"; fi
   # (A worker that is not signed in would sit at agy's sign-in screen with its brief unread.)
   if [[ "$agent" == agy ]]; then local why; why="$(agy_login_why)" || die "$why"; fi
   # (grok signed out would open a browser sign-in on this machine, its brief unread)
@@ -546,6 +549,7 @@ hc_revive() { # <id> [text]
   fi
   [[ -n "$wt" && -d "$wt" ]] || { revive_failed "$id" "its worktree ${wt:-(none)} is gone"; return 1; }
   why="$(hc_probe 2>&1)" || { revive_failed "$id" "$why"; return 1; }
+  claude_sandbox_gate "$id"
   mapfile -t argv < <(interactive_argv "$id" claude prompt resume)
   launcher="$(write_launcher "$id" "$wt" --forward "${argv[@]}")"
   HC_SPACE="$(meta "$id" hc_space)"; [[ -n "$HC_SPACE" ]] || hc_space

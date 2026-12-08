@@ -224,12 +224,13 @@ permit_query() { # <id> <event> <payload>
     --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
     --argjson always "$(permit_always_json "$id")" --arg pre "$pre" \
     --arg tkind "$kind" --argjson is_review "$is_review" --arg tproj "$task_project" --argjson rrules "$rr" \
-    --argjson sandboxed "$sandboxed_json" '
+    --argjson sandboxed "$sandboxed_json" --arg cbin "${CR_BIN:-}" --arg chome "${CR_HOME:-}" '
     {event: $ev, tool: .tool_name, input: (.tool_input // {}), sig: $sig, cwd: (.cwd // $wt),
      roots: {agy: (.chartroom_agent == "agy"), worktree: $wt, task_dir: $td, scratch: (.scratchpad_dir // ""), permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: $grants, always: $always, pre: (if $pre == "" then null else $pre end),
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
-     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules, sandboxed: $sandboxed}' <<<"$payload"
+     task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules, sandboxed: $sandboxed,
+     chartroom_bin: $cbin, chartroom_home: $chome}' <<<"$payload"
 }
 
 # The policy's verdict, in at most CHARTROOM_PERMIT_EVAL_SECS seconds (20; whole seconds up to 30,
@@ -914,14 +915,22 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     else repo=""; fi
   fi
   store_uid_of
-  local q v bad
+  local q v bad sandboxed_json=false be="" sb=""
+  if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
+    { IFS= read -r be; IFS= read -r sb; } < <(jq -r '(.backend // ""), ((.sandboxed // "") | tostring)' "$META_PATH" 2>/dev/null) || true
+    case "$be" in
+      *claude) [[ "$sb" == 1 || "$sb" == true ]] && sandboxed_json=true ;;
+    esac
+  fi
   q="$(jq -c --arg wt "$wt" --arg td "$(tdir "$id")" --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
-    --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" '
+    --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" \
+    --argjson sandboxed "$sandboxed_json" --arg cbin "${CR_BIN:-}" --arg chome "${CR_HOME:-}" '
     {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (if (.cwd // "") != "" then .cwd else $wt end),
      roots: {agy: ((.event // "") == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
      branch: $branch, current_branch: $cur, grants: [], always: [], pre: null,
      branch_prefix: $bprefix, base_branch: $bbase, repo: $repo, prs: ($prs | split(",") | map(select(length > 0))),
-     ruling_rules: [], inspect_classes: true}' <<<"$card")" || { echo "could not build policy query"; return 0; }
+     ruling_rules: [], inspect_classes: true, sandboxed: $sandboxed,
+     chartroom_bin: $cbin, chartroom_home: $chome}' <<<"$card")" || { echo "could not build policy query"; return 0; }
   v="$(permit_decide "$q" 2>/dev/null)" || { echo "policy evaluation failed (fail-closed)"; return 0; }
   [[ -n "$v" ]] && jq -e 'type == "object" and (.verdict | type) == "string"' >/dev/null 2>&1 <<<"$v" || { echo "invalid policy verdict (fail-closed)"; return 0; }
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
@@ -1450,18 +1459,26 @@ permit_ruling_cmd() { # called from cmd_rule permit ...
       elif [[ "$tkind" == review ]]; then
         tkind="scout"; is_review=true
       fi
-      local input q v
+      local input q v sandboxed_json=false be="" sb=""
+      if [[ -n "$task" && -n "${META_PATH:-}" && -f "$META_PATH" ]]; then
+        { IFS= read -r be; IFS= read -r sb; } < <(jq -r '(.backend // ""), ((.sandboxed // "") | tostring)' "$META_PATH" 2>/dev/null) || true
+        case "$be" in
+          *claude) [[ "$sb" == 1 || "$sb" == true ]] && sandboxed_json=true ;;
+        esac
+      fi
       if [[ "$tool" == Bash ]]; then input="$(jq -cn --arg c "$arg" '{command: $c}')"
       elif [[ "$tool" =~ ^(Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS)$ ]]; then input="$(jq -cn --arg p "$arg" '{file_path: $p}')"
       else input="$(jq -cn --arg a "$arg" 'try ($a | fromjson) catch {arg: $a}')"; fi
       q="$(jq -cn --arg ev "$ev" --arg t "$tool" --argjson in "$input" --arg wt "$wt" --arg td "$td" \
         --arg permits "$(permit_root)" --arg uh "$HOME" --arg db "${STORE_DB:-$CR_DB}" \
-        --arg tkind "$tkind" --argjson is_review "$is_review" --arg tproj "$tproj" --argjson rrules "$rule_arr" '
+        --arg tkind "$tkind" --argjson is_review "$is_review" --arg tproj "$tproj" --argjson rrules "$rule_arr" \
+        --argjson sandboxed "$sandboxed_json" --arg cbin "${CR_BIN:-}" --arg chome "${CR_HOME:-}" '
         {event: $ev, tool: $t, input: $in, sig: "test", cwd: $wt,
          roots: {agy: ($ev == "agy-pre-tool"), worktree: $wt, task_dir: $td, scratch: "", permits: $permits, user_home: $uh, db: $db},
          branch: "", current_branch: "", grants: [], always: [], pre: null,
          branch_prefix: "", base_branch: "", repo: "", prs: [],
-         task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules}')"
+         task_kind: $tkind, is_review: $is_review, task_project: $tproj, ruling_rules: $rrules,
+         sandboxed: $sandboxed, chartroom_bin: $cbin, chartroom_home: $chome}')"
       v="$(permit_decide "$q")"
       jq -r '"\(.verdict) \(.rule)\(if (.why // "") != "" then " — \(.why)" else "" end)"' <<<"$v"
       return 0 ;;

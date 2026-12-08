@@ -322,7 +322,7 @@ has no events\.log of its own
 ^lib/app/server\.py:.*GET  /api/v1/homes/<home>/tasks/<id>/files/
 ^lib/app/server\.py:.*FILE_RECORD = "meta\.json"
 ^lib/permit\.jq:.*def control_files\(\$R\): \[\$R\.task_dir \+ "/meta\.json"
-^lib/agents\.sh:.*printf '%s\\0' "\$td/meta\.json" "\$td/claude-settings\.json" "\$td/launch\.sh"
+^lib/agents\.sh:.*printf '%s\\0' "\$td/meta\.json" "\$td/claude-settings\.json" "\$td/launch\.sh" "\$td/second-mate-state\.json" "\$td/second-mate\.md" "\$td/\.sm-lock"
 PATTERNS
   cd "$REPO_ROOT"
   shopt -s nullglob

@@ -526,11 +526,14 @@ All the rules live in one file. **First match wins:**
   deny it (the permit store, the task's control files, a permit answer or the second mate's
   commands). When that Bash runs inside Claude Code's OS sandbox, the unreadable line is allowed
   (`local:sandboxed`) unless those guards or a high-risk word (secrets, money, controls,
-  production, flags, outward) match.
+  production, flags, outward) match, or the text looks like a command Claude runs outside
+  the sandbox (then it is carded, not thinned).
 - Code given inline is never local: `python3 -c`, `node -e`, `perl -e`, or a heredoc or stdin
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,
-  `worktree remove`).
+  `worktree remove`, `update-ref -d`, `reflog expire`, `gc --prune`). Thin mode cards that
+  git class on both hooks. The sandbox's allowWrite includes the git common dir, so the
+  sandbox does not stop it.
 - **git told a config that may run a program** cards `commander:elsewhere` on both hooks, for a
   read as for any other subcommand. Many config keys name a program git runs as it reads:
   `git -c diff.external=<cmd> diff` and `git -c core.fsmonitor=<cmd> status` run `<cmd>` with
@@ -642,14 +645,20 @@ that sandbox:
 Claude Code's OS sandbox wraps a Claude worker's Bash when `CHARTROOM_CLAUDE_SANDBOX` is `auto`
 (the default: on when this machine's sandbox probe is ok) or `on` (refuse the launch when the
 probe is not ok). `off` leaves Bash unsandboxed, and an unsandboxed worker keeps every verdict
-above. The settings block sets `failIfUnavailable`, denies unsandboxed Bash, and excludes
-`chartroom *` so events and artifacts still reach the store; the PreToolUse hook still
-classifies those. Sandboxed Bash with no high-risk class is `local:sandboxed`, including lines
-the reader cannot parse. These still card or deny: secrets, money, controls, production, flags,
-outward calls (including `git push` hidden in an unclosed quote), file writes outside the work
-roots, and pattern kills. agy and Codex do not use this block. Codex keeps its own `sandbox`
-setting. `chartroom doctor` and `chartroom nodes` report the probe. A node dispatch carries the
-resolved `on` or `off`.
+above. The settings block sets `failIfUnavailable` whenever it is written, including when
+the mode is `auto`, and denies unsandboxed Bash. It excludes `chartroom event`,
+`chartroom artifact add` and `chartroom attachment add` (the bare name, the absolute
+chartroom binary, and a `CHARTROOM_HOME=<home>` prefix on either), plus `git push` and
+`gh`, so those calls can reach the store and GitHub. A line Claude excludes is judged by
+the unsandboxed policy, not `local:sandboxed`. Sandboxed Bash that stays inside the
+sandbox, with no high-risk class, is `local:sandboxed`, including lines the reader cannot
+parse, except git that deletes shared refs, the stash, or objects outside the worktree,
+which still cards. These still card or deny: secrets, money, controls, production, flags,
+outward calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh`
+that runs outside the sandbox), file writes outside the work roots, and pattern kills.
+agy and Codex do not use this block. Codex keeps its own `sandbox` setting. `chartroom
+doctor` and `chartroom nodes` report the probe. A node dispatch carries the resolved `on`
+or `off`.
 
 ## What Claude Code does here (verified on 2.1.330)
 

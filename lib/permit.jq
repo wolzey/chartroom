@@ -6,7 +6,8 @@
 #    branch (the task's branch), current_branch (the worktree's; "" when not looked up),
 #    grants: [name], always: [{tool, pattern, from}], pre: <p-id of a one-time pre-approval> | null,
 #    sandboxed (true when this Claude worker's Bash runs in Claude Code's OS sandbox; absent is false.
-#               The tool's own input is `input`; sandboxed is this query field, never $in.sandboxed)}
+#               The tool's own input is `input`; sandboxed is this query field, never $in.sandboxed),
+#    chartroom_bin, chartroom_home (the absolute chartroom binary and home the exclusion patterns use)}
 # Output: {verdict: "allow"|"deny"|"card"|"none", rule, why}
 #
 # The rules, first match wins:
@@ -23,7 +24,10 @@
 #   5. local:*      allow  only for "permission" (a prompt Claude would show): reads anywhere, a
 #                          web search, and writes, tests, installs, local git, a dev server,
 #                          scratch files inside the worktree, the task dir, the scratchpad and /tmp.
-#                          A sandboxed Bash line with no high-risk class is local:sandboxed on every event.
+#                          A sandboxed Bash line that stays inside the sandbox, with no high-risk
+#                          class, is local:sandboxed on every event, except git deleting shared
+#                          refs, the stash, or objects outside the worktree, which still cards.
+#                          A line Claude runs outside the sandbox takes the unsandboxed verdict.
 #   6. otherwise    card for "permission" and "agy-pre-tool"; none for "pre-tool"
 #                   (Claude's own flow decides). agy uses the same local rules as permission.
 #
@@ -34,7 +38,8 @@
 # A line it cannot be sure of (an unclosed quote, a heredoc with no end) is the commander's to
 # look at (elsewhere), unless sandboxed is true: then that Bash line is allowed (local:sandboxed)
 # unless its text alone hits a guard or a high-risk class (secrets, money, controls, production,
-# flags, outward). It is a classifier for routine work, not a sandbox: a script a shell gets
+# flags, outward), or it looks like a command Claude runs outside the sandbox (then it is carded).
+# It is a classifier for routine work, not a sandbox: a script a shell gets
 # from a file, a pipe or a variable is not read, and what it cannot read never becomes an allow
 # except under that OS sandbox.
 
@@ -2850,6 +2855,15 @@ def init_vars($R):
   cr_home($R) as $ch
   | {HOME: $R.user_home} + (if $ch != "" then {CHARTROOM_HOME: $ch, CR_HOME: $ch} else {} end);
 
+# git deleting shared refs, the stash, or objects other worktrees share. The OS sandbox's
+# allowWrite includes the git common dir, so thin mode still cards these.
+def git_shared_delete:
+  .head == "git" and (git_sub | (.sub == "branch" and (.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
+    or (.sub == "stash" and ((.sargs[0] // "") | IN("drop", "pop", "clear")))
+    or (.sub == "tag" and (.sargs | any(test("^(-d|--delete|-f|--force)$"))))
+    or (.sub == "worktree" and ((.sargs[0] // "") | IN("remove", "prune", "move")))
+    or (.sub | IN("update-ref", "reflog", "gc", "prune", "replace", "notes")));
+
 # Every command of the line is local, except the <covered> ones a grant already answers for (their
 # redirects are still checked). <wr> is the allowed work roots (work_roots($R), or widened by a
 # standing ruling's allow_roots). A relative path must be inside them from every directory the
@@ -2923,12 +2937,7 @@ def bash_local_wr($R; $covered; $wr):
       elif $s.head == "git" and (($s.args | any(test("^(-c($|.*=)|--config-env(=|$)|--exec-path(=|$))") or startswith("--git-dir") or startswith("--work-tree")))
            or ($s.env | any(test("^GIT_"))))
         then .ok = false
-      elif $s.head == "git" and ($s | git_sub | (.sub == "branch" and (.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
-           or (.sub == "stash" and ((.sargs[0] // "") | IN("drop", "pop", "clear")))
-           or (.sub == "tag" and (.sargs | any(test("^(-d|--delete|-f|--force)$"))))
-           or (.sub == "worktree" and ((.sargs[0] // "") | IN("remove", "prune", "move")))
-           or (.sub | IN("update-ref", "reflog", "gc", "prune", "replace", "notes")))
-        then .ok = false
+      elif $s | git_shared_delete then .ok = false
       elif $s.head == "git" and ($s | git_sub | .sub | test("^(push|remote|config|send-email|request-pull|credential|filter-branch|filter-repo|lfs|daemon|svn|p4)$")) then .ok = false
       elif $s | pm_publishes then .ok = false
       elif ($s | npm_stage_kind) != null then .ok = false
@@ -3331,6 +3340,64 @@ def guard_risky:
       then {verdict: "card", rule: "commander:outward", why: "an HTTP write"}
     else null end;
 
+# One segment matches an excludedCommands entry: chartroom event / artifact add /
+# attachment add (bare name, the absolute bin, or CHARTROOM_HOME=<home> in front of either),
+# or a bare `git push` / `gh`. Any other env prefix stays sandboxed: the pattern does not
+# include it. `git push *` does not match flags before push (`git -C x push`).
+def sandbox_seg_match($bin; $home):
+  . as $s
+  | (if ($s.env // []) == [] then ""
+     elif ($home != "") and ($s.env | length) == 1 and $s.env[0] == ("CHARTROOM_HOME=" + $home) then "home"
+     else "other" end) as $pre
+  | if $pre == "other" or ($s.head // "") == "" then false
+    elif $pre == "" and $s.path == "git" and ($s.args[0] // "") == "push" then true
+    elif $pre == "" and $s.path == "gh" then true
+    elif (($s.path == "chartroom") or ($bin != "" and $s.path == $bin))
+         and ((($s.args[0] // "") == "event")
+              or (($s.args[0] // "") == "artifact" and ($s.args[1] // "") == "add")
+              or (($s.args[0] // "") == "attachment" and ($s.args[1] // "") == "add"))
+      then true
+    else false end;
+# A crude reading of the raw text, for a line the segment reader could not finish.
+# True only when every piece looks like an exclusion and nothing forces the call to stay
+# sandboxed (a substitution or a file redirect). A card is safer than the thin allow.
+def sandbox_text_piece:
+  test("^git[[:space:]]+push([[:space:]]|$)")
+  or test("^gh([[:space:]]|$)")
+  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+event([[:space:]]|$)")
+  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+artifact[[:space:]]+add([[:space:]]|$)")
+  or test("^(CHARTROOM_HOME=[^[:space:]]+[[:space:]]+)?([^[:space:]]*/)?chartroom[[:space:]]+attachment[[:space:]]+add([[:space:]]|$)");
+def sandbox_excluded_text:
+  ((.input.command // "") | gsub("[0-9]*>>&?[0-9-]+"; " ") | gsub("&>>?[0-9-]*"; " ")) as $c
+  | if ($c | test("`|\\$\\(|<|>")) then false
+    else
+      [$c | gsub("&&"; "\u0000") | gsub("\\|\\|"; "\u0000") | gsub("[;|\n]"; "\u0000") | split("\u0000")[]
+        | gsub("^[[:space:]]+|[[:space:]]+$"; "")]
+      | map(select(. != "")) as $parts
+      | ($parts | length) > 0 and ($parts | all(sandbox_text_piece))
+    end;
+# True when Claude would run this line outside the sandbox (every segment matches an
+# excludedCommands entry, and nothing keeps the call sandboxed: cd, a substitution, a file
+# redirect, sudo, eval, xargs, a wrapper). A line the reader marks unread still counts when
+# the text looks excluded, so a parse failure is not thinned.
+def sandbox_hard_inside($segs):
+  (.input.command // "") as $cmd
+  | ($cmd | test("`|\\$\\("))
+    or any($segs[];
+        (.sudo // false) or (.xargs // false) or ((.wrappers // []) | length) > 0
+        or (.ng // false) or ((.redirs // []) | length) > 0 or ((.ins // []) | length) > 0
+        or (.head | IN("cd", "pushd", "popd", "sudo", "doas", "eval", "xargs")));
+def sandbox_excluded:
+  . as $q
+  | (.input.command // "") as $cmd
+  | (._bash.segs // ($cmd | segments)) as $segs
+  | ($q.chartroom_bin // "") as $bin
+  | ($q.chartroom_home // "") as $home
+  | if $q | sandbox_hard_inside($segs) then false
+    elif ($segs | length) > 0 and ($segs | all(sandbox_seg_match($bin; $home))) then true
+    elif any($segs[]; .unread == true) or ($segs | length) == 0 then ($q | sandbox_excluded_text)
+    else false end;
+
 # ---------------------------------------------------------------- the decision
 
 def decide:
@@ -3409,15 +3476,22 @@ def decide:
                                    or (($cmd | test("\\$\\{?HOME")) and (($R.user_home // "") | test("[[:space:]*?\\[]"))))
            then [{class: "elsewhere", kind: "a value the policy cannot read"}] else [] end)
       ) as $m
-      # Sandboxed Bash keeps the high-risk classes and drops elsewhere and local confinement.
-      # $m itself stays, for inspect_classes and ruling_allow. Absent or false leaves $gate = $m.
-      | (if $q.sandboxed == true and $tool == "Bash"
+      # Sandboxed Bash keeps the high-risk classes and drops elsewhere and local confinement,
+      # unless Claude's excludedCommands runs the line outside the sandbox: then $gate stays $m
+      # and the unsandboxed verdict stands. $m itself stays, for inspect_classes and ruling_allow.
+      | ($q | sandbox_excluded) as $ex
+      | (if $q.sandboxed == true and $tool == "Bash" and ($ex | not)
          then [$m[] | select(.class | IN("secrets", "money", "controls", "production", "flags", "outward"))]
          else $m end) as $gate
       | (
-          if $q.sandboxed == true and $tool == "Bash" and ($gate | length) == 0
+          if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
+               and any($segs[]; git_shared_delete)
+            then {verdict: "card", rule: "commander:unlisted", why: "git deleting shared refs, the stash, or objects outside this worktree"}
+          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($gate | length) == 0
             then (if any($m[]; .kind == "a command line the policy cannot read")
-                    then (($q | guard_risky) // {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"})
+                    then (if $q | sandbox_excluded_text
+                            then {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"}
+                            else (($q | guard_risky) // {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"}) end)
                     else {verdict: "allow", rule: "local:sandboxed", why: "Bash runs inside Claude's OS sandbox"} end)
           elif ($gate | length) > 0 then
               # Each match needs a grant that covers it: an outward one by its own grant, a production
@@ -3502,7 +3576,9 @@ def guard_text:
    catch (if $q.tool == "Bash" and $q.event != "denied"
           then (if $q.sandboxed == true
                 then ((try ($q | guard_text) catch null) // (try ($q | guard_risky) catch null)
-                      // {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"})
+                      // (if (try ($q | sandbox_excluded_text) catch false)
+                            then {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"}
+                            else {verdict: "allow", rule: "local:sandboxed", why: "a command line the policy cannot read, inside Claude's OS sandbox"} end))
                 else ((try ($q | guard_text) catch null) // {verdict: "card", rule: "commander:elsewhere", why: "a command line the policy cannot read"})
                 end)
           else error end))

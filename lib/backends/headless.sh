@@ -58,6 +58,9 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   local id="$1" wt="$2" prompt="$3" resume="${4:-}" d sid perm args=() common=() b
   d="$(tdir "$id")"
   b="$(agent_bin claude)"; [[ -n "$b" ]] || die "claude not on PATH"
+  # Die here, before the session id and the settings substitution. set -e would also
+  # stop on claude_settings_file's own die; this does not depend on it.
+  claude_sandbox_gate "$id"
   sid="$(meta "$id" session_id)"
   if [[ -z "$sid" ]]; then sid="$(new_uuid)"; meta_set "$id" session_id "$sid"; fi
   perm="$(meta "$id" permission)"; perm="${perm:-$CR_CLAUDE_HEADLESS_PERMISSION}"

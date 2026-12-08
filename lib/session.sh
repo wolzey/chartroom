@@ -131,6 +131,8 @@ steer_text() { # <id> <msg> -> the text to type
 
 session_launch() { # <runner> <id> <wt> <agent>
   local r="$1" id="$2" wt="$3" agent="$4" argv=() launcher
+  # Die here, in this shell. The mapfile below reads argv from a substitution.
+  if [[ "$agent" == claude ]]; then claude_sandbox_gate "$id"; fi
   mapfile -t argv < <(interactive_argv "$id" "$agent" 1)
   launcher="$(write_launcher "$id" "$wt" "${argv[@]}")"
   "${r}_open" "$id" "$wt" "$launcher"

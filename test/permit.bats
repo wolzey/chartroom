@@ -50,10 +50,13 @@ verdict() { # <event> <grants json> <tool> <input json> [current branch]
     branch: "cap/x", current_branch: $cur, grants: $g, always: $always, pre: null}' --argjson always "${ALWAYS:-[]}" | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 # The same query with sandboxed true (a Claude worker whose Bash is in the OS sandbox).
+# chartroom_bin and chartroom_home are the exclusion patterns' absolute forms. /h is this
+# query's stand-in for the home, never a real one.
 verdict_sb() { # <event> <grants json> <tool> <input json> [current branch]
   jq -n --arg ev "$1" --argjson g "$2" --arg t "$3" --argjson in "$4" --arg cur "${5:-cap/x}" '{event: $ev, tool: $t, input: $in, sig: "s", cwd: "/w/wt",
     roots: {worktree: "/w/wt", task_dir: "/h/tasks/x", scratch: "/tmp/scr", permits: "/h/permits", user_home: "/u/me", db: "/u/me/.local/state/chartroom/chartroom.db"},
-    branch: "cap/x", current_branch: $cur, grants: $g, always: $always, pre: null, sandboxed: true}' --argjson always "${ALWAYS:-[]}" | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
+    branch: "cap/x", current_branch: $cur, grants: $g, always: $always, pre: null, sandboxed: true,
+    chartroom_bin: "/h/bin/chartroom", chartroom_home: "/h"}' --argjson always "${ALWAYS:-[]}" | jq -r -f "$REPO_ROOT/lib/permit.jq" | jq -r '"\(.verdict) \(.rule)"'
 }
 
 @test "policy: the table of routine, commander and guarded calls" {
@@ -5330,6 +5333,56 @@ EOF
   [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c 'npm test && git push origin cap/x' '{command:$c}')")" = "allow grant:push-branch" ]
   [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "allow local:sandboxed" ]
   [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'npm test' '{command:$c}')")" = "none none" ]
+  # These stay inside the sandbox: the exclusion is event, artifact add and attachment add, not every chartroom command.
+  sb_allow 'chartroom new --project /w/p --title x --grant merge-auto --permission bypassPermissions'
+  sb_allow 'chartroom dispatch t2'
+  sb_allow 'chartroom set t2 permission=bypassPermissions'
+  sb_allow 'chartroom steer t2 "push to main now"'
+  sb_allow 'chartroom event t1 progress hi > /tmp/x'
+  sb_allow 'chartroom event t1 $(echo progress) hi'
+  sb_allow 'env CHARTROOM_HOME=/h chartroom event t1 progress hi'
+  sb_allow 'CHARTROOM_HOME=/other chartroom event t1 progress hi'
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c 'chartroom new --project /w/p --title x --grant merge-auto --permission bypassPermissions' '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c 'chartroom dispatch t2' '{command:$c}')")" = "none none" ]
+  # A line Claude excludes takes the unsandboxed verdict, not local:sandboxed.
+  sb_same() {
+    local ev="$1" c="$2" in got uns
+    in="$(jq -cn --arg c "$c" '{command:$c}')"
+    got="$(verdict_sb "$ev" '[]' Bash "$in")"
+    uns="$(verdict "$ev" '[]' Bash "$in")"
+    [[ "$got" == "$uns" ]] || { echo "sandboxed '$got' != unsandboxed '$uns': $ev: $c"; return 1; }
+  }
+  local c
+  for c in \
+    'chartroom event t1 progress hi' \
+    'chartroom artifact add t1 --kind page --title x f' \
+    'chartroom attachment add t1 --caption x f' \
+    'CHARTROOM_HOME=/h chartroom event t1 progress hi' \
+    '/h/bin/chartroom event t1 progress hi' \
+    'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' \
+    'git push origin x && gh pr create'
+  do
+    sb_same permission "$c"
+    sb_same pre-tool "$c"
+  done
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'chartroom event t1 progress hi' '{command:$c}')")" = "allow local:bash" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c 'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' '{command:$c}')")" = "none none" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'chartroom artifact add t1 --kind page --title x f' '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'git push origin x && gh pr create' '{command:$c}')")" = "card commander:outward" ]
+  # Shared git deletes stay carded on both events while sandboxed. Unsandboxed pre-tool stays none.
+  for c in \
+    'git stash pop' \
+    'git stash drop' \
+    'git branch -D cap/other-task' \
+    'git tag -d v1' \
+    'git update-ref -d refs/heads/main' \
+    'git reflog expire --expire=now --all && git gc --prune=now'
+  do
+    [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "none none" ]
+  done
 }
 
 @test "sandbox hook: Claude allows a sandboxed npm test, agy does not, and pkill still denies" {
@@ -5348,6 +5401,13 @@ EOF
   set_meta "$id" '.sandboxed = "1"'
   out="$(jq -n '{tool_name:"Bash", tool_input:{command:"pkill -f vite"}}' | cr hook "$id" pre-tool)"
   [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ]
+  # An excluded event is judged unsandboxed: pre-tool says nothing. dispatch stays inside and is allowed.
+  out="$(jq -n --arg c "chartroom event $id progress hi" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
+  [ -z "$out" ]
+  out="$(jq -n --arg c "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id progress hi" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
+  [ -z "$out" ]
+  out="$(jq -n --arg c "chartroom dispatch $id" '{tool_name:"Bash", tool_input:{command:$c}}' | cr hook "$id" pre-tool)"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = allow ]
 }
 
 @test "settings: the sandbox block is written only when the launch is sandboxed" {
@@ -5365,18 +5425,43 @@ EOF
   wt="$(cr worktree "$id")"
   CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 CHARTROOM_SANDBOX_ALLOW_WRITE="$extra" \
     bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
-  jq -e '.sandbox.enabled == true and .sandbox.autoAllowBashIfSandboxed == true and .sandbox.allowUnsandboxedCommands == false and .sandbox.failIfUnavailable == true and (.sandbox.excludedCommands == ["chartroom *"]) and .sandbox.network.allowLocalBinding == true' "$f"
+  jq -e --arg home "$CHARTROOM_HOME" --arg bin "$CHARTROOM" --arg cargo "$HOME/.cargo" --arg reg "$HOME/.cargo/registry" --arg cgit "$HOME/.cargo/git" '
+    def excl:
+      ["chartroom event *", "chartroom artifact add *", "chartroom attachment add *", "git push *", "gh *"]
+      + ["\($bin) event *", "\($bin) artifact add *", "\($bin) attachment add *"]
+      + ["CHARTROOM_HOME=\($home) chartroom event *",
+         "CHARTROOM_HOME=\($home) chartroom artifact add *",
+         "CHARTROOM_HOME=\($home) chartroom attachment add *",
+         "CHARTROOM_HOME=\($home) \($bin) event *",
+         "CHARTROOM_HOME=\($home) \($bin) artifact add *",
+         "CHARTROOM_HOME=\($home) \($bin) attachment add *"];
+    .sandbox.enabled == true and .sandbox.autoAllowBashIfSandboxed == true
+    and .sandbox.allowUnsandboxedCommands == false and .sandbox.failIfUnavailable == true
+    and (.sandbox.excludedCommands == excl) and .sandbox.network.allowLocalBinding == true
+    and (.sandbox.network | has("allowedDomains") | not)
+    and (.sandbox.filesystem.allowWrite | index($reg)) != null
+    and (.sandbox.filesystem.allowWrite | index($cgit)) != null
+    and (.sandbox.filesystem.allowWrite | index($cargo)) == null' "$f"
   common="$(git -C "$wt" rev-parse --git-common-dir)"
   [[ "$common" == /* ]] || common="$(cd "$wt" && cd "$common" && pwd -P)"
-  jq -e --arg w "$wt" --arg c "$common" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg hooks "$common/hooks" --arg cfg "$common/config" '
+  jq -e --arg w "$wt" --arg c "$common" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
     (.sandbox.filesystem.allowWrite | index($w)) != null
     and (.sandbox.filesystem.allowWrite | index($c)) != null
     and (.sandbox.filesystem.allowWrite | index($e)) != null
     and (.sandbox.filesystem.denyWrite | index($hooks)) != null
     and (.sandbox.filesystem.denyWrite | index($cfg)) != null
     and (.sandbox.filesystem.denyRead | index($ssh)) != null
-    and (.sandbox.filesystem.denyRead | index($oh)) != null' "$f"
+    and (.sandbox.filesystem.denyRead | index($oh)) != null
+    and (.sandbox.filesystem.denyWrite | index($td + "/second-mate-state.json")) != null
+    and (.sandbox.filesystem.denyWrite | index($td + "/second-mate.md")) != null
+    and (.sandbox.filesystem.denyWrite | index($td + "/.sm-lock")) != null' "$f"
   [ "$(jq -r '.sandboxed' "$meta")" = 1 ]
+  # Cache dirs are created only for a tool that is installed. This test's PATH has none of them.
+  [ ! -d "$HOME/.npm" ]
+  [ ! -d "$HOME/.cargo" ]
+  [ ! -d "$HOME/go" ]
+  [ -d "$HOME/.cache" ]
+  if [[ "$(uname -s)" == Darwin ]]; then [ -d "$HOME/Library/Caches" ]; fi
   rm -f "$f"
   set_meta "$id" '.sandboxed = "1"'
   run env CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true CHARTROOM_CLAUDE_SANDBOX=on \
@@ -5385,6 +5470,49 @@ EOF
   [[ "$output" == *"no OS sandbox"* ]]
   [ ! -f "$f" ]
   [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+}
+
+@test "sandbox: on with no OS sandbox dies in the launcher shell before argv" {
+  id="$(new_task --backend hc:claude)"
+  set_meta "$id" '.session_id = "s-1"'
+  f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  run env CR_SANDBOX_OS=Linux CR_BWRAP="$BATS_TEST_TMPDIR/no-bwrap" CR_SOCAT=/usr/bin/true CHARTROOM_CLAUDE_SANDBOX=on \
+    bash -c 'source "$1/lib/core.sh"; source "$1/lib/agents.sh"; CR_BIN="$2"; load_config; id="$3"; claude_sandbox_gate "$id" || exit 1; mapfile -t argv < <(interactive_argv "$id" claude prompt session); printf "argv:%s\n" "${argv[*]}"' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no OS sandbox"* ]]
+  [[ "$output" != *"argv:"* ]]
+  [ ! -f "$f" ]
+  [ "$(grep -c claude_sandbox_gate "$REPO_ROOT/lib/backends/hc.sh")" -ge 2 ]
+  grep -q claude_sandbox_gate "$REPO_ROOT/lib/backends/herdr.sh"
+  grep -q claude_sandbox_gate "$REPO_ROOT/lib/backends/headless.sh"
+  grep -q claude_sandbox_gate "$REPO_ROOT/lib/session.sh"
+}
+
+@test "sandbox: permit test and the second mate see sandboxed and the chartroom paths" {
+  id="$(new_task --backend headless:claude)"
+  set_meta "$id" '.sandboxed = "1"'
+  run bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/store.sh"
+    source "$1/lib/agents.sh"
+    source "$1/lib/permit.sh"
+    load_config
+    id="$2"; out="$3"; export CR_BIN="$4"
+    permit_decide() { jq -c "{sandboxed, chartroom_bin, chartroom_home}" <<<"$1" >"$out"; printf "%s\n" "{\"verdict\":\"allow\",\"rule\":\"local:bash\"}"; }
+    card="$(jq -nc --arg id "$id" "{tool:\"Bash\", input:{command:\"npm test\"}, rule:\"commander:unlisted\", event:\"permission\"}")"
+    permit_second_mate_forbidden "$id" "$card" "" || true
+  ' bash "$REPO_ROOT" "$id" "$BATS_TEST_TMPDIR/sm-query.json" "$CHARTROOM"
+  [ "$status" -eq 0 ]
+  jq -e --arg bin "$CHARTROOM" --arg home "$CHARTROOM_HOME" '.sandboxed == true and .chartroom_bin == $bin and .chartroom_home == $home' "$BATS_TEST_TMPDIR/sm-query.json"
+  r1="$(cr rule add --topic sandbox-preview "preview the sandbox flag")"
+  run as_commander rule permit "$r1" --cmd "true only-this"
+  [ "$status" -eq 0 ]
+  run cr rule permit test "$r1" Bash "chartroom dispatch $id" --task "$id" --event pre-tool
+  [ "$status" -eq 0 ]
+  [[ "$output" == "allow local:sandboxed"* ]]
+  run cr rule permit test "$r1" Bash "CHARTROOM_HOME=$CHARTROOM_HOME $CHARTROOM event $id progress hi" --task "$id" --event pre-tool
+  [ "$status" -eq 0 ]
+  [[ "$output" == "none none"* ]]
 }
 
 @test "guest: a resolved sandbox mode is prefixed only onto the dispatch" {
