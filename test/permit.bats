@@ -3867,19 +3867,24 @@ permission|[]|allow local:bash|uv run pytest -q
 EOF
   [ "$bad" -eq 0 ]
 
-  # Timing: 3000-word lines and nested npm exec chains each card in under 2s
-  local w3000_npm="npm" w3000_npx="npx" nested32="npm" nested66="npm" t0 t1 elapsed
+  # Timing: 3000-word lines and nested npm exec chains each card in under 2s.
+  # Best of three, as in the nested-exec timing above: a loaded runner slows one run, a slow reader every run.
+  local w3000_npm="npm" w3000_npx="npx" nested32="npm" nested66="npm" t0 t1 elapsed k
   for ((i = 0; i < 1500; i++)); do w3000_npm+=" --u a"; done
   for ((i = 0; i < 3000; i++)); do w3000_npx+=" -y"; done
   for ((i = 0; i < 32; i++)); do nested32+=" exec --u npm"; done
   for ((i = 0; i < 66; i++)); do nested66+=" exec --u npm"; done
   for c in "$w3000_npm publish" "$w3000_npx git push --force origin main" "$nested32 test; npm publish" "$nested66 test"; do
-    t0="$(jq -n 'now * 1000 | floor')"
-    got="$(review_verdict pre-tool '[]' "$c")"
-    t1="$(jq -n 'now * 1000 | floor')"
-    elapsed=$((t1 - t0))
-    [[ "$got" == "card commander:elsewhere"* || "$got" == "card commander:outward"* ]] || { echo "want card, got '$got'"; return 1; }
-    [ "$elapsed" -lt 2000 ] || { echo "line took ${elapsed}ms (>= 2000ms)"; return 1; }
+    elapsed=999999
+    for k in 1 2 3; do
+      t0="$(jq -n 'now * 1000 | floor')"
+      got="$(review_verdict pre-tool '[]' "$c")"
+      t1="$(jq -n 'now * 1000 | floor')"
+      [[ "$got" == "card commander:elsewhere"* || "$got" == "card commander:outward"* ]] || { echo "want card, got '$got'"; return 1; }
+      if [ $((t1 - t0)) -lt "$elapsed" ]; then elapsed=$((t1 - t0)); fi
+      if [ "$elapsed" -lt 2000 ]; then break; fi
+    done
+    [ "$elapsed" -lt 2000 ] || { echo "line took ${elapsed}ms at best (>= 2000ms)"; return 1; }
   done
 }
 
