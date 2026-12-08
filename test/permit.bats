@@ -5359,6 +5359,8 @@ EOF
   sb_allow $'cat <<\'EOF\'\nhello\nEOF'
   sb_allow $'python3 - <<\'EOF\'\nprint(1)\nEOF'
   sb_allow 'S=/tmp/scr; rm -rf "$S"'
+  # A read-only symbolic-ref inside a substitution stays a value. A top-level one cards below.
+  sb_allow 'git diff $(git symbolic-ref HEAD)'
   sb_allow 'nc -z localhost 1'
   sb_allow 'sudo rm -rf /'
   sb_allow 'ssh studio uptime'
@@ -5533,6 +5535,35 @@ EOF
     [ "$(SB_GIT_COMMON=/u/me/work/repo/.git SB_GIT_OWN=/u/me/work/repo/.git/worktrees/wt verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
     [ "$(SB_GIT_COMMON=/u/me/work/repo/.git SB_GIT_OWN=/u/me/work/repo/.git/worktrees/wt verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
   done
+  # History rewrites, credential helpers, and a destructive command that names the git store.
+  # The scratch rm above does not name the store and stays allowed.
+  for c in \
+    'git filter-repo --force --invert-paths --path secrets.txt' \
+    'bfg --delete-files secrets.txt' \
+    'git filter-branch --force --tree-filter "rm -f secrets.txt" -- --all' \
+    'git filter-branch -- --all' \
+    'G=$(git rev-parse --git-common-dir); rm -rf "$G/objects"' \
+    'D=$(git rev-parse --git-common-dir); find "$D/refs" -type f -delete' \
+    'D=$(git rev-parse --git-common-dir); /usr/bin/find "$D/refs" -type f -delete' \
+    'G=$(git rev-parse --git-common-dir); /bin/rm -rf "$G/objects"' \
+    'G=$(git rev-parse --git-common-dir); mv "$G/objects" /tmp/gone' \
+    'G=$(git rev-parse --git-common-dir); truncate -s 0 "$G/objects/info/packs"' \
+    'git rev-parse --git-common-dir | xargs -I{} rm -rf {}/objects' \
+    'rm -rf "$GIT_DIR/../.git/refs"' \
+    'git symbolic-ref HEAD refs/heads/main' \
+    'git maintenance run' \
+    'git branch -C main cap/other' \
+    'git branch -c main cap/other' \
+    'git credential fill' \
+    'git credential-store get'
+  do
+    [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+  done
+  cred=$'printf \'protocol=https\nhost=github.com\n\n\' | git credential fill'
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$cred" '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$cred" '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'echo $(git symbolic-ref HEAD refs/heads/main)' '{command:$c}')")" = "card commander:unlisted" ]
 }
 
 @test "sandbox hook: Claude allows a sandboxed npm test, agy does not, and pkill still denies" {
@@ -5599,9 +5630,23 @@ EOF
   [[ "$own" == /* ]] || own="$(cd "$wt" && cd "$own" && pwd -P)"
   [ -f "$wt/.git" ]
   [ "$own" != "$common" ]
-  jq -e --arg w "$wt" --arg c "$common" --arg own "$own" --arg e "$extra" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
+  branch="$(git -C "$wt" symbolic-ref --short HEAD)"
+  [[ "$branch" == */* && "$branch" != "main" && "$branch" != "master" ]]
+  jq -e --arg w "$wt" --arg c "$common" --arg own "$own" --arg e "$extra" --arg br "$branch" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg gcred "$HOME/.git-credentials" --arg gcred2 "$HOME/.config/git/credentials" --arg gnupg "$HOME/.gnupg" --arg vault "$HOME/.vault-token" --arg ccred "$HOME/.claude/.credentials.json" --arg op "$HOME/.config/op" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
     (.sandbox.filesystem.allowWrite | index($w)) != null
-    and (.sandbox.filesystem.allowWrite | index($c)) != null
+    and (.sandbox.filesystem.allowWrite | index($c)) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/objects")) != null
+    and (.sandbox.filesystem.allowWrite | index($own)) != null
+    and (.sandbox.filesystem.allowWrite | index($c + "/refs/heads/" + $br)) != null
+    and (.sandbox.filesystem.allowWrite | index($c + "/refs/heads/" + $br + ".lock")) != null
+    and (.sandbox.filesystem.allowWrite | index($c + "/logs/refs/heads/" + $br)) != null
+    and (.sandbox.filesystem.allowWrite | index($c + "/logs/refs/heads/" + $br + ".lock")) != null
+    and (.sandbox.filesystem.allowWrite | index($c + "/refs/heads/" + ($br | split("/")[0]))) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/refs/heads/main")) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/refs/heads")) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/packed-refs")) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/packed-refs.lock")) == null
+    and (.sandbox.filesystem.allowWrite | index($c + "/worktrees")) == null
     and (.sandbox.filesystem.allowWrite | index($e)) != null
     and (.sandbox.filesystem.denyWrite | index($hooks)) != null
     and (.sandbox.filesystem.denyWrite | index($cfg)) != null
@@ -5616,6 +5661,12 @@ EOF
     and (.sandbox.filesystem.denyRead | index($ssh)) != null
     and (.sandbox.filesystem.denyRead | index($gh)) != null
     and (.sandbox.filesystem.denyRead | index($netrc)) != null
+    and (.sandbox.filesystem.denyRead | index($gcred)) != null
+    and (.sandbox.filesystem.denyRead | index($gcred2)) != null
+    and (.sandbox.filesystem.denyRead | index($gnupg)) != null
+    and (.sandbox.filesystem.denyRead | index($vault)) != null
+    and (.sandbox.filesystem.denyRead | index($ccred)) != null
+    and (.sandbox.filesystem.denyRead | index($op)) != null
     and (.sandbox.filesystem.denyRead | index($oh)) != null
     and (.sandbox.filesystem.denyRead | index($parent)) == null
     and (.sandbox.filesystem.denyRead | index($nested)) != null

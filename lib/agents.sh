@@ -425,7 +425,7 @@ sandbox_domain_spec() {
 # CHARTROOM_SANDBOX_ALLOW_DOMAINS. none omits the key. A host that is not listed asks
 # (a permission card when the broker is in front). This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
-  local id="$1" wt td common="" dir="" allow denyw denyr excl
+  local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0
   wt="$(meta "$id" worktree 2>/dev/null || true)"
   td="$(tdir "$id")"
   # Own dir is empty on a primary checkout (dir == common). Same resolution as sandbox_git_dirs.
@@ -445,6 +445,17 @@ claude_sandbox_object() { # <id> -> JSON object
       dir=""
     fi
   fi
+  # The task branch is one relative ref. main and master are never an allow, even if a
+  # joined checkout is on them. A name with a slash still allows only that ref and its
+  # lock, not the prefix directory: the parent already exists once the worktree does,
+  # and a literal allow of the lock file is enough to create it. Allowing the prefix
+  # directory would make every sibling ref writable. packed-refs stays off this list. git
+  # may warn that it cannot create packed-refs.lock; the commit still lands.
+  branch="$(meta "$id" branch 2>/dev/null || true)"
+  case "$branch" in
+    ""|*..*|*/|*//*|/*|main|master|*[!A-Za-z0-9._/-]*) ;;
+    *) refsafe=1 ;;
+  esac
   # Skip a tool cache when that tool is not installed. .cache has no one tool.
   # Darwin's Library/Caches is the same kind of cache and is always created.
   local -a caches=()
@@ -457,7 +468,19 @@ claude_sandbox_object() { # <id> -> JSON object
   allow="$(
     {
       if [[ "$wt" == /* ]]; then printf '%s\0' "$wt"; fi
-      if [[ "$common" == /* ]]; then printf '%s\0' "$common"; fi
+      # Objects and this worktree's git dir, plus that one branch ref and its reflog.
+      # Not the common dir: refs/heads/main, packed-refs, and other worktrees stay out.
+      if [[ "$common" == /* ]]; then
+        printf '%s\0' "$common/objects"
+        if [[ "$dir" == /* ]]; then printf '%s\0' "$dir"; fi
+        if [[ "$refsafe" -eq 1 ]]; then
+          printf '%s\0' \
+            "$common/refs/heads/$branch" \
+            "$common/refs/heads/$branch.lock" \
+            "$common/logs/refs/heads/$branch" \
+            "$common/logs/refs/heads/$branch.lock"
+        fi
+      fi
       if [[ "$td" == /* ]]; then printf '%s\0' "$td"; fi
       printf '%s\0' /tmp /private/tmp /var/folders /private/var/folders
       if [[ "${TMPDIR:-}" == /* ]]; then printf '%s\0' "${TMPDIR%/}"; fi
@@ -482,7 +505,9 @@ claude_sandbox_object() { # <id> -> JSON object
   denyr="$(
     {
       printf '%s\0' "$HOME/.ssh" "$HOME/.aws" "$HOME/.kube" "$HOME/.config/gcloud" \
-        "$HOME/.config/gh" "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json"
+        "$HOME/.config/gh" "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json" \
+        "$HOME/.git-credentials" "$HOME/.config/git/credentials" "$HOME/.gnupg" \
+        "$HOME/.vault-token" "$HOME/.claude/.credentials.json" "$HOME/.config/op"
       if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       sandbox_other_home_reads
     } | json_paths

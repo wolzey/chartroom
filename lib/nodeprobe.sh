@@ -229,7 +229,9 @@ sandbox_clean() { tr '\t\r\n' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//
 
 # OS sandbox for a Claude Bash tool. sandbox<TAB>ok, or sandbox<TAB>no<TAB><reason>.
 # macOS: sandbox-exec exists and a Seatbelt profile can deny a write. Linux: bwrap and socat
-# exist and `bwrap --ro-bind / / true` runs. An AppArmor user-namespace refusal names the fix.
+# exist and `bwrap --ro-bind / / --unshare-net --proc /proc true` runs. That is the mount
+# Claude's sandbox asks for, so a container that cannot mount /proc is not a false ok.
+# An AppArmor user-namespace refusal names the fix.
 sandbox_probe() {
   local os err rc reason se bw so packaged
   os="${CR_SANDBOX_OS:-$(uname -s 2>/dev/null || echo -)}"
@@ -261,7 +263,7 @@ sandbox_probe() {
         kv sandbox no "socat is missing"
       else
         rc=0
-        bounded 10 "$bw" --ro-bind / / true >"$err" 2>&1 || rc=$?
+        bounded 10 "$bw" --ro-bind / / --unshare-net --proc /proc true >"$err" 2>&1 || rc=$?
         if [[ $rc -eq 0 ]]; then
           kv sandbox ok
         else
@@ -274,7 +276,7 @@ sandbox_probe() {
             fi
           else
             reason="$(sandbox_clean <"$err")"
-            [[ -n "$reason" ]] || reason="bwrap --ro-bind / / true failed"
+            [[ -n "$reason" ]] || reason="bwrap --ro-bind / / --unshare-net --proc /proc true failed"
           fi
           kv sandbox no "$reason"
         fi

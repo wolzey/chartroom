@@ -1924,7 +1924,7 @@ def segments($depth; $all):
     | any($c[]; .ng // false) as $ng
     | [ ($c[] | select(.only != true) | del(.script)),
         (if $depth >= sh_cap then (if ($nest | length) > 0 or ([$g | sh_scripts] | length) > 0 or any($c[]; .script != null) then unread_seg else empty end)
-         else ($nest[] | segments($depth + 1; $feeds)[]),
+         else ($nest[] | segments($depth + 1; $feeds)[] | .from_sub = true),
               (($g | sh_scripts | segments($depth + 1; $all)[]) | if $ng then .ng = true else . end),
               # A script taken from an option value (git ls-remote --upload-pack=..., git --exec).
               # It is not a second command of the line. sandbox_excluded ignores it, so it cannot
@@ -3073,13 +3073,24 @@ def init_vars($R):
   cr_home($R) as $ch
   | {HOME: $R.user_home} + (if $ch != "" then {CHARTROOM_HOME: $ch, CR_HOME: $ch} else {} end);
 
-# git deleting shared refs, the stash, or objects other worktrees share. The OS sandbox's
-# allowWrite includes the git common dir, so thin mode still cards these. Read-only reflog
-# and notes show do not. A plain git gc does: gc prunes by default and rewrites shared refs.
-# Unsandboxed workers do not use this list. They keep the broader refusal in bash_local_wr.
+# $(git symbolic-ref [-q] HEAD) and $(git symbolic-ref [-q] --short <rev>) are reads the
+# substitution parser already accepts. A top-level symbolic-ref, and any other form, is not.
+def symbolic_ref_read:
+  (git_sub) as $g
+  | $g.sub == "symbolic-ref"
+  and ((($g.sargs | map(select(. != "-q" and . != "--quiet"))) == ["HEAD"])
+       or (($g.sargs | map(select(. != "-q" and . != "--quiet"))) as $a
+           | ($a | length) == 2 and $a[0] == "--short"));
+# git deleting shared refs, the stash, or objects other worktrees share, plus a history
+# rewrite, a branch copy, symbolic-ref, maintenance, and git credential. allowWrite inside
+# the common dir is only objects, this worktree's git dir, and this task's branch ref, so
+# thin mode still cards these. Read-only reflog and notes show do not. A plain git gc does:
+# gc prunes by default and rewrites shared refs. A read-only symbolic-ref inside $(...) does
+# not: the substitution parser treats it as a value. Unsandboxed workers do not use this list.
+# They keep the broader refusal in bash_local_wr.
 def git_shared_delete:
   .head == "git" and (git_sub as $g
-    | ($g.sub == "branch" and ($g.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force)$"))))
+    | ($g.sub == "branch" and ($g.sargs | any(test("^(-d|-D|--delete|-m|-M|--move|-f|--force|-c|-C|--copy)$"))))
     or ($g.sub == "stash" and (($g.sargs[0] // "") | IN("drop", "pop", "clear")))
     or ($g.sub == "tag" and ($g.sargs | any(test("^(-d|--delete|-f|--force)$"))))
     or ($g.sub == "worktree" and (($g.sargs[0] // "") | IN("remove", "prune", "move")))
@@ -3092,7 +3103,19 @@ def git_shared_delete:
     or ($g.sub == "replace" and (
          ($g.sargs | any(test("^(-d|--delete|-f|--force)$")))
          or ((($g.sargs | any(. == "-l" or . == "--list")) | not)
-             and (($g.sargs | map(select(startswith("-") | not)) | length) > 0)))));
+             and (($g.sargs | map(select(startswith("-") | not)) | length) > 0))))
+    or ($g.sub | IN("filter-branch", "filter-repo", "maintenance"))
+    or ($g.sub == "symbolic-ref" and (((.from_sub // false) and symbolic_ref_read) | not))
+    or ($g.sub == "credential" or ($g.sub | startswith("credential-"))));
+# rm, mv, truncate, or find -delete on a line that names the shared git store. The path is
+# often in another segment ($(git rev-parse --git-common-dir)), so this reads the whole line.
+# A scratch rm that never names the store does not match.
+def sandbox_store_destroy:
+  test("--git-common-dir|(^|[^A-Za-z0-9_])GIT_DIR([^A-Za-z0-9_]|$)|\\.git/objects|\\.git/refs")
+  and (
+    test("(^|[^A-Za-z0-9_])(rm|mv|truncate)([^A-Za-z0-9_]|$)")
+    or (test("(^|[^A-Za-z0-9_])find([^A-Za-z0-9_]|$)") and test("(^|[^A-Za-z0-9_])-delete([^A-Za-z0-9_]|$)"))
+  );
 # Exact paths a sandboxed write must not replace. The own-dir exemption would otherwise
 # allow the redirect files inside this worktree's git dir. The worktree gitfile is not
 # under the common dir at all. .claude is the directory; .mcp.json is one file.
@@ -3103,8 +3126,8 @@ def sandbox_git_redirect($R):
       (if $own != "" then $own + "/commondir", $own + "/gitdir", $own + "/config.worktree" else empty end) ];
 # A readable write under the git common dir, outside this worker's own git dir and not exactly
 # its own branch ref, or one of the redirect paths above. The redirect check runs even when
-# the common dir is unknown, and before the own-dir exemption. allowWrite still contains the
-# common dir; this is the card thin mode would drop.
+# the common dir is unknown, and before the own-dir exemption. allowWrite lists objects, this
+# worktree's git dir, and this task's branch ref, not the rest of the common dir.
 def sandbox_shared_git_write($R):
   ($R.git_common // "") as $c
   | ($R.worktree // "") as $wt
@@ -4015,7 +4038,7 @@ def decide:
          else $m end) as $gate
       | (
           if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
-               and any($segs[]; git_shared_delete)
+               and (any($segs[]; git_shared_delete or .head == "bfg") or ($cmd | sandbox_store_destroy))
             then {verdict: "card", rule: "commander:unlisted", why: "git deleting shared refs, the stash, or objects outside this worktree"}
           elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
                and ($tw | sandbox_shared_git_write($R))

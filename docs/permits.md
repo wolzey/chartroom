@@ -583,8 +583,15 @@ All the rules live in one file. **First match wins:**
   fed to an interpreter. Neither is git told to run something else (`-c`, `--config-env`,
   `GIT_*=`), or git deleting shared things (`branch -D`, `stash drop|pop|clear`, `tag -d`,
   `worktree remove`, `update-ref -d`, `reflog expire`, `gc --prune`). Thin mode cards that
-  git class on both hooks. The sandbox's allowWrite includes the git common dir, so the
-  sandbox does not stop it.
+  git class on both hooks, and also cards `git filter-branch`, `git filter-repo`, `bfg`,
+  `git symbolic-ref`, `git maintenance`, `git branch -c` and `-C`, and `git credential`
+  with `git credential-*`. `rm`, `mv`, `truncate`, and `find -delete` card when the line
+  names `--git-common-dir`, `GIT_DIR`, `.git/objects`, or `.git/refs`. A scratch `rm` of a
+  temp directory does not. allowWrite inside the git common dir is the object store, this
+  worktree's git dir, and this task's branch ref, its lock file, and its reflog. It does
+  not include `refs/heads/main`, `packed-refs`, or another worktree's directory, so the
+  sandbox does stop a write there. The cards still cover a command whose path is not a
+  literal the sandbox can see.
 - **git told a config that may run a program** cards `commander:elsewhere` on both hooks, for a
   read as for any other subcommand. Many config keys name a program git runs as it reads:
   `git -c diff.external=<cmd> diff` and `git -c core.fsmonitor=<cmd> status` run `<cmd>` with
@@ -716,10 +723,16 @@ A line Claude excludes, and a line the policy refuses to thin, is judged by the
 unsandboxed policy, not `local:sandboxed`.
 Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
 `local:sandboxed`, including lines the reader cannot parse, except git that deletes
-shared refs, the stash, or objects outside the worktree, which still cards. Read-only
+shared refs, the stash, or objects outside the worktree, which still cards, as do
+`git filter-branch`, `git filter-repo`, `bfg`, `git symbolic-ref`, `git maintenance`,
+`git branch -c` and `-C`, and `git credential` with `git credential-*`. `rm`, `mv`,
+`truncate`, and `find -delete` card when the line names `--git-common-dir`, `GIT_DIR`,
+`.git/objects`, or `.git/refs`. Read-only
 `git reflog` and `git notes show` do not. A plain `git gc` does: gc prunes by default
 and rewrites shared refs. An unsandboxed worker still cards every `update-ref`, `reflog`,
-`gc`, `prune`, `replace` and `notes`. A readable write under the
+`gc`, `prune`, `replace` and `notes`. allowWrite inside the git common directory is the
+object store, this worktree's git dir, and this task's branch ref, its lock file, and its
+reflog, not `refs/heads/main`, `packed-refs`, or another worktree. A readable write under the
 git common directory, other than this worker's own git dir and its own branch ref, still
 cards. These still card or deny: secrets, money, controls, production, flags, outward
 calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh` that
@@ -731,8 +744,10 @@ hosts a sandboxed Bash call can reach without a prompt: `registry.npmjs.org`,
 `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames. The value `none`
 omits `allowedDomains`. Omitting the key does not deny other hosts: Claude asks, and
 that ask is a permission card when the broker is in front. This block does not set a
-strict deny. `~/.ssh`, `~/.config/gh` and `~/.netrc` stay on `denyRead`, so sandboxed
-Bash has no GitHub credentials. `git push` and `gh` stay excluded and run outside the
+strict deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`,
+`~/.config/git/credentials`, `~/.gnupg`, `~/.vault-token`, `~/.claude/.credentials.json`
+and `~/.config/op` stay on `denyRead`, so sandboxed
+Bash has no GitHub credentials and no extra local credential store. `git push` and `gh` stay excluded and run outside the
 sandbox. agy and Codex do not use this block. Codex keeps its own
 `sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
 dispatch carries the resolved `on` or `off`, and the brain's `sandbox_allow_domains`

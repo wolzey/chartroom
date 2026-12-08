@@ -627,6 +627,12 @@ sandbox_probe_out() {
   bw="$BATS_TEST_TMPDIR/bwrap"
   printf '%s\n' '#!/bin/sh' 'exit 0' >"$bw"; chmod +x "$bw"
   [ "$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_SOCAT="$BATS_TEST_TMPDIR/no-socat")" = $'sandbox\tno\tsocat is missing' ]
+  args="$BATS_TEST_TMPDIR/bwrap-args"
+  printf '%s\n' '#!/bin/sh' "printf '%s\n' \"\$@\" > '$args'" 'exit 0' >"$bw"
+  so="$BATS_TEST_TMPDIR/socat"
+  printf '%s\n' '#!/bin/sh' 'exit 0' >"$so"; chmod +x "$so"
+  [ "$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_SOCAT="$so")" = $'sandbox\tok' ]
+  [ "$(cat "$args")" = $'--ro-bind\n/\n/\n--unshare-net\n--proc\n/proc\ntrue' ]
   printf '%s\n' '#!/bin/sh' 'echo "bwrap: setting up uid map: Permission denied" >&2' 'echo apparmor >&2' 'exit 1' >"$bw"
   line="$(sandbox_probe_out CR_SANDBOX_OS=Linux CR_BWRAP="$bw" CR_BWRAP_PACKAGED="$bw" CR_SOCAT=/usr/bin/true)"
   [[ "$line" == *"/etc/apparmor.d/bwrap"* && "$line" == *"profile bwrap /usr/bin/bwrap flags=(unconfined)"* ]]
