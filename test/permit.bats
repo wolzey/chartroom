@@ -5456,10 +5456,20 @@ EOF
     and (.sandbox.filesystem.denyWrite | index($td + "/second-mate.md")) != null
     and (.sandbox.filesystem.denyWrite | index($td + "/.sm-lock")) != null' "$f"
   [ "$(jq -r '.sandboxed' "$meta")" = 1 ]
-  # Cache dirs are created only for a tool that is installed. This test's PATH has none of them.
-  [ ! -d "$HOME/.npm" ]
-  [ ! -d "$HOME/.cargo" ]
-  [ ! -d "$HOME/go" ]
+  # Cache dirs for npm, cargo, and go are created only when that tool is on PATH.
+  # The assertion follows PATH: a runner image can ship /usr/bin/go while this home is empty.
+  if command -v npm >/dev/null 2>&1; then [ -d "$HOME/.npm" ]; else [ ! -d "$HOME/.npm" ]; fi
+  if command -v cargo >/dev/null 2>&1; then
+    [ -d "$HOME/.cargo/registry" ]
+    [ -d "$HOME/.cargo/git" ]
+  else
+    [ ! -d "$HOME/.cargo" ]
+  fi
+  if command -v go >/dev/null 2>&1; then
+    [ -d "$HOME/go/pkg/mod" ]
+  else
+    [ ! -d "$HOME/go" ]
+  fi
   [ -d "$HOME/.cache" ]
   if [[ "$(uname -s)" == Darwin ]]; then [ -d "$HOME/Library/Caches" ]; fi
   rm -f "$f"
