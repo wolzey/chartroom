@@ -203,7 +203,11 @@ permit_query() { # <id> <event> <payload>
   fi
   # The task's repo and the pull requests its record names, for a GitHub API write, any
   # `gh pr` (a number is a target), or a gh call that names a repository (-R/--repo).
-  if [[ "$tool" == Bash && ( -s "$pd/grants.json" || "$rr" == *'"grant":"'* ) && ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ||
+  # A steer merge has no grant, and -R of the task's own repo still has to resolve.
+  local need_repo=0
+  if [[ -s "$pd/grants.json" || "$rr" == *'"grant":"'* ]]; then need_repo=1; fi
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$) ]]; then need_repo=1; fi
+  if [[ "$tool" == Bash && "$need_repo" == 1 && ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+api[[:space:]] ||
         "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]]+pr[[:space:]] ||
         ( "$cmd" =~ (^|[^A-Za-z0-9_-])gh[[:space:]] && "$cmd" =~ (^|[[:space:]])(-R|--repo) ) ) ]]; then
     repo="$(node_canon_remote "$(git -C "$project" config --get remote.origin.url 2>/dev/null || true)")"
@@ -380,7 +384,7 @@ permit_deny_message() { # <answer json> <p-id>
 # events, then a card held here at PreToolUse (on every runner: an "ask" would reach the policy
 # again, in the permission hook), a deny at PermissionRequest, and no retry card after a refusal.
 permit_hook() { # <event> <id> <payload>
-  local ev="$1" id="$2" payload="$3" q="" v="" rc=0 fail="" failwhy="" s verdict="" rule="" why="" always_by="" tool input desc pid ans a r pre_by=""
+  local ev="$1" id="$2" payload="$3" q="" v="" rc=0 fail="" failwhy="" s verdict="" rule="" why="" always_by="" tool input desc pid ans a r pre_by="" src=0
   if ! q="$(permit_query "$id" "$ev" "$payload" 2>/dev/null)" || [[ -z "$q" ]]; then fail=error failwhy="its input could not be built"
   else
     v="$(permit_decide "$q" 2>/dev/null)" || rc=$?
@@ -424,8 +428,13 @@ permit_hook() { # <event> <id> <payload>
       permit_log "$id" "refused $desc ($rule)" ;;
     allow)
       if [[ "$rule" == steer:* ]]; then
-        if ! permit_steer_consume "$id" "${rule#steer:}"; then
-          permit_reply "$ev" deny "chartroom refused this: the merge token was already used."
+        src=0
+        permit_steer_consume "$id" "${rule#steer:}" || src=$?
+        if (( src == 2 )); then
+          permit_reply "$ev" deny "$(permit_steer_fail_msg 2)"
+          permit_log "$id" "refused $desc (steer token expired)"
+        elif (( src != 0 )); then
+          permit_reply "$ev" deny "$(permit_steer_fail_msg 1)"
           permit_log "$id" "refused $desc (steer token already used)"
         else
           a="by steer token"
@@ -897,24 +906,39 @@ permit_require_live_ruling() { # <r-id>
   die "no such ruling: $rid"
 }
 
-# A guest task dir and its worktree are the same id under one guest home, exactly, with no
-# descendant and no .. . Anything else is not a pair the brain may trust.
+# A guest task dir and its worktree, as dispatch builds them. The task dir is
+# <state>/chartroom/node/guests/<home>/tasks/<id>. The worktree is
+# <home>/worktrees/<project>/<id>, or <project>/.worktrees/chartroom_<id> when the
+# project ignores .worktrees. Anything else is not a pair the brain may trust.
 permit_guest_pair() { # <worktree> <task_dir>
-  local a="$1" b="$2" re home id
-  [[ "$a" != *..* && "$b" != *..* ]] || return 1
-  re='^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/(tasks|worktrees)/([a-z][a-z0-9_-]{0,31})$'
-  [[ "$a" =~ $re ]] || return 1
-  home="${BASH_REMATCH[1]}"; id="${BASH_REMATCH[3]}"
-  [[ "$b" =~ $re ]] || return 1
-  [[ "${BASH_REMATCH[1]}" == "$home" && "${BASH_REMATCH[3]}" == "$id" ]]
+  local wt="$1" td="$2" home id rest proj
+  [[ "$wt" != *..* && "$td" != *..* && "$wt" == /* && "$td" == /* ]] || return 1
+  [[ "$td" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/([a-z][a-z0-9_-]{0,31})$ ]] || return 1
+  home="${BASH_REMATCH[1]}"
+  id="${BASH_REMATCH[2]}"
+  if [[ "$wt" == "$home"/worktrees/*/"$id" ]]; then
+    rest="${wt#"$home"/worktrees/}"
+    proj="${rest%/"$id"}"
+    [[ -n "$proj" && "$proj" != */* && "$proj" != .* ]] || return 1
+    return 0
+  fi
+  [[ "$wt" == */.worktrees/chartroom_"$id" ]]
 }
 
-# The guest dir or a file under it. The .local exemption uses this; the pair check does not.
+# The guest task dir, or the guest worktree dispatch builds, or a file under either.
+# A ruling root may name one. The pair check is stricter and is per card.
 permit_guest_scope() { # <path>
-  local p="$1" re
+  local p="$1" proj
   [[ "$p" != *..* && -n "$p" ]] || return 1
-  re='^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/(tasks|worktrees)/[a-z][a-z0-9_-]{0,31}(/.*)?$'
-  [[ "$p" =~ $re ]]
+  if [[ "$p" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    return 0
+  fi
+  if [[ "$p" =~ ^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/([^/]+)/[a-z][a-z0-9_-]{0,31}(/.*)?$ ]]; then
+    proj="${BASH_REMATCH[2]}"
+    [[ "$proj" != .* ]]
+    return
+  fi
+  return 1
 }
 
 # A scratch dir the brain may forward: absolute, not /, no .., and for a guest card either a
@@ -928,7 +952,7 @@ permit_scratch_ok() { # <scratch> <anchor>
     priv="/private${root}"
     [[ "$s" == "$priv" || "$s" == "$priv"/* ]] && return 0
   done
-  re='^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/'
+  re='^(.*/\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/'
   [[ "$anchor" =~ $re ]] || return 1
   home="${BASH_REMATCH[1]}"
   [[ "$s" == "$home" || "$s" == "$home"/* ]]
@@ -994,7 +1018,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     td="$gtd"
     cs="$(jq -r '.roots.scratch // ""' <<<"$card" 2>/dev/null || true)"
     cu="$(jq -r '.roots.user_home // ""' <<<"$card" 2>/dev/null || true)"
-    permit_scratch_ok "$cs" "$gwt" && scratch="$cs"
+    # The task dir is always under the guest home. The worktree may be a project's .worktrees.
+    permit_scratch_ok "$cs" "$gtd" && scratch="$cs"
     permit_user_home_ok "$cu" "$gwt" "$gtd" && uh="$cu"
   fi
   store_uid_of
@@ -1036,8 +1061,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
     def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
     def path_dirs: ($path_env | split(":") | map(select(length > 1 and startswith("/")) | sub("/+$"; "")));
-    def guest_scope:
-      test("^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/(tasks|worktrees)/[a-z][a-z0-9_-]{0,31}(/|$)");
+    # .local stays protected except where the path is this card worktree or task dir
+    # (under_exact below). A guest-shaped path for another task is not exempt.
     def unsafe_target($uh; $pds):
       . as $p
       | $p == "" or $p == "/" or ($uh != "" and ($p | lc) == ($uh | lc))
@@ -1045,7 +1070,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       or ($p | test("^/(var|Users|home|private|private/var)$"; "i"))
       or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"; "i"))
       or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config)(/|$)"; "i"))
-      or (($p | guest_scope | not) and ($p | test("/\\.local(/|$)"; "i")))
+      or ($p | test("/\\.local(/|$)"; "i"))
       or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
       or ($p | test("/\\.git/(hooks|config|info)(/|$)"; "i"))
       or ($uh != "" and (($p | under_ci($uh + "/Library")) or ($p | under_ci($uh + "/bin")) or ($p | under_ci($uh + "/.local/bin"))))
@@ -1245,19 +1270,27 @@ permit_steer_tokens_json() { # <id>
 }
 
 # Mark a token used. The json stays, so a later sync cannot put a usable copy back.
-# 0 written, 1 missing, expired, or already consumed.
+# 0 written, 1 missing or already consumed, 2 expired.
 permit_steer_consume() { # <task id> <token id>
   local id="$1" tid="$2" d f exp now
   [[ "$tid" =~ ^m-[0-9a-f]{8}$ ]] || return 1
   d="$(permit_tdir "$id")/tokens"
   f="$d/$tid.json"
-  [[ -f "$f" && ! -e "$d/$tid.consumed" ]] || return 1
+  [[ -f "$f" ]] || return 1
+  [[ ! -e "$d/$tid.consumed" ]] || return 1
   exp="$(jq -r '(.exp // 0) | tonumber' "$f" 2>/dev/null)" || return 1
   [[ "$exp" =~ ^[0-9]+$ ]] || return 1
   now="$(date +%s)"
-  (( exp > now )) || return 1
+  if (( exp <= now )); then return 2; fi
   mkdir -p "$d"
   permit_write_once "$d/$tid.consumed" "$(jq -cn '{at: (now | todate)}')"
+}
+
+# What the hook tells the worker when a token that decided allow cannot be consumed.
+permit_steer_fail_msg() { # <consume status>
+  if [[ "$1" == 2 ]]; then printf '%s' "chartroom refused this: the merge token expired."
+  else printf '%s' "chartroom refused this: the merge token was already used."
+  fi
 }
 
 # Mint one merge token. The caller has already refused a worker and the second mate.
@@ -1283,8 +1316,14 @@ permit_steer_mint() { # <id> <pr:sha> <by>
   f="$d/$tid.json"
   permit_write_once "$f" "$rec" || die "steer: could not write the merge token"
   permit_log "$id" "minted steer token $tid for pull $pr"
-  if [[ "$(backend_runner "$id")" == node ]]; then node_permit_sync "$id"; fi
+  # Print before the node sync. set -e used to stop here when the sync failed, after the
+  # token was already on disk and before this line.
   echo "minted merge token $tid for pull $pr (15 minutes, one use)"
+  if [[ "$(backend_runner "$id")" == node ]]; then
+    if ! node_permit_sync "$id"; then
+      permit_log "$id" "could not sync merge token $tid" || true
+    fi
+  fi
 }
 
 permit_sync_files_json() { # <id>

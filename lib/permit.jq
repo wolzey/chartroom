@@ -67,7 +67,8 @@ def in_ci($xs): lc as $p | any($xs[]; lc == $p);
 def tmp_roots: ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 def work_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(select(. != null and . != ""));
 # Where a grant may read an input file (a body file, an @body). Not write targets.
-def read_roots($R): [$R.worktree, $R.task_dir, $R.scratch, $R.guest_task_dir, $R.agent_brain_dir] + tmp_roots | map(select(. != null and . != ""));
+# The task dir on a node is already the guest task dir. Two extra root names were never set.
+def read_roots($R): [$R.worktree, $R.task_dir, $R.scratch] + tmp_roots | map(select(. != null and . != ""));
 def dev_roots: ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd"];
 
 def control_files($R): [$R.task_dir + "/meta.json", $R.task_dir + "/claude-settings.json", $R.task_dir + "/launch.sh",
@@ -2310,7 +2311,7 @@ def gh_target_ok($b; $cur; $repo; $prs):
          or (($t | test("^#?[0-9]+$")) and ((($prs // []) | index($t | ltrimstr("#"))) != null)));
 # True when this gh call names a repository and every one of them is the task's own.
 def gh_repo_pinned($repo): (gh_repos | length) > 0 and own_repo_only($repo);
-# Body files of gh pr edit / gh pr create (-F, --body-file). Other verbs have none to check.
+# Body files of gh pr edit / gh pr create / gh pr comment (-F, --body-file).
 def gh_body_files:
   .args as $a
   | [range(0; $a | length) as $i | $a[$i] as $w
@@ -2318,13 +2319,26 @@ def gh_body_files:
        elif ($w | startswith("--body-file=")) then ($w | sub("^--body-file="; ""))
        elif ($w | test("^-F.")) then ($w | sub("^-F"; ""))
        else empty end];
+# An absolute path is judged from the hook's directory. A relative path is not: a cd may have
+# moved, and gh_inputs_ok judges it from every directory that command may run in.
+def gh_abs_in_roots($R):
+  if (startswith("/") or startswith("~") or startswith("=")) then
+    (resolve($R.cwd // $R.worktree // "/"; $R.user_home) | under_any(read_roots($R)))
+  else true end;
+def gh_in_roots($R; $cwds):
+  . as $p
+  | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not)
+    and ($cwds | length) > 0
+    and ($cwds | all(. as $c | $p | resolve($c; $R.user_home) | under_any(read_roots($R))));
+def gh_body_verb: (gh_words[1] // "") | IN("edit", "create", "comment");
 def gh_body_files_ok($R):
-  if ((gh_words[1] // "") | IN("edit", "create") | not) then true
+  if gh_body_verb | not then true
   else (gh_body_files) as $fs
-    | $fs | all(. as $p
-        | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not)
-          and ($p | resolve($R.cwd // $R.worktree // "/"; $R.user_home) | under_any(read_roots($R))))
+    | $fs | all(. as $p | $p != "" and ($p | test("^@") | not) and ($p | test("[$`]") | not) and ($p | gh_abs_in_roots($R)))
   end;
+def gh_body_files_at($R; $cwds):
+  if gh_body_verb | not then true
+  else (gh_body_files) as $fs | ($fs | all(gh_in_roots($R; $cwds))) end;
 # Field values gh api was given (-f/-F/--field/--raw-field, glued or separate).
 def gh_field_vals:
   .args as $a
@@ -2341,10 +2355,30 @@ def gh_at_body_ok($R):
       if test("@") | not then true
       elif ((test("^body=@") | not) or test("^body=@-")) then false
       else (sub("^body=@"; "")) as $p
-        | $p != "" and ($p | test("[$`]") | not)
-          and ($p | resolve($R.cwd // $R.worktree // "/"; $R.user_home) | under_any(read_roots($R)))
+        | $p != "" and ($p | test("[$`]") | not) and ($p | gh_abs_in_roots($R))
       end)
     end;
+def gh_at_body_at($R; $cwds):
+  (gh_field_vals) as $fs
+  | if ($fs | any(test("@"))) | not then true
+    else $fs | all(
+      if test("@") | not then true
+      elif ((test("^body=@") | not) or test("^body=@-")) then false
+      else (sub("^body=@"; "") | gh_in_roots($R; $cwds))
+      end)
+    end;
+# Body files and body=@ uploads, from the directories this command may actually run in.
+def gh_inputs_ok($R; $cwds): gh_body_files_at($R; $cwds) and gh_at_body_at($R; $cwds);
+# Outside the worktree, create must name the task branch with --head. edit, ready and comment
+# must name a target. A bare call would use the other checkout's branch.
+def gh_outside_wt_ok($R):
+  (gh_words) as $w
+  | if ($w[0] // "") != "pr" then true
+    elif ($w[1] // "") == "create" then
+      ((.args | join(" ")) | test("(^|[[:space:]])(-H|--head)[[:space:]=]+" + (($R.branch // "") | esc) + "([[:space:]]|$)"))
+    elif (($w[1] // "") | IN("edit", "ready", "comment")) then
+      ((gh_words[2:] | positionals | first // "") != "")
+    else true end;
 
 # A branch the task may push with push-branch: its own, one stacked on it (<branch>-2, <branch>/part), or
 # any other it made, but never a shared one (main, master, develop, staging, production, trunk, release*,
@@ -2356,16 +2390,25 @@ def branch_ok($R):
     and ($d == $b or ($d | startswith($b + "-")) or ($d | startswith($b + "/"))
          or (($d | test("^(main|master|develop|development|dev|staging|stage|production|prod|trunk|gh-pages|release)$|^(release|hotfix)[/-]") | not)
              and ($d != ($R.base_branch // "")) and ($p == "" or ($d | startswith($p) | not))));
+# A lease flag may move history. Only the task branch, or a branch stacked on its name, not
+# every other branch a plain push may name.
+def push_task_dest($R):
+  ($R.branch // "") as $b
+  | ltrimstr("refs/heads/") as $d
+  | $b != "" and ($d == $b or startswith($b + "-") or startswith($b + "/"));
+def push_dest($cur):
+  if contains(":") then (split(":")[1]) elif . == "HEAD" then $cur else . end;
 def push_ok($R):
   .g.sargs as $a | ($R.current_branch // "") as $cur
   | [$a[] | select(startswith("-"))] as $flags | [$a[] | select(startswith("-") | not)] as $pos
+  | ([$flags[] | select(test("^--force-with-lease(=.+)?$|^--force-if-includes$"))] | length) as $lease
   | ((.seg.args[0] // "") == "push") # nothing before the subcommand: no -C, -c, --git-dir
     and ($flags | all(test("^(-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|-n|--dry-run|--no-verify|--progress)$|^--force-with-lease(=.+)?$|^--force-if-includes$")))
     and (($pos[0] // "origin") | test("^[A-Za-z0-9._-]+$"))
-    and (if ($pos | length) < 2 then ($cur != "" and ($cur | branch_ok($R)))
+    and (if ($pos | length) < 2 then ($cur != "" and ($cur | branch_ok($R)) and ($lease == 0 or ($cur | push_task_dest($R))))
          # each refspec: [<src>:]<dst>, never a force (+), a delete (:dst) or a pattern
          else ($pos[1:] | all(. as $r | ($r | test("^[+:]|\\*") | not)
-                 and ((if ($r | contains(":")) then ($r | split(":") | .[1]) elif $r == "HEAD" then $cur else $r end) | . != "" and branch_ok($R)))) end);
+                 and (($r | push_dest($cur)) as $d | $d != "" and ($d | branch_ok($R)) and ($lease == 0 or ($d | push_task_dest($R)))))) end);
 
 def positionals_api: reduce .[] as $w ({out: [], skip: false};
   if .skip then .skip = false
@@ -2391,12 +2434,15 @@ def api_reply_ok($R):
   | ($m != null) and $repo != "" and $m.r == $repo and (($prs | index($m.n)) != null) and ($pos | length) == 1
     and (if ($p | test("/pulls/[0-9]+$")) then ($methods | length) > 0 and ($methods | all(ascii_upcase == "PATCH"))
          else ($methods | all(ascii_upcase == "POST")) end)
-    and ($a | all(. == $pos[0] or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--field=|--raw-field=|--jq=)") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
+    and ($a | all(. == $pos[0] or test("^(-X|--method|POST|PATCH|-f|-F|--field|--raw-field|--jq|-q|--silent)$") or test("^(--method=(POST|PATCH)|-X(POST|PATCH)|--jq=)") or test("^--(field|raw-field)=(body|in_reply_to)=") or test("^(body|in_reply_to)=") or test("^[.\\[]")))
     and ($s | gh_at_body_ok($R));
 # resolveReviewThread, on its own: an inline thread id, or threadId:$var with that variable bound
-# by -f/-F/--field/--raw-field. Another mutation in the same document is not this.
+# by -f/-F/--field/--raw-field. A # comment or a block string can hide a second field from a
+# brace count, so either one refuses the document. Another mutation in the same document is not this.
 def api_resolve_query_ok:
-  test("^\\s*mutation(\\s+[A-Za-z_][A-Za-z0-9_]*)?(\\s*\\([^()]*\\))?\\s*\\{\\s*resolveReviewThread\\s*\\(\\s*input\\s*:\\s*\\{\\s*threadId\\s*:\\s*(\"[A-Za-z0-9_=+/-]+\"|[A-Za-z0-9_=+/-]+|\\$[A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\s*\\)\\s*\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*\\}\\s*$");
+  if (test("#") or (index("\"\"\"") != null)) then false
+  else test("^\\s*mutation(\\s+[A-Za-z_][A-Za-z0-9_]*)?(\\s*\\([^()]*\\))?\\s*\\{\\s*resolveReviewThread\\s*\\(\\s*input\\s*:\\s*\\{\\s*threadId\\s*:\\s*(\"[A-Za-z0-9_=+/-]+\"|[A-Za-z0-9_=+/-]+|\\$[A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\s*\\)\\s*\\{[^{}]*(\\{[^{}]*\\}[^{}]*)*\\}\\s*\\}\\s*$")
+  end;
 def gh_field_bound($name):
   gh_field_vals | any(. as $v | ($v | startswith($name + "=")) and ($v | sub("^[^=]*="; "") | test("^$|^@|[$`]") | not));
 def api_resolve_ok:
@@ -2429,6 +2475,10 @@ def sets_repo_env:
       or (test("^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z_][A-Za-z0-9_]*$") and (sub("^[^=]*="; "") | repo_env_name)))
   or name_unread;
 
+# A prefix or an assignment that can point gh or git at another repository, host or token, or a
+# command xargs or a directory runner feeds. The same gate covers a grant and a steer token.
+def repo_line_blocked($segs):
+  (env_ok | not) or ($segs | any(sets_repo_env)) or (.xargs // false) or (.ng // false);
 def grant_for($R; $grants; $segs): # one outward match -> the grant that covers it, or null
   . as $m | $R.branch as $b | $R.current_branch as $cur | .seg as $s
   # (a line that sets such a variable anywhere gets no grant: it may aim the call elsewhere; nor a gh
@@ -2437,7 +2487,7 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
   # (nor one run in another directory: by git submodule foreach, npm explore or find -execdir, past
   # a runner's directory option, pnpm -C dir or uv run --directory dir, or past a wrapper's, env -C
   # dir: it may run in another repository, as git -C dir may; seg_launch's and seg_cmd's ng)
-  | if ($s | env_ok | not) or ($segs | any(sets_repo_env)) or ($s.xargs // false) or ($s.ng // false) then null
+  | if ($s | repo_line_blocked($segs)) then null
     elif ($m.kind | startswith("gh-pr-")) and ($s.args | any(test("^-[A-Za-z][A-Za-z]"))) then null
     elif $m.kind == "git-push" and ($grants | index("push-branch")) and ($m | push_ok($R)) then "push-branch"
     elif ($m.kind | IN("gh-pr-edit", "gh-pr-ready")) and ($grants | index("open-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "open-pr"
@@ -2450,7 +2500,7 @@ def grant_for($R; $grants; $segs): # one outward match -> the grant that covers 
          and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs))
          and ((($s | gh_words)[2:] | positionals | first // "") | test("^#?[0-9]+$") | not)
       then "merge-auto"
-    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) then "comment-pr"
+    elif $m.kind == "gh-pr-comment" and ($grants | index("comment-pr")) and ($s | gh_target_ok($b; $cur; $R.repo; $R.prs)) and ($s | gh_body_files_ok($R)) then "comment-pr"
     elif $m.kind == "gh api write" and ($s | api_reply_ok($R)) and (($grants | index("comment-pr")) or ($grants | index("open-pr")))
       then (if ($grants | index("comment-pr")) then "comment-pr" else "open-pr" end)
     elif $m.kind == "gh api write" and ($grants | index("comment-pr")) and ($s | api_resolve_ok) then "comment-pr"
@@ -3003,6 +3053,10 @@ def bash_local_wr($R; $covered; $wr):
         # files it writes are still checked (curl -o).
         elif any($covered[]; . == $s) then
           (if (($s.head == "git" or ($s.head == "gh" and ($s | gh_repo_pinned($R.repo) | not))) and ($cs | all(under($R.worktree // "")) | not)) or ($cs | all(under_any($wr)) | not) then .ok = false
+           # A pinned gh may run in another work root. create then needs --head of the task
+           # branch, and edit, ready and comment need a target on the line.
+           elif ($s.head == "gh" and ($cs | all(under($R.worktree // "")) | not) and ($s | gh_outside_wt_ok($R) | not)) then .ok = false
+           elif ($s.head == "gh" and ($s | gh_inputs_ok($R; $cs) | not)) then .ok = false
            elif ($s | curl_out_files | all(expand_vars($vars) as $p | ($p | test("[$`]") | not) and ($cs | all(. as $c | $p | resolve($c; $R.user_home) | under_any($wr + dev_roots))))) then . else .ok = false end)
         else
           ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $s
@@ -3121,10 +3175,12 @@ def always_who($by):
 def ruling_has_forbidden($m):
   $m | any((.class | IN("secrets", "money", "controls", "production", "flags", "outward"))
            or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)));
-# A guest task or worktree on an enrolled node lives under ~/.local/state. That one directory
-# is the task's own files. The rest of .local, and every other dotted directory, stays unsafe.
+# A guest task on an enrolled node lives under the state dir, as dispatch lays it out:
+# <state>/chartroom/node/guests/<home>/tasks/<id> and .../worktrees/<project>/<id>.
+# That directory is the task's own files. The rest of .local stays unsafe.
 def guest_scope:
-  test("^(.*/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/(tasks|worktrees)/[a-z][a-z0-9_-]{0,31}(/|$)");
+  test("^(.*/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/tasks/[a-z][a-z0-9_-]{0,31}(/|$)")
+  or test("^(.*/\\.local/state/chartroom/node/guests/[a-z][a-z0-9-]{0,31})/worktrees/[^/.][^/]*/[a-z][a-z0-9_-]{0,31}(/|$)");
 def unsafe_root($R):
   . as $r | cr_home($R) as $ch
   | $r == "" or $r == "/" or $r == ($R.user_home // "")
@@ -3553,6 +3609,7 @@ def decide:
               | if ($c | all(.g != null)) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $prodread then cloud_reads($segs) else [] end))))
                   then {verdict: "allow", rule: "grant:\([$c[].g] | unique | join(","))", why: "the task's grant covers it"}
                 elif ($m | length) == 1 and $m[0].class == "outward" and $m[0].kind == "gh-pr-merge"
+                     and ($m[0].seg | repo_line_blocked($segs) | not)
                      and (($m[0].seg | steer_merge_hit($R; ($q.steer_tokens // []))) != null)
                      and ($tool != "Bash" or ($q | bash_local($R; [$m[0].seg])))
                   then {verdict: "allow", rule: "steer:\($m[0].seg | steer_merge_hit($R; ($q.steer_tokens // [])))", why: "a steer token covers this merge"}
