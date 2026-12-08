@@ -111,7 +111,7 @@ node_to_clone() { # <id> <repos json>
   jq -r '[.repos[] | select(.there == "") | .remote] | unique | .[]' <<<"$2"
 }
 
-node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off]
+node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off] [requested auto|on|off]
   local id="$1" carry f permission
   permission="$(meta "$id" permission)"
   if [[ "$(meta "$id" node_backend)" == *:agy ]]; then permission="$(agy_permission "$id")" || return 1; fi
@@ -124,7 +124,7 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
     --arg model "$(task_model "$id" "$(meta "$id" node_backend | cut -d: -f2)")" --rawfile brief "$(tdir "$id")/brief.md" --arg brain_home "$CR_HOME" --arg tilde "${CR_HOME/#"$HOME"/\~}" \
     --argjson grants "$(permit_grants_json "$id")" --argjson attempt "$2" --arg ws "$CR_WORKSPACE" --arg over "${3:-0}" \
     --arg tools "$(place_tools "$id")" --slurpfile c "$f" --argjson r "$4" --arg setup "$(place_setup "$id")" --arg pins "$(place_pins "$id")" --arg bin "$CR_BIN" \
-    --arg cs "${5:-}" --arg domains "${CR_SANDBOX_ALLOW_DOMAINS:-}" \
+    --arg cs "${5:-}" --arg req "${6:-}" --arg domains "${CR_SANDBOX_ALLOW_DOMAINS:-}" \
     '{home: $home, id: $id, title: $title, kind: $kind, project: $project, base: $base, branch: $branch, backend: $backend,
       plan_gate: ($plan_gate == "1"), permission: $permission, model: $model, brief: $brief, brain_home: $brain_home,
       brain_home_tilde: (if $tilde == $brain_home then "" else $tilde end),
@@ -132,6 +132,7 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
       needs: {agent: ($backend | split(":") | .[1] // ""), tools: ($tools | split("\n") | map(select(length > 0))), repos: [], pins: ($pins | split("\n") | map(select(length > 0)))},
       repos: $r.repos, prefix: $r.prefix, setup: $setup, brain_bin: $bin,
       claude_sandbox: (if $cs == "on" or $cs == "off" then $cs else null end),
+      claude_sandbox_requested: (if ($cs == "on" or $cs == "off") and ($req == "auto" or $req == "on" or $req == "off") then $req else null end),
       sandbox_allow_domains: $domains,
       carry: $c[0].carry, files: $c[0].files}'
   rm -f "$f"
@@ -141,7 +142,7 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
 # (exit 5: its limits or what it lacks; 6: no checkout, or no such base; 7: it could not clone or set up the
 # project): the caller places it again.
 node_launch() { # <id> <wt (none here)> <agent> [over 0|1]
-  local id="$1" did home attempt cid res name st rc repos clone wait=150 csandbox=""
+  local id="$1" did home attempt cid res name st rc repos clone wait=150 csandbox="" requested=""
   NODE_REFUSED=""
   did="$(meta "$id" node)"; home="$(node_home)"; name="$(node_name_of "$id")"
   # Older launchers reject "bypass" but can lose that failure in process substitution. Do
@@ -151,10 +152,14 @@ node_launch() { # <id> <wt (none here)> <agent> [over 0|1]
     NODE_REFUSED="agy permission cards need an updated device agent (chartroom node update $name)"
     return 0
   fi
-  # Resolve auto against this device's probe and send on or off, never the word auto.
+  # Resolve auto against this device's probe and send on or off. Also send the mode
+  # that was asked for, so a guest whose own Claude settings widen the sandbox can
+  # fall back when that mode was auto. Explicit on still refuses. Never send the word
+  # auto as the resolved value: a checked auto with no probe result skips the block.
   # on with a probe that is not ok refuses before the attempt is counted, so placement can try the next machine.
   # Do not use local var="$(...)" here: local would hide the fail-closed status.
   if [[ "$3" == claude ]]; then
+    requested="${CR_CLAUDE_SANDBOX:-auto}"
     if ! csandbox="$(claude_sandbox_resolved "$did")"; then
       NODE_REFUSED="Claude's OS sandbox is required (CHARTROOM_CLAUDE_SANDBOX=on) and this machine's probe is not ok"
       return 0
@@ -174,7 +179,7 @@ node_launch() { # <id> <wt (none here)> <agent> [over 0|1]
   if [[ -n "$clone" ]] || jq -e --arg r "$(place_remote "$(meta "$id" project)")" '.probe // "" | split("\n") | map(split("\t")) | any(.[0] == "checkout" and .[1] == $r and ((.[4] // "") | startswith("cloned")))' >/dev/null <<<"$(fleet_device_json "$did")"; then
     envf="$(env_for_dispatch "$(place_remote "$(meta "$id" project)")" "$did" 2>/dev/null)" || { envf='[]'; log_event "$id" note "its env files could not be given to $name now"; }
   fi
-  cid="$(fleet_enqueue "$did" dispatch "$(node_payload "$id" "$attempt" "${4:-0}" "$repos" "$csandbox" | jq -c --argjson e "${envf:-[]}" '.env = $e')")"
+  cid="$(fleet_enqueue "$did" dispatch "$(node_payload "$id" "$attempt" "${4:-0}" "$repos" "$csandbox" "$requested" | jq -c --argjson e "${envf:-[]}" '.env = $e')")"
   [[ "$envf" == '[]' || -z "$envf" ]] || env_gave "$(place_remote "$(meta "$id" project)")" "$did"
   meta_set "$id" node_cmd "$cid"
   st="$(fleet_device_json "$did" | jq -r '.status // "unknown"')"

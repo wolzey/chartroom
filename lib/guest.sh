@@ -441,25 +441,40 @@ guest_dispatch() { # <payload>
 }
 # The brain already resolved on or off for this machine. A missing value leaves the guest on its own auto.
 # sandbox_allow_domains, when the payload has the key, is the brain's list (empty means the defaults).
+# claude_sandbox_requested is the mode that was asked for. auto with a resolved on means the probe
+# was ok: keep auto, and mark the probe ok, so a widening settings file notes and launches
+# unsandboxed. Explicit on still refuses. auto whose probe was not ok arrives as off.
 guest_apply_sandbox() { # <payload> <home> <id>
-  local cs pass domains
-  { IFS= read -r cs; IFS= read -r pass; IFS= read -r domains; } < <(jq -r '
+  local cs pass domains req mode="" probe=""
+  { IFS= read -r cs; IFS= read -r pass; IFS= read -r domains; IFS= read -r req; } < <(jq -r '
     (.claude_sandbox // ""),
     (if has("sandbox_allow_domains") then "1" else "0" end),
-    (.sandbox_allow_domains // "")' <<<"$1")
+    (.sandbox_allow_domains // ""),
+    (.claude_sandbox_requested // "")' <<<"$1")
+  case "$cs" in
+    on) if [[ "$req" == auto ]]; then mode=auto; probe=ok; else mode=on; fi ;;
+    off) mode=off ;;
+  esac
   if [[ "$pass" == 1 ]]; then
-    case "$cs" in
-      on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+    if [[ -n "$mode" && "$probe" == ok ]]; then
+      CHARTROOM_CLAUDE_SANDBOX="$mode" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 CHARTROOM_CLAUDE_SANDBOX_PROBE=ok \
         CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
-        guest_run "$2" dispatch "$3" ;;
-      *) CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
-        guest_run "$2" dispatch "$3" ;;
-    esac
+        guest_run "$2" dispatch "$3"
+    elif [[ -n "$mode" ]]; then
+      CHARTROOM_CLAUDE_SANDBOX="$mode" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+        CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
+        guest_run "$2" dispatch "$3"
+    else
+      CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN=1 CHARTROOM_SANDBOX_ALLOW_DOMAINS="$domains" \
+        guest_run "$2" dispatch "$3"
+    fi
+  elif [[ -n "$mode" && "$probe" == ok ]]; then
+    CHARTROOM_CLAUDE_SANDBOX="$mode" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 CHARTROOM_CLAUDE_SANDBOX_PROBE=ok \
+      guest_run "$2" dispatch "$3"
+  elif [[ -n "$mode" ]]; then
+    CHARTROOM_CLAUDE_SANDBOX="$mode" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 guest_run "$2" dispatch "$3"
   else
-    case "$cs" in
-      on|off) CHARTROOM_CLAUDE_SANDBOX="$cs" CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 guest_run "$2" dispatch "$3" ;;
-      *) guest_run "$2" dispatch "$3" ;;
-    esac
+    guest_run "$2" dispatch "$3"
   fi
 }
 

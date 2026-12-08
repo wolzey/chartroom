@@ -594,7 +594,13 @@ All the rules live in one file. **First match wins:**
   `git fetch` or `git pull` runs outside that sandbox. While sandboxed, one that
   passes `--update-head-ok` or `-u`, `--prune` or `-p`, names the remote `.`, or
   passes a refspec containing `:` or starting with `+` still cards. Ordinary
-  `git fetch origin` and `git pull` do not. The cards still cover a command whose path is not a
+  `git fetch origin` and `git pull` do not. While sandboxed, an excluded
+  `git fetch`, `git pull`, `git ls-remote` or `git push` also cards when it
+  passes `--upload-pack`, `--receive-pack`, `--exec`, `-c`, `--config-env`,
+  `--git-dir` or `--work-tree`, names a filesystem path or a `file://` remote,
+  or is not running in the worktree. Ordinary `git fetch origin`,
+  `git pull --ff-only origin main` and `git ls-remote origin HEAD` from the
+  worktree do not. `git -C` is not that card. The cards still cover a command whose path is not a
   literal the sandbox can see.
 - **git told a config that may run a program** cards `commander:elsewhere` on both hooks, for a
   read as for any other subcommand. Many config keys name a program git runs as it reads:
@@ -724,11 +730,17 @@ environment, and briefs name the absolute binary with no prefix. Claude strips
 bare `xargs`. A nested option value, such as
 `git ls-remote --upload-pack=<script>`, does not put an excluded command back inside.
 A line Claude excludes, and a line the policy refuses to thin, is judged by the
-unsandboxed policy, not `local:sandboxed`. While sandboxed, `git fetch` or `git pull`
+unsandboxed policy, not `local:sandboxed`, except the sandboxed cards below.
+While sandboxed, `git fetch` or `git pull`
 that passes `--update-head-ok` or `-u`, `--prune` or `-p`, names the remote `.`, or
 passes a refspec containing `:` or starting with `+` still cards, because those
 commands run outside the sandbox and allowWrite does not stop them. Ordinary
-`git fetch origin` and `git pull` do not.
+`git fetch origin` and `git pull` do not. While sandboxed, an excluded
+`git fetch`, `git pull`, `git ls-remote` or `git push` also cards when it passes
+`--upload-pack`, `--receive-pack`, `--exec`, `-c`, `--config-env`, `--git-dir` or
+`--work-tree`, names a filesystem path or a `file://` remote, or is not running in
+the worktree. Ordinary `git fetch origin`, `git pull --ff-only origin main` and
+`git ls-remote origin HEAD` from the worktree do not. `git -C` is not that card.
 Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
 `local:sandboxed`, including lines the reader cannot parse, except git that deletes
 shared refs, the stash, or objects outside the worktree, which still cards, as do
@@ -769,9 +781,13 @@ the launch. Empty lists do not widen it. `~/.ssh`, `~/.config/gh`, `~/.netrc`, `
 `~/.gem/credentials` and `~/.yarnrc.yml` stay on `denyRead`. That denies those files.
 It does not block the macOS keychain. `git push` and `gh` stay excluded and run outside the
 sandbox. agy and Codex do not use this block. Codex keeps its own
-`sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
-dispatch carries the resolved `on` or `off`, and the brain's `sandbox_allow_domains`
-so the guest uses that list.
+`sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A bad domain list
+fails the launch before argv is built. A node
+dispatch carries the resolved `on` or `off` and whether `auto` was asked for,
+plus the brain's `sandbox_allow_domains`,
+so the guest does not probe again and uses that list. When `auto` was asked for
+and the probe was ok, a guest whose Claude settings widen the sandbox launches
+without the block and logs which file. Explicit `on` still refuses.
 
 ## What Claude Code does here (verified on 2.1.330)
 

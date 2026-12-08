@@ -287,7 +287,9 @@ sandbox_status_of_text() {
   awk -F '\t' '$1 == "sandbox" { if ($2 == "ok") print "ok"; else print "no"; found = 1; exit } END { if (!found) print "no" }'
 }
 # emit, skip, or refuse<TAB>reason. CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 means a brain already
-# resolved on or off for this machine; do not probe again (auto with that flag skips).
+# resolved the probe for this machine; do not probe again. on emits. auto emits only
+# when CHARTROOM_CLAUDE_SANDBOX_PROBE=ok (that probe was ok). Otherwise auto and off
+# skip. A widening settings file then notes and skips for auto, and refuses for on.
 claude_sandbox_mode() {
   local mode="${CR_CLAUDE_SANDBOX:-auto}" line why
   case "$mode" in
@@ -296,7 +298,10 @@ claude_sandbox_mode() {
     *) die "CHARTROOM_CLAUDE_SANDBOX must be auto, on or off (got $mode)" ;;
   esac
   if [[ "${CHARTROOM_CLAUDE_SANDBOX_CHECKED:-}" == 1 ]]; then
-    if [[ "$mode" == on ]]; then printf emit; else printf skip; fi
+    if [[ "$mode" == on ]]; then printf emit
+    elif [[ "$mode" == auto && "${CHARTROOM_CLAUDE_SANDBOX_PROBE:-}" == ok ]]; then printf emit
+    else printf skip
+    fi
     return 0
   fi
   line="$(sandbox_probe_line)"
@@ -438,6 +443,15 @@ claude_sandbox_gate() { # <id>
       CLAUDE_SANDBOX_MODE=skip
     fi
   fi
+  # A bad domain list dies inside $(claude_sandbox_object), and that substitution does
+  # not stop the launcher. Reject it here, in this shell, only when the block would
+  # be written. A skip or a widen fallback does not write the block.
+  if [[ "${CLAUDE_SANDBOX_MODE}" == emit ]]; then
+    if ! sandbox_domain_list_ok; then
+      meta_set_json "$1" sandboxed ""
+      die "CHARTROOM_SANDBOX_ALLOW_DOMAINS must be comma-separated hostnames, or none"
+    fi
+  fi
 }
 
 # Patterns Claude matches against the text of a Bash call. Not "chartroom *": that would
@@ -477,6 +491,18 @@ sandbox_domain_spec() {
   spec="${spec#"${spec%%[![:space:]]*}"}"
   spec="${spec%"${spec##*[![:space:]]}"}"
   printf '%s' "$spec"
+}
+# 0 when the domain spec is empty, none, or comma-separated hostnames. The same
+# check claude_sandbox_object applies, so a bad list dies in the launcher shell.
+sandbox_domain_list_ok() {
+  local spec
+  spec="$(sandbox_domain_spec)"
+  jq -en --arg spec "$spec" '
+    def host: test("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
+    if $spec == "none" or $spec == "" then true
+    else ($spec | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)))
+      | all(host and (length <= 253))
+    end' >/dev/null
 }
 
 # Claude Code's sandbox settings. The block wraps only the Bash tool: auth, the keychain,
@@ -704,14 +730,21 @@ interactive_argv() { # <id> <agent> <hooks> [session|resume]
   printf '%s\n' "$b"
   case "$agent" in
     claude)
-      local perm sid; perm="$(meta "$id" permission)"
+      local perm sid settings_file; perm="$(meta "$id" permission)"
       if [[ -n "$ses" ]]; then
         sid="$(meta "$id" session_id)"; [[ -n "$sid" ]] || die "no session id recorded for $id"
         if [[ "$ses" == resume ]]; then printf '%s\n' --resume "$sid"; else printf '%s\n' --session-id "$sid"; fi
       fi
       claude_common_args "$id" "${perm:-$CR_CLAUDE_PERMISSION}"
-      [[ "$hooks" == 1 ]] && printf '%s\n' --settings "$(claude_settings_file "$id")"
-      [[ "$hooks" == prompt ]] && printf '%s\n' --settings "$(claude_settings_file "$id" prompt)"
+      # A die inside $(...) does not stop this function. Capture the path and refuse
+      # an empty one, so --settings is never printed with nothing after it.
+      if [[ "$hooks" == 1 || "$hooks" == prompt ]]; then
+        if [[ "$hooks" == prompt ]]; then settings_file="$(claude_settings_file "$id" prompt)" || return 1
+        else settings_file="$(claude_settings_file "$id")" || return 1
+        fi
+        [[ -n "$settings_file" ]] || return 1
+        printf '%s\n' --settings "$settings_file"
+      fi
       ;;
     codex)
       # Interactive codex otherwise self-updates on launch and exits, losing the brief.

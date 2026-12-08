@@ -3623,13 +3623,14 @@ def bash_tracked_writes($segs; $R):
   | reduce range(0; $segs | length) as $i (
       {cwds: $init, seen: $init, ok_cwd: (($R.cwd // "") != ""), lost: (($R.cwd // "") == ""),
        v: init_vars($R), redirs: [], wpaths: [], non_ro_paths: [], all_paths: $init,
-       cd_dirs: [], cd_arg_paths: [], exec_paths: [], script_paths: [], outside_exec: false, unresolved_cwd: false};
+       cd_dirs: [], cd_arg_paths: [], exec_paths: [], script_paths: [], outside_exec: false, unresolved_cwd: false, seg_cwds: []};
       $segs[$i] as $s | ($steps[$i] // "no") as $st
       | (if $st == "and" then . else .cwds = .seen | .ok_cwd = (.lost | not) end)
       | .v.PWD = (if (.cwds | length) == 1 then .cwds[0] else null end)
       | reduce (($s.env[]? | select($s.head == "")), (if ($s.head | IN("export", "declare", "typeset", "local", "readonly")) then $s.args[] | select(test("^[A-Za-z_][A-Za-z0-9_]*=")) else empty end)) as $kv (.; .v = (.v | assign(.; $kv)))
       | .v = (.v | forget($s))
       | (.v) as $vars | (.cwds) as $cs | (.ok_cwd) as $okc
+      | .seg_cwds += [{cwds: $cs, ok: $okc}]
       | ($s | .path |= expand_vars($vars) | seg_vars($vars; $wok; $sure)) as $sx
       # its redirects, and the files a read-only command's words write (sort -o)
       | [ (($s.redirs[] | expand_vars($vars)), ($sx | ro_writes[] | if test("[$`]") then "/__unresolved__/(write)/" + . else . end)) | . as $rp
@@ -3729,7 +3730,7 @@ def bash_tracked_writes($segs; $R):
      non_ro_paths: ((.redirs + .wpaths + .non_ro_paths) | unique),
      all_paths: ((.redirs + .wpaths + .all_paths + .cd_dirs) | unique),
      cd_dirs: (.cd_dirs | unique), cd_arg_paths: (.cd_arg_paths | unique),
-     exec_paths: (.exec_paths | unique), script_paths: (.script_paths | unique), outside_exec, unresolved_cwd};
+     exec_paths: (.exec_paths | unique), script_paths: (.script_paths | unique), outside_exec, unresolved_cwd, seg_cwds};
 
 # A crude scan of the raw command, for a sandboxed line the reader could not parse.
 # An unclosed quote can hide `git push`; the words are still in the text. Null when nothing matches.
@@ -3960,6 +3961,38 @@ def sandbox_fetch_writes_local:
       | .hit
     end
   end;
+# A word that is a filesystem remote or a file:// URL, not a named remote or an
+# https://, ssh:// or git@ URL.
+def sandbox_path_remote:
+  . == "." or . == ".."
+  or startswith("/") or startswith("./") or startswith("../")
+  or startswith("file://");
+# Flags that make an excluded git run a program or point it at another repository.
+# --exec is not --exec-path. git takes no glued -c<key>. -C is not one of these.
+def sandbox_git_run_flag:
+  . == "-c"
+  or . == "--upload-pack" or startswith("--upload-pack=")
+  or . == "--receive-pack" or startswith("--receive-pack=")
+  or . == "--exec" or startswith("--exec=")
+  or . == "--config-env" or startswith("--config-env=")
+  or . == "--git-dir" or startswith("--git-dir=")
+  or . == "--work-tree" or startswith("--work-tree=");
+# Excluded git fetch, pull, ls-remote and push run outside the sandbox. Card one
+# that passes a program flag (before the verb or after it), names a filesystem
+# remote, or cannot be shown to run in the worktree. Ordinary `git fetch origin`
+# from the worktree does not. Unsandboxed verdicts do not use this.
+def sandbox_excluded_git_escape($R; $tw):
+  . as $segs
+  | any(range(0; $segs | length) as $i
+      | $segs[$i] as $s
+      | ($tw.seg_cwds[$i] // {cwds: [], ok: false}) as $c
+      | $s.head == "git"
+        and (($s | git_sub).sub | IN("fetch", "pull", "ls-remote", "push"))
+        and (
+          (($s.args // []) | any(sandbox_git_run_flag))
+          or ((($s | git_sub).sargs // []) | any((startswith("-") | not) and sandbox_path_remote))
+          or ($c.ok | not)
+          or ($c.cwds != [($R.worktree // "")])));
 # True when any segment is an excluded head. The thin allow does not apply: the unsandboxed
 # verdict stands, including its cards. Claude's excludedCommands may still sandbox the line.
 def sandbox_holds_excluded:
@@ -4029,7 +4062,7 @@ def decide:
   | ($q | tool_paths($R)) as $paths
   | (if $tool == "Bash" then ($in.command // "") else "" end) as $cmd
   | (if $tool == "Bash" then (._bash.segs // ($cmd | segments)) else [] end) as $segs
-  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: [], non_ro_paths: [], all_paths: [], cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false} end) as $tw
+  | (if $tool == "Bash" then bash_tracked_writes($segs; $R) else {redirs: [], wpaths: [], non_ro_paths: [], all_paths: [], cd_dirs: [], cd_arg_paths: [], exec_paths: [], outside_exec: false, unresolved_cwd: false, seg_cwds: []} end) as $tw
   | $tw.redirs as $redir
   | $tw.wpaths as $wpaths
   # What the text checks (secrets, flags, money) read: for Bash the commands, their words,
@@ -4134,9 +4167,11 @@ def decide:
                      and (match_segs($segs) as $ms | ($ms | length) > 0 and ($ms | all(seg_reads)))
                   then {g: "prod-read", segs: match_segs($segs)}
                 else {g: null} end] as $c
-              | if ($c | all(.g != null)) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $prodread then cloud_reads($segs) else [] end))))
+              | (if $q.sandboxed == true and $tool == "Bash" then ($segs | sandbox_excluded_git_escape($R; $tw)) else false end) as $git_escape
+              | if ($c | all(.g != null)) and ($git_escape | not) and ($tool != "Bash" or ($q | bash_local($R; [$c[].segs[]] + (if $prodread then cloud_reads($segs) else [] end))))
                   then {verdict: "allow", rule: "grant:\([$c[].g] | unique | join(","))", why: "the task's grant covers it"}
                 elif ($m | length) == 1 and $m[0].class == "outward" and $m[0].kind == "gh-pr-merge"
+                     and ($git_escape | not)
                      and ($m[0].seg | repo_line_blocked($segs) | not)
                      and (($m[0].seg | steer_merge_hit($R; ($q.steer_tokens // []))) != null)
                      and ($tool != "Bash" or ($q | bash_local($R; [$m[0].seg])))
@@ -4149,6 +4184,10 @@ def decide:
             # that already has a class kept that card. Ordinary fetch and pull fall through.
             elif $q.sandboxed == true and $tool == "Bash" and any($segs[]; sandbox_fetch_writes_local)
               then {verdict: "card", rule: "commander:elsewhere", why: "git fetch or pull that writes a local ref"}
+            # The same excluded commands can run a worktree script or a nested hook.
+            # A class that already carded kept that card. A grant does not cover these.
+            elif (if $q.sandboxed == true and $tool == "Bash" then ($segs | sandbox_excluded_git_escape($R; $tw)) else false end)
+              then {verdict: "card", rule: "commander:elsewhere", why: "git fetch, pull, ls-remote or push that can run a program or leave the worktree"}
             # 5. local, only for a prompt Claude would show
             elif $q.event == "pre-tool" then {verdict: "none", rule: "none", why: ""}
             elif (file_tools | index($tool)) and ($paths | length) > 0 and ((write_tools | index($tool)) == null or ($paths | all(under_any(work_roots($R)))))

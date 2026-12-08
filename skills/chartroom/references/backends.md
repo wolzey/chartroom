@@ -685,13 +685,23 @@ layout follow grok's docs and binary strings and remain unverified live.
   stay excluded and run outside the sandbox. A sandboxed `git fetch` or `git pull`
   that passes `--update-head-ok` or `-u`, `--prune` or `-p`, the remote `.`, or a
   refspec containing `:` or starting with `+` cards. Ordinary `git fetch origin`
-  and `git pull` stay excluded. Another Claude settings file that lists extra
+  and `git pull` stay excluded. A sandboxed excluded `git fetch`, `git pull`,
+  `git ls-remote` or `git push` also cards when it passes `--upload-pack`,
+  `--receive-pack`, `--exec`, `-c`, `--config-env`, `--git-dir` or `--work-tree`,
+  names a filesystem path or a `file://` remote, or is not running in the worktree.
+  Ordinary `git fetch origin`, `git pull --ff-only origin main` and
+  `git ls-remote origin HEAD` from the worktree do not. `git -C` is not that card.
+  A bad domain list fails the launch before argv is built.
+  Another Claude settings file that lists extra
   excluded commands, write paths, or domains, or allows `Edit(` or `WebFetch(`,
   keeps thin mode off.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
-  A node dispatch sends the resolved `on` or `off`, and `sandbox_allow_domains`, so the
-  guest does not probe again and uses the brain's domain list.
+  A node dispatch sends the resolved `on` or `off`, whether `auto` was asked for,
+  and `sandbox_allow_domains`, so the guest does not probe again and uses the
+  brain's domain list. When `auto` was asked for and the probe was ok, widening
+  Claude settings launch without the block and record which file. Explicit `on`
+  still refuses.
 - stdin is a FIFO the wrapper holds open, so `steer` mid-run writes another user message; it
   counts as delivered when claude replays it on stdout (verified; a message queued mid-turn is
   folded into that turn). When the stream ends on a `result` with nothing new for 3s, the

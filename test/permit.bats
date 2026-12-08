@@ -5425,7 +5425,6 @@ EOF
     'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi' \
     'CHARTROOM_HOME=/h /h/bin/chartroom event t1 progress hi 2>&1' \
     'FOO=1 git fetch origin' \
-    "git ls-remote --upload-pack='sh /w/wt/x.sh' ." \
     'xargs gh pr view 1' \
     'command gh pr view 1' \
     'timeout 5 git fetch origin' \
@@ -5795,6 +5794,30 @@ EOF
   [ "$(awk '/second_mate_clear_env/,/spawn_detached/' "$REPO_ROOT/lib/backends/headless.sh" | grep -c 'export CHARTROOM_HOME=')" -eq 2 ]
 }
 
+@test "sandbox: a bad domain list dies in the gate before argv" {
+  local id meta
+  id="$(new_task --backend hc:claude)"
+  meta="$CHARTROOM_HOME/tasks/$id/meta.json"
+  mkdir -p "$BATS_TEST_TMPDIR/empty-claude"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude" CHARTROOM_CLAUDE_SANDBOX=auto CHARTROOM_SANDBOX_ALLOW_DOMAINS='not a host' \
+    bash -c '
+      source "$1/lib/core.sh"
+      source "$1/lib/agents.sh"
+      CR_BIN="$2"
+      load_config
+      id="$3"
+      sandbox_probe_line() { printf ok; }
+      claude_sandbox_gate "$id" || exit 1
+      mapfile -t argv < <(interactive_argv "$id" claude prompt)
+      printf "argv:%s\n" "${argv[*]}"
+    ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"comma-separated hostnames, or none"* ]]
+  [[ "$output" != *"argv:"* ]]
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  [ ! -f "$CHARTROOM_HOME/tasks/$id/claude-settings.json" ]
+}
+
 @test "sandbox: the settings file reuses the gate probe for the same task" {
   id="$(new_task --backend hc:claude)"
   id2="$(new_task --backend hc:claude)"
@@ -5845,19 +5868,59 @@ EOF
     uns="$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
     [[ "$uns" == "none none" ]] || { echo "unsandboxed pre-tool changed '$uns': $c"; return 1; }
   done
-  # A quiet fetch, a rebase pull, and ls-remote's "." are not this card.
+  # A quiet fetch and a rebase pull are not this card. An upload-pack ls-remote is the next test.
   for c in \
     'git fetch origin' \
     'git pull' \
     'git pull --rebase origin main' \
     'git fetch --prune-tags origin' \
-    'git fetch -ju origin' \
-    "git ls-remote --upload-pack='sh /w/wt/x.sh' ."
+    'git fetch -ju origin'
   do
     got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
     uns="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
     [[ "$got" == "$uns" ]] || { echo "sandboxed '$got' != unsandboxed '$uns': $c"; return 1; }
   done
+}
+
+@test "policy: sandboxed excluded git that runs a program or leaves the worktree cards" {
+  local c got uns
+  for c in \
+    'git fetch --upload-pack=/w/wt/x.sh /w/wt' \
+    'git ls-remote --exec=/w/wt/x.sh /w/wt' \
+    'git fetch /tmp/scr/r' \
+    'cd /w/wt/sub && git fetch origin'
+  do
+    got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "card commander:elsewhere" ]] || { echo "want card, got '$got': $c"; return 1; }
+    got="$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "card commander:elsewhere" ]] || { echo "want pre-tool card, got '$got': $c"; return 1; }
+    uns="$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$uns" == "allow local:bash" ]] || { echo "unsandboxed changed '$uns': $c"; return 1; }
+    uns="$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$uns" == "none none" ]] || { echo "unsandboxed pre-tool changed '$uns': $c"; return 1; }
+  done
+  for c in \
+    'git fetch origin' \
+    'git pull --ff-only origin main' \
+    'git ls-remote origin HEAD'
+  do
+    got="$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "allow local:bash" ]] || { echo "want allow, got '$got': $c"; return 1; }
+    got="$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")"
+    [[ "$got" == "none none" ]] || { echo "want pre-tool none, got '$got': $c"; return 1; }
+  done
+  c="git ls-remote --upload-pack='sh /w/wt/x.sh' ."
+  [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+  [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "none none" ]
+  [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+  [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+  c='git push --receive-pack=/w/wt/x.sh origin cap/x'
+  [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:outward" ]
+  c='cd /w/wt/sub && git push origin cap/x'
+  [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:outward" ]
+  [ "$(verdict permission '["push-branch"]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "allow grant:push-branch" ]
+  c='git push origin cap/x'
+  [ "$(verdict_sb permission '["push-branch"]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "allow grant:push-branch" ]
 }
 
 @test "sandbox: external Claude settings that widen the sandbox keep thin mode off" {
@@ -6012,6 +6075,61 @@ EOF
   [ -z "${CHARTROOM_SANDBOX_ALLOW_DOMAINS_FROM_BRAIN-}" ]
 }
 
+@test "guest: auto falls back when Claude settings widen the sandbox" {
+  local id wt meta log f empty
+  id="$(new_task --backend hc:claude)"
+  wt="$(cr worktree "$id")"
+  empty="$BATS_TEST_TMPDIR/empty-claude"
+  mkdir -p "$wt/.claude" "$empty"
+  printf '%s\n' '{"permissions":{"allow":["WebFetch(domain:docs.example.com)"]}}' >"$wt/.claude/settings.json"
+  meta="$CHARTROOM_HOME/tasks/$id/meta.json"
+  log="$CHARTROOM_HOME/tasks/$id/events.log"
+  f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  run env CLAUDE_CONFIG_DIR="$empty" bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/agents.sh"
+    source "$1/lib/guest.sh"
+    CR_BIN="$2"
+    load_config
+    id="$3"
+    guest_run() {
+      load_config
+      claude_sandbox_gate "$3" || return 1
+      claude_settings_file "$3" headless >/dev/null || return 1
+      printf "argv:wrote\n"
+    }
+    guest_apply_sandbox "{\"claude_sandbox\":\"on\",\"claude_sandbox_requested\":\"auto\",\"sandbox_allow_domains\":\"\"}" home "$id"
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"argv:wrote"* ]]
+  jq -e 'has("sandbox") | not' "$f"
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  grep -F "note: Claude settings widen the sandbox ($wt/.claude/settings.json)" "$log"
+  [ "$(grep -c 'widen the sandbox' "$log")" -eq 1 ]
+  [ -z "${CHARTROOM_CLAUDE_SANDBOX_PROBE-}" ]
+  rm -f "$f"
+  run env CLAUDE_CONFIG_DIR="$empty" bash -c '
+    source "$1/lib/core.sh"
+    source "$1/lib/agents.sh"
+    source "$1/lib/guest.sh"
+    CR_BIN="$2"
+    load_config
+    id="$3"
+    guest_run() {
+      load_config
+      claude_sandbox_gate "$3" || return 1
+      claude_settings_file "$3" headless >/dev/null || return 1
+      printf "argv:wrote\n"
+    }
+    guest_apply_sandbox "{\"claude_sandbox\":\"on\",\"claude_sandbox_requested\":\"on\",\"sandbox_allow_domains\":\"\"}" home "$id"
+  ' bash "$REPO_ROOT" "$CHARTROOM" "$id"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"widen the sandbox"* ]]
+  [[ "$output" != *"argv:wrote"* ]]
+  [ "$(jq -r '.sandboxed // empty' "$meta")" = "" ]
+  [ "$(grep -c 'widen the sandbox' "$log")" -eq 1 ]
+}
+
 @test "node payload: claude_sandbox is on, off or null, and on refuses a probe that is not ok" {
   id="$(new_task --backend node:claude)"
   printf 'home=%s\n' "$CHARTROOM_HOME" >"$BATS_TEST_TMPDIR/homes"
@@ -6040,8 +6158,11 @@ EOF
     domains="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" on | jq -r .sandbox_allow_domains)"
     off="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" off | jq -r .claude_sandbox)"
     empty="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" | jq -r .claude_sandbox)"
+    reqempty="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" on | jq -r .claude_sandbox_requested)"
+    reqauto="$(node_payload "$id" 1 0 "{\"repos\":[],\"prefix\":\"\"}" on auto | jq -c "{cs:.claude_sandbox, req:.claude_sandbox_requested}")"
     resolved="$(claude_sandbox_resolved "$did")"
     printf "on=%s off=%s empty=%s resolved=%s domains=%s\n" "$on" "$off" "$empty" "$resolved" "$domains"
+    printf "reqempty=%s reqauto=%s\n" "$reqempty" "$reqauto"
     export CHARTROOM_CLAUDE_SANDBOX=on
     load_config
     jq -n "{last_seen:1, version:\"0\", protocol:1, caps:[\"dispatch\"], probe:\"probe_schema\\t1\\nsandbox\\tno\\tmissing\\n\"}" >"$CHARTROOM_FLEET_DIR/devices/$did.seen.json"
@@ -6051,6 +6172,8 @@ EOF
   ' bash "$REPO_ROOT" "$CHARTROOM" "$id" "$did"
   [ "$status" -eq 0 ]
   [[ "$output" == *"on=on off=off empty=null resolved=on domains=extra.example"* ]]
+  [[ "$output" == *"reqempty=null"* ]]
+  [[ "$output" == *'reqauto={"cs":"on","req":"auto"}'* ]]
   [[ "$output" == *"refused=Claude's OS sandbox is required"* ]]
   [[ "$output" == *"attempt="* ]]
   [[ "$output" != *"attempt=1"* ]]
