@@ -196,31 +196,42 @@ as_commander() {
   cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
 }
 
-@test "a second-mate escalation keeps the app's push hold; only the XO's own escalate pushes a card at once" {
+@test "second-mate direct-to-desk escalation pushes at once with direct_desk=true; xo mode and legacy records keep the hold" {
   has_broker || skip "needs the permission broker (chartroom permit)"
   app_fixture "$BATS_TEST_TMPDIR/h" "$PROJECT"
   export CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/acme"
   export CHARTROOM_SECOND_MATE=on
   t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge")) | .id')"
   write_card "$CHARTROOM_HOME" "$t" p-9e8d true 600
-  as_commander permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
+  # 1. Explicit CHARTROOM_PERMIT_ESCALATE_DIRECT=xo hands the card to the XO and keeps the push hold.
+  CHARTROOM_PERMIT_ESCALATE_DIRECT=xo as_commander permit escalate "$t/p-9e8d" --by second-mate --note "push needs commander" >/dev/null
   [ ! -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json" ]
   mkdir -p "$CHARTROOM_HOME/second-mate"
   jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$t" \
     '{ts:$ts, task:$t, wake_kind:"permit", mode:"on", tier:"fast-escalate", model:null, action:"escalate", ruling:null, ref:"p-9e8d", duration_ms:12, outcome:"ok", note:"push needs commander"}' \
     >>"$CHARTROOM_HOME/second-mate/audit.ndjson"
   local snap; snap="$(cr app snapshot --json)"
-  # the card is the XO's, still inside the hold: off the desk, and nothing on it says it was handed over
   [ "$(jq '[.needs[] | select(.permit == "p-9e8d")] | length' <<<"$snap")" -eq 0 ]
   [ "$(jq -r '.holding[] | select(.permit == "p-9e8d") | .escalated' <<<"$snap")" = null ]
   [ "$(jq -r '.second_mate | "\(.mode) \(.counts_24h.fast_escalated) \(.recent | length)"' <<<"$snap")" = "on 1 1" ]
-  # an escalated record of the second mate's own (as older versions wrote) is no hand-over either
+  # 2. A legacy second-mate escalated record without direct_desk=true stays off the desk inside the hold.
   printf '%s\n' '{"by":"second-mate","note":"old","at":"2026-12-01T00:00:00Z"}' >"$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
   [ "$(cr app snapshot --json | jq '[.needs[] | select(.permit == "p-9e8d")] | length')" -eq 0 ]
   [ "$(cr app snapshot --json | jq -r '.holding[] | select(.permit == "p-9e8d") | .escalated')" = null ]
   rm -f "$CHARTROOM_HOME/permits/$t/p-9e8d.escalated.json"
-  # The push: a card inside the hold waits, including the second mate's. The XO's hand-over, a
-  # breaking card, and a card with no created time (the router fails open) go at once.
+  # 3. Default direct-to-desk mode (CHARTROOM_SECOND_MATE=on -> CHARTROOM_PERMIT_ESCALATE_DIRECT=desk):
+  #    writes p-xxxx.escalated.json with direct_desk=true, emits zero es-xxxx escalations, and
+  #    surfaces immediately on Needs me (bypassing the 120s hold).
+  write_card "$CHARTROOM_HOME" "$t" p-9e8e true 600
+  as_commander permit escalate "$t/p-9e8e" --by second-mate --note "push needs commander" >/dev/null
+  [ -f "$CHARTROOM_HOME/permits/$t/p-9e8e.escalated.json" ]
+  [ "$(jq -r '"\(.by) \(.direct_desk) \(.note)"' "$CHARTROOM_HOME/permits/$t/p-9e8e.escalated.json")" = "second-mate true push needs commander" ]
+  [ "$(cr second-mate escalations --json --all | jq '[.[] | select(.ref == "p-9e8e")] | length')" -eq 0 ]
+  snap="$(cr app snapshot --json)"
+  [ "$(jq -r '.needs[] | select(.permit == "p-9e8e") | "\(.escalated.by) \(.escalated.direct_desk) \(.escalated.note)"' <<<"$snap")" = "second-mate true push needs commander" ]
+  [ "$(jq '[.holding[] | select(.permit == "p-9e8e")] | length' <<<"$snap")" -eq 0 ]
+  # 4. Web Push Pusher: legacy second-mate record waits out the hold; direct_desk=true, XO
+  #    hand-over, breaking, and missing created_epoch push at once (0s hold).
   local out
   out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
 import sys
@@ -231,21 +242,24 @@ p.hold = 120
 now = 1000
 card = {"kind": "permission", "title": "Ship fix", "desc": 'Bash "git push"', "blocking": True,
         "created_epoch": now, "expires_epoch": now + 600}
-sm = dict(card, escalated={"by": "second-mate", "note": "push needs commander"})
+sm_old = dict(card, escalated={"by": "second-mate", "note": "push needs commander"})
+sm_direct = dict(card, escalated={"by": "second-mate", "direct_desk": True, "note": "push needs commander"})
 xo = dict(card, escalated={"by": "xo", "note": "needs you"})
 brk = dict(card, breaking=True)
 missing = {k: v for k, v in card.items() if k != "created_epoch"}
 def delta(it):
     return int(p.due(it, now, now) - now)
-print(delta(card), delta(sm), delta(xo), delta(brk), delta(missing))
-print(p.payload("acme:p-9e8d", "acme", sm)["body"])
+print(delta(card), delta(sm_old), delta(sm_direct), delta(xo), delta(brk), delta(missing))
+print(p.payload("acme:p-9e8d", "acme", sm_old)["body"])
+print(p.payload("acme:p-9e8e", "acme", sm_direct)["body"])
 print(p.payload("acme:p-9e8d", "acme", xo)["body"])
 PY
 )"
-  [ "$(sed -n 1p <<<"$out")" = "120 120 0 0 0" ]
+  [ "$(sed -n 1p <<<"$out")" = "120 120 0 0 0 0" ]
   [[ "$(sed -n 2p <<<"$out")" != *"left this one to you"* ]]
-  [[ "$(sed -n 3p <<<"$out")" == *"the XO left this one to you: needs you"* ]]
-  # the XO's own escalate still marks the card and pushes it at once
+  [[ "$(sed -n 3p <<<"$out")" == *"the second mate left this one to you: push needs commander"* ]]
+  [[ "$(sed -n 4p <<<"$out")" == *"the XO left this one to you: needs you"* ]]
+  # 5. The XO's own escalate still marks the card and pushes it at once.
   as_commander permit escalate "$t/p-9e8d" --note "needs you" >/dev/null
   [ "$(cr app snapshot --json | jq -r '.needs[] | select(.permit == "p-9e8d") | "\(.escalated.by) \(.escalated.note)"')" = "xo needs you" ]
 }

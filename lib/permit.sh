@@ -300,7 +300,7 @@ permit_card() { # <id> <event> <payload> <verdict json> <blocking 1|0>
     def cap(n): if length > n then .[0:n] + "..." else . end;
     {id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + $wait),
      event: $ev, blocking: ($blocking == 1), tool: $tool, input: $input, sig: $sig, desc: $desc,
-     cwd: ($p.cwd // ""), why: (($input.description // "") | cap(300)), rule: $v.rule, reason: $v.why,
+     cwd: ($p.cwd // ""), scratchpad_dir: ($p.scratchpad_dir // ""), why: (($input.description // "") | cap(300)), rule: $v.rule, reason: $v.why,
      pattern: $pattern, offer: ($v.offer // null), reason_denied: ($p.reason // null), session_id: ($p.session_id // null),
      transcript: ($p.transcript_path // null), transcript_off: ($toff | tonumber),
      roots: {worktree: $wt, task_dir: $td, scratch: $scratch, user_home: $uh, is_guest: ($guest == true)}}' --arg toff "$(permit_size "$(jq -r '.transcript_path // ""' <<<"$payload")")" >"$d/$pid.json.tmp" &&
@@ -806,13 +806,14 @@ cmd_permit() {
   esac
 }
 
-# The XO hands an open card to the commander: the app pushes it at once (not after its hold) and
-# the card says the XO left it to them, with its note. The second mate never addresses the
-# commander: its escalation hands the card to the XO (an es- record in the XO's stream) and the
-# card keeps the app's usual hold, like any other card; only the XO's own escalate skips it.
-# Never a worker.
+# Hand an open card to the commander (or, with --by second-mate and
+# CHARTROOM_PERMIT_ESCALATE_DIRECT=xo, to the XO). When --by second-mate runs with
+# CHARTROOM_PERMIT_ESCALATE_DIRECT=desk (the default when CHARTROOM_SECOND_MATE=on), it writes
+# p-xxxx.escalated.json with direct_desk=true so the app pushes it at once with zero main-session
+# wakes, while preserving guard:self-answer tampering as a --breaking escalation to both the desk
+# and the main session. Never a worker.
 permit_cmd_escalate() {
-  local pid="${1:-}" note="" by="xo" id d rec desc
+  local pid="${1:-}" note="" by="xo" id d rec desc esc_direct
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
   [[ -n "$pid" ]] || die "usage: chartroom permit escalate <p-id or task/p-id> [--note <text>] [--by xo|second-mate]"
   shift
@@ -840,7 +841,18 @@ permit_cmd_escalate() {
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"
   desc="$(jq -r '.desc // .tool // ""' "$d/$pid.json" 2>/dev/null || true)"
-  if [[ "$by" == second-mate ]]; then
+  esc_direct="${CR_PERMIT_ESCALATE_DIRECT:-${CHARTROOM_PERMIT_ESCALATE_DIRECT:-}}"
+  if [[ -z "$esc_direct" ]]; then
+    if [[ "${CR_SECOND_MATE:-off}" == on ]]; then esc_direct="desk"; else esc_direct="xo"; fi
+  fi
+  # Note: guard:* rules deny in PreToolUse before any card is created; worker permit tampering
+  # raises its breaking alert via permit_refuse_worker.
+  if [[ "$by" == second-mate && "$esc_direct" == desk ]]; then
+    rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, direct_desk: true, note: $n, at: (now | todate)}')"
+    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json" ||
+      { rm -f "$d/$pid.escalated.json.tmp"; die "permit escalate: failed to write escalation record for $pid"; }
+    permit_log "$id" "escalated $pid to the commander (by second-mate)${note:+: \"$note\"}"
+  elif [[ "$by" == second-mate ]]; then
     if declare -F second_mate_emit_escalation >/dev/null 2>&1; then
       second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
         --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null ||
@@ -849,14 +861,15 @@ permit_cmd_escalate() {
     permit_log "$id" "handed $pid to the XO (by second-mate)${note:+: \"$note\"}"
   else
     rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
-    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
+    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json" ||
+      { rm -f "$d/$pid.escalated.json.tmp"; die "permit escalate: failed to write escalation record for $pid"; }
     permit_log "$id" "escalated $pid to the commander${note:+: \"$note\"}"
   fi
   if declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action permit_escalate "$pid" "" "$note" "$id"
   fi
   stamp_changed
-  if [[ "$by" == second-mate ]]; then echo "handed $pid to the XO: the app keeps its usual hold"
+  if [[ "$by" == second-mate && "$esc_direct" != desk ]]; then echo "handed $pid to the XO: the app keeps its usual hold"
   else echo "escalated $pid: the commander's app pushes it now"; fi
 }
 
@@ -979,27 +992,33 @@ permit_user_home_ok() { # <user_home> <path>...
 
 # Mechanical fence for --by second-mate: re-evaluates the card's actual call through
 # lib/permit.jq (with inspect_classes=true) so EVERY matched class across the entire command line is
-# checked, never just the card's headline rule. Allows answering when chartroom's policy positively
-# allows the call (local:* or the cited ruling's own structured permit rule) OR when the call falls
-# in commander:unlisted or commander:elsewhere (safe outside-worktree reads/writes) with no
-# forbidden class anywhere on the line, so a live standing ruling can cover it by judgment
-# (ruling r-9f49, 2026-12-03, superseding earlier plan text on prod-read: production — including
-# production reads — stays fenced and goes to the XO). Every other class (guard:*, secrets, money,
-# controls, outward, non-local HTTP calls, production and flags, sudo/remote hosts, unsafe write
-# targets including shell rc/profile files, ~/.gitconfig, outside .git/hooks or .git/config, ~/bin
-# and PATH dirs, unreadable lines/scripts, precommand wrappers) is forbidden. Prints the refusal
+# checked, never just the card's headline rule. Keeps hard fast-escalation for genuinely dangerous /
+# human-authority classes (guard:*, secrets, money, controls, production, flags, outward, cloud/
+# cluster/infra CLIs, network clients except loopback `nc -z`, unknown programs/tools, precommand
+# wrappers, subcommand runners, sudo/remote hosts, git -c / execution-altering env overrides,
+# explicit write targets outside {worktree, task_dir, scratchpad, /tmp}, protected system/shell/
+# git/PATH/agent-config/Library/secrets locations, and access inside $CR_HOME outside the task's
+# own work roots). Allows routine task-confined commander:unlisted and commander:elsewhere local
+# commands (such as sed -i, awk, git commit/rebase, pnpm, python3, heredocs, variables, and
+# loopback nc -z) to reach second-mate judgment under a live standing ruling. Prints the refusal
 # reason and returns 0 when forbidden; returns 1 when eligible.
 permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
-  local id="$1" card="$2" ruling="${3:-}" card_rule wt="" branch="" base="" project="" kind="" review_of="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
+  local id="$1" card="$2" ruling="${3:-}" card_rule wt="" branch="" base="" project="" kind="" review_of="" scratch="" cur="" bprefix="" repo="" prs="" tool="" cmd=""
   card_rule="$(jq -r '.rule // ""' <<<"$card")"
   if [[ "$card_rule" == guard:* || "$card_rule" =~ ^commander:(secrets|money|controls)$ ]]; then
     echo "$card_rule requires the commander; escalate instead"; return 0
   fi
   meta_path "$id"
   if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
-    { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // "")' "$META_PATH" 2>/dev/null) || true
+    { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; IFS= read -r scratch; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // ""), (.scratchpad_dir // .scratch // "")' "$META_PATH" 2>/dev/null) || true
   fi
-  { IFS= read -r tool; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
+  local card_scratch="" cmd_len=0
+  card_scratch="$(jq -r '.scratchpad_dir // .scratch // ""' <<<"$card" 2>/dev/null || true)"
+  [[ -n "$card_scratch" ]] && scratch="$card_scratch"
+  { IFS= read -r tool; IFS= read -r cmd_len; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings | length) // 0), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
+  if [[ "$tool" == Bash ]] && (( cmd_len > 4000 )); then
+    echo "command exceeds 4000 characters and requires the commander; escalate instead"; return 0
+  fi
   if [[ "$tool" == Bash && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
     cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
@@ -1016,9 +1035,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # A guest worker's card names its own worktree and task dir. Use those only when the card says
   # it is a guest and the two paths are one guest id. The branch lookup above already used the
   # brain's worktree. A missing or forged pair keeps the brain's paths.
-  local td scratch uh gwt gtd cs cu
+  local td uh gwt gtd cs cu
   td="$(tdir "$id")"
-  scratch=""
   uh="$HOME"
   gwt="$(jq -r '.roots.worktree // ""' <<<"$card" 2>/dev/null || true)"
   gtd="$(jq -r '.roots.task_dir // ""' <<<"$card" 2>/dev/null || true)"
@@ -1028,11 +1046,13 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     cs="$(jq -r '.roots.scratch // ""' <<<"$card" 2>/dev/null || true)"
     cu="$(jq -r '.roots.user_home // ""' <<<"$card" 2>/dev/null || true)"
     # The task dir is always under the guest home. The worktree may be a project's .worktrees.
+    # A guest card does not keep the brain scratch. A local card keeps the scratch loaded above.
+    scratch=""
     permit_scratch_ok "$cs" "$gtd" && scratch="$cs"
     permit_user_home_ok "$cu" "$gwt" "$gtd" && uh="$cu"
   fi
   store_uid_of
-  local q v bad
+  local q v bad local_nc_ok=0
   q="$(jq -c --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg permits "$(permit_root)" --arg uh "$uh" --arg db "${STORE_DB:-$CR_DB}" \
     --arg branch "$branch" --arg cur "$cur" --arg bprefix "$bprefix" --arg bbase "$base" --arg repo "${repo,,}" --arg prs "$prs" '
     {event: "pre-tool", tool: .tool, input: (.input // {}), sig: (.sig // ""), cwd: (if (.cwd // "") != "" then .cwd else $wt end),
@@ -1045,63 +1065,126 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
     echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
   fi
-  # Any match of secrets, money, controls, sudo or remote machine anywhere on the line is always forbidden.
-  bad="$(jq -r '
-    [.classes[]? | select((.class | IN("secrets", "money", "controls"))
-      or (.class == "elsewhere" and (.kind | IN("a file outside the worktree", "a write outside the worktree") | not)))]
+  # Loopback zero-I/O port probe (`nc -z localhost <port>`) passes to second-mate judgment ONLY when
+  # every parsed `nc` segment in lib/permit.jq is a safe loopback `-z` probe with no `-e`/`-c`/`-l`
+  # or stdin redirect, and no segment on the line is unreadable.
+  if [[ "$tool" == Bash ]] && jq -e '(.sm_net_clients // []) == ["nc"] and (.sm_local_nc_ok == true)' <<<"$v" >/dev/null 2>&1; then
+    local_nc_ok=1
+  fi
+  # Any match of secrets, money, controls, sudo, remote machine (except loopback nc -z), git
+  # config/env code execution, expansion-named vars, unreadable write/exec scripts, or flag-based
+  # command execution is forbidden. Unreadable flags (`a flag the policy cannot read`) stay fenced
+  # except for narrow sed/awk/gawk operand expansions (e.g. `sed -i "" "s/a/b/" "$f"`).
+  bad="$(jq -r --argjson lnc "$local_nc_ok" '
+    ((.wpaths // []) + (.all_paths // [])) as $allp
+    | ($allp | any(startswith("/__unresolved__/(flag)/") and (test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$") | not))) as $bad_flag
+    | [.classes[]? | select((.class | IN("secrets", "money", "controls"))
+      or (.class == "elsewhere" and (
+            .kind == "sudo"
+            or ((.kind | startswith("another machine (")) and (($lnc == 1 and .kind == "another machine (nc)") | not))
+            or (.kind | IN("git told a config that may run a program", "git config set by the environment", "a variable named by an expansion", "a flag that runs a program", "a script the policy cannot read", "a write the policy cannot read", "a word zsh reads as a program'\''s path (=cmd)"))
+            or (.kind == "a flag the policy cannot read" and $bad_flag))))]
     | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
   fi
-  # Any network client (curl/wget/http/xh/nc/ssh/scp/rsync/tsh/rclone/... or WebFetch) stays
-  # forbidden to the second mate and goes to the XO.
+  # Any network client (curl/wget/http/xh/ssh/scp/rsync/tsh/rclone/..., non-loopback nc, or
+  # WebFetch) stays forbidden to the second mate.
   local net_cli
-  net_cli="$(jq -r '[.sm_net_clients[]?] | first // empty' <<<"$v")"
+  net_cli="$(jq -r --argjson lnc "$local_nc_ok" '[.sm_net_clients[]? | select(($lnc == 1 and . == "nc") | not)] | first // empty' <<<"$v")"
   if [[ -n "$net_cli" || "$tool" == WebFetch ]]; then
     echo "commander:outward (network client '${net_cli:-$tool}') requires the commander; escalate instead"; return 0
   fi
-  # Fail closed on unresolved paths, any path inside chartroom's home outside this task's work roots
+  # Fail closed on unresolved cd, any path inside chartroom's home outside this task's work roots
   # (regardless of command), and non-readonly writes into unsafe system/agent-config/Library/secrets,
   # shell rc/profile, global git/tool config, outside .git/hooks or .git/config, ~/bin or PATH dirs.
-  # Every protection check compares paths case-insensitively (macOS/APFS disks ignore capitals).
+  # For raw /__unresolved__/ variable markers, strip the prefix and still enforce prefix checks when
+  # the remainder starts with /, ~, $HOME, or $CR_HOME/$CHARTROOM_HOME, and enforce protected suffix/
+  # segment checks (rc files, .git/hooks|config|info, .ssh, agent-config, permits/, rulings.log,
+  # second-mate/) in every case. Every protection check compares paths case-insensitively.
   local bad_write
-  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$td" --arg uh "$uh" --arg path_env "${PATH:-}" '
+  bad_write="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" --arg path_env "${PATH:-}" '
     def lc: ascii_downcase;
     def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
     def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
+    def work_root: under_exact($wt) or under_exact($td) or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
     def path_dirs: ($path_env | split(":") | map(select(length > 1 and startswith("/")) | sub("/+$"; "")));
-    # .local stays protected except where the path is this card worktree or task dir
-    # (under_exact below). A guest-shaped path for another task is not exempt.
+    def is_typed_unres: test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/");
+    def norm_unres($uh; $home):
+      if startswith("/__unresolved__/") then
+        ltrimstr("/__unresolved__/")
+        | if $uh != "" and (. == "~" or startswith("~/")) then $uh + (.[1:])
+          elif $uh != "" and test("^\\$(\\{HOME\\}|HOME)(/|$)") then sub("^\\$(\\{HOME\\}|HOME)"; $uh)
+          elif $home != "" and test("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))(/|$)") then sub("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))"; $home)
+          else . end
+      else . end;
+    def unsafe_suffix:
+      test("(^|/)\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config|local)(/|$)"; "i")
+      or test("(^|/)\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)($|\\$)"; "i")
+      or test("(^|/)\\.git/(hooks|config|info)(/|$)"; "i");
+    def unsafe_cr_suffix:
+      test("(^|/)permits(/|$)|(^|/)rulings\\.log|(^|/)second-mate(/|$)|\\.answer\\.json"; "i")
+      or test("^\\$(\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)/tasks/"; "i");
     def unsafe_target($uh; $pds):
       . as $p
       | $p == "" or $p == "/" or ($uh != "" and ($p | lc) == ($uh | lc))
       or ($p | test("^/(etc|usr|bin|sbin|opt|System|Library|Applications)(/|$)"; "i"))
       or ($p | test("^/(var|Users|home|private|private/var)$"; "i"))
       or ($p | test("^/private/(?!tmp(/|$)|var/tmp(/|$)|var/folders(/|$))"; "i"))
-      or ($p | test("/\\.(ssh|aws|kube|gnupg|claude|codex|agents|gemini|grok|config)(/|$)"; "i"))
-      or ($p | test("/\\.local(/|$)"; "i"))
-      or ($p | test("/\\.(zshrc|zshenv|zprofile|zlogin|zlogout|zsh_aliases|bashrc|bash_aliases|bash_profile|bash_login|bash_logout|profile|shrc|kshrc|cshrc|tcshrc|inputrc|gitconfig|gitattributes|netrc|npmrc|pypirc|gemrc|curlrc|wgetrc|hgrc)$"; "i"))
-      or ($p | test("/\\.git/(hooks|config|info)(/|$)"; "i"))
+      or ($p | unsafe_suffix)
       or ($uh != "" and (($p | under_ci($uh + "/Library")) or ($p | under_ci($uh + "/bin")) or ($p | under_ci($uh + "/.local/bin"))))
       or ($pds | any(. as $d | $p | under_ci($d)));
     path_dirs as $pds
     | ((.wpaths // []) + (.tool_write_paths // [])) as $wp
     | ((.non_ro_paths // []) + $wp) as $nrp
     | ((.all_paths // []) + (.tool_all_paths // []) + $nrp) as $ap
-    | if ($ap | any(startswith("/__unresolved__/"))) then
-        "path or write target after an unresolved cd or variable requires the commander; escalate instead"
-      elif $home != "" and ($ap | any(under_ci($home) and ((under_exact($wt) or under_exact($td)) | not))) then
+    | if (.unresolved_cwd == true) then
+        "path or write target after an unresolved cd requires the commander; escalate instead"
+      elif ($ap | any((is_typed_unres | not) and (
+            if startswith("/__unresolved__/") then
+              (norm_unres($uh; $home)) as $r
+              | ($r | unsafe_cr_suffix)
+                or ($home != "" and ($r | startswith("/")) and ($r | under_ci($home)) and (($r | under_exact($wt)) or ($r | under_exact($td)) | not))
+            else
+              $home != "" and under_ci($home) and ((under_exact($wt) or under_exact($td)) | not)
+            end))) then
         "access inside chartroom home (\($home)) outside the task'\''s work roots requires the commander; escalate instead"
-      elif ($nrp | any(((under_exact($wt) or under_exact($td)) | not) and unsafe_target($uh; $pds))) then
+      elif ($nrp | any((is_typed_unres | not) and (
+            if startswith("/__unresolved__/") then
+              (norm_unres($uh; $home)) as $r
+              | ($r | unsafe_suffix) or ($r | unsafe_cr_suffix)
+                or (($r | startswith("/")) and (($r | work_root) | not) and ($r | unsafe_target($uh; $pds)))
+            else
+              (work_root | not) and unsafe_target($uh; $pds)
+            end))) then
         "write target in a protected system, shell/git config, PATH, agent-config, Library or secrets location requires the commander; escalate instead"
       else empty end' <<<"$v")"
   if [[ -n "$bad_write" ]]; then
     echo "$bad_write"; return 0
   fi
-  # Refuse any Bash card the policy could not read (inline code, git -c/GIT_*, shells/eval,
-  # substitutions/heredocs, or scripts/binaries outside the task's work roots).
+  # Keep hard fast-escalation for execution-altering overrides and outside-root scripts/execution;
+  # inspect EVERY matching unreadable reason so `$(...)`/heredocs never shadow git/env overrides,
+  # and fence executed scripts/binaries outside the task's own work roots (never /tmp or /var/folders).
   local unreadable
-  unreadable="$(jq -r '.unreadable // empty' <<<"$v")"
+  unreadable="$(jq -r --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" '
+    def lc: ascii_downcase;
+    def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
+    def task_root: under_exact($wt) or under_exact($td) or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
+    def hard_unreadable: IN(
+      "command overrides git config, alias or environment (GIT_*)",
+      "command overrides execution-altering environment variables",
+      "command uses an unreadable or variable-picked subcommand/verb",
+      "command pipes runtime input into a shell",
+      "command invokes a script or binary outside the task'\''s work roots",
+      "command runs outside the task'\''s work roots",
+      "command passes flags to a shell wrapper"
+    );
+    ((.unreadable_reasons // (if (.unreadable // "") != "" then [.unreadable] else [] end))
+     | map(select(hard_unreadable)) | first) as $ur
+    | ((.exec_paths // []) + (.script_paths // [])) as $xp
+    | if $ur != null then $ur
+      elif ($xp | any(task_root | not)) then "command invokes a script or binary outside the task'\''s work roots"
+      else empty end' <<<"$v")"
   if [[ -n "$unreadable" ]]; then
     echo "$unreadable; escalate instead"; return 0
   fi
@@ -1124,12 +1207,10 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   # only the cited ruling's own structured permit rules. Eligible when:
   #   1. chartroom's policy allows it as local work (local:*) or under the cited ruling's own
   #      structured permit rule; OR
-  #   2. the call is commander:unlisted or commander:elsewhere with no forbidden class anywhere on
-  #      the line AND every program in the Bash command is on the explicit known-safe allowlist
-  #      (read-only tools, plain shell/local file utilities, direct test runners, linters,
-  #      formatters, and type checkers — unknown = forbidden), or the tool is a safe file tool
-  #      (outside protected targets).
-  local tproj="${project%/}" rr qa va vrule vverdict non_eligible dis
+  #   2. the call is commander:unlisted or commander:elsewhere with no forbidden class, no cloud/
+  #      cluster/infra CLI, no unknown program/tool, and no explicit write target outside the
+  #      task's work roots.
+  local tproj="${project%/}" rr qa va vrule vverdict non_eligible out_root dis_bad
   tproj="${tproj##*/}"
   # (With no ruling named, the service's own check before a judgment run: any live ruling's rule.)
   rr="$(permit_ruling_rules_json 2>/dev/null | jq -c --arg r "$ruling" '[.[]? | select($r == "" or .ruling == $r)]' 2>/dev/null)" || rr='[]'
@@ -1148,10 +1229,63 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "commander:$non_eligible requires the commander; escalate instead"; return 0
   fi
   if [[ ( "$vverdict" == allow && "$vrule" == local:* ) || ( "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ) ]]; then
+    # Explicit write targets outside {worktree, task_dir, scratchpad, /tmp} fast-escalate
+    # (plain non-heredoc safe-allowlist writes to /var/tmp stay eligible under standing rulings).
+    # For non-allowlisted Bash tools (sed, awk, make, pnpm, etc.), any explicit path outside those
+    # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
+    # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
+    # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
+    out_root="$(jq -r --arg home "${CR_HOME:-}" --arg wt "$wt" --arg td "$td" --arg scratch "$scratch" --arg uh "$uh" '
+      def lc: ascii_downcase;
+      def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
+      def under_ci($r): $r != "" and ((lc) as $p | ($r | lc) as $rl | $p == $rl or ($p | startswith($rl + "/")));
+      def task_root:
+        under_exact($wt) or under_exact($td)
+        or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
+      def work_or_tmp:
+        task_root
+        or ((under_exact("/tmp") or under_exact("/private/tmp")) and (($uh != "" and under_ci($uh)) | not))
+        or IN("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd") or startswith("/dev/fd/");
+      def var_tmp: under_exact("/var/tmp") or under_exact("/private/var/tmp");
+      def allowed_unresolved:
+        startswith("/__unresolved__/")
+        and (test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$")
+             or ((test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/") | not)
+                 and (ltrimstr("/__unresolved__/") as $r
+                      | if ($r | startswith("/") or . == "~" or startswith("~/") or test("^\\$(\\{HOME\\}|HOME|(\\{?(CR_HOME|CHARTROOM_HOME)\\}?))(/|$)")) then
+                          ($r
+                           | if $uh != "" and (. == "~" or startswith("~/")) then $uh + (.[1:])
+                             elif $uh != "" and test("^\\$(\\{HOME\\}|HOME)(/|$)") then sub("^\\$(\\{HOME\\}|HOME)"; $uh)
+                             elif $home != "" and test("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))(/|$)") then sub("^\\$(\\{(CR_HOME|CHARTROOM_HOME)\\}|(CR_HOME|CHARTROOM_HOME))"; $home)
+                             else . end)
+                          | work_or_tmp
+                        else true end)));
+      ((.wpaths // []) + (.tool_write_paths // [])) as $wp
+      | ((.non_ro_paths // []) + $wp) as $nrp
+      | ((.all_paths // []) + $nrp) as $ap
+      | ((.sm_disallowed // []) | length > 0) as $has_dis
+      | (.sm_has_heredoc == true) as $has_heredoc
+      | if ($wp | any((allowed_unresolved | not) and (work_or_tmp | not) and ($has_dis or $has_heredoc or (var_tmp | not)))) then
+          "write target outside the task'\''s work roots requires the commander; escalate instead"
+        elif $has_dis and ($ap | any((allowed_unresolved | not) and (work_or_tmp | not))) then
+          "command targets paths outside the task'\''s work roots and requires the commander; escalate instead"
+        else empty end' <<<"$v")"
+    if [[ -n "$out_root" ]]; then
+      echo "$out_root"; return 0
+    fi
     if [[ "$tool" == Bash ]]; then
-      dis="$(jq -r '[.sm_disallowed[]?] | join(", ")' <<<"$v")"
-      if [[ -n "$dis" ]]; then
-        echo "program not on second-mate safe allowlist ($dis) requires the commander; escalate instead"; return 0
+      dis_bad="$(jq -r --argjson lnc "$local_nc_ok" '
+        ([.unknown[]? | select(($lnc == 1 and . == "nc") | not)] | join(", ")) as $unk
+        | ((.sm_infra // []) | join(", ")) as $inf
+        | if $unk != "" then "unknown program not on second-mate safe allowlist (\($unk)) requires the commander; escalate instead"
+          elif $inf != "" then "cloud/cluster/infra CLI (\($inf)) requires the commander; escalate instead"
+          elif (.sm_destructive_git == true) then
+            "destructive git reset/clean/ref/stash command requires the commander; escalate instead"
+          elif (.sm_tar_exec == true) then
+            "tar command-execution flag requires the commander; escalate instead"
+          else empty end' <<<"$v")"
+      if [[ -n "$dis_bad" ]]; then
+        echo "$dis_bad"; return 0
       fi
       return 1
     fi

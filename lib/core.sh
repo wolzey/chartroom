@@ -279,6 +279,13 @@ load_config() {
   done
   [[ -n "$_sma_norm" ]] || die "CHARTROOM_SECOND_MATE_AGENTS must list at least one agent (claude, codex, agy, grok)"
   CR_SECOND_MATE_AGENTS="$_sma_norm"
+  # Where second-mate permission escalations go: desk (write p-xxxx.escalated.json with
+  # direct_desk=true and emit zero main-session wakes; default when CHARTROOM_SECOND_MATE=on)
+  # or xo (emit es-xxxx to the XO's stream and keep the app's push hold).
+  local permit_esc_def="xo"
+  [[ "$CR_SECOND_MATE" == on ]] && permit_esc_def="desk"
+  cfg_set CR_PERMIT_ESCALATE_DIRECT PERMIT_ESCALATE_DIRECT '' "$permit_esc_def"
+  [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || die "CHARTROOM_PERMIT_ESCALATE_DIRECT must be desk or xo (got $CR_PERMIT_ESCALATE_DIRECT)"
   cfg_set CR_SECOND_MATE_MODEL SECOND_MATE_MODEL '' opus
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
   cfg_set CR_SECOND_MATE_PERMIT_MODEL SECOND_MATE_PERMIT_MODEL '' ''

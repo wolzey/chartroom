@@ -6,6 +6,13 @@ are stable from 0.1.0.
 
 ## [Unreleased]
 
+### Changed
+- **Direct-to-desk permission escalation and second-mate local judgment:**
+  - Added `CHARTROOM_PERMIT_ESCALATE_DIRECT` (`desk|xo`, defaulting to `desk` when `CHARTROOM_SECOND_MATE=on`, else `xo`). In `desk` mode, `chartroom permit escalate --by second-mate` writes `p-xxxx.escalated.json` with `direct_desk: true` and skips emitting `[second-mate es-xxxx] ... (permit)` wakes to the main session while keeping `guard:self-answer` tampering as a `--breaking` alert to both the desk and the main session, and keeping open cards passively visible in `chartroom status` and `chartroom permit ls`.
+  - Updated `lib/route.jq`, `lib/app/snapshot.jq`, `lib/lanes.jq`, `lib/app/server.py`, and `app/src/needs.js` so permission cards with `escalated.direct_desk == true` surface immediately on the App Desk (`Needs me`) and trigger Web Push without the 120 s hold (while legacy second-mate escalation records without `direct_desk` still keep the hold).
+  - Updated `permit_card()` and `permit_second_mate_forbidden()` to pass the card's actual `scratchpad_dir` into policy evaluation and allow routine task-confined `commander:elsewhere` / `commander:unlisted` local commands (such as `sed -i`, `awk`, `git commit`/`rebase`, `pnpm`, `grep`, `cat <<EOF`, `python3` in the worktree/scratchpad, and loopback `nc -z localhost`) to reach second-mate judgment instead of fast-escalating, while keeping hard fast-escalation for `guard:*`, `commander:secrets`, `commander:money`, `commander:controls`, `commander:production`, `commander:flags`, `commander:outward`, cloud/cluster/infra CLIs, non-local network clients, unknown programs/tools, precommand wrappers, explicit write targets outside the task's work roots, protected write locations, and access inside `$CR_HOME` outside the task's own work roots.
+  - Updated `templates/second-mate-prompt.md` and `docs/second-mate.md` with clear guidance for judging routine local commands and direct-to-desk escalation routing.
+
 ### Fixed
 - A guest task on an enrolled node keeps its own folder. The card records the worker's worktree, task dir, scratch, and home. The second mate uses that pair only when the task dir is `*/.local/state/chartroom/node/guests/<home>/tasks/<id>` and the worktree is `worktrees/<project>/<id>` or `<project>/.worktrees/chartroom_<id>`. A card for one task does not cover another task's folder. Bare `~/.local` and `~/.local/bin` stay protected, and a ruling root of that guest folder is accepted. A path with another `/.local/` before `state/chartroom/node/guests` is not that folder.
 - `chartroom steer` with `--allow-merge` is a `guard:self-answer` deny, including a detached call that clears the worker mark. A plain steer with a message is not.

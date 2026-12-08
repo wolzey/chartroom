@@ -128,7 +128,7 @@ now as $now
       artifacts: [$artifacts[]
         | select(.owner_type == "task" and .owner == $t.id and (route_artifact($open_asks)).route == "fold")
         | {ref, owner_type, owner, slug, title, kind, updated, path: (.path // null)}],
-      escalated: (if ($p | permit_xo_handover) then {at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} else null end),
+      escalated: (if ($p | permit_xo_handover) then ({at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} + (if $p.escalated.direct_desk == true then {direct_desk: true} else {} end)) else null end),
       route: "desk"}] as $desk_permits
 | ([$desk_permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $replace
 | map(
