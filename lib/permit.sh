@@ -906,10 +906,13 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ -n "$META_PATH" && -f "$META_PATH" ]]; then
     { IFS= read -r wt; IFS= read -r branch; IFS= read -r base; IFS= read -r project; IFS= read -r kind; IFS= read -r review_of; IFS= read -r scratch; } < <(jq -r '(.worktree // ""), (.branch // ""), (.base // ""), (.project // ""), (.kind // ""), (.review_of // ""), (.scratchpad_dir // .scratch // "")' "$META_PATH" 2>/dev/null) || true
   fi
-  local card_scratch=""
+  local card_scratch="" cmd_len=0
   card_scratch="$(jq -r '.scratchpad_dir // .scratch // ""' <<<"$card" 2>/dev/null || true)"
   [[ -n "$card_scratch" ]] && scratch="$card_scratch"
-  { IFS= read -r tool; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
+  { IFS= read -r tool; IFS= read -r cmd_len; IFS= read -r cmd; } < <(jq -r '(.tool // ""), ((.input.command | strings | length) // 0), ((.input.command | strings) // "" | gsub("\n"; " ") | .[0:4000])' <<<"$card") || { echo "unreadable card payload"; return 0; }
+  if [[ "$tool" == Bash ]] && (( cmd_len > 4000 )); then
+    echo "command exceeds 4000 characters and requires the commander; escalate instead"; return 0
+  fi
   if [[ "$tool" == Bash && -n "$wt" && -d "$wt" && "$cmd" =~ (^|[^A-Za-z0-9_-])(git|gh)[[:space:]] ]]; then
     cur="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
     [[ -z "$branch" || "$branch" != *"$id" ]] || bprefix="${branch%"$id"}"
@@ -937,18 +940,10 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
   if [[ "$(jq -r '.verdict' <<<"$v")" == deny ]]; then
     echo "guard rule ($(jq -r '.rule' <<<"$v")) cannot be answered by second-mate"; return 0
   fi
-  # Loopback zero-I/O port probe (`nc -z localhost <port>`) passes to second-mate judgment; any
-  # non-loopback, interactive, listen, or exec `nc` stays hard-fenced as a network client.
-  if [[ "$tool" == Bash ]] && jq -e --arg cmd "$cmd" '
-    (.sm_net_clients // []) == ["nc"]
-    and ($cmd | test("(^|[;&|(\\s])nc(\\s|$)"))
-    and ($cmd | test("(^|[;&|(\\s])nc[^;&|\\n)]*\\s-[A-Za-z0-9]*[ecl]") | not)
-    and ([$cmd | scan("(?:^|[;&|(\\s])nc\\s[^;&|\\n)]*")] as $ncs
-         | ($ncs | length) > 0
-         and ($ncs | all(
-               test("\\s-[A-Za-z0-9]*z")
-               and test("^[\\s;&|(]*nc(\\s+-[A-Za-z0-9]+(\\s+[0-9]+)?)*\\s+(localhost|127\\.0\\.0\\.1|::1)(\\s+([0-9-]+|\"?\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\"?))?(\\s*[0-9]*[<>][^;&|\\n)]*)?\\s*$")
-             )))' <<<"$v" >/dev/null 2>&1; then
+  # Loopback zero-I/O port probe (`nc -z localhost <port>`) passes to second-mate judgment ONLY when
+  # every parsed `nc` segment in lib/permit.jq is a safe loopback `-z` probe with no `-e`/`-c`/`-l`
+  # or stdin redirect, and no segment on the line is unreadable.
+  if [[ "$tool" == Bash ]] && jq -e '(.sm_net_clients // []) == ["nc"] and (.sm_local_nc_ok == true)' <<<"$v" >/dev/null 2>&1; then
     local_nc_ok=1
   fi
   # Any match of secrets, money, controls, sudo, remote machine (except loopback nc -z), git
@@ -1022,7 +1017,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     def hard_unreadable: IN(
       "command overrides git config, alias or environment (GIT_*)",
       "command overrides execution-altering environment variables",
-      "command uses a variable or substitution to pick a git/gh/package-manager subcommand",
+      "command uses an unreadable or variable-picked subcommand/verb",
       "command invokes a script or binary outside the task'\''s work roots",
       "command runs outside the task'\''s work roots",
       "command passes flags to a shell wrapper"
@@ -1083,7 +1078,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
     # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
     # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
-    out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" --arg cmd "$cmd" '
+    out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
       def allowed_unresolved:
@@ -1100,7 +1095,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       | ((.non_ro_paths // []) + $wp) as $nrp
       | ((.all_paths // []) + $nrp) as $ap
       | ((.sm_disallowed // []) | length > 0) as $has_dis
-      | ($cmd | test("<<")) as $has_heredoc
+      | (.sm_has_heredoc == true) as $has_heredoc
       | if ($wp | any((allowed_unresolved | not) and (work_or_tmp | not) and ($has_dis or $has_heredoc or (var_tmp | not)))) then
           "write target outside the task'\''s work roots requires the commander; escalate instead"
         elif $has_dis and ($ap | any((allowed_unresolved | not) and (work_or_tmp | not))) then
@@ -1110,14 +1105,14 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       echo "$out_root"; return 0
     fi
     if [[ "$tool" == Bash ]]; then
-      dis_bad="$(jq -r --arg cmd "$cmd" --argjson lnc "$local_nc_ok" '
+      dis_bad="$(jq -r --argjson lnc "$local_nc_ok" '
         ([.unknown[]? | select(($lnc == 1 and . == "nc") | not)] | join(", ")) as $unk
         | ((.sm_infra // []) | join(", ")) as $inf
         | if $unk != "" then "unknown program not on second-mate safe allowlist (\($unk)) requires the commander; escalate instead"
           elif $inf != "" then "cloud/cluster/infra CLI (\($inf)) requires the commander; escalate instead"
-          elif ($cmd | test("(^|[;&|\\s])git(\\s+-\\S+(\\s+\\S+)?)*\\s+(reset\\s+[^;&|\\n]*--hard|clean\\s+[^;&|\\n]*(-[A-Za-z]*f|--force)|checkout\\s+[^;&|\\n]*--\\s+\\.($|[;&|\\s])|branch\\s+[^;&|\\n]*(-[dDmMf]|--(delete|move|force))|tag\\s+[^;&|\\n]*(-[df]|--(delete|force))|stash\\s+(drop|pop|clear)\\b|worktree\\s+(remove|prune|move)\\b|(update-ref|reflog|gc|prune|replace|notes)\\b)")) then
+          elif (.sm_destructive_git == true) then
             "destructive git reset/clean/ref/stash command requires the commander; escalate instead"
-          elif ($cmd | test("(^|[;&|\\s])tar\\s[^;&|\\n]*(--to-command|--checkpoint-action|--use-compress-program|--rsh-command)")) then
+          elif (.sm_tar_exec == true) then
             "tar command-execution flag requires the commander; escalate instead"
           else empty end' <<<"$v")"
       if [[ -n "$dis_bad" ]]; then

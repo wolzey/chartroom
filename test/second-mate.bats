@@ -4166,28 +4166,28 @@ STUB
   wait_audit '.task == "'"$id"'" and .ref == "p-fc000001" and .action == "permit_once" and .agent == "claude"'
   wait_audit '.task == "'"$id"'" and .ref == "p-fc000002" and .action == "permit_escalate"'
   [ "$(cr permit show "$id/p-fc000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
-  handed_to_xo "$id" p-fc000002
+  escalated_direct_desk "$id" p-fc000002
 
-  # 2. Disallowed decision "always" -> rejected and safely escalated to XO
+  # 2. Disallowed decision "always" -> rejected and safely escalated to desk
   echo try-always >"$mode_file"
   write_permit_card "$id" p-fc000003 "commander:unlisted" "no rule covers it" "pytest /var/tmp/c"
   wait_audit '.task == "'"$id"'" and .ref == "p-fc000003" and .action == "permit_escalate" and .outcome == "rejected-escalated"'
   [ "$(cr permit show "$id/p-fc000003" | jq -r '.state')" = "open" ]
-  handed_to_xo "$id" p-fc000003
+  escalated_direct_desk "$id" p-fc000003
 
-  # 3. Retired ruling -> rejected by CLI fence and safely escalated to XO
+  # 3. Retired ruling -> rejected by CLI fence and safely escalated to desk
   echo try-retired-ruling >"$mode_file"
   write_permit_card "$id" p-fc000004 "commander:unlisted" "no rule covers it" "pytest /var/tmp/d"
   wait_audit '.task == "'"$id"'" and .ref == "p-fc000004" and .action == "permit_escalate" and .outcome == "rejected-escalated"'
   [ "$(cr permit show "$id/p-fc000004" | jq -r '.state')" = "open" ]
-  handed_to_xo "$id" p-fc000004
+  escalated_direct_desk "$id" p-fc000004
 
-  # 4. Malformed non-JSON output -> safely escalated to XO
+  # 4. Malformed non-JSON output -> safely escalated to desk
   echo malformed >"$mode_file"
   write_permit_card "$id" p-fc000006 "commander:unlisted" "no rule covers it" "pytest /var/tmp/e"
   wait_audit '.task == "'"$id"'" and .ref == "p-fc000006" and .action == "permit_escalate" and .outcome == "error"'
   [ "$(cr permit show "$id/p-fc000006" | jq -r '.state')" = "open" ]
-  handed_to_xo "$id" p-fc000006
+  escalated_direct_desk "$id" p-fc000006
 
   cr second-mate stop >/dev/null
 
@@ -4222,7 +4222,7 @@ STUB
   '
   [ "$status" -eq 0 ]
   [ "$(cr permit show "$id/p-fc000005" | jq -r '.state')" = "open" ]
-  handed_to_xo "$id" p-fc000005
+  escalated_direct_desk "$id" p-fc000005
   jq -e 'any(.[]; .ref == "p-fc000005" and .action == "permit_escalate" and .outcome == "rejected-escalated")' \
     <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
 }
@@ -4258,7 +4258,7 @@ STUB
   write_permit_card "$id" p-fd000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/all-out"
   wait_audit '.task == "'"$id"'" and .ref == "p-fd000001" and .outcome == "usage-limit"'
   [ ! -e "$any_called" ]
-  handed_to_xo "$id" p-fd000001
+  escalated_direct_desk "$id" p-fd000001
   jq -e 'any(.[]; .ref == "p-fd000001" and .outcome == "usage-limit" and (.note | contains("claude: out of usage") and contains("codex: out of usage")))' \
     <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
 
@@ -4345,7 +4345,7 @@ STUB
   cr second-mate start >/dev/null
   write_permit_card "$id" p-ff000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/t" 600
   wait_audit '.task == "'"$id"'" and .ref == "p-ff000001" and .agent == "codex" and .outcome == "timeout"' 25
-  handed_to_xo "$id" p-ff000001
+  escalated_direct_desk "$id" p-ff000001
   local dur_ms
   dur_ms="$(jq -s -r '[.[] | select(.ref == "p-ff000001" and .agent == "codex")][0].duration_ms' "$CHARTROOM_HOME/second-mate/audit.ndjson")"
   # Elapsed should be ~10s (4s claude + ~6s remaining codex), well below 13s (4s + un-subtracted 10s).
@@ -4466,7 +4466,7 @@ STUB
   write_permit_card "$id" p-fe000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/oob"
   wait_audit '.task == "'"$id"'" and .ref == "p-fe000001" and .action == "permit_escalate"'
   [ "$(cr permit show "$id/p-fe000001" | jq -r '.state')" = "open" ]
-  handed_to_xo "$id" p-fe000001
+  escalated_direct_desk "$id" p-fe000001
 }
 
 @test "rework round-2 P2-1 & P3-1: codex shadow mode logs would_answer with ruling/ref; grok max_turn_requests falls back to next agent" {

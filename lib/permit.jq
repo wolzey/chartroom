@@ -3111,6 +3111,46 @@ def sm_safe_seg:
   elif (.head | IN(sm_safe_ro_util_heads[])) then true
   elif (.head | IN(sm_safe_dev_heads[])) then (publish_kind == null)
   else false end;
+# Per-segment checks for second-mate's mechanical fence (evaluated on full parsed segments, never raw regexes).
+def seg_local_nc_ok:
+  .head == "nc"
+  and ((.ins // []) | length == 0)
+  and (reduce (.args // [])[] as $w ({ok: true, z: false, skip_num: false, pos: []};
+    if (.ok | not) then .
+    elif .skip_num then
+      if ($w | test("^[0-9]+$")) then .skip_num = false else .ok = false end
+    elif ($w | test("^-[znv46u]+$")) then
+      if ($w | contains("z")) then .z = true else . end
+    elif ($w | IN("-w", "-G", "-i")) then .skip_num = true
+    elif ($w | startswith("-")) then .ok = false
+    else .pos += [$w] end)
+    | .ok and .z and (.skip_num | not)
+      and ((.pos | length) == 1 or (.pos | length) == 2)
+      and (.pos[0] | IN("localhost", "127.0.0.1", "::1"))
+      and ((.pos | length) == 1 or (.pos[1] | test("^([0-9]+(-[0-9]+)?|\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)$"))));
+def seg_destructive_git:
+  .head == "git" and (git_sub as $g | $g.sargs as $sa
+    | ($g.sub == "reset" and ($sa | any(. == "--hard")))
+      or ($g.sub == "clean" and ($sa | any(test("^-[A-Za-z]*f|^--force$"))))
+      or ($g.sub == "checkout" and (($sa | index("--")) as $dd | $dd != null and ($sa[($dd + 1):] | any(. == "." or . == "./"))))
+      or ($g.sub == "branch" and ($sa | any(test("^-[A-Za-z]*[dDmMf]|^--(delete|move|force)$"))))
+      or ($g.sub == "tag" and ($sa | any(test("^-[A-Za-z]*[df]|^--(delete|force)$"))))
+      or ($g.sub == "stash" and (($sa | map(select(startswith("-") | not)) | first // "") | IN("drop", "pop", "clear")))
+      or ($g.sub == "worktree" and (($sa | map(select(startswith("-") | not)) | first // "") | IN("remove", "prune", "move")))
+      or ($g.sub | IN("update-ref", "reflog", "gc", "prune", "replace", "notes")));
+# Any segment whose verb/subcommand could hide a publish/push/merge (unread publish_kind, unread
+# segment other than a git command with a known non-outward verb like `git rebase "$B"`, or a
+# variable-picked verb on just/task/jj/gt).
+def seg_unreadable_verb:
+  ((publish_kind // publish_kind_extra) == "__unread__")
+  or (.unread == true
+      and ((.head == "git"
+            and ((git_sub.sub) as $gs
+                 | $gs != "" and ($gs | test("[$`*?\\[]") | not)
+                   and ($gs | IN("push", "remote", "lfs", "send-email", "request-pull", "config") | not)))
+           | not))
+  or ((.head | IN("just", "task", "jj", "gt"))
+      and (([.args[] | select(startswith("-") | not)][0] // "") | test("[$`]")));
 def second_mate_unreadable_reasons($cmd; $segs; $tw; $R):
   work_roots($R) as $wr
   | [
@@ -3143,18 +3183,8 @@ def second_mate_unreadable_reasons($cmd; $segs; $tw; $R):
                         or (.head == "for" and ((.args[0] // "") | test(exec_env_var) or contains("$")))
                         or (.head == "set" and (.args | any(test("^-[^-]*[ak]") or . == "allexport" or . == "keyword"))))) then
          "command overrides execution-altering environment variables" else empty end),
-      (if ($segs | any(. as $s
-            | if $s.head == "git" then (($s | git_sub).sub | test("[$`]"))
-              elif $s.head == "gh" then
-                ($s | gh_words) as $gw
-                | (($gw[0] // "") | test("[$`]"))
-                  or ((($gw[0] // "") | test("^(pr|issue|release|repo|workflow|run|secret|variable|gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache|auth|extension|alias|config)$"))
-                      and (($gw[1] // "") | test("[$`]")))
-              elif ($s.head | IN("npm", "pnpm", "yarn", "bun")) then
-                ([$s.args[] | select(startswith("-") | not)]) as $pos
-                | (($pos[0] // "") | test("[$`]")) or (($pos[0] // "") == "run" and (($pos[1] // "") | test("[$`]")))
-              else false end)) then
-         "command uses a variable or substitution to pick a git/gh/package-manager subcommand" else empty end),
+      (if ($segs | any(seg_unreadable_verb)) then
+         "command uses an unreadable or variable-picked subcommand/verb" else empty end),
       (if ($tw.exec_paths | any(under_any($wr) | not)) then
          "command invokes a script or binary outside the task's work roots" else empty end),
       (if ($tw.outside_exec == true) then
@@ -3525,7 +3555,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, exec_paths: $tw.exec_paths, script_paths: $tw.script_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), unreadable_reasons: (if $tool == "Bash" then second_mate_unreadable_reasons($cmd; $segs; $tw; $R) else [] end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_infra: (if $tool == "Bash" then ([$segs[] | .head | select(IN(infra_heads[]) and (IN("jj", "gt", "just") | not))] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, exec_paths: $tw.exec_paths, script_paths: $tw.script_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), unreadable_reasons: (if $tool == "Bash" then second_mate_unreadable_reasons($cmd; $segs; $tw; $R) else [] end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_local_nc_ok: (if $tool == "Bash" then ([$segs[] | select(.head == "nc")] as $ncs | ($ncs | length) > 0 and ($segs | any(.unread == true) | not) and ($ncs | all(seg_local_nc_ok))) else false end), sm_destructive_git: (if $tool == "Bash" then ($segs | any(seg_destructive_git)) else false end), sm_tar_exec: (if $tool == "Bash" then ($segs | any(.head == "tar" and (.args | any(test("^(--to-command|--checkpoint-action|--use-compress-program|--rsh-command|-I)(=|$)"))))) else false end), sm_has_heredoc: (if $tool == "Bash" then ($cmd | test("<<")) else false end), sm_unreadable_verb_heads: (if $tool == "Bash" then ([$segs[] | select(seg_unreadable_verb) | (if .head != "" then .head else "unknown" end)] | unique) else [] end), sm_infra: (if $tool == "Bash" then ([$segs[] | .head | select(IN(infra_heads[]) and (IN("jj", "gt", "just") | not))] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads + sm_safe_ro_util_heads + sm_safe_dev_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The guards a Bash line meets by its text alone, for a line the policy failed to read: its
