@@ -1900,8 +1900,12 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
         printf 'Emit one action per open permission card listed above. Only "once" or "deny" (never "always"), and only use "permit_answer" when a live standing ruling clearly covers the call; otherwise use "permit_escalate".\n'
         printf 'Schema: {"actions":[{"kind":"permit_answer","card":"p-xxxx","decision":"once|deny","ruling":"r-xxxx","note":"short reason"},{"kind":"permit_escalate","card":"p-xxxx","note":"short context and recommendation"}]}\n'
       else
-        printf 'Emit the action(s) for the second-mate daemon to execute through the mechanical fence:\n'
-        printf 'Schema: {"actions":[{"kind":"note","task":"%s","text":"short note"},{"kind":"steer","task":"%s","message":"concrete instruction"},{"kind":"stop","task":"%s"},{"kind":"escalate","task":"%s","reason":"decision|verified-done|blocked|review|stuck|permit","ref":null,"recommended":null,"summary":"one-line summary"}]}\n' "$id" "$id" "$id" "$id"
+        printf 'Emit the action(s) for the second-mate daemon to execute through the mechanical fence — pick ONE primary action (steer, stop, or escalate) plus an optional note (never combine stop with steer, or emit all kinds together):\n'
+        printf 'Schema: {"actions":[ ... ]} where each item is one of:\n'
+        printf '  {"kind":"steer","task":"%s","message":"concrete instruction"}\n' "$id"
+        printf '  {"kind":"stop","task":"%s"}\n' "$id"
+        printf '  {"kind":"escalate","task":"%s","reason":"decision|verified-done|blocked|review|stuck|permit","ref":null,"recommended":null,"summary":"one-line summary"}\n' "$id"
+        printf '  {"kind":"note","task":"%s","text":"short note"}\n' "$id"
       fi
     fi
   } >"$out"
@@ -2583,10 +2587,38 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
         printf '%s second-mate: %s hit runtime usage/rate limit on task=%s kind=%s (%s); trying next agent\n' \
           "$(now)" "$cand" "$id" "$kind" "${hit_msg:0:140}" >&2
         if [[ -s "$act_file" ]] && jq -s -e 'any(.[]; .action != "note")' "$act_file" >/dev/null 2>&1; then
-          used_agent="$cand"; used_model="$cand_model"; response_mode="$cand_rmode"; ran_any=1
+          # If a JSON-mode runner (e.g. grok) stopped with stopReason=max_turn_requests and produced no
+      # parseable structured JSON, treat it as no valid answer and move on to the next healthy agent.
+      if [[ "$cand_rmode" == json && -s "$stdout_file" ]] &&
+         jq -e 'type == "object" and (.stopReason // "") == "max_turn_requests"' "$stdout_file" >/dev/null 2>&1; then
+        local mtr_raw=""
+        mtr_raw="$(second_mate_extract_assistant_text "$cand" "$stdout_file" 2>/dev/null || true)"
+        if ! second_mate_extract_json_obj "$mtr_raw" 0 >/dev/null 2>&1; then
+          skip_reasons+="${skip_reasons:+, }$cand: stopped with max_turn_requests (no JSON)"
+          printf '%s second-mate: %s stopped with max_turn_requests (no JSON) on task=%s kind=%s; trying next agent\n' \
+            "$(now)" "$cand" "$id" "$kind" >&2
+          continue
+        fi
+      fi
+
+      used_agent="$cand"; used_model="$cand_model"; response_mode="$cand_rmode"; ran_any=1
           break
         fi
         continue
+      fi
+
+      # If a JSON-mode runner (e.g. grok) stopped with stopReason=max_turn_requests and produced no
+      # parseable structured JSON, treat it as no valid answer and move on to the next healthy agent.
+      if [[ "$cand_rmode" == json && -s "$stdout_file" ]] &&
+         jq -e 'type == "object" and (.stopReason // "") == "max_turn_requests"' "$stdout_file" >/dev/null 2>&1; then
+        local mtr_raw=""
+        mtr_raw="$(second_mate_extract_assistant_text "$cand" "$stdout_file" 2>/dev/null || true)"
+        if ! second_mate_extract_json_obj "$mtr_raw" 0 >/dev/null 2>&1; then
+          skip_reasons+="${skip_reasons:+, }$cand: stopped with max_turn_requests (no JSON)"
+          printf '%s second-mate: %s stopped with max_turn_requests (no JSON) on task=%s kind=%s; trying next agent\n' \
+            "$(now)" "$cand" "$id" "$kind" >&2
+          continue
+        fi
       fi
 
       used_agent="$cand"
@@ -2632,10 +2664,10 @@ second_mate_run_judgment() { # <id> <snap-off> <kind> <wfile> <pids-csv> <wtext>
     # Shadow mode: parse proposed decision from stdout JSON (or structured actions); zero mutations.
     local shadow_obj="" raw_txt="" parsed_obj=""
     if [[ -s "$stdout_file" ]]; then
-      shadow_obj="$(jq -c '
-        if type == "object" and (.action | type) == "string" then .
-        elif type == "object" and (.result | type) == "string" then
-          (.result | match("\\{[^{}]*\"action\"[^{}]*\\}")?.string | fromjson? // null)
+      shadow_obj="$(jq -s -c '
+        if length == 1 and (.[0] | type) == "object" and (.[0].action | type) == "string" then .[0]
+        elif length == 1 and (.[0] | type) == "object" and (.[0].result | type) == "string" then
+          (.[0].result | match("\\{[^{}]*\"action\"[^{}]*\\}")?.string | fromjson? // null)
         else null end' "$stdout_file" 2>/dev/null || true)"
       if [[ -z "$shadow_obj" || "$shadow_obj" == null ]]; then
         raw_txt="$(second_mate_extract_assistant_text "$used_agent" "$stdout_file" 2>/dev/null || true)"

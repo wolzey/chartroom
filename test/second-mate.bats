@@ -4456,3 +4456,68 @@ STUB
   [ "$(cr permit show "$id/p-fe000001" | jq -r '.state')" = "open" ]
   handed_to_xo "$id" p-fe000001
 }
+
+@test "rework round-2 P2-1 & P3-1: codex shadow mode logs would_answer with ruling/ref; grok max_turn_requests falls back to next agent" {
+  local rid id fake_bin="$BATS_TEST_TMPDIR/fake-r2"
+  mkdir -p "$fake_bin"
+  rid="$(cr rule add --topic r2-ok "Allow pytest checks outside worktree")"
+
+  # Stub codex: emits real-shaped multi-line JSONL (thread.started, turn.started, item.completed, turn.completed)
+  cat >"$fake_bin/codex" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == login && "\${2:-}" == status ]]; then exit 0; fi
+prompt="\$(cat)"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+printf '{"type":"thread.started","thread_id":"t-r2"}\n'
+printf '{"type":"turn.started"}\n'
+if grep -q '^MODE: shadow' <<<"\$prompt"; then
+  jq -cn --arg c "\$card" --arg r "$rid" '{
+    type: "item.completed",
+    item: {id: "i-1", type: "agent_message", text: ({action: "would_answer", ruling: \$r, ref: \$c, note: "codex shadow proposal"} | tojson)}
+  }'
+else
+  jq -cn --arg c "\$card" --arg r "$rid" '{
+    type: "item.completed",
+    item: {id: "i-1", type: "agent_message", text: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "codex fallback after grok max_turn_requests"}]} | tojson)}
+  }'
+fi
+printf '{"type":"turn.completed","usage":{"input_tokens":320,"cached_input_tokens":80,"output_tokens":25}}\n'
+STUB
+
+  # Stub grok: stops with stopReason=max_turn_requests, exit 1, no JSON (matches live grok 1.0.92)
+  cat >"$fake_bin/grok" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == models ]]; then echo "grok-4"; exit 0; fi
+echo '{"text":"I will read that file first.","stopReason":"max_turn_requests","num_turns":1}'
+echo "Error: max turns reached" >&2
+exit 1
+STUB
+  chmod +x "$fake_bin/codex" "$fake_bin/grok"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+
+  # 1. P2-1: Shadow mode with codex JSONL MUST record would_answer with the right ruling & ref (not would_noop!)
+  export CHARTROOM_SECOND_MATE=shadow
+  export CHARTROOM_SECOND_MATE_AGENTS="codex"
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  write_permit_card "$id" p-aa000011 "commander:unlisted" "no rule covers it" "pytest /var/tmp/shadow-codex"
+  wait_audit '.task == "'"$id"'" and .mode == "shadow" and .agent == "codex" and .action == "would_answer" and .ruling == "'"$rid"'" and .ref == "p-aa000011"'
+  # Shadow mode must never mutate the card
+  [ "$(cr permit show "$id/p-aa000011" | jq -r '.state')" = "open" ]
+  cr second-mate stop >/dev/null
+
+  # 2. P3-1: Live mode with grok,codex — grok stops on max_turn_requests (no JSON), daemon falls back to codex
+  #    and does NOT mark grok out of usage.
+  local id2; id2="$(make_dispatched_task)"
+  export CHARTROOM_SECOND_MATE=on
+  export CHARTROOM_SECOND_MATE_AGENTS="grok,codex"
+  cr second-mate start >/dev/null
+  write_permit_card "$id2" p-aa000012 "commander:unlisted" "no rule covers it" "pytest /var/tmp/grok-fallback"
+  wait_audit '.task == "'"$id2"'" and .ref == "p-aa000012" and .agent == "codex" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cr permit show "$id2/p-aa000012" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+  # Grok must NOT have been locked out as out of usage
+  ! jq -e '.hit_limit != null' "$CHARTROOM_HOME/usage/"*--grok.json 2>/dev/null
+}
