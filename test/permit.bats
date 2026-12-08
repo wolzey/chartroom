@@ -5560,10 +5560,63 @@ EOF
     [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
     [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
   done
+  # An unresolved git subcommand, or an alias, cards on both events while sandboxed.
+  # A resolved subcommand stays allowed. Unsandboxed verdicts stay as they were.
+  for c in \
+    'V=push; git "$V" https://github.com/o/r HEAD:main' \
+    'git -c alias.p=push p https://github.com/o/r HEAD:main' \
+    'git -c Alias.P=push p' \
+    'git --config-env=alias.p=X p'
+  do
+    [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:unlisted" ]
+    [ "$(verdict permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+    [ "$(verdict pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "card commander:elsewhere" ]
+  done
+  for c in \
+    'git status' \
+    'git commit -m x' \
+    'B=cap/x; git rebase "$B"' \
+    'git -c color.ui=always status' \
+    'git commit -m "$M"'
+  do
+    [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "allow local:sandboxed" ]
+    [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$c" '{command:$c}')")" = "allow local:sandboxed" ]
+  done
   cred=$'printf \'protocol=https\nhost=github.com\n\n\' | git credential fill'
   [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c "$cred" '{command:$c}')")" = "card commander:unlisted" ]
   [ "$(verdict_sb pre-tool '[]' Bash "$(jq -cn --arg c "$cred" '{command:$c}')")" = "card commander:unlisted" ]
   [ "$(verdict_sb permission '[]' Bash "$(jq -cn --arg c 'echo $(git symbolic-ref HEAD refs/heads/main)' '{command:$c}')")" = "card commander:unlisted" ]
+}
+
+@test "policy: a non-Bash tool with a non-string command does not crash" {
+  local ev tool in want got
+  for ev in permission pre-tool; do
+    if [ "$ev" = permission ]; then want="card commander:unlisted"; else want="none none"; fi
+    for tool in mcp__x__run Glob; do
+      if [ "$tool" = Glob ]; then
+        in='{"pattern":"**/*.ts","command":["a"]}'
+      else
+        continue
+      fi
+      got="$(verdict "$ev" '[]' "$tool" "$in")"
+      [ "$got" = "$want" ] || { echo "unsandboxed $tool $ev: want '$want', got '$got'"; return 1; }
+      got="$(verdict_sb "$ev" '[]' "$tool" "$in")"
+      [ "$got" = "$want" ] || { echo "sandboxed $tool $ev: want '$want', got '$got'"; return 1; }
+    done
+    for in in \
+      '{"command":["git","push","origin","main"]}' \
+      '{"command":{"name":"git","args":["push"]}}' \
+      '{"command":42}' \
+      '{"command":"git push"}' \
+      '{"command":null}'
+    do
+      got="$(verdict "$ev" '[]' mcp__x__run "$in")"
+      [ "$got" = "$want" ] || { echo "unsandboxed mcp $ev $in: want '$want', got '$got'"; return 1; }
+      got="$(verdict_sb "$ev" '[]' mcp__x__run "$in")"
+      [ "$got" = "$want" ] || { echo "sandboxed mcp $ev $in: want '$want', got '$got'"; return 1; }
+    done
+  done
 }
 
 @test "sandbox hook: Claude allows a sandboxed npm test, agy does not, and pkill still denies" {
@@ -5619,8 +5672,8 @@ EOF
     and (.sandbox.excludedCommands == excl) and .sandbox.network.allowLocalBinding == true
     and .sandbox.network.allowedDomains ==
       ["registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org",
-       "proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
-       "rubygems.org", "github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"]
+       "proxy.golang.org", "sum.golang.org", "static.crates.io", "index.crates.io",
+       "objects.githubusercontent.com", "raw.githubusercontent.com"]
     and (.sandbox.filesystem.allowWrite | index($reg)) != null
     and (.sandbox.filesystem.allowWrite | index($cgit)) != null
     and (.sandbox.filesystem.allowWrite | index($cargo)) == null' "$f"
@@ -5632,7 +5685,7 @@ EOF
   [ "$own" != "$common" ]
   branch="$(git -C "$wt" symbolic-ref --short HEAD)"
   [[ "$branch" == */* && "$branch" != "main" && "$branch" != "master" ]]
-  jq -e --arg w "$wt" --arg c "$common" --arg own "$own" --arg e "$extra" --arg br "$branch" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg gcred "$HOME/.git-credentials" --arg gcred2 "$HOME/.config/git/credentials" --arg gnupg "$HOME/.gnupg" --arg vault "$HOME/.vault-token" --arg ccred "$HOME/.claude/.credentials.json" --arg op "$HOME/.config/op" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
+  jq -e --arg w "$wt" --arg c "$common" --arg own "$own" --arg e "$extra" --arg br "$branch" --arg ssh "$HOME/.ssh" --arg gh "$HOME/.config/gh" --arg netrc "$HOME/.netrc" --arg gcred "$HOME/.git-credentials" --arg gcred2 "$HOME/.config/git/credentials" --arg gnupg "$HOME/.gnupg" --arg vault "$HOME/.vault-token" --arg ccred "$HOME/.claude/.credentials.json" --arg op "$HOME/.config/op" --arg cargocred "$HOME/.cargo/credentials" --arg cargotoml "$HOME/.cargo/credentials.toml" --arg gemcred "$HOME/.gem/credentials" --arg yarnrc "$HOME/.yarnrc.yml" --arg oh "$BATS_TEST_TMPDIR/other-home" --arg parent "$BATS_TEST_TMPDIR" --arg nested "$CHARTROOM_HOME/nested-other" --arg hooks "$common/hooks" --arg cfg "$common/config" --arg td "$CHARTROOM_HOME/tasks/$id" '
     (.sandbox.filesystem.allowWrite | index($w)) != null
     and (.sandbox.filesystem.allowWrite | index($c)) == null
     and (.sandbox.filesystem.allowWrite | index($c + "/objects")) != null
@@ -5667,6 +5720,10 @@ EOF
     and (.sandbox.filesystem.denyRead | index($vault)) != null
     and (.sandbox.filesystem.denyRead | index($ccred)) != null
     and (.sandbox.filesystem.denyRead | index($op)) != null
+    and (.sandbox.filesystem.denyRead | index($cargocred)) != null
+    and (.sandbox.filesystem.denyRead | index($cargotoml)) != null
+    and (.sandbox.filesystem.denyRead | index($gemcred)) != null
+    and (.sandbox.filesystem.denyRead | index($yarnrc)) != null
     and (.sandbox.filesystem.denyRead | index($oh)) != null
     and (.sandbox.filesystem.denyRead | index($parent)) == null
     and (.sandbox.filesystem.denyRead | index($nested)) != null
@@ -5755,7 +5812,7 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"probes=2"* ]]
   [[ "$output" == *"mode=emit"* ]]
-  jq -e '.sandbox.enabled == true and (.sandbox.network.allowedDomains | length) == 13' "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  jq -e '.sandbox.enabled == true and (.sandbox.network.allowedDomains | length) == 10' "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
 }
 
 @test "sandbox: permit test and the second mate see sandboxed and the chartroom paths" {

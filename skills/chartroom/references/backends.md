@@ -669,14 +669,17 @@ layout follow grok's docs and binary strings and remain unverified live.
   anywhere (a chain, `env`, `git -C`, or a redirect): it uses the unsandboxed
   verdict. Headless Bash uses the same block; the exclusion
   still goes through the permission hook. `network.allowedDomains` lists the package
-  registries and GitHub read hosts (`registry.npmjs.org`, `registry.yarnpkg.com`,
+  download and read hosts (`registry.npmjs.org`, `registry.yarnpkg.com`,
   `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`,
-  `crates.io`, `static.crates.io`, `index.crates.io`, `rubygems.org`, `github.com`,
-  `objects.githubusercontent.com`, `raw.githubusercontent.com`).
+  `static.crates.io`, `index.crates.io`, `objects.githubusercontent.com`,
+  `raw.githubusercontent.com`). `github.com`, `crates.io` and `rubygems.org` are
+  not defaults.
   `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames, and `none`
   omits the key. A host that is not listed asks, which reaches a permission card.
-  Omitting the key is not a silent deny. `~/.ssh`, `~/.config/gh` and `~/.netrc` stay
-  on `denyRead`, so sandboxed Bash has no GitHub credentials. `git push` and `gh`
+  Omitting the key is not a silent deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`,
+  `~/.cargo/credentials`, `~/.cargo/credentials.toml`, `~/.gem/credentials` and
+  `~/.yarnrc.yml` stay on `denyRead`. That denies those files. It does not block
+  the macOS keychain. `git push` and `gh`
   stay excluded and run outside the sandbox.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.

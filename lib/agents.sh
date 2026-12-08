@@ -421,8 +421,9 @@ sandbox_domain_spec() {
 # failIfUnavailable is true whenever this block is written, including when the mode is auto,
 # so a worker recorded as sandboxed cannot fall back to an unsandboxed Bash. Mode on also
 # refuses the launch when the probe is not ok.
-# network.allowedDomains is the default package registries and GitHub read hosts, plus
-# CHARTROOM_SANDBOX_ALLOW_DOMAINS. none omits the key. A host that is not listed asks
+# network.allowedDomains is the default package-download and read hosts, plus
+# CHARTROOM_SANDBOX_ALLOW_DOMAINS. github.com, crates.io and rubygems.org are not
+# defaults. none omits the key. A host that is not listed asks
 # (a permission card when the broker is in front). This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
   local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0
@@ -507,7 +508,9 @@ claude_sandbox_object() { # <id> -> JSON object
       printf '%s\0' "$HOME/.ssh" "$HOME/.aws" "$HOME/.kube" "$HOME/.config/gcloud" \
         "$HOME/.config/gh" "$HOME/.netrc" "$HOME/.npmrc" "$HOME/.pypirc" "$HOME/.docker/config.json" \
         "$HOME/.git-credentials" "$HOME/.config/git/credentials" "$HOME/.gnupg" \
-        "$HOME/.vault-token" "$HOME/.claude/.credentials.json" "$HOME/.config/op"
+        "$HOME/.vault-token" "$HOME/.claude/.credentials.json" "$HOME/.config/op" \
+        "$HOME/.cargo/credentials" "$HOME/.cargo/credentials.toml" "$HOME/.gem/credentials" \
+        "$HOME/.yarnrc.yml"
       if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       sandbox_other_home_reads
     } | json_paths
@@ -521,8 +524,8 @@ claude_sandbox_object() { # <id> -> JSON object
     def host: test("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
     def defaults:
       ["registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org",
-       "proxy.golang.org", "sum.golang.org", "crates.io", "static.crates.io", "index.crates.io",
-       "rubygems.org", "github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"];
+       "proxy.golang.org", "sum.golang.org", "static.crates.io", "index.crates.io",
+       "objects.githubusercontent.com", "raw.githubusercontent.com"];
     (if $spec == "none" then "none" elif $spec == "" then "defaults" else "extra" end) as $mode
     | (if $mode == "extra" then
         ($spec | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)))

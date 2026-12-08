@@ -3892,6 +3892,14 @@ def sandbox_holds_excluded_text:
       | gsub("^[[:space:]]+|[[:space:]]+$"; "") | gsub("[<>][^[:space:]]*"; "")]
   | map(select(. != "")) as $parts
   | ($parts | length) > 0 and ($parts | any(sandbox_text_hold_piece));
+# A git segment whose subcommand is not a literal word (git "$V", git $(echo push)), or
+# that installs an alias (git -c alias.p=push, and the same key via --config-env).
+# git rebase "$B" and git -c color.ui=always status do not: the subcommand is resolved
+# and the key is not an alias. Unsandboxed verdicts do not use this.
+def sandbox_git_verb_hidden:
+  .head == "git"
+  and ((((git_sub).sub) | test("[$`]"))
+       or (git_cfg_keys | any(ascii_downcase | startswith("alias."))));
 # True when any segment is an excluded head. The thin allow does not apply: the unsandboxed
 # verdict stands, including its cards. Claude's excludedCommands may still sandbox the line.
 def sandbox_holds_excluded:
@@ -4031,8 +4039,12 @@ def decide:
       # an excluded head (a chain, env, git -C, a redirect, sudo, xargs). Then $gate stays $m
       # and the unsandboxed verdict stands. The thin-only cards are not a substitute.
       # $m itself stays, for inspect_classes and ruling_allow.
-      | ($q | sandbox_excluded) as $ex
-      | ($q | sandbox_holds_excluded) as $hold
+      # Both readers index .input.command as a string. A non-Bash tool may carry command
+      # as an array, object or number. Run them only for sandboxed Bash with a string.
+      | (if $q.sandboxed == true and $q.tool == "Bash" and ($q.input.command | type) == "string"
+         then ($q | sandbox_excluded) else false end) as $ex
+      | (if $q.sandboxed == true and $q.tool == "Bash" and ($q.input.command | type) == "string"
+         then ($q | sandbox_holds_excluded) else false end) as $hold
       | (if $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not)
          then [$m[] | select(.class | IN("secrets", "money", "controls", "production", "flags", "outward"))]
          else $m end) as $gate
@@ -4043,6 +4055,9 @@ def decide:
           elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
                and ($tw | sandbox_shared_git_write($R))
             then {verdict: "card", rule: "commander:elsewhere", why: "a write under the shared git directory"}
+          elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
+               and any($segs[]; sandbox_git_verb_hidden)
+            then {verdict: "card", rule: "commander:unlisted", why: "a git subcommand the line does not resolve, or a git alias"}
           elif $q.sandboxed == true and $tool == "Bash" and ($ex | not) and ($hold | not) and ($gate | length) == 0
             then (if any($m[]; .kind == "a command line the policy cannot read")
                     then (if $q | sandbox_excluded_text

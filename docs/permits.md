@@ -725,7 +725,8 @@ Sandboxed Bash that stays inside the sandbox, with no high-risk class, is
 `local:sandboxed`, including lines the reader cannot parse, except git that deletes
 shared refs, the stash, or objects outside the worktree, which still cards, as do
 `git filter-branch`, `git filter-repo`, `bfg`, `git symbolic-ref`, `git maintenance`,
-`git branch -c` and `-C`, and `git credential` with `git credential-*`. `rm`, `mv`,
+`git branch -c` and `-C`, `git credential` with `git credential-*`, a git subcommand
+the line does not resolve (`git "$V"`), and `git -c alias.*`. `rm`, `mv`,
 `truncate`, and `find -delete` card when the line names `--git-common-dir`, `GIT_DIR`,
 `.git/objects`, or `.git/refs`. Read-only
 `git reflog` and `git notes show` do not. A plain `git gc` does: gc prunes by default
@@ -736,18 +737,20 @@ reflog, not `refs/heads/main`, `packed-refs`, or another worktree. A readable wr
 git common directory, other than this worker's own git dir and its own branch ref, still
 cards. These still card or deny: secrets, money, controls, production, flags, outward
 calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh` that
-runs outside the sandbox), file writes outside the work roots, and pattern kills. The block's `network.allowedDomains` lists the package registries and GitHub read
-hosts a sandboxed Bash call can reach without a prompt: `registry.npmjs.org`,
+runs outside the sandbox), file writes outside the work roots, and pattern kills. The block's `network.allowedDomains` lists the package-download and read hosts a
+sandboxed Bash call can reach without a prompt: `registry.npmjs.org`,
 `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`,
-`sum.golang.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `rubygems.org`,
-`github.com`, `objects.githubusercontent.com` and `raw.githubusercontent.com`.
+`sum.golang.org`, `static.crates.io`, `index.crates.io`,
+`objects.githubusercontent.com` and `raw.githubusercontent.com`. `github.com`,
+`crates.io` and `rubygems.org` are not in that list.
 `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames. The value `none`
 omits `allowedDomains`. Omitting the key does not deny other hosts: Claude asks, and
 that ask is a permission card when the broker is in front. This block does not set a
 strict deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`,
-`~/.config/git/credentials`, `~/.gnupg`, `~/.vault-token`, `~/.claude/.credentials.json`
-and `~/.config/op` stay on `denyRead`, so sandboxed
-Bash has no GitHub credentials and no extra local credential store. `git push` and `gh` stay excluded and run outside the
+`~/.config/git/credentials`, `~/.gnupg`, `~/.vault-token`, `~/.claude/.credentials.json`,
+`~/.config/op`, `~/.cargo/credentials`, `~/.cargo/credentials.toml`,
+`~/.gem/credentials` and `~/.yarnrc.yml` stay on `denyRead`. That denies those files.
+It does not block the macOS keychain. `git push` and `gh` stay excluded and run outside the
 sandbox. agy and Codex do not use this block. Codex keeps its own
 `sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
 dispatch carries the resolved `on` or `off`, and the brain's `sandbox_allow_domains`
