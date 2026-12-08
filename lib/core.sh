@@ -276,8 +276,19 @@ load_config() {
   # First Mate (XO) stays focused on the commander. Opt-in via CHARTROOM_SECOND_MATE=on|shadow.
   cfg_set CR_SECOND_MATE SECOND_MATE '' off
   [[ "$CR_SECOND_MATE" =~ ^(off|shadow|on)$ ]] || die "CHARTROOM_SECOND_MATE must be off, shadow or on (got $CR_SECOND_MATE)"
+  cfg_set CR_SECOND_MATE_AGENTS SECOND_MATE_AGENTS '' 'claude,codex,agy,grok'
+  local _sma_raw="${CR_SECOND_MATE_AGENTS//,/ }" _sma_a _sma_norm="" _sma_seen=" "
+  for _sma_a in $_sma_raw; do
+    [[ "$_sma_a" =~ ^(claude|codex|agy|grok)$ ]] || die "CHARTROOM_SECOND_MATE_AGENTS contains unknown agent '$_sma_a' (known: claude, codex, agy, grok)"
+    [[ "$_sma_seen" == *" $_sma_a "* ]] && continue
+    _sma_seen+="$_sma_a "
+    _sma_norm+="${_sma_norm:+,}$_sma_a"
+  done
+  [[ -n "$_sma_norm" ]] || die "CHARTROOM_SECOND_MATE_AGENTS must list at least one agent (claude, codex, agy, grok)"
+  CR_SECOND_MATE_AGENTS="$_sma_norm"
   cfg_set CR_SECOND_MATE_MODEL SECOND_MATE_MODEL '' opus
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
+  cfg_set CR_SECOND_MATE_PERMIT_MODEL SECOND_MATE_PERMIT_MODEL '' ''
   cfg_set CR_SECOND_MATE_HEARTBEAT SECOND_MATE_HEARTBEAT '' 15
   cfg_set CR_SECOND_MATE_STALE SECOND_MATE_STALE_SECONDS '' 45
   # How long the second mate must stay down or stale, sleep not counted, before the XO's watch
@@ -403,7 +414,8 @@ second_mate_clear_env() {
   unset CHARTROOM_SECOND_MATE_RUN CHARTROOM_SECOND_MATE_SHADOW \
     CHARTROOM_SECOND_MATE_TASK CHARTROOM_SECOND_MATE_WAKE_KIND \
     CHARTROOM_SECOND_MATE_SNAP_OFF CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF \
-    CHARTROOM_SECOND_MATE_MODEL CHARTROOM_SECOND_MATE_PROMPT_FILE \
+    CHARTROOM_SECOND_MATE_MODEL CHARTROOM_SECOND_MATE_AGENT \
+    CHARTROOM_SECOND_MATE_RESPONSE_MODE CHARTROOM_SECOND_MATE_PROMPT_FILE \
     CHARTROOM_SECOND_MATE_SYSTEM_FILE CHARTROOM_SECOND_MATE_CONTEXT_FILE \
     CHARTROOM_SECOND_MATE_ACTION_FILE CHARTROOM_SECOND_MATE_PERMIT_ID \
     CHARTROOM_SECOND_MATE_PERMIT_IDS CHARTROOM_SECOND_MATE_PARENT_PID \

@@ -3899,3 +3899,625 @@ STUB
   [[ "$output" == *"MARKER-during-sustained-outage"* ]]
   grep -qx $'@sm\tdown' "$CHARTROOM_HOME/.watch-cursor"
 }
+
+@test "multi-agent fallback: when claude is out of usage, second mate falls back across codex, agy, and grok and exposes chain in status and doctor" {
+  local rid id fake_bin="$BATS_TEST_TMPDIR/fake-agents" claude_called="$BATS_TEST_TMPDIR/claude-called"
+  mkdir -p "$fake_bin"
+  rid="$(cr rule add --topic pytest-ok "Allow running pytest checks outside the worktree")"
+
+  # Stub claude: signed in, records marker if invoked for -p
+  cat >"$fake_bin/claude" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == auth && "\${2:-}" == status ]]; then
+  echo '{"loggedIn":true}'
+  exit 0
+fi
+touch "$claude_called"
+exit 1
+STUB
+
+  # Stub codex: signed in, verifies tightened flags + RUN=1, returns JSONL with structured permit_answer
+  cat >"$fake_bin/codex" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == login && "\${2:-}" == status ]]; then
+  exit 0
+fi
+[[ "\${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || exit 2
+[[ " \$* " == *" --ignore-user-config "* && " \$* " == *" features.shell_tool=false "* && " \$* " == *" mcp_servers={} "* ]] || exit 3
+prompt="\$(cat)"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+printf '{"type":"thread.started","thread_id":"t-1"}\n'
+jq -cn --arg c "\$card" --arg r "$rid" '{
+  type: "item.completed",
+  item: {id: "i-1", type: "agent_message", text: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "covered by codex fallback"}]} | tojson)}
+}'
+printf '{"type":"turn.completed","usage":{"input_tokens":420,"cached_input_tokens":100,"output_tokens":35}}\n'
+STUB
+
+  # Stub agy: signed in, verifies --mode plan --sandbox, workspace deny-all hook, and RUN=1
+  cat >"$fake_bin/agy" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == models ]]; then
+  echo "gemini-2.5-pro"
+  exit 0
+fi
+[[ "\${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || exit 2
+[[ " \$* " == *" --mode plan "* && " \$* " == *" --sandbox "* && -s ".agents/hooks.json" ]] || exit 3
+prompt="\$*"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+jq -cn --arg c "\$card" --arg r "$rid" '{
+  status: "SUCCESS",
+  response: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "covered by agy fallback"}]} | tojson),
+  usage: {input_tokens: 310, cache_read_tokens: 50, output_tokens: 28}
+}'
+STUB
+
+  # Stub grok: signed in, verifies --disable-web-search, --deny, and RUN=1
+  cat >"$fake_bin/grok" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == models ]]; then
+  echo "grok-4"
+  exit 0
+fi
+[[ "\${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || exit 2
+[[ " \$* " == *" --disable-web-search "* && " \$* " == *" --tools "* && " \$* " == *" --deny "* ]] || exit 3
+prompt="\$(cat)"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+jq -cn --arg c "\$card" --arg r "$rid" '{
+  text: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "covered by grok fallback"}]} | tojson),
+  stopReason: "end_turn",
+  usage: {input_tokens: 250, cache_read_input_tokens: 0, output_tokens: 22},
+  total_cost_usd: 0.003
+}'
+STUB
+  chmod +x "$fake_bin/claude" "$fake_bin/codex" "$fake_bin/agy" "$fake_bin/grok"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="claude,codex,agy,grok"
+  export CHARTROOM_SECOND_MATE_PERMIT_MODEL="sonnet"
+
+  # Mark claude out of usage
+  cr usage record claude --hit-limit --message "You've hit your 5-hour limit" >/dev/null
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # Status & doctor expose the active fallback list and permit model
+  run cr second-mate status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agents: claude (out), codex, agy, grok"* ]]
+  [[ "$output" == *"permit: sonnet"* ]]
+  run cr second-mate status --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.agents | join(",")' <<<"$output")" = "claude,codex,agy,grok" ]
+  [ "$(jq -r '.permit_model' <<<"$output")" = "sonnet" ]
+  run cr doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agents=claude (out), codex, agy, grok"* ]]
+  [[ "$output" == *"permit_model=sonnet"* ]]
+
+  # 1. Claude out -> automatically falls back to codex (no escalation!)
+  write_permit_card "$id" p-fa000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/other"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fa000001" and .agent == "codex" and .action == "permit_once" and .outcome == "ok"'
+  [ ! -e "$claude_called" ]
+  [ "$(cr permit show "$id/p-fa000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+
+  # 2. Mark codex out too -> automatically falls back to agy
+  cr usage record codex --hit-limit --message "You've hit your usage limit." >/dev/null
+  write_permit_card "$id" p-fa000002 "commander:unlisted" "no rule covers it" "pytest /var/tmp/other2"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fa000002" and .agent == "agy" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cr permit show "$id/p-fa000002" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+
+  # 3. Mark agy out too -> automatically falls back to grok
+  cr usage record agy --hit-limit --message "RESOURCE_EXHAUSTED: individual quota reached" >/dev/null
+  write_permit_card "$id" p-fa000003 "commander:unlisted" "no rule covers it" "pytest /var/tmp/other3"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fa000003" and .agent == "grok" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cr permit show "$id/p-fa000003" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+}
+
+@test "multi-agent fallback: runtime rate-limit error mid-run records usage hit and immediately retries next agent" {
+  local rid id fake_bin="$BATS_TEST_TMPDIR/fake-retry" claude_args="$BATS_TEST_TMPDIR/claude.args" claude_cnt="$BATS_TEST_TMPDIR/claude.cnt" codex_env="$BATS_TEST_TMPDIR/codex.env"
+  mkdir -p "$fake_bin"
+  echo 0 >"$claude_cnt"
+  rid="$(cr rule add --topic lint-ok "Allow running ruff checks outside worktree")"
+
+  # Stub claude: signed in, fails mid-run with a Claude 5-hour usage-limit JSON error
+  cat >"$fake_bin/claude" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == auth && "\${2:-}" == status ]]; then
+  echo '{"loggedIn":true}'
+  exit 0
+fi
+printf '%s\n' "\$*" >>"$claude_args"
+c="\$(cat "$claude_cnt")"; echo "\$((c + 1))" >"$claude_cnt"
+echo '{"type":"result","is_error":true,"subtype":"error","result":"You'\''ve hit your 5-hour limit · resets in 2 hours"}'
+exit 1
+STUB
+
+  # Stub codex: signed in, handles the fallback retry with structured JSON and records RUN fence env
+  cat >"$fake_bin/codex" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == login && "\${2:-}" == status ]]; then
+  exit 0
+fi
+printf 'RUN=%s\n' "\${CHARTROOM_SECOND_MATE_RUN:-}" >"$codex_env"
+prompt="\$(cat)"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+jq -cn --arg c "\$card" --arg r "$rid" '{
+  type: "item.completed",
+  item: {id: "i-1", type: "agent_message", text: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "retried on codex after claude limit"}]} | tojson)}
+}'
+printf '{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":40}}\n'
+STUB
+  chmod +x "$fake_bin/claude" "$fake_bin/codex"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="claude,codex"
+  export CHARTROOM_SECOND_MATE_PERMIT_MODEL="sonnet"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # First permit wake: claude runs (with permit model sonnet, --tools "", --strict-mcp-config, --settings),
+  # fails with rate limit, daemon records hit attributed to second-mate and IMMEDIATELY retries codex.
+  write_permit_card "$id" p-fb000001 "commander:unlisted" "no rule covers it" "ruff check /var/tmp/file.py"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fb000001" and .agent == "codex" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cat "$claude_cnt")" -eq 1 ]
+  grep -qF -- "--model sonnet" "$claude_args"
+  grep -qF -- "--max-turns 1" "$claude_args"
+  grep -qF -- "--strict-mcp-config" "$claude_args"
+  grep -qF -- "--settings" "$claude_args"
+  grep -qxF "RUN=1" "$codex_env"
+  [ "$(cr permit show "$id/p-fb000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+
+  # Verify claude's usage hit was recorded and attributed to second-mate (not the worker task).
+  run cr usage --json --agent claude
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.[0].out' <<<"$output")" = "true" ]
+  [ "$(jq -r '.[0].hit_active' <<<"$output")" = "true" ]
+  [ "$(jq -r '.[0].hit_limit.task' <<<"$output")" = "second-mate" ]
+
+  # Second permit wake goes straight to codex without invoking claude again.
+  write_permit_card "$id" p-fb000002 "commander:unlisted" "no rule covers it" "ruff check /var/tmp/file2.py"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fb000002" and .agent == "codex" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cat "$claude_cnt")" -eq 1 ]
+}
+
+@test "structured JSON permit triage: validates and executes via mechanical fence; rejects always, bad ruling, forbidden cards, and invalid JSON" {
+  local rid retired_rid id fake_bin="$BATS_TEST_TMPDIR/fake-json" mode_file="$BATS_TEST_TMPDIR/json-mode"
+  mkdir -p "$fake_bin"
+  rid="$(cr rule add --topic tmp-checks "Allow running pytest checks outside worktree")"
+  retired_rid="$(cr rule add --topic old-rule "Temporary rule")"
+  cr rule retire "$retired_rid" >/dev/null
+
+  cat >"$fake_bin/claude" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == auth && "\${2:-}" == status ]]; then
+  echo '{"loggedIn":true}'
+  exit 0
+fi
+m="\$(cat "$mode_file")"
+case "\$m" in
+  answer-and-escalate)
+    jq -cn --arg r "$rid" '{
+      type: "result",
+      result: ({actions: [
+        {kind: "permit_answer", card: "p-fc000001", decision: "once", ruling: \$r, note: "allowed via JSON"},
+        {kind: "permit_escalate", card: "p-fc000002", note: "ambiguous, leaving for XO"}
+      ]} | tojson),
+      usage: {input_tokens: 200, cache_read_input_tokens: 100, output_tokens: 45},
+      total_cost_usd: 0.002
+    }' ;;
+  try-always)
+    jq -cn --arg r "$rid" '{
+      type: "result",
+      result: ({actions: [
+        {kind: "permit_answer", card: "p-fc000003", decision: "always", ruling: \$r, note: "trying always"}
+      ]} | tojson)
+    }' ;;
+  try-retired-ruling)
+    jq -cn --arg r "$retired_rid" '{
+      type: "result",
+      result: ({actions: [
+        {kind: "permit_answer", card: "p-fc000004", decision: "once", ruling: \$r, note: "citing retired ruling"}
+      ]} | tojson)
+    }' ;;
+  try-forbidden)
+    jq -cn --arg r "$rid" '{
+      type: "result",
+      result: ({actions: [
+        {kind: "permit_answer", card: "p-fc000005", decision: "once", ruling: \$r, note: "attempting secrets read"}
+      ]} | tojson)
+    }' ;;
+  malformed)
+    echo '{"type":"result","result":"Sorry, I cannot output JSON right now."}' ;;
+esac
+STUB
+  chmod +x "$fake_bin/claude"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="claude"
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # 1. Valid permit_answer + permit_escalate in one structured JSON response
+  echo answer-and-escalate >"$mode_file"
+  write_permit_card "$id" p-fc000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/a"
+  write_permit_card "$id" p-fc000002 "commander:unlisted" "no rule covers it" "pytest /var/tmp/b"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fc000001" and .action == "permit_once" and .agent == "claude"'
+  wait_audit '.task == "'"$id"'" and .ref == "p-fc000002" and .action == "permit_escalate"'
+  [ "$(cr permit show "$id/p-fc000001" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  handed_to_xo "$id" p-fc000002
+
+  # 2. Disallowed decision "always" -> rejected and safely escalated to XO
+  echo try-always >"$mode_file"
+  write_permit_card "$id" p-fc000003 "commander:unlisted" "no rule covers it" "pytest /var/tmp/c"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fc000003" and .action == "permit_escalate" and .outcome == "rejected-escalated"'
+  [ "$(cr permit show "$id/p-fc000003" | jq -r '.state')" = "open" ]
+  handed_to_xo "$id" p-fc000003
+
+  # 3. Retired ruling -> rejected by CLI fence and safely escalated to XO
+  echo try-retired-ruling >"$mode_file"
+  write_permit_card "$id" p-fc000004 "commander:unlisted" "no rule covers it" "pytest /var/tmp/d"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fc000004" and .action == "permit_escalate" and .outcome == "rejected-escalated"'
+  [ "$(cr permit show "$id/p-fc000004" | jq -r '.state')" = "open" ]
+  handed_to_xo "$id" p-fc000004
+
+  # 4. Malformed non-JSON output -> safely escalated to XO
+  echo malformed >"$mode_file"
+  write_permit_card "$id" p-fc000006 "commander:unlisted" "no rule covers it" "pytest /var/tmp/e"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fc000006" and .action == "permit_escalate" and .outcome == "error"'
+  [ "$(cr permit show "$id/p-fc000006" | jq -r '.state')" = "open" ]
+  handed_to_xo "$id" p-fc000006
+
+  cr second-mate stop >/dev/null
+
+  # 5. Forbidden card (commander:secrets) passed directly to second_mate_run_judgment (bypassing fast-escalate):
+  #    fenced CLI rejects permit_answer and daemon safely auto-escalates it to XO.
+  echo try-forbidden >"$mode_file"
+  write_permit_card "$id" p-fc000005 "commander:secrets" "secret-read" "cat ~/.ssh/id_rsa"
+  local wf="$BATS_TEST_TMPDIR/forb-wake.txt" jtmp="$BATS_TEST_TMPDIR/forb-tmp"
+  mkdir -p "$jtmp"
+  printf '[%s] [proj] %s permit: asks p-fc000005: Bash "cat ~/.ssh/id_rsa" (commander:secrets, secret-read)\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$wf"
+  run detached_bash '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    CR_SECOND_MATE=on
+    PATH="'"$fake_bin"':$PATH"
+    export PATH CHARTROOM_HOME="'"$CHARTROOM_HOME"'" CHARTROOM_SECOND_MATE_AGENTS=claude
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/agents.sh"
+    source "$CR_LIB/spread.sh"
+    source "$CR_LIB/usage.sh"
+    source "$CR_LIB/relay.sh"
+    source "$CR_LIB/rulings.sh"
+    source "$CR_LIB/permit.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    second_mate_run_judgment "'"$id"'" 0 permit "'"$wf"'" "p-fc000005" "permit p-fc000005" "'"$jtmp"'" "t1"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(cr permit show "$id/p-fc000005" | jq -r '.state')" = "open" ]
+  handed_to_xo "$id" p-fc000005
+  jq -e 'any(.[]; .ref == "p-fc000005" and .action == "permit_escalate" and .outcome == "rejected-escalated")' \
+    <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
+}
+
+@test "multi-agent fallback: when ALL configured agents are exhausted, degrades cleanly and logs the reason" {
+  local id fake_bin="$BATS_TEST_TMPDIR/fake-all-out" any_called="$BATS_TEST_TMPDIR/any-called"
+  mkdir -p "$fake_bin"
+  for a in claude codex; do
+    cat >"$fake_bin/$a" <<STUB
+#!/usr/bin/env bash
+touch "$any_called"
+exit 1
+STUB
+    chmod +x "$fake_bin/$a"
+  done
+
+  # Invalid agent in CHARTROOM_SECOND_MATE_AGENTS is rejected cleanly
+  CHARTROOM_SECOND_MATE_AGENTS="claude,bogus" run cr second-mate status
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown agent 'bogus'"* ]]
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="claude,codex"
+
+  cr usage record claude --hit-limit --message "You've hit your 5-hour limit" >/dev/null
+  cr usage record codex --hit-limit --message "You've hit your usage limit." >/dev/null
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+
+  # Permit wake degrades cleanly to XO escalation and logs both exhausted agents
+  write_permit_card "$id" p-fd000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/all-out"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fd000001" and .outcome == "usage-limit"'
+  [ ! -e "$any_called" ]
+  handed_to_xo "$id" p-fd000001
+  jq -e 'any(.[]; .ref == "p-fd000001" and .outcome == "usage-limit" and (.note | contains("claude: out of usage") and contains("codex: out of usage")))' \
+    <(jq -s '.' "$CHARTROOM_HOME/second-mate/audit.ndjson")
+
+  # Non-permit wake also degrades cleanly with reason logged
+  cr event "$id" blocked "needs db decision" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "blocked" and .outcome == "usage-limit"'
+  [ ! -e "$any_called" ]
+  cr second-mate escalations --json | jq -e --arg id "$id" \
+    'any(.[]; .task == $id and .reason == "blocked" and (.summary | contains("needs db decision")) and (.summary | contains("claude: out of usage")))'
+}
+
+@test "rework P2a & P3: false-positive limit detection never locks out agents; fallback retry subtracts elapsed timeout budget" {
+  local id fake_bin="$BATS_TEST_TMPDIR/fake-fp"
+  mkdir -p "$fake_bin"
+
+  # 1. Direct probes of second_mate_detect_usage_limit on non-usage failures (stack trace with :429:,
+  #    timed-out codex JSONL quoting GitHub API rate limit, and unanchored stderr rate limit) MUST NOT match.
+  run detached_bash '
+    set -euo pipefail
+    CR_ROOT="'"$REPO_ROOT"'"
+    CR_LIB="$CR_ROOT/lib"
+    CR_BIN="'"$CHARTROOM"'"
+    CR_HOME="'"$CHARTROOM_HOME"'"
+    CR_VERSION=test
+    source "$CR_LIB/core.sh"
+    source "$CR_LIB/store.sh"
+    source "$CR_LIB/agents.sh"
+    source "$CR_LIB/usage.sh"
+    source "$CR_LIB/second-mate.sh"
+    load_config
+    d="'"$BATS_TEST_TMPDIR"'/fp-probes"; mkdir -p "$d"
+
+    # Case A: stack trace containing :429: on stderr -> MUST NOT match
+    : >"$d/a.out"
+    printf "TypeError: boom\n    at run (/opt/codex/dist/cli.js:429:17)\n" >"$d/a.err"
+    ! second_mate_detect_usage_limit codex "$d/a.out" "$d/a.err" 1
+
+    # Case B: timed-out codex run (rc 124) with tool output quoting GitHub API rate limit -> MUST NOT match
+    printf "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"aggregated_output\":\"Error: rate limit exceeded on GitHub API\"}}\n" >"$d/b.out"
+    printf "Error: rate limit exceeded on GitHub API\n" >"$d/b.err"
+    ! second_mate_detect_usage_limit codex "$d/b.out" "$d/b.err" 124
+
+    # Case C: non-timeout crash with generic GitHub API rate limit text in stderr -> MUST NOT match
+    : >"$d/c.out"
+    printf "Error: rate limit exceeded on GitHub API\n" >"$d/c.err"
+    ! second_mate_detect_usage_limit codex "$d/c.out" "$d/c.err" 1
+
+    # Case D: real structured codex turn.failed usage_limit_reached -> MUST match
+    printf "{\"type\":\"turn.failed\",\"error\":{\"code\":\"usage_limit_reached\",\"message\":\"You'\''ve hit your usage limit. Try again at 3:05 PM.\"}}\n" >"$d/d.out"
+    : >"$d/d.err"
+    second_mate_detect_usage_limit codex "$d/d.out" "$d/d.err" 1 >/dev/null
+
+    # Case E: real claude is_error usage limit -> MUST match
+    printf "{\"type\":\"result\",\"is_error\":true,\"result\":\"You'\''ve hit your 5-hour limit · resets 5pm (UTC)\"}\n" >"$d/e.out"
+    : >"$d/e.err"
+    second_mate_detect_usage_limit claude "$d/e.out" "$d/e.err" 1 >/dev/null
+  '
+  [ "$status" -eq 0 ]
+
+  # 2. Retry timeout budget subtraction: with CHARTROOM_SECOND_MATE_TIMEOUT=10 (permit floor is 10s),
+  #    claude sleeps 4s then hits a rate limit; codex sleeps 12s and MUST be killed within the
+  #    remaining ~6s budget (total duration_ms < 12500), NOT given a brand-new 10s timeout (~14s).
+  cat >"$fake_bin/claude" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == auth && "${2:-}" == status ]]; then echo '{"loggedIn":true}'; exit 0; fi
+sleep 4
+echo '{"type":"result","is_error":true,"result":"You'\''ve hit your 5-hour limit · resets in 1 hour"}'
+exit 1
+STUB
+  cat >"$fake_bin/codex" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == login && "${2:-}" == status ]]; then exit 0; fi
+sleep 12
+exit 0
+STUB
+  chmod +x "$fake_bin/claude" "$fake_bin/codex"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="claude,codex"
+  export CHARTROOM_SECOND_MATE_TIMEOUT=10
+
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  write_permit_card "$id" p-ff000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/t" 600
+  wait_audit '.task == "'"$id"'" and .ref == "p-ff000001" and .agent == "codex" and .outcome == "timeout"' 25
+  handed_to_xo "$id" p-ff000001
+  local dur_ms
+  dur_ms="$(jq -s -r '[.[] | select(.ref == "p-ff000001" and .agent == "codex")][0].duration_ms' "$CHARTROOM_HOME/second-mate/audit.ndjson")"
+  # Elapsed should be ~10s (4s claude + ~6s remaining codex), well below 13s (4s + un-subtracted 10s).
+  (( dur_ms < 12500 ))
+}
+
+@test "rework P2b & P3: non-permit JSON executor handles steer/note/stop/escalate, rejects out-of-batch card, and escalates failed non-note action alongside note" {
+  local rid id id_other fake_bin="$BATS_TEST_TMPDIR/fake-np" mode_file="$BATS_TEST_TMPDIR/np-mode"
+  mkdir -p "$fake_bin"
+  rid="$(cr rule add --topic np-ok "Allow pytest outside worktree")"
+
+  id="$(make_steerable_task)"
+  id_other="$(make_dispatched_task)"
+
+  cat >"$fake_bin/codex" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == login && "\${2:-}" == status ]]; then exit 0; fi
+[[ "\${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || { echo "missing CHARTROOM_SECOND_MATE_RUN=1" >&2; exit 2; }
+m="\$(cat "$mode_file")"
+case "\$m" in
+  steer-and-note)
+    jq -cn --arg id "$id" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "steer", task: \$id, message: "use sqlite per brief"},
+        {kind: "note", task: \$id, text: "steered technical choice via JSON"}
+      ]} | tojson)}
+    }' ;;
+  escalate-blocked)
+    jq -cn --arg id "$id" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "escalate", task: \$id, reason: "blocked", summary: "needs external API key from commander"}
+      ]} | tojson)}
+    }' ;;
+  stop-wedged)
+    jq -cn --arg id "$id_other" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "stop", task: \$id}
+      ]} | tojson)}
+    }' ;;
+  failed-steer-with-note)
+    # Cross-task steer target is refused by second_mate_fence while the companion note on $id succeeds:
+    # the failed non-note steer MUST NOT be masked by the note -> must escalate to XO!
+    jq -cn --arg id "$id" --arg other "$id_other" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "steer", task: \$other, message: "cross-task steer must fail"},
+        {kind: "note", task: \$id, text: "companion note that must not mask failure"}
+      ]} | tojson)}
+    }' ;;
+  stale-steer-with-note)
+    # Append a newer event to force exit 78 (--if-unchanged stale preemption), then return [steer, note]:
+    # stale preemption is excepted and MUST NOT spuriously escalate.
+    printf '%s progress: worker resumed on its own\n' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$CHARTROOM_HOME/tasks/$id/events.log"
+    jq -cn --arg id "$id" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "steer", task: \$id, message: "stale nudge"},
+        {kind: "note", task: \$id, text: "worker moved on"}
+      ]} | tojson)}
+    }' ;;
+  out-of-batch-card)
+    jq -cn --arg r "$rid" '{
+      type: "item.completed",
+      item: {id: "i-1", type: "agent_message", text: ({actions: [
+        {kind: "permit_answer", card: "p-99999999", decision: "once", ruling: \$r, note: "wrong card"}
+      ]} | tojson)}
+    }' ;;
+esac
+printf '{"type":"turn.completed","usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":30}}\n'
+STUB
+  chmod +x "$fake_bin/codex"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+  export CHARTROOM_SECOND_MATE_AGENTS="codex"
+
+  cr second-mate start >/dev/null
+
+  # 1. Non-permit JSON steer + note on decision wake
+  echo steer-and-note >"$mode_file"
+  cr event "$id" decision "sqlite or json file for local cache?" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "decision" and .agent == "codex" and .action == "steer" and .outcome == "ok"'
+  grep -qF "steered: [second-mate] use sqlite per brief" "$(log_of "$id")"
+  grep -qF "steered technical choice via JSON" "$CHARTROOM_HOME/tasks/$id/second-mate.md"
+
+  # 2. Non-permit JSON escalate on blocked wake
+  echo escalate-blocked >"$mode_file"
+  cr event "$id" blocked "missing third-party credentials" >/dev/null
+  wait_audit '.task == "'"$id"'" and .wake_kind == "blocked" and .agent == "codex" and .action == "escalate" and .outcome == "ok"'
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and .reason == "blocked" and (.summary | contains("needs external API key")))'
+
+  # 3. Non-permit JSON stop on exited wake
+  echo stop-wedged >"$mode_file"
+  printf '%s exited: process ended (exit 1)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id_other")"
+  wait_audit '.task == "'"$id_other"'" and .wake_kind == "exited" and .agent == "codex" and .action == "stop" and .outcome == "ok"'
+
+  # 4. Failed non-note steer alongside a note on exited wake -> MUST escalate (not masked as ok!)
+  cr steer "$id" "The commander: resume work after blocked" >/dev/null
+  echo failed-steer-with-note >"$mode_file"
+  printf '%s exited: worker stalled (exit 1)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  wait_audit '.task == "'"$id"'" and .wake_kind == "exited" and .agent == "codex" and .action == "escalate" and .outcome == "rejected-escalated"'
+  cr second-mate escalations --json | jq -e --arg id "$id" 'any(.[]; .task == $id and .reason == "stuck" and (.summary | contains("outside this wake")))'
+
+  # 5. Stale --if-unchanged steer (exit 78) alongside a note -> excepted, closes as note/ok without escalating
+  local esc_before esc_after
+  esc_before="$(cr second-mate escalations --json | jq length)"
+  echo stale-steer-with-note >"$mode_file"
+  printf '%s exited: worker briefly stopped (exit 0)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$id")"
+  wait_audit '.task == "'"$id"'" and .wake_kind == "exited" and .agent == "codex" and .action == "note" and .outcome == "ok"'
+  esc_after="$(cr second-mate escalations --json | jq length)"
+  [ "$esc_after" -eq "$esc_before" ]
+
+  # 6. Out-of-batch permit card in JSON reply -> rejected; real card stays open and auto-escalates to XO
+  echo out-of-batch-card >"$mode_file"
+  write_permit_card "$id" p-fe000001 "commander:unlisted" "no rule covers it" "pytest /var/tmp/oob"
+  wait_audit '.task == "'"$id"'" and .ref == "p-fe000001" and .action == "permit_escalate"'
+  [ "$(cr permit show "$id/p-fe000001" | jq -r '.state')" = "open" ]
+  handed_to_xo "$id" p-fe000001
+}
+
+@test "rework round-2 P2-1 & P3-1: codex shadow mode logs would_answer with ruling/ref; grok max_turn_requests falls back to next agent" {
+  local rid id fake_bin="$BATS_TEST_TMPDIR/fake-r2"
+  mkdir -p "$fake_bin"
+  rid="$(cr rule add --topic r2-ok "Allow pytest checks outside worktree")"
+
+  # Stub codex: emits real-shaped multi-line JSONL (thread.started, turn.started, item.completed, turn.completed)
+  cat >"$fake_bin/codex" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == login && "\${2:-}" == status ]]; then exit 0; fi
+prompt="\$(cat)"
+card="\$(grep -oE 'p-[0-9a-f]{4,16}' <<<"\$prompt" | head -n 1)"
+printf '{"type":"thread.started","thread_id":"t-r2"}\n'
+printf '{"type":"turn.started"}\n'
+if grep -q '^MODE: shadow' <<<"\$prompt"; then
+  jq -cn --arg c "\$card" --arg r "$rid" '{
+    type: "item.completed",
+    item: {id: "i-1", type: "agent_message", text: ({action: "would_answer", ruling: \$r, ref: \$c, note: "codex shadow proposal"} | tojson)}
+  }'
+else
+  jq -cn --arg c "\$card" --arg r "$rid" '{
+    type: "item.completed",
+    item: {id: "i-1", type: "agent_message", text: ({actions: [{kind: "permit_answer", card: \$c, decision: "once", ruling: \$r, note: "codex fallback after grok max_turn_requests"}]} | tojson)}
+  }'
+fi
+printf '{"type":"turn.completed","usage":{"input_tokens":320,"cached_input_tokens":80,"output_tokens":25}}\n'
+STUB
+
+  # Stub grok: stops with stopReason=max_turn_requests, exit 1, no JSON (matches live grok 1.0.92)
+  cat >"$fake_bin/grok" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == models ]]; then echo "grok-4"; exit 0; fi
+echo '{"text":"I will read that file first.","stopReason":"max_turn_requests","num_turns":1}'
+echo "Error: max turns reached" >&2
+exit 1
+STUB
+  chmod +x "$fake_bin/codex" "$fake_bin/grok"
+
+  unset CHARTROOM_SECOND_MATE_CMD
+  export PATH="$fake_bin:$PATH"
+
+  # 1. P2-1: Shadow mode with codex JSONL MUST record would_answer with the right ruling & ref (not would_noop!)
+  export CHARTROOM_SECOND_MATE=shadow
+  export CHARTROOM_SECOND_MATE_AGENTS="codex"
+  id="$(make_dispatched_task)"
+  cr second-mate start >/dev/null
+  write_permit_card "$id" p-aa000011 "commander:unlisted" "no rule covers it" "pytest /var/tmp/shadow-codex"
+  wait_audit '.task == "'"$id"'" and .mode == "shadow" and .agent == "codex" and .action == "would_answer" and .ruling == "'"$rid"'" and .ref == "p-aa000011"'
+  # Shadow mode must never mutate the card
+  [ "$(cr permit show "$id/p-aa000011" | jq -r '.state')" = "open" ]
+  cr second-mate stop >/dev/null
+
+  # 2. P3-1: Live mode with grok,codex — grok stops on max_turn_requests (no JSON), daemon falls back to codex
+  #    and does NOT mark grok out of usage.
+  local id2; id2="$(make_dispatched_task)"
+  export CHARTROOM_SECOND_MATE=on
+  export CHARTROOM_SECOND_MATE_AGENTS="grok,codex"
+  cr second-mate start >/dev/null
+  write_permit_card "$id2" p-aa000012 "commander:unlisted" "no rule covers it" "pytest /var/tmp/grok-fallback"
+  wait_audit '.task == "'"$id2"'" and .ref == "p-aa000012" and .agent == "codex" and .action == "permit_once" and .outcome == "ok"'
+  [ "$(cr permit show "$id2/p-aa000012" | jq -r '"\(.answer.by) \(.answer.ruling)"')" = "second-mate $rid" ]
+  [ "$(cr second-mate escalations --json | jq length)" -eq 0 ]
+  # Grok must NOT have been locked out as out of usage
+  ! jq -e '.hit_limit != null' "$CHARTROOM_HOME/usage/"*--grok.json 2>/dev/null
+}
