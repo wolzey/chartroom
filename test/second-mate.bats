@@ -4567,23 +4567,23 @@ STUB
   cr status --json | jq -e --arg id "$id" 'any(.[]; .id == $id and .state == "decision")'
   cr permit ls "$id" --json | jq -e 'any(.[]; .id == "p-dd100001" and .state == "open")'
 
-  # 2. guard:self-answer tampering STILL emits a --breaking alert to both desk and main session:
-  #    (a) worker directly trying to tamper with permits
+  # 2. guard:self-answer tampering STILL emits a --breaking alert to both Desk and main session,
+  #    and the PreToolUse hook denies self-answer calls directly without raising a card:
+  #    (a) worker directly trying to answer a permission card triggers permit_refuse_worker
   run env CHARTROOM_TASK="$id" "$CHARTROOM" permit answer "$id/p-dd100001" once
   [ "$status" -ne 0 ]
   run cr watch --once --timeout 3
   [ "$status" -eq 0 ]
   [[ "$output" == *"permit: refused: a worker tried"* ]]
   [[ "$output" == *"[breaking] a worker tried to answer permission card p-dd100001"* ]]
-  #    (b) escalating a guard:self-answer card in direct-to-desk mode writes direct_desk=true AND emits --breaking es-xxxx
-  write_permit_card "$id" p-dd100002 "guard:self-answer" "tampering" "chartroom permit answer p-dd100001 once"
-  wait_audit '.task == "'"$id"'" and .ref == "p-dd100002" and .tier == "fast-escalate"' 15
-  [ -f "$CHARTROOM_HOME/permits/$id/p-dd100002.escalated.json" ]
-  [ "$(jq -r '.direct_desk' "$CHARTROOM_HOME/permits/$id/p-dd100002.escalated.json")" = "true" ]
-  cr second-mate escalations --json | jq -e 'any(.[]; .ref == "p-dd100002" and .breaking == true)'
-  run cr watch --once --timeout 3
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"[second-mate es-"*"p-dd100002"* ]]
+  local snap_brk; snap_brk="$(cr app snapshot --json)"
+  jq -e --arg id "$id" 'any(.needs[]; .task == $id and .kind == "decide" and .breaking == true and (.summary | contains("p-dd100001")))' <<<"$snap_brk"
+  #    (b) PreToolUse hook denies guard:self-answer directly without raising a permission card
+  local hook_out
+  hook_out="$(CHARTROOM_TASK="$id" "$CHARTROOM" hook "$id" pre-tool \
+    <<<"$(jq -cn --arg wt "$wt" '{tool_name:"Bash",tool_input:{command:"chartroom permit answer p-dd100001 once"},cwd:$wt}')")"
+  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$hook_out")" = "deny" ]
+  [ "$(jq '[.[] | select(.id != "p-dd100001")] | length' <<<"$(cr permit ls "$id" --json)")" -eq 0 ]
 
   # 3. Explicit CHARTROOM_PERMIT_ESCALATE_DIRECT=xo restores XO hand-off (es-xxxx, no .escalated.json)
   write_permit_card "$id" p-dd100003 "commander:outward" "git-push" "git push origin main"

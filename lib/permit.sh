@@ -778,7 +778,7 @@ cmd_permit() {
 # wakes, while preserving guard:self-answer tampering as a --breaking escalation to both the desk
 # and the main session. Never a worker.
 permit_cmd_escalate() {
-  local pid="${1:-}" note="" by="xo" id d rec desc card_rule esc_direct
+  local pid="${1:-}" note="" by="xo" id d rec desc esc_direct
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
   [[ -n "$pid" ]] || die "usage: chartroom permit escalate <p-id or task/p-id> [--note <text>] [--by xo|second-mate]"
   shift
@@ -806,32 +806,28 @@ permit_cmd_escalate() {
   [[ "$note" != *$'\n'* ]] || note="${note//$'\n'/ }"
   d="$(permit_tdir "$id")"
   desc="$(jq -r '.desc // .tool // ""' "$d/$pid.json" 2>/dev/null || true)"
-  card_rule="$(jq -r '.rule // ""' "$d/$pid.json" 2>/dev/null || true)"
   esc_direct="${CR_PERMIT_ESCALATE_DIRECT:-${CHARTROOM_PERMIT_ESCALATE_DIRECT:-}}"
   if [[ -z "$esc_direct" ]]; then
     if [[ "${CR_SECOND_MATE:-off}" == on ]]; then esc_direct="desk"; else esc_direct="xo"; fi
   fi
+  # Note: guard:* rules deny in PreToolUse before any card is created; worker permit tampering
+  # raises its breaking alert via permit_refuse_worker.
   if [[ "$by" == second-mate && "$esc_direct" == desk ]]; then
     rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, direct_desk: true, note: $n, at: (now | todate)}')"
-    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
-    if [[ "$card_rule" == guard:self-answer ]] && declare -F second_mate_emit_escalation >/dev/null 2>&1; then
-      second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" --breaking \
-        --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null ||
-        die "permit escalate: failed to deliver breaking alert for $pid to the XO"
-    fi
+    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json" ||
+      { rm -f "$d/$pid.escalated.json.tmp"; die "permit escalate: failed to write escalation record for $pid"; }
     permit_log "$id" "escalated $pid to the commander (by second-mate)${note:+: \"$note\"}"
   elif [[ "$by" == second-mate ]]; then
     if declare -F second_mate_emit_escalation >/dev/null 2>&1; then
-      local -a brk_arg=()
-      [[ "$card_rule" == guard:self-answer ]] && brk_arg=(--breaking)
-      second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" "${brk_arg[@]+"${brk_arg[@]}"}" \
+      second_mate_emit_escalation --task "$id" --reason permit --ref "$pid" \
         --summary "Permission card $pid (${desc:-tool call})${note:+ — $note}" >/dev/null ||
         die "permit escalate: failed to deliver escalation for $pid to the XO"
     fi
     permit_log "$id" "handed $pid to the XO (by second-mate)${note:+: \"$note\"}"
   else
     rec="$(jq -cn --arg by "$by" --arg n "$note" '{by: $by, note: $n, at: (now | todate)}')"
-    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json"
+    printf '%s\n' "$rec" >"$d/$pid.escalated.json.tmp" && mv "$d/$pid.escalated.json.tmp" "$d/$pid.escalated.json" ||
+      { rm -f "$d/$pid.escalated.json.tmp"; die "permit escalate: failed to write escalation record for $pid"; }
     permit_log "$id" "escalated $pid to the commander${note:+: \"$note\"}"
   fi
   if declare -F second_mate_record_action >/dev/null 2>&1; then
@@ -956,13 +952,18 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     local_nc_ok=1
   fi
   # Any match of secrets, money, controls, sudo, remote machine (except loopback nc -z), git
-  # config/env code execution, expansion-named vars, or flag-based command execution is forbidden.
+  # config/env code execution, expansion-named vars, unreadable write/exec scripts, or flag-based
+  # command execution is forbidden. Unreadable flags (`a flag the policy cannot read`) stay fenced
+  # except for narrow sed/awk/gawk operand expansions (e.g. `sed -i "" "s/a/b/" "$f"`).
   bad="$(jq -r --argjson lnc "$local_nc_ok" '
-    [.classes[]? | select((.class | IN("secrets", "money", "controls"))
+    ((.wpaths // []) + (.all_paths // [])) as $allp
+    | ($allp | any(startswith("/__unresolved__/(flag)/") and (test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$") | not))) as $bad_flag
+    | [.classes[]? | select((.class | IN("secrets", "money", "controls"))
       or (.class == "elsewhere" and (
             .kind == "sudo"
             or ((.kind | startswith("another machine (")) and (($lnc == 1 and .kind == "another machine (nc)") | not))
-            or (.kind | IN("git told a config that may run a program", "git config set by the environment", "a variable named by an expansion", "a flag that runs a program")))))]
+            or (.kind | IN("git told a config that may run a program", "git config set by the environment", "a variable named by an expansion", "a flag that runs a program", "a script the policy cannot read", "a write the policy cannot read", "a word zsh reads as a program'\''s path (=cmd)"))
+            or (.kind == "a flag the policy cannot read" and $bad_flag))))]
     | first // empty | "\(.class) (\(.kind))"' <<<"$v")"
   if [[ -n "$bad" ]]; then
     echo "commander:$bad requires the commander; escalate instead"; return 0
@@ -1011,18 +1012,29 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "$bad_write"; return 0
   fi
   # Keep hard fast-escalation for execution-altering overrides and outside-root scripts/execution;
-  # allow routine task-confined variables, heredocs, substitutions, and inline local scripts to
-  # reach second-mate judgment.
+  # inspect EVERY matching unreadable reason so `$(...)`/heredocs never shadow git/env overrides,
+  # and fence executed scripts/binaries outside the task's own work roots (never /tmp or /var/folders).
   local unreadable
-  unreadable="$(jq -r '.unreadable // empty' <<<"$v")"
-  case "$unreadable" in
-    "command overrides git config, alias or environment (GIT_*)"|\
-    "command overrides execution-altering environment variables"|\
-    "command invokes a script or binary outside the task's work roots"|\
-    "command runs outside the task's work roots"|\
-    "command passes flags to a shell wrapper")
-      echo "$unreadable; escalate instead"; return 0 ;;
-  esac
+  unreadable="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
+    def lc: ascii_downcase;
+    def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
+    def task_root: under_exact($wt) or under_exact($td) or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch));
+    def hard_unreadable: IN(
+      "command overrides git config, alias or environment (GIT_*)",
+      "command overrides execution-altering environment variables",
+      "command invokes a script or binary outside the task'\''s work roots",
+      "command runs outside the task'\''s work roots",
+      "command passes flags to a shell wrapper"
+    );
+    ((.unreadable_reasons // (if (.unreadable // "") != "" then [.unreadable] else [] end))
+     | map(select(hard_unreadable)) | first) as $ur
+    | ((.exec_paths // []) + (.script_paths // [])) as $xp
+    | if $ur != null then $ur
+      elif ($xp | any(task_root | not)) then "command invokes a script or binary outside the task'\''s work roots"
+      else empty end' <<<"$v")"
+  if [[ -n "$unreadable" ]]; then
+    echo "$unreadable; escalate instead"; return 0
+  fi
   # A command behind a precommand wrapper or modifier (sudo, doas, env, exec, command, builtin,
   # nice, nohup, time, timeout, gtimeout, setsid, xargs, caffeinate, noglob, nocorrect, stdbuf):
   # what runs is the commander's to judge.
@@ -1067,23 +1079,28 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     # Explicit write targets outside {worktree, task_dir, scratchpad, /tmp} fast-escalate.
     # For non-allowlisted Bash tools (sed, awk, make, pnpm, etc.), any explicit path outside those
     # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
+    # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
+    # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
     out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
+      def allowed_unresolved:
+        startswith("/__unresolved__/")
+        and ((test("^/__unresolved__/\\((script|write|run|equals|flag)\\)/") | not)
+             or test("^/__unresolved__/\\(flag\\)/(sed|awk|gawk)$"));
       def work_or_tmp:
         under_exact($wt) or under_exact($td)
         or ($scratch != "" and $scratch != "/" and ($scratch | lc) != ($uh | lc) and under_exact($scratch))
         or under_exact("/tmp") or under_exact("/private/tmp")
-        or under_exact("/var/folders") or under_exact("/private/var/folders")
         or IN("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty", "/dev/fd") or startswith("/dev/fd/");
       def var_tmp: under_exact("/var/tmp") or under_exact("/private/var/tmp");
       ((.wpaths // []) + (.tool_write_paths // [])) as $wp
       | ((.non_ro_paths // []) + $wp) as $nrp
       | ((.all_paths // []) + $nrp) as $ap
       | ((.sm_disallowed // []) | length > 0) as $has_dis
-      | if ($wp | any((startswith("/__unresolved__/") | not) and (work_or_tmp | not) and ($has_dis or (var_tmp | not)))) then
+      | if ($wp | any((allowed_unresolved | not) and (work_or_tmp | not) and ($has_dis or (var_tmp | not)))) then
           "write target outside the task'\''s work roots requires the commander; escalate instead"
-        elif $has_dis and ($ap | any((startswith("/__unresolved__/") | not) and (work_or_tmp | not))) then
+        elif $has_dis and ($ap | any((allowed_unresolved | not) and (work_or_tmp | not))) then
           "command targets paths outside the task'\''s work roots and requires the commander; escalate instead"
         else empty end' <<<"$v")"
     if [[ -n "$out_root" ]]; then
@@ -1096,8 +1113,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
         | ([.sm_disallowed[]? | split("/") | last | select(IN(infra[]))] | unique | join(", ")) as $inf
         | if $unk != "" then "unknown program not on second-mate safe allowlist (\($unk)) requires the commander; escalate instead"
           elif $inf != "" then "cloud/cluster/infra CLI (\($inf)) requires the commander; escalate instead"
-          elif ($cmd | test("(^|[;&|\\s])git(\\s+-\\S+(\\s+\\S+)?)*\\s+(branch\\s+[^;&|\\n]*(-[dDmMf]|--(delete|move|force))|tag\\s+[^;&|\\n]*(-[df]|--(delete|force))|stash\\s+(drop|pop|clear)\\b|worktree\\s+(remove|prune|move)\\b|(update-ref|reflog|gc|prune|replace|notes)\\b)")) then
-            "destructive git ref/stash command requires the commander; escalate instead"
+          elif ($cmd | test("(^|[;&|\\s])git(\\s+-\\S+(\\s+\\S+)?)*\\s+(reset\\s+[^;&|\\n]*--hard|clean\\s+[^;&|\\n]*(-[A-Za-z]*f|--force)|checkout\\s+[^;&|\\n]*--\\s+\\.($|[;&|\\s])|branch\\s+[^;&|\\n]*(-[dDmMf]|--(delete|move|force))|tag\\s+[^;&|\\n]*(-[df]|--(delete|force))|stash\\s+(drop|pop|clear)\\b|worktree\\s+(remove|prune|move)\\b|(update-ref|reflog|gc|prune|replace|notes)\\b)")) then
+            "destructive git reset/clean/ref/stash command requires the commander; escalate instead"
           elif ($cmd | test("(^|[;&|\\s])tar\\s[^;&|\\n]*(--to-command|--checkpoint-action|--use-compress-program|--rsh-command)")) then
             "tar command-execution flag requires the commander; escalate instead"
           else empty end' <<<"$v")"

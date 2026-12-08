@@ -3663,7 +3663,7 @@ second_mate_run_cmd() {
       local permit_esc_def="xo"
       [[ "$CR_SECOND_MATE" == on ]] && permit_esc_def="desk"
       cfg_set CR_PERMIT_ESCALATE_DIRECT PERMIT_ESCALATE_DIRECT '' "$permit_esc_def"
-      [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || CR_PERMIT_ESCALATE_DIRECT="$permit_esc_def"
+      [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || die "CHARTROOM_PERMIT_ESCALATE_DIRECT must be desk or xo (got $CR_PERMIT_ESCALATE_DIRECT)"
       watch_healthy=1
       sm_start_watch
       second_mate_write_heartbeat "$started" "${#SM_IN_FLIGHT[@]}" "$last_wake"

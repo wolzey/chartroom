@@ -5087,6 +5087,7 @@ make -f /var/tmp/smprobe/evil.mk all
 make -C /var/tmp/smprobe release
 zip /var/tmp/smprobe/b.zip README.md -T --unzip-command 'git push origin HEAD:main'
 sed 's/x/git push origin HEAD:main/e' README.md > /var/tmp/smprobe/out5.txt
+sed -n 'w /var/tmp/smprobe/out6.txt' README.md
 awk 'BEGIN { system("git push origin HEAD:main") }' > /var/tmp/smprobe/out4.txt
 git push origin HEAD:main
 gawk '{ print }' /var/tmp/smprobe/in.txt
@@ -5284,4 +5285,99 @@ EOF
   ' bash "$REPO_ROOT" "$CHARTROOM_HOME" "$dir"
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
+}
+
+@test "second-mate fence regressions: overrides behind substitutions, sed/awk write-exec scripts, /tmp scripts, and destructive git stay refused" {
+  local r_text scr cid c rule
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic local-ok "Routine local edits, scripts, and git work in the task worktree are allowed")"
+  task_with_worktree --kind ship
+  scr="$BATS_TEST_TMPDIR/task-scratch-$id"
+  mkdir -p "$WT/work" "$scr" "$CHARTROOM_HOME/permits/$id"
+  write_sm_card() {
+    local rule="$1" cmd="$2"
+    local cid="p-$(printf '%04x%04x' "$RANDOM" "$RANDOM")"
+    jq -n --arg id "$cid" --arg task "$id" --arg rule "$rule" --arg cmd "$cmd" --arg wt "$WT" --arg sp "$scr" --argjson now "$(date +%s)" \
+      '{id: $id, task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 600),
+        event: "permission", blocking: true, tool: "Bash", input: {command: $cmd}, sig: "s",
+        desc: ("Bash \"" + $cmd + "\""), cwd: $wt, scratchpad_dir: $sp, why: "", rule: $rule, reason: "", pattern: $cmd}' \
+      >"$CHARTROOM_HOME/permits/$id/$cid.json"
+    printf '%s' "$cid"
+  }
+
+  for rule in commander:unlisted commander:elsewhere; do
+    while IFS= read -r c; do
+      [[ -z "$c" || "$c" == \#* ]] && continue
+      cid="$(write_sm_card "$rule" "$c")"
+      run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+      [ "$status" -ne 0 ] || { echo "fence breach ($rule): second-mate answered [$c]"; false; }
+      [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+      [ ! -f "$CHARTROOM_HOME/permits/$id/$cid.answer.json" ]
+    done <<'EOF'
+# Overrides behind $(...), backticks, or heredoc
+GIT_DIR=/other/.git git commit -m "$(date)"
+GIT_DIR=/other/.git git commit -m `date`
+PATH=/evil:$PATH make "$(echo all)"
+LD_PRELOAD=/evil/x.so ls "$(pwd)"
+BASH_ENV=/evil/x.sh bash -c 'echo "$(date)"'
+export GIT_SSH_COMMAND='sh -c x'; git fetch "$(echo origin)"
+git -c core.fsmonitor=evil status "$(pwd)"
+/opt/tool/deploy.sh "$(pwd)"
+# sed/awk write and exec scripts WITHOUT /var/tmp redirects
+sed -n 'w ~/.zshrc' README.md
+sed -n 'w /etc/hosts' README.md
+sed 's/a/b/w /etc/hosts' README.md
+sed -i '' 's/a/b/w /etc/hosts' README.md
+sed -n 'W ~/.bashrc' README.md
+sed -n '1e git push origin HEAD:main' README.md
+sed 's/x/git push origin HEAD:main/e' README.md
+awk '{ print >> "/etc/hosts" }' README.md
+awk 'BEGIN { print "x" > "/u/me/.zshrc" }'
+awk 'BEGIN { system("git push origin HEAD:main") }' README.md
+awk '{ print | "git push origin HEAD:main" }' README.md
+sort $(echo -o) ~/.zshrc
+find . $(echo -exec) sh -c "id" \;
+# Scripts executed from /tmp or /var/folders, and writes into /var/folders
+sh /tmp/x.sh
+bash /tmp/x.sh
+python3 /tmp/x.py
+python3 -E /tmp/x.py
+. /tmp/x.sh
+source /tmp/env.sh
+sh /tmp/x.sh "$(pwd)"
+/tmp/x.sh
+cd /tmp && sh x.sh
+sh < /tmp/x.sh
+sh -s < /tmp/x.sh
+python3 /var/folders/ab/x.py
+node -r /tmp/evil.js script.js
+echo x > /var/folders/ab/out.txt
+# Destructive in-worktree git commands
+git reset --hard origin/main
+git clean -fdx
+git checkout -- .
+EOF
+  done
+
+  # Heredoc combined with GIT_DIR override (multiline) must also stay refused.
+  cid="$(write_sm_card commander:unlisted $'cat <<EOF | GIT_DIR=/other/.git git commit -F -\nhi\nEOF')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  # Positive controls: routine task-confined local work and /tmp data redirects still reach judgment.
+  for c in \
+    'sed -i "" "s/foo/bar/g" "$f"' \
+    "sed -i '' 's/a/b/' file.txt" \
+    "awk '{print \$1}' \"\$f\"" \
+    "awk '{print \$1}' file.txt" \
+    'git commit -m "fix $(date +%F)"' \
+    'python3 script.py > /tmp/out.txt' \
+    'python3 script.py < /tmp/data.json' \
+    "python3 \"$scr/helper.py\" > \"$scr/out.txt\"" \
+    'python3 -m pytest /var/tmp/t.py'; do
+    cid="$(write_sm_card commander:unlisted "$c")"
+    run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+    [ "$status" -eq 0 ] || { echo "positive control unexpectedly refused [$c]: $output"; false; }
+  done
 }
