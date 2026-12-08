@@ -667,8 +667,10 @@ cards. These still card or deny: secrets, money, controls, production, flags, ou
 calls (including `git push` hidden in an unclosed quote, and a `git push` or `gh` that
 runs outside the sandbox), file writes outside the work roots, and pattern kills. The
 block sets no `allowedDomains`. A headless worker in `acceptEdits` therefore has no
-outbound network from sandboxed Bash, and a network request inside the sandbox does not
-raise a permission card. agy and Codex do not use this block. Codex keeps its own
+direct outbound network from sandboxed Bash. `git push` and `gh` are excluded, so those
+calls already run outside the sandbox. A network request that stays inside the sandbox
+does not raise a permission card. Configurable domains and an outward broker for that
+request are Phase 2. agy and Codex do not use this block. Codex keeps its own
 `sandbox` setting. `chartroom doctor` and `chartroom nodes` report the probe. A node
 dispatch carries the resolved `on` or `off`.
 

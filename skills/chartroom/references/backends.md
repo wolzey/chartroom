@@ -666,8 +666,10 @@ layout follow grok's docs and binary strings and remain unverified live.
   unsandboxed policy. Each of those has to be its own Bash call: a chain stays sandboxed,
   and so does `git -C` before the verb. Headless Bash uses the same block; the exclusion
   still goes through the permission hook. There is no `allowedDomains` list. In
-  `acceptEdits` a sandboxed Bash call has no outbound network, and the sandbox does not
-  raise a permission card for that network request.
+  `acceptEdits` a sandboxed Bash call has no direct outbound network. `git push` and
+  `gh` are already excluded, so they run outside the sandbox. The sandbox does not
+  raise a permission card for a network request that stays inside. Configurable domains
+  and an outward broker for that request are Phase 2.
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
   A node dispatch sends the resolved `on` or `off` so the guest does not probe again.
