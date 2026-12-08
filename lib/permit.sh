@@ -1022,6 +1022,7 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     def hard_unreadable: IN(
       "command overrides git config, alias or environment (GIT_*)",
       "command overrides execution-altering environment variables",
+      "command uses a variable or substitution to pick a git/gh/package-manager subcommand",
       "command invokes a script or binary outside the task'\''s work roots",
       "command runs outside the task'\''s work roots",
       "command passes flags to a shell wrapper"
@@ -1076,12 +1077,13 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     echo "commander:$non_eligible requires the commander; escalate instead"; return 0
   fi
   if [[ ( "$vverdict" == allow && "$vrule" == local:* ) || ( "$vverdict" == card && ( "$vrule" == commander:unlisted || "$vrule" == commander:elsewhere ) ) ]]; then
-    # Explicit write targets outside {worktree, task_dir, scratchpad, /tmp} fast-escalate.
+    # Explicit write targets outside {worktree, task_dir, scratchpad, /tmp} fast-escalate
+    # (plain non-heredoc safe-allowlist writes to /var/tmp stay eligible under standing rulings).
     # For non-allowlisted Bash tools (sed, awk, make, pnpm, etc.), any explicit path outside those
     # roots also fast-escalates so routine judgment stays confined to the task's own work roots.
     # Typed unresolved markers ((script), (write), (run), (equals), and non-sed/awk (flag)) stay
     # fail-closed; only raw variable markers and narrow sed/awk (flag) markers are exempted.
-    out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" '
+    out_root="$(jq -r --arg wt "$wt" --arg td "$(tdir "$id")" --arg scratch "$scratch" --arg uh "$HOME" --arg cmd "$cmd" '
       def lc: ascii_downcase;
       def under_exact($r): $r != "" and (. == $r or startswith($r + "/"));
       def allowed_unresolved:
@@ -1098,7 +1100,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
       | ((.non_ro_paths // []) + $wp) as $nrp
       | ((.all_paths // []) + $nrp) as $ap
       | ((.sm_disallowed // []) | length > 0) as $has_dis
-      | if ($wp | any((allowed_unresolved | not) and (work_or_tmp | not) and ($has_dis or (var_tmp | not)))) then
+      | ($cmd | test("<<")) as $has_heredoc
+      | if ($wp | any((allowed_unresolved | not) and (work_or_tmp | not) and ($has_dis or $has_heredoc or (var_tmp | not)))) then
           "write target outside the task'\''s work roots requires the commander; escalate instead"
         elif $has_dis and ($ap | any((allowed_unresolved | not) and (work_or_tmp | not))) then
           "command targets paths outside the task'\''s work roots and requires the commander; escalate instead"
@@ -1108,9 +1111,8 @@ permit_second_mate_forbidden() { # <task id> <card json> <ruling id>
     fi
     if [[ "$tool" == Bash ]]; then
       dis_bad="$(jq -r --arg cmd "$cmd" --argjson lnc "$local_nc_ok" '
-        def infra: ["kubectl","helm","terraform","tofu","pulumi","gcloud","gsutil","bq","az","aws","doctl","flyctl","fly","heroku","vercel","netlify","psql","mysql","sqlcmd","pg_dump","pg_restore","redis-cli","mongosh","mongo","pgcli","mycli","usql","litecli","ssh","scp","rsync","sftp","tsh","curl","wget","http","https","xh","httpie","docker","podman","nerdctl","skopeo","crane","buildah","argocd","kustomize","ansible","ansible-playbook","firebase","wrangler","railway","render","supabase","fastlane","sentry-cli","eas","expo","prisma","alembic","flyway","liquibase","atlas","goose","dbmate","sqlx","knex","kamal","cap","caprover","modal","sst","rclone","s3cmd","azcopy","jj","gt","just"];
         ([.unknown[]? | select(($lnc == 1 and . == "nc") | not)] | join(", ")) as $unk
-        | ([.sm_disallowed[]? | split("/") | last | select(IN(infra[]))] | unique | join(", ")) as $inf
+        | ((.sm_infra // []) | join(", ")) as $inf
         | if $unk != "" then "unknown program not on second-mate safe allowlist (\($unk)) requires the commander; escalate instead"
           elif $inf != "" then "cloud/cluster/infra CLI (\($inf)) requires the commander; escalate instead"
           elif ($cmd | test("(^|[;&|\\s])git(\\s+-\\S+(\\s+\\S+)?)*\\s+(reset\\s+[^;&|\\n]*--hard|clean\\s+[^;&|\\n]*(-[A-Za-z]*f|--force)|checkout\\s+[^;&|\\n]*--\\s+\\.($|[;&|\\s])|branch\\s+[^;&|\\n]*(-[dDmMf]|--(delete|move|force))|tag\\s+[^;&|\\n]*(-[df]|--(delete|force))|stash\\s+(drop|pop|clear)\\b|worktree\\s+(remove|prune|move)\\b|(update-ref|reflog|gc|prune|replace|notes)\\b)")) then

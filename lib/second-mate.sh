@@ -485,6 +485,19 @@ second_mate_emit_escalation() { # --reason R --summary S [--task ID] [--project 
   if [[ -n "$recommended" ]]; then
     recommended="$(printf '%s' "$recommended" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '\n' ' ')"
   fi
+  # In desk mode, an open permission card escalated via `second-mate escalate --reason permit --ref p-...`
+  # routes directly through `permit_cmd_escalate` so it lands on the commander's Desk with zero main-session wakes.
+  local esc_direct="${CR_PERMIT_ESCALATE_DIRECT:-${CHARTROOM_PERMIT_ESCALATE_DIRECT:-}}"
+  if [[ -z "$esc_direct" ]]; then
+    if [[ "${CR_SECOND_MATE:-off}" == on ]]; then esc_direct="desk"; else esc_direct="xo"; fi
+  fi
+  if [[ "$reason" == permit && "$breaking" != true && "$esc_direct" == desk && "$ref" =~ ^p-[0-9a-f]{4,16}$ ]] &&
+     declare -F permit_cmd_escalate >/dev/null 2>&1 && declare -F permit_ref >/dev/null 2>&1 && permit_ref "$ref" 2>/dev/null; then
+    if [[ "$(permit_rows "$PR_TASK" 1 | jq -r --arg p "$PR_ID" 'select(.id == $p) | .state')" == open ]]; then
+      permit_cmd_escalate "$PR_TASK/$PR_ID" --by second-mate --note "$summary"
+      return $?
+    fi
+  fi
   # Avoid duplicate open escalations for the same ref (e.g. a permit card already escalated).
   if [[ -n "$ref" ]]; then
     local existing

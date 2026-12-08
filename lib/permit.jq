@@ -2542,6 +2542,22 @@ def awk_writes:
             and ($cs[$j] != "i" or ((($w[($j + 2):]) | if . == "" then ($a[$i + 1] // "") else . end) | test("\\Ainplace(\\.awk)?\\z") | not))
         else false end)
   or ($a | join("\n") | test("system|@|\\|&|print[\\s\\S]*?(>|(?<!\\|)\\|(?!\\|))") or (test("getline") and test("(?<!\\|)\\|(?!\\|)")));
+# An awk/gawk program word whose raw token contains a shell expansion (`awk "$PROG" f`, `awk -e "$PROG" f`).
+def awk_prog_unread:
+  .args as $a | (.rargs // $a) as $r
+  | (reduce range(0; $a | length) as $i ({skip: false, end: false, saw_e: false, un: false};
+      $a[$i] as $w | ($r[$i] // $w) as $rw
+      | if .un then .
+        elif .skip == "e" then .skip = false | .saw_e = true | (if ($rw | exp_word) then .un = true else . end)
+        elif .skip then .skip = false
+        elif .end then (if .saw_e then . else .saw_e = true | (if ($rw | exp_word) then .un = true else . end) end)
+        elif $w == "--" then .end = true
+        elif ($w | IN("-e", "--source")) then .skip = "e"
+        elif ($w | test("^--source=")) then .saw_e = true | (if ($rw | exp_word) then .un = true else . end)
+        elif ($w | IN("-F", "-v", "-i", "-W", "--field-separator", "--assign", "--include")) then .skip = true
+        elif ($w | startswith("-")) then .
+        elif .saw_e then .
+        else .saw_e = true | (if ($rw | exp_word) then .un = true else . end) end)).un;
 
 # The files a command on the read-only list writes through its own words, each checked as a
 # redirect's target is (in the work roots, never a control file): sort's -o and -T; uniq's or
@@ -2600,7 +2616,7 @@ def ro_writes_named:
         else [] end
     elif $h == "sed" or $h == "awk" or $h == "gawk" then
       (if .vargs != null and (.vargs | length) == ($a | length) then .args = .vargs else . end)
-      | if (if $h == "sed" then (sed_scripts | any(. == null or (sed_reads | not))) else awk_writes end) then [$script] else [] end
+      | if (if $h == "sed" then (sed_scripts | any(. == null or (sed_reads | not))) else (awk_writes or awk_prog_unread) end) then [$script] else [] end
     elif $h == "rg" then
       if any($a[]; test("^--(pre|pre-glob|hostname-bin)(=|$)")) then [$run] else [] end
     elif $h == "fd" then
@@ -3127,6 +3143,18 @@ def second_mate_unreadable_reasons($cmd; $segs; $tw; $R):
                         or (.head == "for" and ((.args[0] // "") | test(exec_env_var) or contains("$")))
                         or (.head == "set" and (.args | any(test("^-[^-]*[ak]") or . == "allexport" or . == "keyword"))))) then
          "command overrides execution-altering environment variables" else empty end),
+      (if ($segs | any(. as $s
+            | if $s.head == "git" then (($s | git_sub).sub | test("[$`]"))
+              elif $s.head == "gh" then
+                ($s | gh_words) as $gw
+                | (($gw[0] // "") | test("[$`]"))
+                  or ((($gw[0] // "") | test("^(pr|issue|release|repo|workflow|run|secret|variable|gist|label|ssh-key|gpg-key|codespace|project|ruleset|cache|auth|extension|alias|config)$"))
+                      and (($gw[1] // "") | test("[$`]")))
+              elif ($s.head | IN("npm", "pnpm", "yarn", "bun")) then
+                ([$s.args[] | select(startswith("-") | not)]) as $pos
+                | (($pos[0] // "") | test("[$`]")) or (($pos[0] // "") == "run" and (($pos[1] // "") | test("[$`]")))
+              else false end)) then
+         "command uses a variable or substitution to pick a git/gh/package-manager subcommand" else empty end),
       (if ($tw.exec_paths | any(under_any($wr) | not)) then
          "command invokes a script or binary outside the task's work roots" else empty end),
       (if ($tw.outside_exec == true) then
@@ -3326,6 +3354,11 @@ def bash_tracked_writes($segs; $R):
       | (if ($s.head != "" and ($s.head | IN("cd", "pushd", "export", "declare", "typeset", "local", "readonly", "unset") | not))
             and (($okc | not) or ($cs | length) == 0 or ($cs | all(under_any($wr)) | not))
          then .outside_exec = true else . end)
+      | (if ($s.head | IN("git", "make", "gmake", "ninja", "npm", "pnpm", "yarn", "tar"))
+            and ($sx.args as $a | any(range(0; $a | length) as $k
+                  | (($a[$k] | IN("-C", "--directory", "--dir", "--prefix", "--cwd")) and (($a[$k + 1] // "") | test("[$`]")))
+                    or (($a[$k] | test("^(-C.|--(directory|dir|prefix|cwd)=)")) and ($a[$k] | test("[$`]")))))
+         then .unresolved_cwd = true else . end)
       | if ($s.head | IN("cd", "pushd")) then
           ([$s.env[]? | select(startswith("CDPATH=")) | sub("^CDPATH="; "") | expand_vars($vars)] | last) // ($vars.CDPATH // null) as $cdpath
           | ($sx | cd_target(false)) as $de
@@ -3492,7 +3525,7 @@ def decide:
          elif $aw != null then {verdict: "allow", rule: "always:\($aw.from)", why: "\(always_who($aw.by)) said always for this task", always_by: $aw.by}
          elif $rest.verdict == "allow" then $rest
          else (ruling_allow($q; $R; $tool; $paths; $cmd; $segs; $m; $rest) // $rest) end)
-      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, exec_paths: $tw.exec_paths, script_paths: $tw.script_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), unreadable_reasons: (if $tool == "Bash" then second_mate_unreadable_reasons($cmd; $segs; $tw; $R) else [] end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
+      | if $q.inspect_classes == true then . + {classes: [$m[] | {class, kind}], wpaths: $wpaths, non_ro_paths: $tw.non_ro_paths, all_paths: $tw.all_paths, exec_paths: $tw.exec_paths, script_paths: $tw.script_paths, tool_write_paths: (if (write_tools | index($tool)) then $paths else [] end), tool_all_paths: (if (file_tools | index($tool)) then $paths else [] end), unresolved_cwd: ($tw.unresolved_cwd // false), unreadable: (if $tool == "Bash" then second_mate_unreadable($cmd; $segs; $tw; $R) else null end), unreadable_reasons: (if $tool == "Bash" then second_mate_unreadable_reasons($cmd; $segs; $tw; $R) else [] end), wrappers: ([$segs[] | .wrappers[]?] | unique), sm_net_clients: (if $tool == "Bash" then ([$segs[] | select(.head | IN(sm_net_clients[])) | .head] | unique) else [] end), sm_infra: (if $tool == "Bash" then ([$segs[] | .head | select(IN(infra_heads[]) and (IN("jj", "gt", "just") | not))] | unique) else [] end), sm_disallowed: (if $tool == "Bash" then ([$segs[] | select(sm_safe_seg | not) | (if .path != "" then .path else .head end)] | unique) else [] end), sm_risky: (if $tool == "Bash" then ([$segs[] as $s | ($s.args | join(" ")) as $al | if ($s.head == "find" and ($s.args | any(test("^-(exec|execdir|ok|okdir)$")))) then "find -exec executes an arbitrary subcommand" elif ($s.head == "fd" and ($s.args | any(test("^(-x|-X|--exec|--exec-batch)$")))) then "fd -exec executes an arbitrary subcommand" elif ($s.head == "git" and (($s | git_sub) as $g | ($g.sub == "rebase" and ($g.sargs | any(test("^(-x|--exec)(=|$)")))) or ($g.sub == "submodule" and ($g.sargs[0] // "") == "foreach") or ($g.sub == "bisect" and ($g.sargs[0] // "") == "run") or (($g.sub | IN("difftool", "mergetool")) and ($g.sargs | any(test("^(-x|--extcmd)(=|$)")))))) then "git subcommand runs an arbitrary shell command" elif (($s.env // []) | any(prod_word)) then "command sets a production environment variable" elif ($al | test("(postgres|postgresql|mysql|mariadb|mongodb|mongodb\\+srv|redis|rediss|mssql|sqlserver)://"; "i")) and ($al | test("localhost|127\\.0\\.0\\.1|::1|0\\.0\\.0\\.0"; "i") | not) then "command connects to a remote database URI" else empty end] | first // null) else null end), unknown: ([$segs[] | select((.soft // false) | not) | .head as $h | select($h != "" and (.path | test("/") | not) and ((ro_heads + rw_heads + infra_heads + known_heads) | index($h)) == null) | $h] | unique)} else . end
     end;
 
 # The guards a Bash line meets by its text alone, for a line the policy failed to read: its

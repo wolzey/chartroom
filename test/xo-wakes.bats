@@ -366,7 +366,7 @@ sm_is() { # <state> [note...]
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$p" >>"$(log_of "$id")"
   done
   jq -n '{answer: "once", by: "commander", at: "2026-12-07T00:00:00Z"}' >"$card/$id/p-aa000001.answer.json"
-  es="$(escalate --task "$id" --reason permit --ref p-aa000002 --summary "a read outside the worktree")"
+  es="$(CHARTROOM_PERMIT_ESCALATE_DIRECT=xo escalate --task "$id" --reason permit --ref p-aa000002 --summary "a read outside the worktree")"
   cr event "$id" decision "routine question no one handled" >/dev/null
   run cr watch --once --timeout 2
   [ "$status" -eq 0 ]

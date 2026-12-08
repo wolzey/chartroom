@@ -89,23 +89,33 @@ chartroom permit answer 71b6/p-1a2b once # the card of that task (its id or shor
   and checks every matched class (never just the card's headline rule): it may answer a call when
   chartroom's policy allows it as local work (`local:*`) or under the cited ruling's own structured
   permit rule (`chartroom rule permit`), **or** when the call falls in `commander:unlisted` or
-  `commander:elsewhere` with no forbidden class anywhere on the line **and** every program in the
-  Bash command is on the explicit known-safe allowlist (read-only tools, plain shell/local file
-  utilities, direct test runners, linters, formatters, and type checkers; or a safe file tool
-  outside protected targets) so a live standing ruling can cover it by judgment. **Unknown means forbidden**: any program not on the
-  allowlist (including cloud/cluster/infra CLIs such as `aws`, `gcloud`, `az`, `kubectl`, `helm`,
-  `terraform`, `pulumi`, `flyctl`, `vercel`, and unknown tools), any network client (`curl`, `wget`,
-  `http`, `xh`, `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`, `WebFetch`, ...), any `mcp__*` or
-  unknown tool, and everything else is refused and must be escalated (`permit escalate --by
-  second-mate`, which hands the card to the XO and keeps the app's push hold): `guard:*`,
-  `commander:secrets`, `commander:money`, `commander:controls` (including `crontab`, `launchctl`,
-  `systemctl`, `at`, `chsh`, `defaults write`), `sudo`, protected write targets (system dirs, shell
-  rc/profile files, `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin` and `PATH` dirs,
-  agent-config/Library/secrets dirs, or chartroom-home paths outside the task's work roots —
-  compared case-insensitively), unreadable lines/scripts, commands behind a precommand wrapper
-  (`sudo`, `doas`, `env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`, `timeout`,
-  `gtimeout`, `setsid`, `xargs`, `caffeinate`, `noglob`, `nocorrect`, `stdbuf`), and any `outward`, `production` (including
-  production reads) or `flags` call not covered by an explicit structured ruling rule.
+  `commander:elsewhere` with no forbidden class anywhere on the line **and** stays confined to the
+  task's work roots (`{worktree, task_dir, scratchpad, /tmp}`, plus plain non-heredoc writes to
+  `/var/tmp` when every command is on the known-safe allowlist) using known local tools (read-only
+  tools, plain shell/local file utilities, `sed`/`awk` without write/exec scripts, local git
+  commit/rebase, package/build/test runners, local scripts inside `{worktree, task_dir, scratchpad}`,
+  loopback `nc -z localhost`, or safe file tools outside protected targets) so a live standing
+  ruling can cover it by judgment. **Unknown means forbidden**: any unknown program or tool
+  (including `mcp__*`), any cloud/cluster/infra CLI (`aws`, `gcloud`, `az`, `kubectl`, `helm`,
+  `terraform`, `pulumi`, `flyctl`, `vercel`, ...), any network client (`curl`, `wget`, `http`, `xh`,
+  non-loopback or interactive `nc`, `ssh`, `scp`, `rsync`, `tsh`, `rclone`, `WebFetch`, ...), and
+  everything else is refused and must be escalated (`permit escalate --by second-mate`, which by
+  default in `desk` mode writes `p-xxxx.escalated.json` with `direct_desk: true` so the commander's
+  Desk surfaces and pushes the card immediately with zero main-session wakes; set
+  `CHARTROOM_PERMIT_ESCALATE_DIRECT=xo` to hand the card to the XO and keep the app's push hold):
+  `guard:*`, `commander:secrets`, `commander:money`, `commander:controls` (including `crontab`,
+  `launchctl`, `systemctl`, `at`, `chsh`, `defaults write`), `sudo`, protected write targets
+  (system dirs, shell rc/profile files, `~/.gitconfig`, outside `.git/hooks`/`.git/config`, `~/bin`
+  and `PATH` dirs, agent-config/Library/secrets dirs, or chartroom-home paths outside the task's
+  work roots — compared case-insensitively), git/env overrides (`git -c`, `GIT_*`, `PATH`,
+  `LD_PRELOAD`, `BASH_ENV`, ...), variable-picked subcommands (`git`/`gh`/`npm`/`pnpm`/`yarn`/`bun`),
+  `sed`/`awk` write/exec or variable-held scripts, external scripts outside `{worktree, task_dir,
+  scratchpad}`, unresolved directory changes (`cd`, `git -C`, `make -C`), destructive git
+  (`reset --hard`, `clean -f`, `checkout -- .`, `branch -D`, `stash drop`), commands behind a
+  precommand wrapper (`sudo`, `doas`, `env`, `exec`, `command`, `builtin`, `nice`, `nohup`, `time`,
+  `timeout`, `gtimeout`, `setsid`, `xargs`, `caffeinate`, `noglob`, `nocorrect`, `stdbuf`), and any
+  `outward`, `production` (including production reads) or `flags` call not covered by an explicit
+  structured ruling rule.
   `--by second-mate` is also limited to `once` and `deny` (never `always`, so a single card answer
   cannot widen into a task-wide prefix rule; use `chartroom rule permit` for recurring policy rules).
   Later `always` matches log the actual actor (`by the XO's always rule`, `by the commander's always

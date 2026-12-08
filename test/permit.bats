@@ -5356,11 +5356,34 @@ echo x > /var/folders/ab/out.txt
 git reset --hard origin/main
 git clean -fdx
 git checkout -- .
+# Variable-picked subcommands, awk program in a variable, and unresolved directory switches
+gh pr "$ACTION" 5
+gh "$SUB" view 5
+npm "$CMD"
+npm run "$SCRIPT"
+pnpm "$CMD"
+yarn "$CMD"
+bun "$CMD"
+git "$SUB" origin main
+C=push; git $C origin main
+awk "$PROG" work/a.txt
+awk -v k="$K" "$PROG" work/a.txt
+awk -e "$PROG" work/a.txt
+git -C "$D" commit -am x
+make -C "$D" install
+pnpm --dir "$D" test
+npm --prefix "$D" test
+yarn --cwd "$D" test
 EOF
   done
 
-  # Heredoc combined with GIT_DIR override (multiline) must also stay refused.
+  # Heredoc combined with GIT_DIR override (multiline) and heredoc writes to /var/tmp stay refused.
   cid="$(write_sm_card commander:unlisted $'cat <<EOF | GIT_DIR=/other/.git git commit -F -\nhi\nEOF')"
+  run answer "$id/$cid" once --by second-mate --ruling "$r_text"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
+
+  cid="$(write_sm_card commander:elsewhere $'cat > /var/tmp/x <<EOF\nhi\nEOF')"
   run answer "$id/$cid" once --by second-mate --ruling "$r_text"
   [ "$status" -ne 0 ]
   [[ "$output" == *"permit answer refused (--by second-mate)"* ]]
@@ -5370,8 +5393,13 @@ EOF
     'sed -i "" "s/foo/bar/g" "$f"' \
     "sed -i '' 's/a/b/' file.txt" \
     "awk '{print \$1}' \"\$f\"" \
+    "awk -F: '{print \$1}' \"\$f\"" \
+    "awk -v k=\"\$K\" '{print k, \$1}' work/a.txt" \
     "awk '{print \$1}' file.txt" \
     'git commit -m "fix $(date +%F)"' \
+    'git rebase "$B"' \
+    'git -C work/sub commit -am x' \
+    'just test' \
     'python3 script.py > /tmp/out.txt' \
     'python3 script.py < /tmp/data.json' \
     "python3 \"$scr/helper.py\" > \"$scr/out.txt\"" \
@@ -5380,4 +5408,29 @@ EOF
     run answer "$id/$cid" once --by second-mate --ruling "$r_text"
     [ "$status" -eq 0 ] || { echo "positive control unexpectedly refused [$c]: $output"; false; }
   done
+}
+
+@test "end-to-end scratchpad_dir flow: hook payload carries scratchpad_dir through permit_card to second-mate judgment" {
+  local r_text scr hpayload hout="$BATS_TEST_TMPDIR/hook-scr.out" hpid pcard="" i cmd
+  cr init >/dev/null
+  r_text="$(as_commander rule add --topic local-ok "Routine local scripts in the task scratchpad are allowed")"
+  task_with_worktree --kind ship
+  scr="$BATS_TEST_TMPDIR/e2e-scratch-$id"
+  mkdir -p "$scr"
+  cmd="python3 \"$scr/helper.py\" > \"$scr/out.txt\" && sed -i \"\" \"s/foo/bar/g\" \"\$f\""
+  hpayload="$(jq -cn --arg wt "$WT" --arg scr "$scr" --arg cmd "$cmd" \
+    '{tool_name:"Bash",tool_input:{command:$cmd},cwd:$wt,scratchpad_dir:$scr,session_id:"s-1"}')"
+  CHARTROOM_PERMIT_WAIT_SECONDS=15 cr hook "$id" permission <<<"$hpayload" >"$hout" 2>&1 &
+  hpid=$!
+  for i in $(seq 1 50); do
+    pcard="$(cr permit ls "$id" --json | jq -r '[.[] | select(.state == "open")] | first.id // empty')"
+    [[ -n "$pcard" ]] && break
+    sleep 0.2
+  done
+  [ -n "$pcard" ]
+  [ "$(jq -r '.scratchpad_dir' "$CHARTROOM_HOME/permits/$id/$pcard.json")" = "$scr" ]
+  run answer "$id/$pcard" once --by second-mate --ruling "$r_text"
+  [ "$status" -eq 0 ] || { echo "e2e scratchpad answer failed: $output"; false; }
+  wait "$hpid"
+  [ "$(decision <"$hout")" = "allow" ]
 }

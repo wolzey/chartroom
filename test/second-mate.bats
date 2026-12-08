@@ -4682,3 +4682,34 @@ STUB
   done
   cr second-mate stop >/dev/null
 }
+
+@test "desk mode reroutes second-mate escalate --reason permit --ref p-... to direct-to-desk with zero main-session wakes" {
+  local id wt stub="$BATS_TEST_TMPDIR/sm-esc-permit.sh" snap
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+"$CHARTROOM_BIN" second-mate escalate --task "$CHARTROOM_SECOND_MATE_TASK" --reason permit \
+  --ref "$CHARTROOM_SECOND_MATE_PERMIT_ID" --summary "needs commander review" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub"
+
+  id="$(make_dispatched_task)"
+  wt="$(meta_of "$id" worktree)"
+  cr second-mate start >/dev/null
+  # Establish XO filtered cursor while second-mate is live
+  run cr watch --once --timeout 1
+  [ "$status" -eq 124 ]
+
+  write_permit_card "$id" p-dd200001 "commander:unlisted" "no rule covers it" "pnpm test"
+  wait_audit '.task == "'"$id"'" and .ref == "p-dd200001" and .tier == "judge"' 15
+
+  # Must land directly on Desk (direct_desk=true) with zero es- records and zero main-session wakes
+  escalated_direct_desk "$id" p-dd200001
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  snap="$(cr app snapshot --json)"
+  [ "$(jq -r '.needs[] | select(.permit == "p-dd200001") | "\(.escalated.by) \(.escalated.direct_desk)"' <<<"$snap")" = "second-mate true" ]
+  [ "$(jq '[.holding[] | select(.permit == "p-dd200001")] | length' <<<"$snap")" -eq 0 ]
+  cr second-mate stop >/dev/null
+}
