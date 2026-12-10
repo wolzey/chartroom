@@ -86,7 +86,6 @@ been signed in to for a while.
 | Feature | Status | Default | Read |
 |---|---|---|---|
 | Branch cleanup: `close` deletes a branch once its work has landed; `sweep` prunes landed leftovers | stable | on | [Housekeeping](#housekeeping-sweep) |
-| Permission cards: a Claude worker's permission prompts become cards the XO or you answer | stable | on for every Claude worker | [Permission cards](#permission-cards-no-prompt-only-a-terminal-can-answer), [docs/permits.md](docs/permits.md) |
 | The hc runner: workers in the Herdr app's terminals | experimental (`hc:codex` not run against a real codex) | first in the automatic order, skipped when `hc` is absent | [Backends](#backends) |
 | Parked workers: an idle hc:claude worker's session ends and resumes on the next message | experimental | on after 60 minutes, hc:claude only | [Idle workers park](#idle-workers-park) |
 | The app: one PWA for every home on a machine, over Tailscale | experimental | off until `chartroom app serve` | [docs/app.md](docs/app.md) |
@@ -101,13 +100,12 @@ change in a minor release. The full list is in [CHANGELOG.md](CHANGELOG.md).
 ## Documentation
 
 - [docs/fleet.md](docs/fleet.md): build your own fleet: an always-on brain, a laptop, other
-  Macs, the app on your phone, and permission cards, with Tailscale as the recommended network;
+  Macs and the app on your phone, with Tailscale as the recommended network;
   and `chartroom nodes`, devices and the fleet radar.
 - [docs/dashboard.md](docs/dashboard.md): the board in the terminal, short ids, and what
   `chartroom dashboard` does now that the app replaces the web dashboard.
-- [docs/app.md](docs/app.md), [docs/permits.md](docs/permits.md),
-  [docs/client-homes.md](docs/client-homes.md), [docs/multi-machine.md](docs/multi-machine.md):
-  the app, permission cards, client homes and devices in depth.
+- [docs/app.md](docs/app.md), [docs/client-homes.md](docs/client-homes.md),
+  [docs/multi-machine.md](docs/multi-machine.md): the app, client homes and devices in depth.
 - [docs/homes.md](docs/homes.md): several homes (and XOs) on one machine, and how they talk.
 - [docs/crew-view.md](docs/crew-view.md): the crew inside Claude Code or pi, and the Herdr panel.
 - [docs/store.md](docs/store.md): the SQLite store.
@@ -374,9 +372,7 @@ typed in twice:
   ask stays its own line; notes and pages are not on the list;
 - non-review tasks waiting on your word: a `decision`, a `blocked` or `failed` worker, finished
   work in `review` (`ready`), and any `--breaking` report;
-- a posted card and proposed initiative stories, when the router has put them on the desk;
-- a permission card the router has put on the desk (the same card Needs me lists). It is not ticked
-  from the list: it clears when you answer it with `chartroom permit answer <p-id> once|always|deny`.
+- a posted card and proposed initiative stories, when the router has put them on the desk.
 
 ```bash
 chartroom todo                        # the list (--json for the views; --all with focus mode's held items)
@@ -396,18 +392,17 @@ chartroom todo drop i-7f3a            # gone cold, not wanted: ticked off, and t
 ☐ 21ba/reply-to-the-review  [shop] send: Reply to the review  5h
 ```
 
-- **Order.** A live blocking permission card first (nearest expiry), then breaking (a `[breaking]`
+- **Order.** Breaking first (a `[breaking]`
   or `[urgent]` mark, a `--breaking` report, or the word urgent or asap), then by the earliest date
   in the text still ahead of the item (`2026-10-22`, `not before 2026-10-19 06:00Z`; a date on or
   before the day the item was written, such as `(asked 2026-10-17)`, is a record, not a due date),
-  then oldest first. What has gone cold comes last. A permission card's command is not scanned for urgent or a due date.
+  then oldest first. What has gone cold comes last.
 - **Ticking off.** `todo done` changes the record the item came from: it removes the inbox line
   (the section reads `- (none)` again once it is empty) or marks the artifact done (including a
   folded `↳` draft by its `<owner>/<slug>` ref). An inbox item's artifacts outlive its line, so a
   message to send promotes to its own line after its question is answered. A task is never ticked
   here: a decision, blocker or failure clears when the XO relays your answer, and finished work
-  when you accept (`chartroom accept`) or close it. A permission card clears when you answer it
-  with `chartroom permit answer <p-id> once|always|deny`, not with `todo done`.
+  when you accept (`chartroom accept`) or close it.
 - **Gone cold.** What was asked 14 days ago or more comes last, under a `gone cold` line, as the
   app's Needs me folds it. `todo keep <ref>` starts its age again (another 14 days on the
   list). `todo drop <ref>` tells the XO you dropped it. An inbox item (with its folded drafts) or
@@ -471,7 +466,7 @@ chartroom migrate-home rollback --from laptop --home acme   # undoes move (and f
 - **What moves.** Every record, closed ones too, as records only: top-level files, artifacts and
   messages of each task (at most 4 MB a file, except artifacts and messages). Clones, `node_modules` and every other
   subfolder of a task dir stay behind in the client's archive (`skipped.tsv` lists the oversized files). A login's token
-  cache (`gke_gcloud_auth_plugin_cache`) and the home's `permits/` (a task's grants) are never copied.
+  cache (`gke_gcloud_auth_plugin_cache`) and a home's old `permits/` folder (the retired permission broker's records) are never copied.
 
   For each open task that moves:
   - its Claude transcript (with its dir and file history) or Codex rollout;
@@ -611,26 +606,25 @@ a minute (`CHARTROOM_LOOK_INTERVAL`), with one read of its terminal or output fi
 `skills/chartroom/references/backends.md` has the table of each stuck state per backend. A joined
 session (your own) and a subagent (the host's) are not looked at.
 
-## Permission cards: no prompt only a terminal can answer
+## Permissions: each agent's own mode, and one guard
 
-A Claude worker's permission prompts come to chartroom. Every Claude worker carries
-`PreToolUse`, `PermissionRequest` and `PermissionDenied` hooks.
+Chartroom does not sit between a worker and its tools. A worker runs under its agent's own
+permission and sandbox mode (see [Safety model](#safety-model) and the `CHARTROOM_*_PERMISSION`
+and `*_SANDBOX` settings), and chartroom never holds a tool call to ask anyone.
 
-- **The policy answers routine calls.** One file, `lib/permit.jq`, holds the rules. It allows work
-  inside the worktree, and what the task's grants (`new --grant push-branch|open-pr|merge-auto|comment-pr|prod-read`)
-  let through.
-- **Everything else becomes a card.** That covers production, secrets, feature flags, money,
-  anything outward-facing without a grant, and other places or machines. The card wakes the XO
-  as `permit: asks p-xxxx: <call> (<rule>)`. The worker's call waits up to 15 minutes, then is
-  denied, and the worker posts a `decision`.
-- **Answering.** `chartroom permit answer <p-id> once|always|deny [--note ...]`: the first answer
-  wins. "always" lasts until the task closes, and a late allow is kept as a one-time pre-approval.
-- **Auto mode's refusals** are recorded too, with a card that can allow a retry.
-- **The audit trail.** Each outcome is a `permit:` line in the task's events.
-- **A worker cannot answer its own card or forge an allow.** The record lives outside its
-  directories, and the verbs refuse a worker.
-
-[docs/permits.md](docs/permits.md) has the details and the limits.
+- **One guard stays: no kill by pattern.** Claude, Codex, agy and Grok workers carry a
+  `PreToolUse` hook (`chartroom hook <id> guard`) that refuses `pkill`, `killall`, and a `kill`
+  fed by `pgrep`, `pidof` or `ps | grep`, at once, and tells the worker to kill by PID or by the
+  port's listener instead. Every other call passes with no answer from chartroom. The guard
+  never waits, writes one `note:` line when it refuses, and wakes no one.
+- **The permission broker is gone.** Earlier versions turned a Claude or agy worker's tool calls
+  into permission cards (`p-xxxx`) that the XO, the second mate or you answered, with grants
+  (`new --grant`) and `chartroom permit`. None of that runs now. `chartroom permit` and
+  `chartroom rule permit` say so and stop; `new --grant` is accepted and ignored with a warning.
+  What a task may do outward (push, open a pull request, merge) is what its brief says.
+- **Homes from before are read as they are.** A `permits/` folder, `permit:` lines in a task's
+  events, the store's permit rows and `CHARTROOM_DEFAULT_GRANTS` or `CHARTROOM_PERMIT_*` in a
+  `config` are left alone and ignored. `permits/` can be deleted by hand.
 
 ## Idle workers park
 
@@ -707,8 +701,8 @@ sessions only: `hc:grok`, `herdr:grok`, or `node:grok` on a device where grok is
 | Backend | Runs in | Watch | Steering | Needs | Status |
 |---|---|---|---|---|---|
 | `hc:<agent>` | an herdr-core terminal, in its own tab of the Herdr app's `$CHARTROOM_WORKSPACE` space | yes (`chartroom attach`, or the app) | live | herdr-core running (the Herdr app, or `hc server start`); the window may be closed | `hc:claude` verified (hc 0.1.14, herdr-app 0.1.9, Claude Code 2.1.314); `hc:codex` implemented, not yet run against a real codex |
-| `hc:agy` | an herdr-core terminal running `agy -i <brief>` | yes | live (taken, not checked against its text) | agy signed in (`chartroom doctor` says) | verified (agy 1.5.18, hc 0.1.21 on macOS and 0.1.22 on Linux; no per-step prompts in bypass). Bypass by default, with permission cards, grants and the pattern-kill guard; never parked |
-| `hc:grok` | an herdr-core terminal running `grok <brief>` | yes | live (taken, not checked against its text) | grok signed in (`chartroom doctor` says) | launch and turn reporting verified live on an auto-picked `hc:grok` scout (grok 1.0.92, hc 0.1.21); guard hook and limit-stop screen layout unverified live. Only the pattern-kill guard hook (`~/.grok/hooks/chartroom-guard.json`): no permission cards or grants, never parked |
+| `hc:agy` | an herdr-core terminal running `agy -i <brief>` | yes | live (taken, not checked against its text) | agy signed in (`chartroom doctor` says) | verified (agy 1.5.18, hc 0.1.21 on macOS and 0.1.22 on Linux; no per-step prompts in bypass). Bypass by default, with the pattern-kill guard; never parked |
+| `hc:grok` | an herdr-core terminal running `grok <brief>` | yes | live (taken, not checked against its text) | grok signed in (`chartroom doctor` says) | launch and turn reporting verified live on an auto-picked `hc:grok` scout (grok 1.0.92, hc 0.1.21); guard hook and limit-stop screen layout unverified live. The pattern-kill guard hook is `~/.grok/hooks/chartroom-guard.json`; never parked |
 | `herdr:<agent>` | a herdr tab (first class) | yes | live | herdr running | verified (herdr 0.9.1); `herdr:agy` and `herdr:grok` built to the same rules, not run against a signed-in agy or grok |
 | `cmux:<agent>` | a cmux tab (macOS) | yes | live | cmux app, automation socket mode if the XO runs outside cmux | **implemented, unverified on real cmux** |
 | `tmux:<agent>` | a tmux window | yes (`chartroom attach`) | live | tmux ≥ 3.0 | verified (tmux 3.x) |
@@ -972,10 +966,10 @@ contract above still holds for every other file. See [docs/store.md](docs/store.
   Tighten them with `CHARTROOM_CODEX_SHIP_SANDBOX`, `CHARTROOM_CLAUDE_ALLOWED_TOOLS`,
   `CHARTROOM_CLAUDE_HEADLESS_PERMISSION`, or per task with `new --permission` / `meta.sandbox`.
 - Interactive workers use your agent's own settings unless the task sets `--permission`.
-- A Claude worker's permission prompts go through chartroom's policy and cards (see Permission
-  cards): routine calls inside its worktree are allowed, grants are enforced by name, and the rest
-  waits on the commander, then is denied. The worker cannot answer its own cards. This is layered
-  defence against the same Unix user, not a sandbox.
+- Chartroom answers no permission prompt and gates no tool call. The one hook it puts in front of
+  a worker's shell refuses a kill by pattern (see [Permissions](#permissions-each-agents-own-mode-and-one-guard));
+  what else a worker may run is its agent's permission mode and sandbox, and what it may do
+  outward is what its brief says.
 - A relay from another home is delivered, never acted on: chartroom runs nothing because one
   arrived, and the XO treats its text as data to weigh.
 - A page is crew-written HTML, so it is treated as untrusted everywhere: kept with a policy that
@@ -1003,7 +997,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_CODEX_SHIP_SANDBOX` / `_SCOUT_SANDBOX` | `danger-full-access` / `workspace-write` | |
 | `CHARTROOM_REVIEW_NON_CLAUDE` | `opus` | cold review gate; `off` disables it |
 | `CHARTROOM_CODEX_MODEL` / `CHARTROOM_AGY_MODEL` | (the agent's own) | the model a Codex or agy worker gets when its task names none (`new --model` wins); usually in a home's `config`. A task on a device carries it there |
-| `CHARTROOM_AGY_PERMISSION` | `bypass` | agy runs with `--dangerously-skip-permissions`, with every tool gated by chartroom's permission broker. `auto`, `accept-edits`, or `plan` restores agy's own approvals; task `permission` wins and the resolved setting travels to nodes |
+| `CHARTROOM_AGY_PERMISSION` | `bypass` | agy runs with `--dangerously-skip-permissions`; chartroom adds only the pattern-kill guard. `auto`, `accept-edits`, or `plan` restores agy's own approvals; task `permission` wins and the resolved setting travels to nodes |
 | `CHARTROOM_CLAUDE_PERMISSION` | *(agent default)* | interactive Claude `--permission-mode` |
 | `CHARTROOM_CLAUDE_HEADLESS_PERMISSION` | `acceptEdits` | |
 | `CHARTROOM_CLAUDE_ALLOWED_TOOLS` | `Bash Read Edit Write Glob Grep WebFetch WebSearch` | headless Claude |
@@ -1013,7 +1007,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_APP_PORT` | `4516` | the port the [app](docs/app.md#the-chartroom-app) listens on, on 127.0.0.1 only (`--port` overrides) |
 | `CHARTROOM_APP_USER` | *(none)* | the one Tailscale login the app lets in; `app serve` refuses to start without it, unless `--no-auth` |
 | `CHARTROOM_APP_PUSH` | `off` | `on`: the app sends new Needs me items by Web Push (through the browser maker's push service, encrypted end to end) to the devices that turned it on; needs node on the brain |
-| `CHARTROOM_APP_PUSH_HOLD` | `120` | seconds an open permission card stays off Needs me, and a worker's decision waits before a phone push. The app server passes the value it started with into each snapshot, so the list and the push share one hold. `0` lists and pushes an open card at once |
+| `CHARTROOM_APP_PUSH_HOLD` | `120` | seconds a worker's decision waits before a phone push, so one the XO answers at once never rings. `0` pushes at once |
 | `CHARTROOM_APP_PUSH_SUBJECT` | `mailto:chartroom@example.com` | the VAPID contact the push services see (a `mailto:` or `https:` URL) |
 | `CHARTROOM_GH` | `gh` | the gh binary for PR states: the app's tickets, and whether a branch's work has landed |
 | `CHARTROOM_MACHINE_NAME` | the host name | this machine's label on the [fleet radar](docs/fleet.md#the-fleet-radar) |

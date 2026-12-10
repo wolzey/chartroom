@@ -466,8 +466,7 @@ uses too.
   A dispatch sent twice finds the task and starts nothing.
 - **What comes back.** The agent's loop pushes the guest log's lines from the dispatch on. The
   brain appends each one verbatim, by offset (`meta.node_off`), so a replay never doubles one.
-  report.md, plan.md and new permission cards come back the same way. An answer given on the
-  brain is sent back as `permit-sync`.
+  report.md and plan.md come back the same way.
 - **Its device lost.** A working task whose device is `lost` wakes the XO once (`stalled: mini has not been heard
   from...`), and a note says when it is back.
 - **Reading its branch** before close: `chartroom git <id> log|diff|...` is read-only git in the worktree on

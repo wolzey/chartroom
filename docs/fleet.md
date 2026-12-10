@@ -26,7 +26,6 @@ What each part does today:
 | Client home on a laptop | the same XO conversation from the laptop; every command runs on the brain over ssh | experimental, step 1 of 5: it reports a brain it cannot reach, and has no offline mode yet |
 | Devices | other machines show on the brain's Fleet and in `chartroom nodes` with their load, memory, disk and tools | experimental: a task you pin to a device with `--node` runs there, its record kept on the brain; nothing spreads work by itself yet |
 | The app on your phone | Needs me, the board and the fleet, answered from anywhere on your tailnet, with push | experimental |
-| Permission cards | a Claude worker's permission prompts reach you as cards instead of waiting in a terminal | stable, on for every Claude worker |
 
 ## 1. The network: Tailscale
 
@@ -236,24 +235,18 @@ moves. A pinned one whose device is away waits for it. When no machine has room,
 with each one's numbers, and the task stays undispatched (`--over-limit` sends it all the same).
 [docs/multi-machine.md §12](multi-machine.md#pinned-dispatch-built) has the protocol.
 
-## 6. Permission cards
+## 6. Permissions
 
-There is nothing to install. Every Claude worker chartroom launches carries the hooks, on every
-backend. The policy answers routine work inside the worker's worktree, and whatever its brief
-grants. Anything else becomes a card: it wakes the XO, shows in the app, and waits up to 15
-minutes (`CHARTROOM_PERMIT_WAIT_SECONDS`) before the call is denied.
+Chartroom does not answer a worker's permission prompts. Each worker runs under its agent's own
+permission and sandbox mode, on whichever machine it runs, and the only hook chartroom adds is
+the guard that refuses a kill by pattern (`pkill`, `killall`, a `kill` fed by `pgrep`).
 
-```bash
-chartroom permit ls                          # open cards
-chartroom permit answer <p-id> once          # (or <task>/<p-id>) or: always (this pattern, until the task closes), deny --note "…"
-chartroom permit grant <task-id> push-branch # what a task may do without asking: push-branch, open-pr, merge-auto, comment-pr, prod-read
-```
+Earlier versions ran a permission broker here, with cards and grants. It is removed: an old
+home's `permits/` folder and `permit:` event lines are ignored, and `chartroom permit` only says
+so. Update the brain and every device together, because a device still on an older version
+sends cards that the brain now acknowledges and drops.
 
-The XO passes on your answers. It never answers a card on its own judgment, and a worker's own
-shell refuses to run `chartroom permit answer` or `permit grant`: you or the XO run them, in the
-XO's session or a terminal of your own. In the app, the
-card has Allow once, Always for this task, and Deny. Codex workers are not covered yet.
-[docs/permits.md](permits.md) has the policy and the audit trail.
+[docs/sandbox.md](sandbox.md) has each agent's mode, the guard, and the Claude sandbox settings.
 
 ## 7. Day two
 
@@ -459,6 +452,4 @@ device, `new --node`, `set node=here`) was run in the throwaway homes. `dispatch
 `node update` and `node ping` need the device's agent running as a service with hc signed in, so
 they were not run here: they ran on a real device in the change that built them, and
 test/device.bats covers them. `app service on` loads a LaunchAgent, so it was not run either; no
-test covers it. The
-`chartroom permit` commands were not run by hand either: chartroom's guard refuses them to a
-worker, and the test suite (test/permit.bats, test/app-permit.bats) runs them instead.
+test covers it.

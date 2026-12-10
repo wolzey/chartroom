@@ -208,8 +208,8 @@ refusal logs `note: blocked a pattern kill: <command>`. It reads the command lin
 runs. Verified on Claude Code 2.1.329: the deny holds under `bypassPermissions`.
 
 Every interactive Codex worker (hc, herdr, tmux, cmux) gets the same guard as a per-run hook,
-`-c hooks.PreToolUse=[{matcher="Bash", ... "chartroom hook - guard"}]`: the guard alone, never the
-permission broker, with the task taken from `CHARTROOM_TASK`. Codex runs a per-run hook only once it
+`-c hooks.PreToolUse=[{matcher="Bash", ... "chartroom hook - guard"}]`: the guard alone,
+with the task taken from `CHARTROOM_TASK`. Codex runs a per-run hook only once it
 is trusted, and keeps that trust in `~/.codex/config.toml` by the hook's text
 (`/<session-flags>/config.toml:pre_tool_use:0:0` and a hash), not by task or folder. So the text
 names no task, and the first Codex worker on a machine (per home, and again whenever chartroom's
@@ -220,13 +220,13 @@ and later workers start without it. chartroom never trusts it for them. Esc, or
 Codex sends `tool_name: "Bash"` and `tool_input.command`, the deny blocks the command and the
 agent sees the advice, a relaunch with the same hook shows no dialog, and an allowed command runs.
 
-Every agy worker (hc, herdr, node) gets the guard through its permission broker: chartroom writes
+Every agy worker (hc, herdr, node) gets the guard from a hook file: chartroom writes
 `tasks/<id>/.agents/hooks.json` at each launch, a catch-all `PreToolUse` hook running
-`chartroom hook <id> agy-pre-tool`. The task folder is an explicit workspace (`--add-dir`), so
-agy loads the hook even when its current directory is not recognized as a workspace. It takes
-`toolCall.name` and `toolCall.args`, and returns `{"decision":"allow"}` or `{"decision":"deny"}`.
-The pattern-kill refusal still runs before the policy or task lookup. See the agy section for
-coverage and limits.
+`chartroom hook <id> guard`. The task folder is an explicit workspace (`--add-dir`), so
+agy loads the hook even when its current directory is not recognized as a workspace. It reads
+`toolCall.name` and `toolCall.args`, answers `{"decision":"deny"}` to a pattern kill in
+`run_command`, and answers nothing to every other call, so agy's own permission mode decides.
+See the agy section for limits.
 
 Every grok worker (hc, herdr, node) gets it through grok's own hooks. grok loads hooks only from
 user-wide places (`~/.grok/hooks/*.json`, `~/.grok/hooks-paths`, `config.toml`, the Claude and Cursor
@@ -438,36 +438,14 @@ Verified on agy 1.5.18 in hc 0.1.21 on macOS and hc 0.1.22 on Linux (November 20
   `accept-edits`, or `plan` in the home's config to use agy's own approvals; `new --permission`
   or `set <id> permission=...` wins for a task (`bypass` restores the default). A node receives
   the resolved home/task setting. Dispatch refuses a node until its running agent advertises
-  `agy-permit`; update old nodes before dispatching agy work. herdr starts it with `herdr agent start --kind agy` and the same
+  `agy-permit` (the name is from the retired permission broker; it now marks an agent new enough to
+  run agy with the guard). herdr starts it with `herdr agent start --kind agy` and the same
   flags; chartroom then types the brief, as for Codex.
-- **Permissions.** The pre-tool hook runs `lib/permit.sh` and the shared policy: guards first,
-  then prior answers, task grants and commander classes. Routine local work passes; outward
-  actions, writes elsewhere and unlisted tools raise blocking permission cards. The hook waits
-  for the answer itself, then allows or denies, without an agy approval dialog in bypass mode.
-  It denies on expiry (`CHARTROOM_PERMIT_WAIT_SECONDS`, default 900); its timeout is that wait
-  plus 60 seconds; both the wait and permission mode are pinned at launch. Malformed payloads, unavailable task records
-  and broker errors deny. A card's existing push hold and device answer relay apply unchanged.
-  Opting back into agy's approvals retains the broker; an action can ask twice, first on a
-  chartroom card and then in agy's own approval dialog.
-- **Tool coverage.** The matcher is `.*`, including MCP and browser tools and future tool names.
-  The adapter recognizes native `read_file` / `write_file` / `edit_file` (`Path`), and documented
-  `view_file` (`AbsolutePath`), `write_to_file` / `replace_file_content` /
-  `multi_replace_file_content` (`TargetFile`). `run_command` uses `CommandLine` and optional `Cwd`.
-  Directory/search tools accept `Path` and their legacy `DirectoryPath`, `SearchDirectory`, or
-  `SearchPath`; web search maps to the policy's read-only tools. `manage_task` status, list, output
-  and kill manage only this conversation's background tasks and pass without cards. Target IDs
-  must carry this conversation's prefix (`conversationId/task-N`); foreign IDs refuse. `send_input`
-  sends `Input` through the Bash policy and pattern-kill guard. `update_steps`
-  replaces this conversation's live checklist and `update_focus` replaces its displayed focus
-  phrase; both pass without cards (`agy:own-steps`, `agy:own-focus`). Web fetches, MCP calls and other
-  unrecognized tools require a card. `invoke_subagent`, `define_subagent` and `schedule` are
-  denied in bypass until hook inheritance is verified.
-  Original arguments stay on the card and in its signature. The task's hook directory is guarded.
-  Google's [hook contract](https://antigravity.google/docs/hooks) documents the legacy names;
-  native file-tool names were captured from agy 1.5.18 in an interactive session. The directory/search
-  aliases are compatibility mappings tested synthetically: those three tools were absent in live
-  1.5.18 capture attempts on macOS (Neon and Flash) and Linux (Neon). Native status includes task
-  output; a separate `manage_task output` action is also a compatibility mapping, not live-verified.
+- **Permissions.** agy's own. In bypass (the default) agy asks nothing; with
+  `CHARTROOM_AGY_PERMISSION=auto`, `accept-edits` or `plan` its approval dialogs come up in its
+  terminal and are raised as `awaiting-input`. Chartroom's hook is the pattern-kill guard only
+  (matcher `.*`, timeout 30 s): it denies a pattern kill in `run_command` (`CommandLine`) and
+  answers nothing else. A payload it cannot read passes.
 - **Sign-in.** `agy models` lists the account's models, or says `Please sign in` and exits 1 at once.
   Doctor shows it (`agy: <version> at <path>, signed in`), an automatic pick skips agy while it is
   signed out, and a dispatch here stops before it starts a terminal (`agy is not signed in here`).
@@ -492,7 +470,7 @@ Verified on agy 1.5.18 in hc 0.1.21 on macOS and hc 0.1.22 on Linux (November 20
   reporting`; the stall watchdog covers a quiet one (agy's braille spinner and its tasks' clocks
   do not count as output; its phase line, `Generating...` or `Editing files...`, does). The trust dialog's own `blocked`, while the
   dispatch answers it, wakes nothing.
-- **On a node** (`node:agy`), no watch runs on the device and agy has no reporting hooks (its broker gates tools): the device
+- **On a node** (`node:agy`), no watch runs on the device and agy has no reporting hooks: the device
   agent asks hc about each guest `hc:agy` worker every 5 s (`chartroom node agy-look`, in the guest
   home) and writes what the brain's watch wakes on into its log, which goes up with the rest:
   `agent: awaiting-input: hc: agy is waiting on a permission: <words>`, and `agent: turn-ended` for
@@ -502,12 +480,9 @@ Verified on agy 1.5.18 in hc 0.1.21 on macOS and hc 0.1.22 on Linux (November 20
   line) and refuses before typing on herdr too, since Enter at `> 1. Yes, allow creation` would
   approve it. A steer is `submitted, not verified`: agy takes it (hc's `working`, or a turn), but
   with no prompt hook its text is not checked.
-- **Limits** (also in doctor). Hooks classify tool calls; they are not an operating-system sandbox.
-  Claude's Bash OS sandbox is not applied to agy.
-  The shared shell policy does not inspect scripts or resolve symlink targets. An agy process
-  failure or an agy hook timeout can prevent a reply, so the configured hook timeout must outlast
-  the broker wait. Arbitrary plugin and subagent tool inheritance has not been verified; plugins require cards,
-  while subagent definition/invocation and scheduling are denied in bypass. There is no prompt signature, and workers are never parked:
+- **Limits** (also in doctor). The guard reads one command line; it is not an operating-system sandbox,
+  and it does not look inside a script. Claude's Bash OS sandbox is not applied to agy.
+  Whether agy's plugins and subagents inherit the hook has not been verified. There is no prompt signature, and workers are never parked:
   chartroom does not pick agy's conversation id for resume.
 - `stop` is `hc interrupt` (Esc; verified: `stopped`), `close` ends the terminal, `attach` shows it.
 - Never `headless:agy` (`agy -p` is not a worker), `tmux:agy` or `cmux:agy`: `new` refuses them.
@@ -563,8 +538,8 @@ layout follow grok's docs and binary strings and remain unverified live.
   (chartroom refuses on hc and herdr alike: `the agent is blocked at a dialog`). A steer is
   `submitted, not verified`: no prompt hook checks its text.
 - **What chartroom does not do for grok** (doctor says so): only the pattern kill guard (see "The
-  Bash guard"); no permission cards, grants or holds (its approvals reach the XO as
-  `awaiting-input`); steers are not checked against their text; never parked (grok can resume a
+  Bash guard"); its approvals reach the XO as
+  `awaiting-input`; steers are not checked against their text; never parked (grok can resume a
   session by id, `-s`/`-r`, but chartroom's park and revive are Claude's only). grok also loads your
   own Claude hooks and plugins (`~/.claude/settings.json`; `[compat.claude] hooks = false` in
   `~/.grok/config.toml` turns that off), so a grok worker runs those too.
@@ -660,15 +635,12 @@ layout follow grok's docs and binary strings and remain unverified live.
   The block wraps only Bash (`autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`,
   `failIfUnavailable: true` in `auto` as well as `on`). `excludedCommands` names
   `chartroom event`, `artifact add` and `attachment add` as the bare name and the absolute
-  binary. The policy treats a leading `NAME=value` as stripped, so a prefixed excluded
-  command is judged unsandboxed. The launcher exports `CHARTROOM_HOME` and briefs omit
+  binary. The launcher exports `CHARTROOM_HOME` and briefs omit
   the prefix. Headless Codex and a herdr pane do the same before the agent starts.
   Also excluded: `git push`, `git fetch`, `git pull`, `git ls-remote` and `gh`.
-  Claude's excludedCommands still match only a whole call that is exactly those
-  commands. The policy does not thin a line that contains one of those heads
-  anywhere (a chain, `env`, `git -C`, or a redirect): it uses the unsandboxed
-  verdict. Headless Bash uses the same block; the exclusion
-  still goes through the permission hook. `network.allowedDomains` lists the package
+  Claude's excludedCommands match only a whole call that is exactly those
+  commands, and an excluded call runs under Claude's own permission mode.
+  Headless Bash uses the same block. `network.allowedDomains` lists the package
   download and read hosts (`registry.npmjs.org`, `registry.yarnpkg.com`,
   `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`,
   `static.crates.io`, `index.crates.io`, `objects.githubusercontent.com`,
@@ -677,24 +649,16 @@ layout follow grok's docs and binary strings and remain unverified live.
   A sandboxed launch unsets `NPM_TOKEN` and `NODE_AUTH_TOKEN`, and `~/.npmrc`
   stays on `denyRead`.
   `CHARTROOM_SANDBOX_ALLOW_DOMAINS` appends comma-separated hostnames, and `none`
-  omits the key. A host that is not listed asks, which reaches a permission card.
+  omits the key. A host that is not listed asks, in Claude's own prompt.
   Omitting the key is not a silent deny. `~/.ssh`, `~/.config/gh`, `~/.netrc`,
   `~/.cargo/credentials`, `~/.cargo/credentials.toml`, `~/.gem/credentials` and
   `~/.yarnrc.yml` stay on `denyRead`. That denies those files. It does not block
   the macOS keychain. `git push` and `gh`
-  stay excluded and run outside the sandbox. A sandboxed `git fetch` or `git pull`
-  that passes `--update-head-ok` or `-u`, `--prune` or `-p`, the remote `.`, or a
-  refspec containing `:` or starting with `+` cards. Ordinary `git fetch origin`
-  and `git pull` stay excluded. A sandboxed excluded `git fetch`, `git pull`,
-  `git ls-remote` or `git push` also cards when it passes `--upload-pack`,
-  `--receive-pack`, `--exec`, `-c`, `--config-env`, `--git-dir` or `--work-tree`,
-  names a filesystem path or a `file://` remote, or is not running in the worktree.
-  Ordinary `git fetch origin`, `git pull --ff-only origin main` and
-  `git ls-remote origin HEAD` from the worktree do not. `git -C` is not that card.
+  stay excluded and run outside the sandbox.
   A bad domain list fails the launch before argv is built.
   Another Claude settings file that lists extra
   excluded commands, write paths, or domains, or allows `Edit(` or `WebFetch(`,
-  keeps thin mode off.
+  keeps the block out (`auto` launches without it, `on` refuses).
   `--permission-mode`, `--allowedTools` and `--add-dir` stay as they are. This is not
   Codex's `sandbox` setting.
   A node dispatch sends the resolved `on` or `off`, whether `auto` was asked for,

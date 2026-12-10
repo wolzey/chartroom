@@ -6,6 +6,16 @@ are stable from 0.1.0.
 
 ## [Unreleased]
 
+### Removed
+- **The permission broker.** Chartroom no longer intercepts a worker's tool calls or holds one on a permission card. A worker runs under its agent's own permission and sandbox mode. This supersedes every permission-card, grant and `permit` entry below and in earlier versions.
+  - Gone: `lib/permit.sh`, `lib/permit.jq`, `lib/agy-permit.jq`; the blocking `PreToolUse`, `PermissionRequest` and `PermissionDenied` hooks; the `permits/` card queues; the push hold on cards; the second mate's card triage; grants; the steer merge token; the app's permission card and its `permit` action; `docs/permits.md` (what still applies is in `docs/sandbox.md`).
+  - `chartroom permit …` and `chartroom rule permit …` stop with a line saying so. `chartroom new --grant` is accepted and ignored with a warning. `chartroom steer --allow-merge` is refused. `chartroom rule list --json` no longer carries a `permit` key.
+  - A ship task's brief no longer lists default grants (`CHARTROOM_DEFAULT_GRANTS`): what a task may do outward is what the XO writes under Authority.
+  - Kept: the pattern-kill guard (`chartroom hook <id> guard`) for Claude, Codex, agy and Grok, which refuses `pkill`, `killall` and a `kill` fed by `pgrep`, `pidof` or `ps | grep` at once, never waits, and wakes no one. The hook names older settings files use (`pre-bash`, `pre-tool`, `agy-pre-tool`) run that guard only; `permission` and `denied` do nothing.
+  - Kept: Claude Code's OS sandbox block (`CHARTROOM_CLAUDE_SANDBOX`), the prompt-received and notify hooks, and the trust dialog handling.
+  - Homes from before work unchanged: a `permits/` folder, `permit:` lines in `events.log`, the store's permit rows, and `CHARTROOM_DEFAULT_GRANTS`, `CHARTROOM_PERMIT_*` or `CHARTROOM_SECOND_MATE_PERMIT_MODEL` in a `config` are tolerated and ignored. A `permit:` line no longer changes a task's state or wakes the XO.
+  - A brain accepts and drops a `permits` push or a `permit-sync` from a device on an older version. Update the brain and its devices together.
+
 ### Changed
 - **Direct-to-desk permission escalation and second-mate local judgment:**
   - Added `CHARTROOM_PERMIT_ESCALATE_DIRECT` (`desk|xo`, defaulting to `desk` when `CHARTROOM_SECOND_MATE=on`, else `xo`). In `desk` mode, `chartroom permit escalate --by second-mate` writes `p-xxxx.escalated.json` with `direct_desk: true` and skips emitting `[second-mate es-xxxx] ... (permit)` wakes to the main session while keeping `guard:self-answer` tampering as a `--breaking` alert to both the desk and the main session, and keeping open cards passively visible in `chartroom status` and `chartroom permit ls`.

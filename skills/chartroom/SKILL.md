@@ -135,8 +135,8 @@ checking `chartroom doctor` for what is available and `chartroom usage` for head
 | `subagent` | Read-only scouts and quick questions, only where your harness has subagents | No | host | No |
 
 `<agent>` is `claude`, `codex`, `agy` or `grok` (agy and grok run only as `hc:`, `herdr:`, or on a node;
-agy uses the permission broker's cards and grants, grok has no permission cards or grants, and
-`chartroom doctor` says whether each is signed in). Prefer full sessions (`hc:<agent>` or `herdr:<agent>`):
+each runs under its own permission mode, with chartroom's pattern-kill guard in front of its
+shell, and `chartroom doctor` says whether each is signed in). Prefer full sessions (`hc:<agent>` or `herdr:<agent>`):
 the agents do better in their own harness than in headless mode unless the commander asks for headless.
 Check `chartroom usage`, spread work across `codex`, `agy` and `grok` by headroom, and keep new work off
 an agent near its limit (`unknown` usage counts as having room). A degraded or near-limit tool should
@@ -151,12 +151,8 @@ creates a record and a brief scaffold. Then edit the brief:
   pointers such as files, tickets, and docs. Keep it concrete and short, with no speculative scope.
 - **Authority**: leave the default (commit on the task branch, no push) unless the commander
   granted more *for this task*. If they did, write the exact grant, for example "may push and
-  open a PR into the default branch". A grant that has a name is also passed as
-  `chartroom new --grant <name>` (or `chartroom permit grant <id> <name>` later), so a Claude
-  worker's permission hooks let exactly that through: `push-branch`, `open-pr`, `merge-auto`
-  (squash auto-merge of the task's PR), `comment-pr`, `prod-read` (read-only production and
-  feature-flag access: curl GETs, kubectl get/describe/logs, gcloud describe/list; pass it when
-  the commander allows read-only production access). Without it the call becomes a card.
+  open a PR into the default branch". The brief's words are the whole grant: chartroom does not
+  enforce it, and a worker runs under its agent's own permission mode (docs/sandbox.md).
 
 `chartroom dispatch` refuses a brief that has no commander's intent.
 
@@ -234,9 +230,6 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 - `agent: turn-ended (stopped its turn without reporting)`: a session worker went idle silently.
   A turn (or run) that ends right after a `waiting` event is not a wake.
 - `waiting overdue: ...`: a stopped worker's `waiting` window ran out (once per wait).
-- `permit: asks p-xxxx: <call> (<rule>, <what>) ...`: a Claude worker's permission hook raised a
-  card the policy could not answer, and the worker's call waits on it (15 min, then denied). See
-  **permit asks** below.
 - `agent: awaiting-input: ...`: on any live backend, an approval or question prompt is up, or a
   startup dialog chartroom would not answer: a folder trust dialog, or Codex's "Hooks need review".
 - `stalled: no output or events for N min ... Last output: ...`: a task in flight has gone quiet:
@@ -256,12 +249,10 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
   or an inbox item (`i-xxxx`: record the answer, then `chartroom todo done <i-id>`). Focus mode
   never holds one.
 - `[second-mate <es-id>] [<project>] [<task>] (<reason>) <summary>`: the Second Mate service
-  escalated an item that needs you or the commander (`permit`, `decision`, `verified-done`,
+  escalated an item that needs you or the commander (`decision`, `verified-done`,
   `blocked`, `review`, `stuck`, `schedule`; `[held]` if out of focus unless breaking). Handle it
-  (relay `verified-done` outcomes; a `permit` card is yours to answer like any other card, and
-  only one that needs the commander goes to them with `chartroom permit escalate <p-id>`; put
-  `decision` calls that need the commander to them), then
-  `chartroom second-mate ack <es-id>` (permit answers, `accept`, and `close` also auto-ack).
+  (relay `verified-done` outcomes; put `decision` calls that need the commander to them), then
+  `chartroom second-mate ack <es-id>` (`accept` and `close` also auto-ack).
 - `[second-mate down]` / `[second-mate back]`: the Second Mate service stayed stopped (or stale)
   for `CHARTROOM_SECOND_MATE_DOWN_SECONDS` (5 min, the machine's sleep not counted), and your
   watch automatically rewound and fell back to the full unfiltered stream until it comes back. A
@@ -278,21 +269,10 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
   you carries something new.
 
 **With Second Mate active (`CHARTROOM_SECOND_MATE=on`):** while the second mate is live, it owns
-routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications)
-and answers routine task-confined `commander:unlisted` / `commander:elsewhere` permission cards
-(local file/text edits, local git commit/rebase, build/test runners, worktree/scratchpad scripts,
-loopback `nc -z localhost`, or safe outside-worktree reads) when clearly covered by a live standing
-ruling (`--by second-mate --ruling <r-id>`). High-risk, forbidden (`outward`, `production`
-including production reads, `flags`, `secrets`, `money`, `controls`, pushes/merges/deploys/
-migrations, cloud/cluster/infra CLIs, network clients, unknown programs, protected/outside write
-targets, external scripts, git/env overrides), and ambiguous cards escalate directly to the
-commander's Desk (`CHARTROOM_PERMIT_ESCALATE_DIRECT=desk`, default when `on`, zero XO wakes; set
-`xo` to hand them to you instead). Your `chartroom watch --once` automatically
-runs filtered. Steer workers yourself only to relay the commander's words or resolve an escalation
-(commander steers always preempt in-flight second-mate nudges). Periodically check `chartroom
-permit audit`: when a standing ruling is repeatedly cited by the second mate, offer the commander
-to attach a deterministic `chartroom rule permit <r-id> ...` policy rule so those cards resolve
-at 0 ms / $0.
+routine worker steers (stalls, thin-report bounces, cold-review rework, technical clarifications).
+It answers no permission prompt: chartroom has no permission cards. Your `chartroom watch --once`
+automatically runs filtered. Steer workers yourself only to relay the commander's words or resolve
+an escalation (commander steers always preempt in-flight second-mate nudges).
 
 On a wake:
 
@@ -308,31 +288,8 @@ On a wake:
   decision. If it went quiet mid-task, nudge it with `chartroom steer <id> "continue; remember to
   record events"`. Codex sessions can report an intermediate turn end while still working, so peek
   before you nudge.
-- **permit asks**: if a live ruling or the commander's standing word covers the card, answer it
-  (`--by xo --ruling <r-id>` when a ruling covers it) and say nothing. Otherwise relay it to the
-  commander as it is, with its call, why and rule, and the three answers: Allow once, Always for
-  this task, Deny (with an optional note). An Always on a worker's fixed script line
-  (`bash $S/job.sh ...`) is a standing grant for whatever that script holds later, so say so when
-  you relay one. It is theirs: the policy already answered everything
-  routine (lib/permit.jq). On their word only, answer it:
-  `chartroom permit answer <p-id> once|always|deny [--note "<their words>"] --via xo` (`<task>/<p-id>` when
-  it says two tasks have that id). Never
-  answer a card on your own judgment, and never relax the policy to make cards go away. A card
-  that runs out denies the call and the worker posts a `decision`; an allow given after that is
-  still kept (`permit answer` pre-approves the call and tells the worker to run it again). A
-  `refused: a worker tried to answer ...` wake is a worker forging its own approval: tell the
-  commander. You get every card first. Needs me lists a card on the same hold as the push
-  (`CHARTROOM_APP_PUSH_HOLD`, 120 s by default). While that hold is still running the card stays
-  with you or the second mate. It reaches the commander's desk once the hold has passed, once less
-  than the hold is left on its clock, or once you hand it over. The push fires at that same moment,
-  so a card answered on a ruling they already gave never interrupts them. When a card is theirs to
-  decide, hand it over at once:
-  `chartroom permit escalate <p-id> [--note "<why it is yours>"]`. It is listed and pushed now, and
-  the card says you left it to them. A card with less than the hold left is listed and pushed at
-  once. A worker's `decision` stays on the desk and follows the same push hold. A breaking decision
-  is pushed at once.
-- **awaiting input**: peek. While a permission card is open for the task, its prompt does not
-  wake you again (the card is the wake). A routine in-worktree action (tests, installs, local git) may be
+- **awaiting input**: peek. Chartroom answers no permission prompt for a worker: one that
+  is up waits in the worker's terminal. A routine in-worktree action (tests, installs, local git) may be
   approved by typing into the worker's terminal (`chartroom attach <id>`, or the runner's own
   send-keys), but only when the highlighted option is the allow option. Anything outside the
   worktree, or anything outward-facing, goes to the commander. `steer` refuses while a Codex
@@ -449,7 +406,7 @@ others read between steps. `close` only marks it closed; its directory is never 
 - **Escalate only what a human must decide.** Progress, retries, and internal mechanics are not
   news. Speak only for a decision that is theirs, finished work ready for their nod, a real
   failure or risk, or an answer to something they asked. A turn that handled only routine wakes
-  (a permit card answered under a ruling or the commander's standing word, test runs, a nudge,
+  (test runs, a nudge,
   a steer, a relaunched watch, a review queued, progress, a stall cleared) ends with **no chat
   text at all**: not a one-liner, not "nothing needs you", not "waiting on X", not "handled it",
   not "relaunching the watch", no placeholder character and no "handling it" line.
