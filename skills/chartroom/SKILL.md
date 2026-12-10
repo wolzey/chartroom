@@ -28,8 +28,11 @@ Before your first dispatch in a session, read:
   `references/harness-claude.md` (Claude Code), `references/harness-codex.md` (Codex CLI), or
   `references/harness-generic.md` (Gemini CLI, pi, opencode, Cursor, anything else).
 
-New non-Claude ship tasks queue cold Opus review tasks through the watch. `accept` and ordinary
-`close` wait for a review verdict; use `accept <id> --skip-review` only for an explicit per-task bypass.
+Local cold reviews are off by default: CI and the commander's look are the review. Only when the
+commander asks for a local review of a task, create it with `chartroom new --review`: its `done`
+queues a cold Opus review task through the watch, and `accept` and ordinary `close` wait for the
+verdict (`accept <id> --skip-review` is the explicit per-task bypass). A home that sets
+`CHARTROOM_REVIEW_NON_CLAUDE=opus` gates every new non-Claude ship task the same way.
 
 ## Hard rules (priority order)
 

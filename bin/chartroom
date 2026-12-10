@@ -392,7 +392,7 @@ cmd_project() {
 
 cmd_new() {
   migrating_guard new
-  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs=""
+  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project) project="$2"; shift 2 ;;
@@ -405,6 +405,8 @@ cmd_new() {
       --permission) permission="$2"; shift 2 ;;
       --model) model="$2"; shift 2 ;;
       --plan-gate) plan_gate=1; shift ;;
+      # A local cold review of this ship task before it is accepted, whatever the home's default (off).
+      --review) review=1; shift ;;
       # Grants were enforced by the permission broker, which is gone: the brief's Authority section
       # says what a worker may do. The flag is still taken, so an older skill or script does not fail.
       --grant) [[ $# -ge 2 ]] || die "--grant needs a name"; warn "--grant $2 is ignored: chartroom no longer enforces grants (write the authority in the brief)"; shift 2 ;;
@@ -413,8 +415,9 @@ cmd_new() {
       *) die "new: unknown arg $1" ;;
     esac
   done
-  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
+  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--review] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
   [[ "$kind" =~ ^(ship|scout)$ ]] || die "kind must be ship or scout (got $kind)"
+  [[ $review -eq 0 || "$kind" == ship ]] || die "--review is for a ship task: a scout changes no code to review"
   local source=explicit
   if [[ -z "$backend" || "$backend" == auto ]]; then backend=""; source=auto
   else
@@ -452,7 +455,8 @@ cmd_new() {
      + (if $permission != "" then {permission:$permission} else {} end)
      + (if $model != "" then {model:$model} else {} end)')"
   task_record_new "$id" "$doc"
-  if [[ "$kind" == ship && "$(cfg REVIEW_NON_CLAUDE '' opus)" != off ]]; then meta_set "$id" review_gate 1; fi
+  if [[ "$kind" == ship && $review -eq 1 ]]; then meta_set "$id" review_gate 1; meta_set "$id" review_opt_in 1
+  elif [[ "$kind" == ship && "$(review_setting)" != off ]]; then meta_set "$id" review_gate 1; fi
   log_event "$id" note "created ($kind via ${backend:-auto})"
   [[ -z "$needs" ]] || meta_set "$id" needs "$needs"
   write_brief "$id"

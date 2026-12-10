@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 load test_helper
-setup() { common_setup; }
+# The review tests below are a home that opted in to cold reviews; the default (off) has its own tests.
+setup() { common_setup; export CHARTROOM_REVIEW_NON_CLAUDE=opus; }
 teardown() {
   [[ ! -f "$BATS_TEST_TMPDIR/core.pid" ]] || kill "$(cat "$BATS_TEST_TMPDIR/core.pid")" 2>/dev/null
   return 0
@@ -534,4 +535,43 @@ record_finished_auto() { # <agent> <dispatched iso> [node_placed 0|1]
   run cr doctor --json
   [ "$status" -eq 0 ]
   [ "$(jq -r '.auto' <<<"$output")" = null ]
+}
+
+@test "cold reviews are off by default: a non-Claude ship is not gated, and close and accept do not wait" {
+  unset CHARTROOM_REVIEW_NON_CLAUDE
+  id="$(new_task --backend hc:codex)"
+  [ -z "$(meta_of "$id" review_gate)" ]
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'ungated work'
+  [ -z "$(meta_of "$id" review_pending)" ]
+  cr review-sync "$id"
+  [ -z "$(meta_of "$id" review_task)" ]
+  run cr accept "$id"
+  [ "$status" -eq 0 ]
+  # a task born gated while the home had reviews on is released once the home turns them off
+  old="$(CHARTROOM_REVIEW_NON_CLAUDE=opus new_task --backend hc:agy)"
+  [ "$(meta_of "$old" review_gate)" = 1 ]
+  set_meta "$old" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$old" done 'gated at birth'
+  cr review-sync "$old"
+  [ -z "$(meta_of "$old" review_task)" ]
+  run cr accept "$old"
+  [ "$status" -eq 0 ]
+  run cr close "$old"
+  [ "$status" -eq 0 ]
+}
+
+@test "new --review gates one ship task with the home default off, whatever its agent; a scout refuses it" {
+  unset CHARTROOM_REVIEW_NON_CLAUDE
+  run cr new --project "$PROJECT" --title 'no review of a scout' --kind scout --review
+  [ "$status" -ne 0 ]; [[ "$output" == *"--review is for a ship task"* ]]
+  id="$(new_task --backend hc:claude --review)"
+  [ "$(meta_of "$id" review_gate)" = 1 ]; [ "$(meta_of "$id" review_opt_in)" = 1 ]
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'work the commander wants reviewed here'
+  [ "$(meta_of "$id" review_pending)" = 1 ]
+  run cr accept "$id"
+  [ "$status" -ne 0 ]; [[ "$output" == *"chartroom review-sync $id"* ]]
+  run cr accept "$id" --skip-review
+  [ "$status" -eq 0 ]
 }

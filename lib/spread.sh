@@ -148,9 +148,13 @@ spread_select_row() { # <id> <row>, sets SELECTED
 
 # Only ship tasks born with this gate participate. Old completions and scouts are exempt.
 review_owner() { [[ "${CHARTROOM_GUEST:-}" != 1 && ! -f "$CR_HOME/.push/$1.json" ]]; }
+# Local cold reviews are opt-in: off unless the home sets CHARTROOM_REVIEW_NON_CLAUDE (opus), or
+# the task was made with `new --review` (review_opt_in), which gates it whatever its agent.
+review_setting() { cfg REVIEW_NON_CLAUDE '' off; }
 review_eligible() {
-  review_owner "$1" && [[ "$(cfg REVIEW_NON_CLAUDE '' opus)" != off && "$(meta "$1" review_gate)" == 1 && "$(meta "$1" kind)" == ship && "$(meta "$1" review_skipped)" != 1 ]] || return 1
-  if [[ "$(meta "$1" review_required)" == 1 ]]; then return 0; fi
+  review_owner "$1" && [[ "$(meta "$1" review_gate)" == 1 && "$(meta "$1" kind)" == ship && "$(meta "$1" review_skipped)" != 1 ]] || return 1
+  [[ "$(meta "$1" review_opt_in)" == 1 || "$(review_setting)" != off ]] || return 1
+  if [[ "$(meta "$1" review_required)" == 1 || "$(meta "$1" review_opt_in)" == 1 ]]; then return 0; fi
   case "$(backend_agent "$1")" in codex|agy|grok) return 0 ;; *) return 1 ;; esac
 }
 review_count() { events_path "$1"; awk '$2=="done:" {n++} END {print n+0}' "$EVENTS_PATH"; }

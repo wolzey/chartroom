@@ -826,8 +826,10 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
   or `--force` is given, and `--node <device>` refuses started tasks with local work so unpushed
   commits or edits are never stranded (use `--node here` to recall remote node work home).
 
-During the trial, `CHARTROOM_REVIEW_NON_CLAUDE=opus` (default) gates new Codex, agy and grok ship
-tasks. Scouts and tasks created before the gate are exempt. A `done` event marks review pending;
+Local cold reviews are opt-in: by default no task is gated, and CI and the commander's own look
+are the review. `chartroom new --review` gates that one ship task, whatever its agent;
+`CHARTROOM_REVIEW_NON_CLAUDE=opus` in a home's config gates every new Codex, agy and grok ship
+task there. Scouts and tasks created without a gate are exempt. A `done` event marks review pending;
 the watch creates and dispatches a linked **hc:claude, claude-opus-5-5** cold review in the
 background. Keep the watch running for reviews and retries. The reviewer receives a copy of the
 brief and `chartroom git <id> diff <base-sha>...`, never the worker's report. It writes findings
@@ -842,8 +844,8 @@ explicitly bypasses the gate for that task and records the decision.
 If hc:claude or the worker's Git is unavailable, the review shows blocked and the watch retries.
 A repeated completion reuses its review when the captured diff is unchanged; a changed diff gets
 a new review. The tally counts reviewed original tasks, including closed tasks, by their latest
-review result, rather than counting review rounds. Set `CHARTROOM_REVIEW_NON_CLAUDE=off` in the
-home's config to end the trial gate.
+review result, rather than counting review rounds. With `CHARTROOM_REVIEW_NON_CLAUDE` unset or `off`,
+only a task made with `--review` is gated.
 
 `CI=true` disables session runners. Details, including how each one confirms delivery:
 [skills/chartroom/references/backends.md](skills/chartroom/references/backends.md).
@@ -995,7 +997,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_TMUX_SOCKET` | *(default server)* | run the crew on `tmux -L <name>` |
 | `CHARTROOM_COMMAND` | *(empty)* | default template for the `command` backend |
 | `CHARTROOM_CODEX_SHIP_SANDBOX` / `_SCOUT_SANDBOX` | `danger-full-access` / `workspace-write` | |
-| `CHARTROOM_REVIEW_NON_CLAUDE` | `opus` | cold review gate; `off` disables it |
+| `CHARTROOM_REVIEW_NON_CLAUDE` | `off` | local cold reviews are opt-in: `opus` gates every new non-Claude ship task of the home; `new --review` gates one task either way |
 | `CHARTROOM_CODEX_MODEL` / `CHARTROOM_AGY_MODEL` | (the agent's own) | the model a Codex or agy worker gets when its task names none (`new --model` wins); usually in a home's `config`. A task on a device carries it there |
 | `CHARTROOM_AGY_PERMISSION` | `bypass` | agy runs with `--dangerously-skip-permissions`; chartroom adds only the pattern-kill guard. `auto`, `accept-edits`, or `plan` restores agy's own approvals; task `permission` wins and the resolved setting travels to nodes |
 | `CHARTROOM_CLAUDE_PERMISSION` | *(agent default)* | interactive Claude `--permission-mode` |

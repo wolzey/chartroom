@@ -7,9 +7,12 @@ this home, with codex, agy, grok, claude only as the final tie-break. It uses hc
 `--backend` wins; `--needs mcp|browser` or a brief line `Needs: mcp|browser|claude` selects
 Claude for its tools and keeps the task on this machine. Agent selection waits until dispatch, after the brief has been filled.
 `CHARTROOM_CODEX_MODEL` is unset by default; configure a model per home. A task's `--model` wins.
-`CHARTROOM_REVIEW_NON_CLAUDE=opus` (default; `off` disables) gates new non-Claude ship completion
+Local cold reviews are opt-in and off by default (`CHARTROOM_REVIEW_NON_CLAUDE=off`): CI and the
+commander's look are the review. When the commander asks for a local one, make the task with
+`chartroom new --review` (any agent), or set `CHARTROOM_REVIEW_NON_CLAUDE=opus` in the home's config
+to gate every new non-Claude ship task. A gated completion waits
 on a linked hc:claude Opus 5.5 cold review of the brief and diff, launched by the watch.
-Scouts and pre-gate tasks are exempt; unchanged diffs reuse their review. See README's Backends
+Scouts and ungated tasks are exempt; unchanged diffs reuse their review. See README's Backends
 section for review verdicts, queued reviews and the spread counters.
 
 A backend is `<runner>:<agent>`: **where** the worker runs × **which** agent runs. Runners are
@@ -499,8 +502,9 @@ layout follow grok's docs and binary strings and remain unverified live.
 - **Automatic spread.** Like agy, grok is in `CHARTROOM_BACKEND_ORDER`'s default (`hc:grok`,
   `herdr:grok`) and joins the automatic full-session spread wherever it is installed and signed in
   (locally and on enrolled nodes). An unknown usage reading does not lock it out; a real limit or
-  rate-limit banner on a worker's screen marks it out until reset (or fallback cooldown). New grok
-  ship tasks are gated on a linked Opus cold review, like Codex and agy.
+  rate-limit banner on a worker's screen marks it out until reset (or fallback cooldown). With
+  `CHARTROOM_REVIEW_NON_CLAUDE=opus`, new grok ship tasks are gated on a linked Opus cold review, like
+  Codex and agy (off by default).
 - **Install.** The installer puts the binary in `~/.grok/downloads`, links `grok` (and a generic
   `agent`) in `~/.grok/bin`, links those from `~/.local/bin` when that is on PATH, and adds
   `~/.grok/bin` to the shell's rc file. chartroom looks on PATH, then `~/.local/bin/grok`, then
