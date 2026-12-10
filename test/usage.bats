@@ -517,6 +517,7 @@ JSON
 }
 
 @test "chartroom move switches an exhausted task to another agent while preserving brief, branch, commits, and uncommitted changes" {
+  export CHARTROOM_REVIEW_NON_CLAUDE=opus # (cold reviews are opt-in: this home has them on)
   use_fake hc agy
   export FAKE_HC_DIR="$BATS_TEST_TMPDIR/hc"
   mkdir -p "$FAKE_HC_DIR"
