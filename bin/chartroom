@@ -392,7 +392,7 @@ cmd_project() {
 
 cmd_new() {
   migrating_guard new
-  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0
+  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0 report=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project) project="$2"; shift 2 ;;
@@ -407,6 +407,8 @@ cmd_new() {
       --plan-gate) plan_gate=1; shift ;;
       # A local cold review of this ship task before it is accepted, whatever the home's default (off).
       --review) review=1; shift ;;
+      # A scout answers in its done event; --report asks it for report.md and a page as well.
+      --report) report=1; shift ;;
       # Grants were enforced by the permission broker, which is gone: the brief's Authority section
       # says what a worker may do. The flag is still taken, so an older skill or script does not fail.
       --grant) [[ $# -ge 2 ]] || die "--grant needs a name"; warn "--grant $2 is ignored: chartroom no longer enforces grants (write the authority in the brief)"; shift 2 ;;
@@ -415,7 +417,7 @@ cmd_new() {
       *) die "new: unknown arg $1" ;;
     esac
   done
-  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--review] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
+  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--review] [--report] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
   [[ "$kind" =~ ^(ship|scout)$ ]] || die "kind must be ship or scout (got $kind)"
   [[ $review -eq 0 || "$kind" == ship ]] || die "--review is for a ship task: a scout changes no code to review"
   local source=explicit
@@ -459,6 +461,7 @@ cmd_new() {
   elif [[ "$kind" == ship && "$(review_setting)" != off ]]; then meta_set "$id" review_gate 1; fi
   log_event "$id" note "created ($kind via ${backend:-auto})"
   [[ -z "$needs" ]] || meta_set "$id" needs "$needs"
+  [[ $report -eq 0 ]] || meta_set "$id" report 1
   write_brief "$id"
   # pinned at birth: it runs on that device (lib/backends/node.sh); a pin that cannot be is said
   # and the task stays here, unpinned
@@ -510,6 +513,32 @@ brief_report_steps() { # <id>
 EOF
 }
 
+# A quick scout's steps 2-3: the answer is its `done` event. No report.md and no page, unless the
+# task was made with `new --report` (then brief_report_steps, as a ship task has).
+brief_scout_steps() { # <id>
+  local id="$1" spool; spool="$(events_append_path "$1")"
+  cat <<EOF
+2. Report with events (\`CHARTROOM_HOME\` is already set; put no VAR=value in front):
+     $CR_BIN event $id <kind> "<one line>"
+   Fallback if the helper fails:
+     printf '%s <kind>: <text>\n' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $spool
+   Kinds: \`done\` (the answer), \`failed\` (could not find it, why), \`decision\` (a choice only the
+   human can make: the options and your recommendation, then STOP), \`blocked\` (what you need, then
+   STOP), \`progress\` (rarely: a milestone on a long look). Do not end a turn to wait: finish, or
+   say what stops you. If you truly must wait on something outside you, post \`waiting\` with what
+   and until when as a UTC time ("the export until 2026-01-05T15:30:00Z"); with no time you are
+   woken after ${CR_WAITING_MAX} minutes.
+3. Your answer is the \`done\` event itself. Do NOT write report.md, an HTML page or any other
+   file, and stop looking once the answer is in hand: no repro, test run or extra validation that
+   the Spec does not ask for.
+     $CR_BIN event $id done --detail "<the answer>" "<headline>"
+   The headline is one plain sentence a person would say, at most ~140 characters: what is true,
+   with no task ids, file paths or rule codes. The commander reads it as a card, often on a phone.
+   \`--detail\` is the answer in full, a few short lines: the cause or finding, the evidence
+   (file:line, the command and what it printed), and what you did not check. Say only what you saw.
+EOF
+}
+
 write_brief() {
   local id="$1" d kind branch title
   d="$(tdir "$id")"; kind="$(meta "$id" kind)"; branch="$(meta "$id" branch)"; title="$(meta "$id" title)"
@@ -525,6 +554,12 @@ write_brief() {
   else
     delivery="This is a scout task: produce knowledge, not code. Do not commit, push, or change project files except throwaway experiments you revert. Your deliverable is the report."
   fi
+  # A scout answers in its done event (brief_scout_steps) unless a report was asked for (new --report).
+  local steps
+  if [[ "$kind" == scout && "$(meta "$id" report)" != 1 ]]; then
+    steps="$(brief_scout_steps "$id")"
+    delivery="This is a quick scout: produce an answer, not code. Do not commit, push, or change project files. Your deliverable is the \`done\` event: no report file, no page."
+  else steps="$(brief_report_steps "$id")"; fi
   cat >"$d/brief.md" <<EOF
 # $title
 
@@ -549,7 +584,7 @@ address the human directly. Task id: \`$id\`.
 
 1. Work only inside your worktree (your current directory). Never touch the primary checkout
    or other worktrees. Follow the repo's own AGENTS.md / CLAUDE.md conventions.
-$(brief_report_steps "$id")
+$steps
 4. When you STOP for a decision or blocker, end your turn (or exit, if you are a one-shot
    process). The XO answers in this same session, or by resuming or re-running you
    with the answer as your next prompt. If \`$d/inbox.md\` exists, read it after each milestone.

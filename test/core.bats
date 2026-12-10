@@ -689,3 +689,30 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   run env CLAUDE_CODE_SESSION_ID=$sid CHARTROOM_XO_HANDOFF_TOKENS=300000 "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
   run env CLAUDE_CODE_SESSION_ID=$sid CHARTROOM_TASK="$id" "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
 }
+
+@test "a scout's brief is the quick protocol: the answer in its done event, no report or page; --report restores them" {
+  id="$(new_task --kind scout)"
+  b="$CHARTROOM_HOME/tasks/$id/brief.md"
+  grep -q 'Your answer is the `done` event itself' "$b"
+  grep -q 'Do NOT write report.md, an HTML page' "$b"
+  grep -q -- "event $id done --detail" "$b"
+  ! grep -q 'artifact add' "$b"
+  ! grep -q "write $CHARTROOM_HOME/tasks/$id/report.md" "$b"
+  (( $(wc -l <"$b") < 50 ))
+  [ -z "$(meta_of "$id" report)" ]
+  # asked for: the full report-and-page steps, as a ship task has
+  rep="$(new_task --kind scout --report)"
+  [ "$(meta_of "$rep" report)" = 1 ]
+  grep -q "write $CHARTROOM_HOME/tasks/$rep/report.md" "$CHARTROOM_HOME/tasks/$rep/brief.md"
+  grep -q 'artifact add' "$CHARTROOM_HOME/tasks/$rep/brief.md"
+  ship="$(new_task)"
+  grep -q "write $CHARTROOM_HOME/tasks/$ship/report.md" "$CHARTROOM_HOME/tasks/$ship/brief.md"
+  # a done with no report.md is a finished scout like any other: in review, then accepted
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done --detail 'Cause: the flag is read before it is set (lib/x.sh:12).' 'The banner is missing because the flag is read too early'
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | "\(.state) \(.has_report)"')" = "review false" ]
+  run cr show "$id"
+  [ "$status" -eq 0 ]; [[ "$output" == *"The banner is missing because the flag is read too early"* ]]
+  run cr accept "$id"
+  [ "$status" -eq 0 ]
+}

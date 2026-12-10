@@ -663,8 +663,9 @@ that is recognised from Claude Code's own session record when its transcript is 
   directly. Everything goes through the XO.
 - **Brief** (`tasks/<id>/brief.md`): the commander's intent (verbatim), a spec, explicit authority,
   and the worker protocol. `dispatch` refuses a brief with no intent.
-- **Ship vs scout.** Ship tasks commit on `chartroom/<id>` in their own worktree. Scouts produce a
-  report and no commits.
+- **Ship vs scout.** Ship tasks commit on `chartroom/<id>` in their own worktree. Scouts produce an
+  answer and no commits: by default a short brief tells the scout to answer in its `done` event
+  (headline plus `--detail`) and to write no `report.md` and no page; `new --report` asks for both.
 - **Plan gate** (`new --plan-gate`): the worker writes `plan.md`, raises a decision and stops
   until you approve.
 - **Rulings** (`rulings.log`): the commander's lasting preferences, one append-only line each

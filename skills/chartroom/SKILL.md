@@ -117,8 +117,11 @@ plausibly matches, ask one concise question. Check existing reports in
 
 **2. Classify.**
 - **ship**: produces a project change (the default once implementation is wanted).
-- **scout**: produces knowledge (a report). Use it for investigation, diagnosis, planning,
-  audits, and reproduction, or when uncertainty could change whether or what to build. Don't
+- **scout**: produces knowledge. Use it for investigation, diagnosis, planning,
+  audits, and reproduction, or when uncertainty could change whether or what to build. A scout is
+  quick by default: its brief tells it to answer in its `done` event (a headline plus `--detail`)
+  and to write no `report.md` and no page. Add `--report` to `chartroom new` only when the
+  commander asks for a written report or a page to read (an audit, a comparison, a long finding). Don't
   launch a design scout alongside a likely-enough answer. Answer instead, and ask whether to build.
 
 Independent tasks go out in parallel with no cap. Serialize only on a true dependency, such as
@@ -182,7 +185,9 @@ dispatch again later, and pass `--over-limit` only on the commander's word.
 
 **6. Supervise.** See Supervision. Stay quiet while work is under way.
 
-**7. Verify** before reporting `done`. Read `report.md` (and glance at the page, if the worker
+**7. Verify** before reporting `done`. A quick scout's answer is its `done` event (`chartroom show <id>`
+prints it whole): check that it answers the question with evidence, and never bounce it for a
+missing `report.md` or page. Otherwise read `report.md` (and glance at the page, if the worker
 made one, so what the commander reads matches it). For ship work, check the branch yourself
 (read-only): `chartroom git <id> log --oneline <base>..HEAD` and `diff --stat <base>..HEAD` (it reads
 the worktree on whichever machine the worker runs), and confirm
@@ -536,10 +541,10 @@ others read between steps. `close` only marks it closed; its directory is never 
   app shows it on the item and its ticket under "Pages and drafts", with a Copy button, and
   `chartroom artifact copy <ref>` copies it. A runbook is the commands themselves, ready to paste. To revise, `add` the same
   title again. Once the commander says it went out or ran, `chartroom artifact done <ref>`.
-- **Pages.** A report the commander will read (findings, a review, an audit, a comparison) is
-  also a page, not a Claude artifact or a wall of chat: HTML they read in the app's page
+- **Pages.** Only when the commander asks for one: a report they will read (findings, a review, an
+  audit, a comparison) can also be a page, not a Claude artifact or a wall of chat: HTML they read in the app's page
   viewer and print to PDF. `report.md` stays your record; the page is its readable view. The
-  brief tells workers to make one (`chartroom artifact add <id> --kind page --title "<one line>"
+  brief of a ship task, or of a scout made with `--report`, tells workers to make one (`chartroom artifact add <id> --kind page --title "<one line>"
   --description "<one line>" <file>`) and to name its ref in their `done` event; make one
   yourself the same way when you write something long for them. The file is an HTML body:
   headings, lists, tables and the classes `chartroom artifact template --body` shows, which

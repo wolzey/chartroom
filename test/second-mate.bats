@@ -3992,3 +3992,32 @@ STUB
   ')"
   [ "$out" = "$id other unset" ]
 }
+
+@test "second-mate: a quick scout's done owes no report; a scout made with --report still does" {
+  local id rep t i stub="$BATS_TEST_TMPDIR/sm-stub.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+cat >"$BATS_TEST_TMPDIR/prompt-$CHARTROOM_SECOND_MATE_TASK.md"
+"$CHARTROOM_BIN" second-mate note "$CHARTROOM_SECOND_MATE_TASK" "stub noted $CHARTROOM_SECOND_MATE_WAKE_KIND" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub" BATS_TEST_TMPDIR
+  id="$(new_task --kind scout --backend command --command 'true')"
+  rep="$(new_task --kind scout --report --backend command --command 'true')"
+  for t in "$id" "$rep"; do set_meta "$t" '.dispatched="2026-01-01T00:00:00Z"'; done
+  cr second-mate start >/dev/null
+  for t in "$id" "$rep"; do
+    cr event "$t" done --detail 'Cause: read too early (lib/x.sh:12).' 'The banner is missing because the flag is read too early' >/dev/null
+  done
+  for i in $(seq 1 100); do
+    [[ -s "$BATS_TEST_TMPDIR/prompt-$id.md" && -s "$BATS_TEST_TMPDIR/prompt-$rep.md" ]] && break
+    sleep 0.2
+  done
+  cr second-mate stop >/dev/null 2>&1 || true
+  grep -q 'NOT REQUIRED: this scout answers in its `done` event' "$BATS_TEST_TMPDIR/prompt-$id.md"
+  ! grep -q '(MISSING)' "$BATS_TEST_TMPDIR/prompt-$id.md"
+  grep -q 'The banner is missing because the flag is read too early' "$BATS_TEST_TMPDIR/prompt-$id.md"
+  grep -q '(MISSING)' "$BATS_TEST_TMPDIR/prompt-$rep.md"
+  # the judge's standing instructions say the same
+  grep -q 'A quick scout owes no report' "$REPO_ROOT/templates/second-mate-prompt.md"
+}

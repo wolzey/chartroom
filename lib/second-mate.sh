@@ -1777,6 +1777,9 @@ second_mate_build_user_prompt() { # <task-id> <wake-kind> <snap-off> <wakes-file
           printf '\n## Worker report.md (up to 12 KB)\n\n'
           head -c 12288 "$d/report.md"
           printf '\n'
+        elif [[ "$(meta "$id" kind 2>/dev/null || true)" == scout && "$(meta "$id" report 2>/dev/null || true)" != 1 && -z "$(meta "$id" review_of 2>/dev/null || true)" ]]; then
+          # A quick scout answers in its done event (bin/chartroom brief_scout_steps): no report is owed.
+          printf '\n## Worker report.md\n\n(NOT REQUIRED: this scout answers in its `done` event, headline and Details, in the events above. Judge that answer. Never bounce it for a missing report.md or page.)\n'
         else
           printf '\n## Worker report.md\n\n(MISSING)\n'
         fi
