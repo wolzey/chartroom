@@ -26,17 +26,25 @@ agent_login_why() { # <agent>, no credential contents in diagnostics
 # Compact facts without probing running sessions. Review and finished workers carry no new
 # work; drafts with an explicit assignment count, as do blocked/waiting workers.
 spread_facts() {
-  local doc id state docs
+  local id state docs
   task_meta_files
   (( ${#TASK_METAS[@]} > 0 )) || return 0
   # Read old closed records in one batch, without opening their events or probing sessions.
   # Their review verdicts still belong in the lifetime tally.
   docs="$(jq -c 'if (.closed // "") != "" then . + {spread_state:"closed"} else . end' "${TASK_METAS[@]}")" || return 1
-  while IFS= read -r doc; do
-    if [[ "$doc" == *'"spread_state":"closed"'* ]]; then printf '%s\n' "$doc"; continue; fi
-    id="$(jq -r .id <<<"$doc")"; state="$(state_of "$id")"
-    jq -c --arg state "$state" '. + {spread_state:$state}' <<<"$doc"
-  done <<<"$docs"
+  # The open ones' states, then one jq for all of them (it was two jq for each open task). A state
+  # is one word; the ids are read from the records in the order the states are written.
+  local ids states=""
+  ids="$(jq -r 'select(.spread_state != "closed") | .id | tostring' <<<"$docs")" || return 1
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    state="$(state_of "$id")"; states+="${state//$'\n'/ }"$'\n'
+  done <<<"$ids"
+  jq -c --arg states "$states" '
+    ($states | split("\n")) as $st
+    | foreach inputs as $d ({i: 0, out: null};
+        if $d.spread_state == "closed" then .out = $d else .out = ($d + {spread_state: $st[.i]}) | .i += 1 end;
+        .out)' -n <<<"$docs"
 }
 spread_summary() {
   spread_facts | jq -sc --arg exclude "${1:-}" '["codex","agy","grok","claude"] as $order | [.[] | select(.id != $exclude)] as $tasks |

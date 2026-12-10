@@ -775,3 +775,25 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   ! grep -q ' note: waiting overdue: ' "$(log_of "$rep")"
   ! grep -q ' note: waiting overdue: ' "$(log_of "$off")"
 }
+
+@test "status mentions: ripgrep in one pass and grep one task at a time name the same tasks, ids that begin each other included" {
+  files_only
+  pre="$(new_task --id pre)"; fix="$(new_task --id pre-fix)"; under="$(new_task --id pre_fix)"; c="$(new_task --id zeta)"; quiet="$(new_task --id quiet)"
+  printf 'Follows pre-fix and pre, not prefix or pre_fixed. See zeta too.\n' >>"$CHARTROOM_HOME/tasks/$c/brief.md"
+  cr event "$fix" progress "handed over from zeta; pre_fix is the sibling (pre-fix is this one)"
+  cr event "$pre" progress "nothing named here but apre and pre2"
+  want='{"pre":[],"pre-fix":["pre_fix","zeta"],"pre_fix":[],"quiet":[],"zeta":["pre","pre-fix"]}'
+  got() { cr status --json | jq -cS 'map({key: .id, value: .mentions}) | from_entries'; }
+  # without ripgrep: grep, one task at a time, as it always was
+  [ "$(CHARTROOM_RG=off got)" = "$want" ]
+  rgbin="$(PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" command -v rg)" || skip "ripgrep is not installed here"
+  [ -z "$(command -v rg)" ] # (not on the tests' PATH until linked: the line above was grep's)
+  [ "$(got)" = "$want" ]
+  ln -s "$rgbin" "$BIN/rg"
+  [ "$(got)" = "$want" ]
+  # a config file of the person's own (smart case, hidden files) changes nothing: --no-config
+  printf -- '--ignore-case\n--invert-match\n' >"$BATS_TEST_TMPDIR/rgrc"
+  [ "$(RIPGREP_CONFIG_PATH="$BATS_TEST_TMPDIR/rgrc" got)" = "$want" ]
+  # and one task asked by id reads the same
+  [ "$(cr status --json | jq -c --arg id "$c" '.[] | select(.id == $id) | .mentions')" = '["pre","pre-fix"]' ]
+}

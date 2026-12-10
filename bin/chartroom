@@ -1123,6 +1123,11 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
       | @tsv' "${metas[@]}" 2>/dev/null || true)
     open_ids="${open_ids%$'\n'}"
   fi
+  # The mentions of every open task, found in one pass (status_mentions): MENT[<dir>] is that task's,
+  # sorted, one per line; a task it did not read (MENT_OK has no key for it) is searched on its own
+  # in status_file_rows, as each once was.
+  local -A MENT=() MENT_OK=()
+  [[ -z "$open_ids" ]] || status_mentions
   # Store tasks come from one read of the store (status_store_rows); with any, the rows are put
   # in id order across both kinds, as a home of file tasks lists them. When focus mode is on,
   # compute task_asks across all rows once so focus_task_marks matches board, todo and the app.
@@ -1137,6 +1142,40 @@ status_rows() { # [--all] [--id ID]... [--since EPOCH]
   elif [[ -n "$STORE_D" && -s "$STORE_D/.ids" ]]; then
     { status_file_rows; status_store_rows; } | jq -c -s 'sort_by(.id)[]'
   else status_file_rows; fi
+}
+
+# The other open tasks each open task's brief and events name by id. A home's 181 open tasks cost a
+# `grep -F` with 181 patterns each: about 10 seconds on macOS, whose grep is slow at many fixed
+# patterns. ripgrep reads all of them in one pass in a few hundredths of a second. Without `rg` on
+# PATH (or with CHARTROOM_RG=off) nothing is set here and each task is searched with grep as before.
+# The ids go longest first: ripgrep takes the first pattern that matches at a place, grep the
+# longest, and one open task's id can begin another's.
+status_mentions() {
+  [[ "$(cfg RG '' auto)" != off ]] && command -v rg >/dev/null 2>&1 || return 0
+  local a f files=() pat out
+  for a in "${!meta_loaded[@]}"; do
+    # (file tasks: a store task's row, and its mentions, come from the store: status_store_rows)
+    task_kind "$a"; [[ "$TASK_KIND" == file ]] || continue
+    events_path "$a"
+    for f in "$CR_HOME/tasks/$a/brief.md" "$EVENTS_PATH"; do [[ -f "$f" ]] && files+=("$f"); done
+    MENT_OK[$a]=1
+  done
+  (( ${#files[@]} > 0 )) || return 0
+  pat="$(mktemp)"; out="$(mktemp)"
+  printf '%s\n' "$open_ids" | awk 'length > 0 { print length, $0 }' | sort -k1,1nr | cut -d' ' -f2- >"$pat"
+  # (exit 1 is no match anywhere; anything else, and every task is searched on its own)
+  if printf '%s\0' "${files[@]}" | xargs -0 rg --no-config --text --no-messages -owF --no-line-number --with-filename --null -f "$pat" -- >"$out" 2>/dev/null ||
+     [[ $? -eq 1 || $? -eq 123 ]]; then
+    local path m
+    while IFS= read -r -d '' path && IFS= read -r m; do
+      a="${path%/*}"; a="${a##*/}"
+      [[ "$m" != "$a" ]] || continue
+      printf '%s\t%s\n' "$a" "$m"
+    done <"$out" | sort -u -t $'\t' -k1,1 -k2,2 >"$pat"
+    while IFS=$'\t' read -r a m; do MENT[$a]+="$m"$'\n'; done <"$pat"
+  else MENT_OK=()
+  fi
+  rm -f "$pat" "$out"
 }
 
 # status_rows' file tasks, one row each (its locals, by bash's dynamic scope).
@@ -1173,8 +1212,10 @@ status_file_rows() {
     fi
     brk=false; breaking_of "$id" "$st" && brk=true
     ment=""
-    [[ "$st" != closed && -n "$open_ids" ]] &&
-      ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"
+    if [[ "$st" != closed && -n "$open_ids" ]]; then
+      if [[ -n "${MENT_OK[$id]+x}" ]]; then ment="${MENT[$id]:-}"; ment="${ment%$'\n'}"
+      else ment="$(cat "$d/brief.md" "$EVENTS_PATH" 2>/dev/null | grep -owF -f <(printf '%s\n' "$open_ids") | grep -vxF -- "$id" | sort -u || true)"; fi
+    fi
     TASK_LANDED=false
     if [[ "$st" == review ]]; then
       if [[ -n "${meta_loaded[$id]+x}" ]]; then
@@ -3439,6 +3480,12 @@ if [[ "$cmd" =~ ^(status|ls|board|dashboard|todo|inbox|relay)$ ]]; then
     all_homes "$cmd" "$@"; exit
   done
 fi
+# The views that only read: every task's record once, with one jq (meta_cache_load), instead of a jq
+# for each field of each task. A home of 547 tasks paid about 4,500 of those for one `status`. Only
+# for commands that set no record: a meta_set made inside a $(...) would not reach this shell's copy.
+case "$cmd:${1:-}" in
+  status:*|ls:*|board:*|show:*|todo:|todo:--*) meta_cache_load ;;
+esac
 case "$cmd" in
   resolve)
     # --desk is internal. resolve --json is the one user command that opts in.

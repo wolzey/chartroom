@@ -64,12 +64,55 @@ artifact_text_of() { # <sidecar>
 # Is <slug>.json (with its text beside it) an artifact `add` wrote, not a worker's own file?
 artifact_ours() { artifact_text_of "$1" >/dev/null; } # <sidecar>
 
+# One row per sidecar that is an artifact with its text beside it. ARTIFACT_ROW_JQ makes the row
+# from $f (the sidecar's path) and $md / $html (is that text file there).
+ARTIFACT_ROW_JQ='($f | split("/")) as $p | ($f | sub("\\.json$"; "")) as $base
+  | (if $p[-4] == "tasks" then "task" else "inbox" end) as $type
+  | select('"$ARTIFACT_SHAPE_JQ"') as $m | select(if $m.kind == "page" then $html else $md end)
+  | {owner_type: $type, owner: $p[-3], slug: ($p[-1] | sub("\\.json$"; "")), title: $m.title, kind: $m.kind,
+     description: (if ($m.description // "") == "" then null else $m.description end), project: ($m.project // null),
+     created: ($m.created // null), updated: ($m.updated // $m.created // null),
+     done: (if ($m.done // "") == "" then null else $m.done end), path: ($base + (if $m.kind == "page" then ".html" else ".md" end))}'
+# All of them in one jq (a home with hundreds of artifacts paid a jq and three more processes for
+# each). The paths go as arguments, never spliced into the program, so a quote, a backslash or a
+# space in one is only a path. A sidecar jq cannot parse ends that jq: then, or when the list is
+# too long for one command line, each file is read on its own as before (artifact_rows_each), so a
+# stray file still costs only itself.
+artifact_rows() { # <sidecar>...
+  local f fl ok=() flags=() tmp rc=0
+  for f in "$@"; do
+    fl=""
+    if [[ -f "${f%.json}.md" ]]; then fl+="1"; else fl+="0"; fi
+    if [[ -f "${f%.json}.html" ]]; then fl+="1"; else fl+="0"; fi
+    [[ "$fl" != 00 ]] || continue
+    ok+=("$f"); flags+=("$f" "$fl")
+  done
+  (( ${#ok[@]} > 0 )) || return 0
+  if [[ "${CR_ARTIFACTS_EACH:-}" != 1 ]]; then
+    tmp="$(mktemp)"
+    jq -c '(input_filename) as $f
+      | ($ARGS.positional as $a | first(range(0; $a | length; 2) | select($a[.] == $f)) as $i | $a[$i + 1]) as $fl
+      | ($fl[0:1] == "1") as $md | ($fl[1:2] == "1") as $html
+      | try ('"$ARTIFACT_ROW_JQ"') catch empty' "${ok[@]}" --args "${flags[@]}" >"$tmp" 2>/dev/null || rc=$?
+    if (( rc == 0 )); then cat "$tmp"; rm -f "$tmp"; return 0; fi
+    rm -f "$tmp"
+  fi
+  artifact_rows_each "${ok[@]}"
+}
+artifact_rows_each() { # <sidecar>...
+  local f
+  for f in "$@"; do
+    jq -c --arg f "$f" --argjson md "$([[ -f "${f%.json}.md" ]] && echo true || echo false)" \
+      --argjson html "$([[ -f "${f%.json}.html" ]] && echo true || echo false)" "$ARTIFACT_ROW_JQ" "$f" 2>/dev/null || true
+  done
+}
+
 # Artifacts as a JSON array, newest first: {ref, owner_type, owner, slug, title, kind, description,
 # project, created, updated, done, path}. The owner comes from where the files are; ref uses the owner's
 # current short id. Files that are not artifacts (see the top) are skipped, one by one, so a
 # stray or unreadable file never takes status, the board or the app down with it.
 artifacts_json() { # [--open] [--owner task|inbox <id>]
-  local open=0 t="" o="" files=() f od
+  local open=0 t="" o="" files=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --open) open=1; shift ;;
@@ -81,18 +124,7 @@ artifacts_json() { # [--open] [--owner task|inbox <id>]
   if [[ -n "$t" ]]; then files=("$(artifact_dir "$t" "$o")"/*.json)
   else files=("$CR_HOME"/tasks/*/artifacts/*.json "$CR_HOME"/inbox/*/artifacts/*.json); fi
   [[ ${#files[@]} -gt 0 ]] || { echo '[]'; return 0; }
-  for f in "${files[@]}"; do
-    [[ -f "${f%.json}.md" || -f "${f%.json}.html" ]] || continue
-    od="${f%/artifacts/*}"
-    jq -c --arg type "$([[ "$(basename "$(dirname "$od")")" == tasks ]] && echo task || echo inbox)" --arg owner "${od##*/}" \
-      --arg slug "$(basename "$f" .json)" --arg base "${f%.json}" \
-      --argjson md "$([[ -f "${f%.json}.md" ]] && echo true || echo false)" --argjson html "$([[ -f "${f%.json}.html" ]] && echo true || echo false)" \
-      "select($ARTIFACT_SHAPE_JQ)"' as $m | select(if $m.kind == "page" then $html else $md end)
-      | {owner_type: $type, owner: $owner, slug: $slug, title: $m.title, kind: $m.kind,
-         description: (if ($m.description // "") == "" then null else $m.description end), project: ($m.project // null),
-         created: ($m.created // null), updated: ($m.updated // $m.created // null),
-         done: (if ($m.done // "") == "" then null else $m.done end), path: ($base + (if $m.kind == "page" then ".html" else ".md" end))}' "$f" 2>/dev/null || true
-  done | jq -s -c --argjson shorts "$(short_ids_json)" --argjson open "$open" --argjson marks "$(marks_json)" '
+  artifact_rows "${files[@]}" | jq -s -c --argjson shorts "$(short_ids_json)" --argjson open "$open" --argjson marks "$(marks_json)" '
     # (a removed one is left out, and so is one whose task or inbox item is removed; a done mark
     # is its done: lib/marks.sh)
     map(($marks.artifact[.owner + "/" + .slug] // {}) as $m

@@ -247,3 +247,30 @@ fake_clip() { # <name>: a clipboard tool that keeps its input in $CLIP and logs 
   run cr artifact show "$id/summary"
   [ "$status" -ne 0 ]; [[ "$output" == *"no artifact 'summary'"* ]]
 }
+
+@test "artifact list reads every sidecar in one pass: odd paths, a malformed file in the middle, and the one-by-one fallback agree" {
+  # a home whose path has a quote, a double quote, a backslash and a space: only ever a path
+  export CHARTROOM_HOME="$BATS_TEST_TMPDIR/ho'me \"q\" b\\s"
+  cr init >/dev/null
+  id="$(new_task --id odd-paths)"; other="$(new_task --id zz-later)"
+  printf 'hello\n' >"$BATS_TEST_TMPDIR/n.md"; printf '<h1>page</h1>\n' >"$BATS_TEST_TMPDIR/p.html"
+  cr artifact add "$id" --kind note --title 'It'\''s a "note"' "$BATS_TEST_TMPDIR/n.md" >/dev/null
+  cr artifact add "$id" --kind page --title 'A page' "$BATS_TEST_TMPDIR/p.html" >/dev/null
+  cr artifact add "$other" --kind message --title 'Later one' "$BATS_TEST_TMPDIR/n.md" >/dev/null
+  one="$(cr artifact list --json)"
+  [ "$(jq length <<<"$one")" -eq 3 ]
+  [ "$(jq -r '[.[] | select(.kind == "page")][0].path' <<<"$one")" = "$CHARTROOM_HOME/tasks/$id/artifacts/a-page.html" ]
+  [ -f "$(jq -r '[.[] | select(.kind == "note")][0].path' <<<"$one")" ]
+  [ "$(jq -r '[.[] | select(.kind == "note")][0].title' <<<"$one")" = 'It'\''s a "note"' ]
+  [ "$(CR_ARTIFACTS_EACH=1 cr artifact list --json)" = "$one" ]
+  # files that are not artifacts, sorted between the real ones: unparsable JSON, a JSON list, and a
+  # sidecar with no text beside it. None takes the listing down or hides the artifacts after it.
+  d="$CHARTROOM_HOME/tasks/$id/artifacts"
+  printf '{not json\n' >"$d/b-broken.json"; printf 'x\n' >"$d/b-broken.md"
+  printf '[1, 2]\n' >"$d/c-list.json"; printf 'x\n' >"$d/c-list.md"
+  printf '{"schema":1,"title":"No text","kind":"note"}\n' >"$d/d-alone.json"
+  [ "$(cr artifact list --json)" = "$one" ]
+  [ "$(CR_ARTIFACTS_EACH=1 cr artifact list --json)" = "$one" ]
+  run cr status
+  [ "$status" -eq 0 ]; [[ "$output" == *"artifacts: 3 open"* ]]
+}
