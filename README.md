@@ -998,6 +998,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_COMMAND` | *(empty)* | default template for the `command` backend |
 | `CHARTROOM_CODEX_SHIP_SANDBOX` / `_SCOUT_SANDBOX` | `danger-full-access` / `workspace-write` | |
 | `CHARTROOM_REVIEW_NON_CLAUDE` | `off` | local cold reviews are opt-in: `opus` gates every new non-Claude ship task of the home; `new --review` gates one task either way |
+| `CHARTROOM_CLAUDE_ADVISOR` | `off` | Claude's advisor tool (the machine's `advisorModel` setting) on a chartroom worker: off unless `on`. The worker's settings file sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` |
 | `CHARTROOM_CODEX_MODEL` / `CHARTROOM_AGY_MODEL` | (the agent's own) | the model a Codex or agy worker gets when its task names none (`new --model` wins); usually in a home's `config`. A task on a device carries it there |
 | `CHARTROOM_AGY_PERMISSION` | `bypass` | agy runs with `--dangerously-skip-permissions`; chartroom adds only the pattern-kill guard. `auto`, `accept-edits`, or `plan` restores agy's own approvals; task `permission` wins and the resolved setting travels to nodes |
 | `CHARTROOM_CLAUDE_PERMISSION` | *(agent default)* | interactive Claude `--permission-mode` |

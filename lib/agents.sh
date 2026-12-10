@@ -649,6 +649,12 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
     fi
   fi
   if [[ "$sm" == emit ]]; then sb="$(claude_sandbox_object "$id")" || exit 1; else sb='{}'; fi
+  # The advisor tool (a second model a Claude setup may consult: `advisorModel` in the machine's own
+  # settings) is off for workers unless CHARTROOM_CLAUDE_ADVISOR=on: it cost 52 to 230 seconds a run.
+  # Only the env switch turns it off. Checked on Claude 2.1.341: an empty advisorModel picks another
+  # advisor, and a null one makes Claude refuse this whole file, hooks included.
+  local advisor; advisor="$(cfg CLAUDE_ADVISOR '' off)"
+  [[ "$advisor" == on ]] || advisor=off # (no die here: this runs in a substitution, which would not stop the launch)
   # Commit and PR attribution off, on every machine (the commander's rule r-cb1b): no Co-Authored-By trailer
   # and no "Generated with" line, whatever the machine's own Claude settings say.
   # A device's guest worker (lib/guest.sh) gets its task folder here rather than by --add-dir:
@@ -659,8 +665,9 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
   # so a recorded sandboxed=1 always matches a settings file that contains the block.
   jq -n --arg stop "$h stop" --arg notif "$h notification" --arg sub "$h prompt-submit" --arg pre "$h guard" \
     --arg guest "${CHARTROOM_GUEST:-}" --arg tdir "$(tdir "$id")" --arg mode "$mode" \
-    --argjson sandbox "$sb" \
-    '{includeCoAuthoredBy: false, attribution: {commit: "", pr: ""}} + (if $guest == "1" then {permissions: {additionalDirectories: [$tdir]}} else {} end) + {hooks:(
+    --argjson sandbox "$sb" --arg advisor "$advisor" \
+    '{includeCoAuthoredBy: false, attribution: {commit: "", pr: ""}}
+    + (if $advisor == "off" then {env: {CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1"}} else {} end) + (if $guest == "1" then {permissions: {additionalDirectories: [$tdir]}} else {} end) + {hooks:(
     (if $mode == "all" then {Stop:[{hooks:[{type:"command",command:$stop}]}],
       Notification:[{hooks:[{type:"command",command:$notif}]}]} else {} end)
     + (if $mode != "headless" then {UserPromptSubmit:[{hooks:[{type:"command",command:$sub}]}]} else {} end)

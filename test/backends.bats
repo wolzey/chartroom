@@ -569,3 +569,20 @@ herdr_trust_screen() {
   bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
   [ "$(jq -c '.hooks|keys' "$f")" = '["PreToolUse"]' ]
 }
+
+@test "a Claude worker's settings turn the advisor tool off unless CHARTROOM_CLAUDE_ADVISOR=on" {
+  use_fake claude
+  id="$(new_task --backend herdr:claude)"
+  local mode f="$CHARTROOM_HOME/tasks/$id/claude-settings.json" gen
+  gen="source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id'"
+  for mode in headless prompt all; do
+    bash -c "$gen $mode" >/dev/null
+    # the env switch, never an advisorModel key: a null one makes Claude refuse the whole file
+    jq -e '.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL == "1" and (has("advisorModel") | not) and (.hooks.PreToolUse | length == 1)' "$f"
+  done
+  CHARTROOM_CLAUDE_ADVISOR=on bash -c "$gen all" >/dev/null
+  jq -e '(has("env") | not) and (has("advisorModel") | not) and (.hooks.PreToolUse | length == 1)' "$f"
+  # anything but on is off: a typo never turns it on, and never stops the launch
+  CHARTROOM_CLAUDE_ADVISOR=maybe bash -c "$gen all" >/dev/null
+  jq -e '.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL == "1"' "$f"
+}
