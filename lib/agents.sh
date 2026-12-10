@@ -510,7 +510,7 @@ claude_sandbox_object() { # <id> -> JSON object
   local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0 ro=0
   wt="$(work_dir "$id")"
   # A scout in the project's own checkout may write nothing there: not the files, not the repository.
-  [[ -z "$(meta "$id" checkout 2>/dev/null || true)" ]] || ro=1
+  [[ -z "$(shared_checkout "$id")" ]] || ro=1
   td="$(tdir "$id")"
   # Own dir is empty on a primary checkout (dir == common).
   if [[ -n "$wt" && -d "$wt" ]]; then

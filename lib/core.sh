@@ -957,9 +957,15 @@ work_dir() { # <id>
   [[ -n "$w" ]] || w="$(meta "$1" checkout 2>/dev/null || true)"
   printf '%s' "$w"
 }
+# The main checkout a scout shares, or nothing: only while the task has no worktree of its own (one
+# that got a worktree later, or came back from a device with one, shares nothing).
+shared_checkout() { # <id>
+  [[ -z "$(meta "$1" worktree 2>/dev/null || true)" ]] || return 0
+  meta "$1" checkout 2>/dev/null || true
+}
 # What a scout in a shared checkout is told at launch, after "follow the brief".
 checkout_words() { # <id>
-  local c; c="$(meta "$1" checkout 2>/dev/null || true)"; [[ -n "$c" ]] || return 0
+  local c; c="$(shared_checkout "$1")"; [[ -n "$c" ]] || return 0
   printf ' You are running in the main checkout of the project (%s): the commander'"'"'s own working copy, not a worktree of yours. Read only: do not modify, stage, commit, stash, check out or reset anything there, and leave no new file in it.' "$c"
 }
 task_prompt() {

@@ -188,3 +188,41 @@ settled() { for _ in $(seq 1 50); do events "$1" | grep -q ' done: \| exited: ' 
   run obj "$ship"
   jq -e --arg p "$wt" '.filesystem.allowWrite | index($p) != null' <<<"$output"
 }
+
+@test "a scout that commits or switches branch in the main checkout is called out too, though the status is clean" {
+  br="$(git -C "$PROJECT" branch --show-current)"
+  id="$(new_task --kind scout --backend command --command "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m oops; git checkout -q -b elsewhere; $STUB {id}")"
+  base="$(meta_of "$id" base_sha)"
+  cr dispatch "$id" >/dev/null; settled "$id"
+  [ -z "$(git -C "$PROJECT" status --porcelain)" ]
+  head="$(git -C "$PROJECT" rev-parse HEAD)"; [ "$head" != "$base" ]
+  events "$id" | grep -q "note: the main checkout $PHYS is not as this scout found it; it is at ${head:0:12} now, and was at ${base:0:12} when the scout started; it is on elsewhere now, and was on $br when the scout started. Look before closing"
+  # reported, never undone: the commit and the branch are the commander's to look at
+  run cr close "$id"; [ "$status" -eq 0 ]
+  [[ "$output" == *"left $PHYS as it is"*"it is on elsewhere now"* ]]
+  [ "$(git -C "$PROJECT" rev-parse HEAD)" = "$head" ]; [ "$(git -C "$PROJECT" branch --show-current)" = elsewhere ]
+}
+
+@test "a session worker (hc:claude) starts in the main checkout and its longer first prompt is delivered and confirmed" {
+  use_fake hc herdr-app claude
+  export FAKE_HC_DIR="$BATS_TEST_TMPDIR/hc" FAKE_HERDR_APP_DIR="$BATS_TEST_TMPDIR/app"
+  mkdir -p "$FAKE_HC_DIR" "$FAKE_HERDR_APP_DIR"
+  d="$XDG_STATE_HOME/herdr-core/default"; CORE_DIR="$(mktemp -d /tmp/crsc.XXXXXX)"; SOCK="$CORE_DIR/s"
+  mkdir -p "$d"; printf '%s\n' "$SOCK" >"$d/core.lock"
+  perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 5) or die "$!"; while (my $c = $s->accept) { close $c }' "$SOCK" 3>&- &
+  core=$!; for _ in $(seq 1 50); do [[ -S "$SOCK" ]] && break; sleep 0.1; done
+  id="$(new_task --kind scout --backend hc:claude)"
+  before="$(snap)"
+  run cr dispatch "$id"
+  kill "$core" 2>/dev/null; rm -rf "$CORE_DIR"
+  [ "$status" -eq 0 ]
+  [ -z "$(meta_of "$id" worktree)" ]; [ "$(meta_of "$id" checkout)" = "$PHYS" ]
+  grep -qF -- "--name $id --cwd $PHYS --label" "$FAKE_HC_DIR/calls.log"
+  want="Read the brief at $CHARTROOM_HOME/tasks/$id/brief.md and follow it exactly. Your task id is $id. You are running in the main checkout of the project ($PHYS): the commander's own working copy, not a worktree of yours. Read only: do not modify, stage, commit, stash, check out or reset anything there, and leave no new file in it."
+  [ "$(jq -r '.argv[2]' "$FAKE_HC_DIR/terms/t1.json")" = "$want" ]
+  sig="$(printf '%s' "$want" | (source "$REPO_ROOT/lib/core.sh"; text_sig))"
+  events "$id" | grep -q "agent: prompt-received sig=$sig len="
+  # the trust dialog of a directory chartroom did not make is never answered for the worker
+  [ -z "$(meta_of "$id" worktree_created)" ]
+  [ "$(snap)" = "$before" ]
+}

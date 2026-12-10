@@ -885,6 +885,9 @@ cmd_worktree() {
   project="$(meta "$id" project)"; base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"; branch="$(meta "$id" branch)"
   # (judged at every dispatch: a checkout that has changed since no longer takes the scout)
   if scout_checkout "$id"; then
+    # (what it is given, to compare with what it leaves: checkout_changed)
+    meta_set "$id" checkout_head "$base_sha"
+    meta_set "$id" checkout_branch "$(git -C "$SCOUT_CHECKOUT" symbolic-ref -q --short HEAD 2>/dev/null || true)"
     if [[ "$(meta "$id" checkout)" != "$SCOUT_CHECKOUT" ]]; then
       meta_set "$id" checkout "$SCOUT_CHECKOUT"
       log_event "$id" note "runs read-only in the main checkout $SCOUT_CHECKOUT, clean and at its base ${base_sha:0:12}: no worktree"
@@ -970,6 +973,8 @@ cmd_dispatch() {
     if [[ "$runner" != node && ( "$runner" != subagent || "$kind" == ship ) ]]; then
       wt="$(cmd_worktree "$id")" || exit 1
       [[ -n "$wt" && -d "$wt" ]] || die "dispatch $id: no worktree to run in (got '${wt}')"
+    elif [[ -n "$(meta "$id" checkout)" ]]; then
+      meta_set "$id" checkout "" # (it runs elsewhere this time: it shares no checkout here)
     fi
     # A parked worker is not resumed by a dispatch: that starts a fresh one on the brief.
     if [[ -n "$(meta "$id" parked)" ]]; then
@@ -1032,9 +1037,9 @@ cmd_event() {
   fi
   log_event "$id" "$kind" "$mark$text"
   # A scout that shared the main checkout was to leave it as it found it: say so if it is not.
-  if [[ "$kind" == "done" || "$kind" == failed ]] && [[ -n "$(meta "$id" checkout)" ]]; then
+  if [[ "$kind" == "done" || "$kind" == failed ]] && [[ -n "$(shared_checkout "$id")" ]]; then
     local left; left="$(checkout_changed "$id")"
-    [[ -z "$left" ]] || log_event "$id" note "the main checkout $(meta "$id" checkout) is not as this scout found it${left}. Look before closing: a read-only scout leaves nothing there"
+    [[ -z "$left" ]] || log_event "$id" note "the main checkout $(shared_checkout "$id") is not as this scout found it${left}. Look before closing: a read-only scout leaves nothing there"
   fi
   # A wait is bounded: with no end time in it, its worker is looked at again after CHARTROOM_WAITING_MAX_MINUTES.
   if [[ "$kind" == waiting && ! "$text" =~ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?Z ]]; then
@@ -1917,9 +1922,14 @@ cascade_close_reviews() { # <parent> <why> [inbox_json] [cards_json] [shorts_jso
 # For a scout that shared the main checkout: what is not as it found it, as words to append, or
 # nothing. (It was clean then. The commander works there too, so this says what is, not who did it.)
 checkout_changed() { # <id>
-  local c dirty; c="$(meta "$1" checkout)"; [[ -n "$c" && -d "$c" ]] || return 0
-  dirty="$(git -C "$c" status --porcelain 2>/dev/null || true)"; [[ -n "$dirty" ]] || return 0
-  printf "; it has %s uncommitted or untracked path(s) now, and was clean when the scout started" "$(grep -c . <<<"$dirty")"
+  local c dirty head was br wbr stash; c="$(shared_checkout "$1")"; [[ -n "$c" && -d "$c" ]] || return 0
+  dirty="$(git -C "$c" status --porcelain 2>/dev/null || true)"
+  [[ -z "$dirty" ]] || printf "; it has %s uncommitted or untracked path(s) now, and was clean when the scout started" "$(grep -c . <<<"$dirty")"
+  # (a commit, a checkout or a reset leaves a clean status: the commit and the branch say)
+  was="$(meta "$1" checkout_head)"; head="$(git -C "$c" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+  [[ -z "$was" || -z "$head" || "$head" == "$was" ]] || printf "; it is at %s now, and was at %s when the scout started" "${head:0:12}" "${was:0:12}"
+  wbr="$(meta "$1" checkout_branch)"; br="$(git -C "$c" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  [[ "$br" == "$wbr" ]] || printf "; it is on %s now, and was on %s when the scout started" "${br:-no branch}" "${wbr:-no branch}"
 }
 cmd_close() {
   # Several ids: each closed on its own (its worktree's own checks), the failures said by id.
@@ -1959,9 +1969,8 @@ cmd_close() {
   fi
   # A scout that ran in the project's main checkout has no worktree (work_dir): there is nothing of
   # its own to remove, and chartroom neither removes nor cleans that directory, --discard or not.
-  local shared; shared="$(meta "$id" checkout)"
+  local shared; shared="$(shared_checkout "$id")"
   if [[ -n "$shared" ]]; then
-    [[ "$wt" != "$shared" ]] || wt=""
     echo "left $shared as it is (the project's main checkout: chartroom never removes or cleans it)$(checkout_changed "$id")"
   fi
   if [[ -n "$wt" && -d "$wt" ]]; then
