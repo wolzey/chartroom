@@ -3260,6 +3260,7 @@ sleep 15
 FCR
   chmod +x "$fake_cr"
   local root; root="$(cd "$(dirname "$CHARTROOM")/.." && pwd)"
+  export CHARTROOM_REVIEW_NON_CLAUDE=opus # (cold reviews are opt-in: this home has them on)
   local rt; rt="$(make_dispatched_task)"
   set_meta "$rt" '.kind = "ship" | .review_gate = 1 | .review_required = 1 | .review_pending = 1'
   cr event "$rt" done "finished work" >/dev/null
