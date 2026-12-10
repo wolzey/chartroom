@@ -1152,7 +1152,7 @@ def main(argv):
         pool = [l.strip() for l in sys.stdin if l.strip()] if opts.get("pool-stdin") else []
         status_rows(conn, home, "all" if opts.get("all") else "open", opts.get("id", ""),
                     int(opts["since"]) if opts.get("since") else None, pool,
-                    int(opts.get("grace", "15")), int(opts.get("max", "120")), bool(opts.get("with-removed")), bool(opts.get("extras")))
+                    int(opts.get("grace", "15")), int(opts.get("max", "10")), bool(opts.get("with-removed")), bool(opts.get("extras")))
         return 0
     if cmd == "events-add":
         items = [tuple(l.rstrip("\n").split("\t", 2)) for l in sys.stdin if l.count("\t") >= 2]

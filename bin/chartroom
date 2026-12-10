@@ -482,9 +482,11 @@ brief_report_steps() { # <id>
    Kinds: \`progress\` (sparingly, milestones only), \`decision\` (a choice only the human can make:
    state the options and your recommendation, then STOP), \`blocked\` (cannot proceed: say exactly
    what is needed, then STOP), \`done\` (one-line outcome), \`failed\` (could not do it, why),
-   \`waiting\` (right before you end a turn to wait on something: CI, a review, a timer, a person.
-   Say what, and until when as a UTC time if known, e.g. "CI on PR 12 until 2026-01-05T15:30:00Z".
-   When you resume, report again with \`progress\` or any other kind).
+   \`waiting\` (only when something outside you will take longer than you can stay on it: CI, a
+   review, a person. Finish instead when you can: a \`done\` that says what is still running beats
+   a wait. Say what, and until when as a UTC time, e.g. "CI on PR 12 until 2026-01-05T15:30:00Z":
+   you are woken then. With no time you are woken after ${CR_WAITING_MAX} minutes. Never loop,
+   sleep or poll to wait. When you resume, report again with \`progress\` or any other kind).
    Only for a production outage, an active security exposure or data loss, add \`--breaking\`
    after the kind (\`event $id blocked --breaking "<what>"\`; decision, blocked or failed): it
    reaches the commander even while they focus on another project.
@@ -902,6 +904,10 @@ cmd_event() {
     text+=" Details: $detail"
   fi
   log_event "$id" "$kind" "$mark$text"
+  # A wait is bounded: with no end time in it, its worker is looked at again after CHARTROOM_WAITING_MAX_MINUTES.
+  if [[ "$kind" == waiting && ! "$text" =~ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?Z ]]; then
+    echo "chartroom: this wait names no end time, so you are woken in $CR_WAITING_MAX minutes. To wait longer, post it again with the time: \"<what> until <YYYY-MM-DDTHH:MM:SSZ>\" (UTC)." >&2
+  fi
 }
 
 # The permission broker's command. It is gone: workers run under their agent's own permission
@@ -2249,6 +2255,44 @@ reported_upto() { # <id> <bytes>
   events_path "$1"; head -c "$2" "$EVENTS_PATH" | reported_awk
 }
 
+# A worker that stopped its turn (or whose run ended) without reporting wakes at once (watch_scan_lines).
+# Whoever took that wake may leave it be ("it is watching CI"), and nothing looked again: one worker
+# sat two hours that way. So, CHARTROOM_SILENT_RECHECK_MINUTES later (10; 0 turns it off), a worker
+# still stopped with nothing new said wakes once more, as "note: waiting overdue: ...". One timer per
+# silent stop, set from the event (WAIT_DUE): never a poll.
+# Prints "<time of the silent stop> <0|1: already announced>", or nothing.
+silent_info() { # <id>
+  events_path "$1"
+  grep -qE ' agent: turn-ended| exited: ' "$EVENTS_PATH" 2>/dev/null || return 0
+  awk '
+    ($2=="note:" && $3=="dispatched") || $2=="steered:" { t=0; w=0; at=""; ann=0 }
+    $2 ~ /^(decision|blocked|done|failed):$/ { t=1 }
+    $2=="waiting:" { w=1 }
+    $2=="progress:" { w=0; at=""; ann=0 }
+    ($2=="agent:" && $3=="prompt-received") || ($2=="note:" && ($3=="parked" || $3=="revived")) { at=""; ann=0 }
+    (($2=="agent:" && $3=="turn-ended") || $2=="exited:") && !t && !w { at=$1; ann=0 }
+    $2=="note:" && $3=="waiting" && $4=="overdue:" && at != "" { ann=1 }
+    END { if (at != "" && !t && !w) print at, ann }' "$EVENTS_PATH"
+}
+watch_silent_due() { # <id>
+  local id="$1" info at due live mins
+  (( CR_SILENT_RECHECK > 0 )) || return 0
+  info="$(silent_info "$id")"; [[ -n "$info" && "${info#* }" == 0 ]] || return 0
+  at="${info% *}"
+  due="$(jq -rn --arg t "$at" '$t | try fromdateiso8601 catch 0' 2>/dev/null || echo 0)"
+  [[ "$due" =~ ^[0-9]+$ ]] && (( due > 0 )) || return 0
+  clock_ms
+  mins=$(( (NOW_MS / 1000 - due) / 60 ))
+  due=$(( (due + CR_SILENT_RECHECK * 60) * 1000 ))
+  if (( NOW_MS < due )); then WAIT_DUE[$id]=$due; return 0; fi
+  # (a joined session at rest with its listener armed, a parked worker and a closed task are not stuck)
+  if is_joined "$id" && listener_alive "$id"; then return 0; fi
+  [[ "$(state_of "$id")" == working ]] || return 0
+  live="$(live_of "$id")"
+  [[ "$live" =~ ^(stopped|gone|idle|done)$ ]] || return 0
+  watch_note_wake "$id" "waiting overdue: it stopped without reporting $mins min ago (at $at) and has said nothing since"
+}
+
 # A stopped worker whose waiting window has run out wakes once: the wake is recorded as
 # "note: waiting overdue ..." so a restarted or --once watch does not repeat it.
 # Between full rounds the watch looks again when the window runs out (WAIT_DUE, epoch ms), and,
@@ -2257,7 +2301,7 @@ watch_overdue() { # <id>
   local id="$1" wait live over ann due
   unset "WAIT_DUE[$id]"
   wait="$(waiting_info "$id" 2>/dev/null || true)"
-  [[ -n "$wait" ]] || return 0
+  [[ -n "$wait" ]] || { watch_silent_due "$id"; return 0; }
   IFS=$'\t' read -r over ann due < <(jq -r '[.overdue, .announced, (.deadline | fromdateiso8601? // 0)] | @tsv' <<<"$wait")
   [[ "$ann" == false ]] || return 0
   WAIT_DUE[$id]=$((due * 1000))

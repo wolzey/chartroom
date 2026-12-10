@@ -162,7 +162,8 @@ at_rest_long() { # <id>: its history 90 minutes old, its agent at rest for 80 (a
 
 @test "park: the watch parks a worker at rest for the grace, not one under it; a waiting one stays waiting" {
   core_up
-  a="$(worker waiting "CI on the branch")"; at_rest_long "$a"
+  # (a wait with an end time still ahead: one with no time is overdue after 10 minutes, and wakes instead)
+  a="$(worker waiting "CI on the branch until 2099-01-01T00:00:00Z")"; at_rest_long "$a"
   b="$(worker done "finished")"; at_rest_long "$b"
   set_term "$(meta_of "$b" hc_terminal)" --argjson ms "$(( ($(date +%s) - 600) * 1000 ))" '.status_ms = $ms'
   c="$(worker done "finished just now")"

@@ -260,8 +260,12 @@ load_config() {
   cfg_set CR_JOIN_ACK_WAIT JOIN_ACK_WAIT '' 20
   cfg_set CR_STEER_INLINE_MAX STEER_INLINE_MAX '' 300
   cfg_set CR_WAITING_GRACE WAITING_GRACE_MINUTES '' 15
-  cfg_set CR_WAITING_MAX WAITING_MAX_MINUTES '' 120
-  [[ "$CR_WAITING_GRACE$CR_WAITING_MAX" =~ ^[0-9]+$ ]] || die "CHARTROOM_WAITING_GRACE_MINUTES and CHARTROOM_WAITING_MAX_MINUTES must be whole minutes"
+  # A `waiting` that names no end time is not a two-hour blind window: its worker is looked at again
+  # after 10 minutes. A silent stop that was left alone is looked at again after the same (bin/chartroom
+  # watch_silent_due).
+  cfg_set CR_WAITING_MAX WAITING_MAX_MINUTES '' 10
+  cfg_set CR_SILENT_RECHECK SILENT_RECHECK_MINUTES '' 10
+  [[ "$CR_WAITING_GRACE$CR_WAITING_MAX$CR_SILENT_RECHECK" =~ ^[0-9]+$ ]] || die "CHARTROOM_WAITING_GRACE_MINUTES, CHARTROOM_WAITING_MAX_MINUTES and CHARTROOM_SILENT_RECHECK_MINUTES must be whole minutes"
   # Park a worker at rest this long (lib/park.sh); 0 turns automatic parking off.
   cfg_set CR_PARK_AFTER PARK_AFTER_MINUTES '' 60
   [[ "$CR_PARK_AFTER" =~ ^[0-9]+$ ]] || die "CHARTROOM_PARK_AFTER_MINUTES must be whole minutes (0: never park on its own)"

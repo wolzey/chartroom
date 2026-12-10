@@ -55,7 +55,7 @@ When `CHARTROOM_SECOND_MATE=on` and the daemon heartbeat is live (`second_mate_a
 | `decision` — other non-breaking | **Judgment** | Only if escalated | Steers technical within-spec / ruling-covered choices; escalates product/scope/risk/authority calls. |
 | `done` (regular task) | **Judgment** | Only after verified | Verifies `report.md`, `git log`/`diff --stat`, validation evidence, and cold-review state; bounces thin reports (max 2x); else logs `note: verified by second-mate` and escalates `verified-done`. |
 | Cold review task (`review_of` set) | **Judgment** | Only on escalation | On `Clean`, escalates parent as `verified-done`; on `Rework`, steers original worker with findings (max 2 rounds), then escalates. |
-| `stalled`, `turn-ended`, `exited`, `lost`, `revive failed`, `waiting overdue` | **Judgment** | If cap hit / unrecoverable | Peeks and nudges up to retry cap (2), then escalates. |
+| `stalled`, `turn-ended`, `exited`, `lost`, `revive failed`, `waiting overdue` | **Judgment** | If cap hit / unrecoverable | Peeks and nudges up to retry cap (2), then escalates. A silent stop it leaves alone comes back once as `waiting overdue` after `CHARTROOM_SILENT_RECHECK_MINUTES`; a worker that answers a nudge with another `waiting` does not reset the cap. |
 | `blocked`, `failed` (non-breaking), `awaiting-input`, `out-of-usage` | **Judgment** | Only if escalated | Fixes routine issues; escalates credentials, dialogs, usage exhaustion, or human blockers. |
 
 Use `chartroom watch --role full` to override filtering for debugging.

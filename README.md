@@ -948,7 +948,11 @@ without one has an older chartroom, or nothing written since the update.
 
 A worker whose newest report is `waiting` and whose session has stopped shows as `waiting` in
 `status` (not `stopped-silent`) until its until-time plus `CHARTROOM_WAITING_GRACE_MINUTES`, or,
-with no until-time, `CHARTROOM_WAITING_MAX_MINUTES` after the event; then `waiting-overdue`.
+with no until-time, `CHARTROOM_WAITING_MAX_MINUTES` (10) after the event; then `waiting-overdue`.
+`chartroom event <id> waiting` says so on stderr when the text names no time. A worker that
+stopped without reporting wakes the watch at once; if it is still stopped and silent
+`CHARTROOM_SILENT_RECHECK_MINUTES` (10) later, it wakes once more as `waiting overdue`. Both are
+timers set from the event, so nothing polls.
 Any later report, steer or dispatch closes the wait. `status --json` rows carry `waiting_on`,
 `waiting_until` and `waiting_since` (null without an open wait), and focus mode's `breaking`,
 `in_focus` and `held` (in focus and not held while focus is off); so do the lanes JSON's cards.
@@ -1037,7 +1041,8 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_PDF_PAPER` | `letter` | the paper `artifact pdf` prints on: `letter`, `legal`, `ledger`, `tabloid`, `a3`, `a4`, `a5`, `b4`, `b5` (`--paper` overrides) |
 | `CHARTROOM_PDF_TIMEOUT` | `60` | seconds `artifact pdf` waits for Chrome before giving up |
 | `CHARTROOM_WAITING_GRACE_MINUTES` | `15` | a `waiting` worker turns `waiting-overdue` this long after its until-time |
-| `CHARTROOM_WAITING_MAX_MINUTES` | `120` | ... or this long after the event, when it names no until-time |
+| `CHARTROOM_WAITING_MAX_MINUTES` | `10` | ... or this long after the event, when it names no until-time |
+| `CHARTROOM_SILENT_RECHECK_MINUTES` | `10` | a worker that stopped without reporting, and is still stopped and silent this long after, wakes once more as `waiting overdue`; `0` turns it off |
 | `CHARTROOM_SWEEP_IDLE_HOURS` | `24` | `sweep` raises a finished-but-open task's leftovers (and its own long-running processes) only after this long idle (`--idle-hours` overrides) |
 | `CHARTROOM_SWEEP_SETTLE_MINUTES` | `60` | `sweep --apply` closes a done task only this long after its `done` report, so the XO sees it first |
 | `CHARTROOM_LANDED_CACHE_TTL` | `120` | seconds `sweep --apply` reuses a negative `.landed.json` cache entry before re-checking origin/`gh` (`0` disables TTL; `landed=true` has no TTL) |

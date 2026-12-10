@@ -238,6 +238,10 @@ wake, as `[<id>] [<project>] <event>`; keep the project when you relay it:
 - `agent: turn-ended (stopped its turn without reporting)`: a session worker went idle silently.
   A turn (or run) that ends right after a `waiting` event is not a wake.
 - `waiting overdue: ...`: a stopped worker's `waiting` window ran out (once per wait).
+  A `waiting` with no end time runs out after `CHARTROOM_WAITING_MAX_MINUTES` (10), not hours. The
+  same wake comes once for a worker that stopped without reporting and is still stopped
+  `CHARTROOM_SILENT_RECHECK_MINUTES` (10) later: a silent stop someone chose to leave alone is
+  looked at again, by a timer set from the event, never by polling.
 - `agent: awaiting-input: ...`: on any live backend, an approval or question prompt is up, or a
   startup dialog chartroom would not answer: a folder trust dialog, or Codex's "Hooks need review".
 - `stalled: no output or events for N min ... Last output: ...`: a task in flight has gone quiet:
@@ -319,7 +323,8 @@ On a wake:
   session Claude no longer has). Steer or attach again once that is fixed, or re-dispatch it,
   which starts a fresh worker on the brief. Tell the commander only if work is lost.
 - **waiting overdue**: peek. A session worker that is still idle: steer it to check on what it
-  was waiting for and report. A headless or command worker cannot wake itself, so its wait
+  was waiting for and report. Tell it to finish, or to post `waiting` again with a UTC end
+  time; never leave it with "check back later", because nothing checks back but this one wake. A headless or command worker cannot wake itself, so its wait
   is yours: check the thing (CI, the review) yourself, then re-run it with `chartroom steer`.
   Escalate only if the wait is on the commander or another person who has gone quiet.
 

@@ -4021,3 +4021,33 @@ STUB
   # the judge's standing instructions say the same
   grep -q 'A quick scout owes no report' "$REPO_ROOT/templates/second-mate-prompt.md"
 }
+
+@test "second-mate: a worker that answers each nudge with another waiting still reaches the retry cap" {
+  local id stub="$BATS_TEST_TMPDIR/sm-wait-loop.sh"
+  cat >"$stub" <<'STUB'
+#!/usr/bin/env bash
+"$CHARTROOM_BIN" steer "$CHARTROOM_SECOND_MATE_TASK" --by second-mate --if-unchanged "$CHARTROOM_SECOND_MATE_SNAP_OFF" "check on it and report" >/dev/null
+STUB
+  chmod +x "$stub"
+  export CHARTROOM_SECOND_MATE_CMD="$stub" CHARTROOM_SECOND_MATE_MAX_RETRIES=2
+  id="$(make_steerable_task)"
+  cr event "$id" progress "working" >/dev/null
+  cr second-mate start >/dev/null
+  local steers
+  steers() {
+    jq -R -s --arg id "$id" '[split("\n")[] | fromjson? | select(type=="object" and .task == $id and .action == "steer")] | length' \
+      "$CHARTROOM_HOME/second-mate/audit.ndjson" 2>/dev/null || echo 0
+  }
+  wait_steers() { local _; for _ in $(seq 1 60); do [ "$(steers)" -ge "$1" ] && return 0; sleep 0.25; done; return 1; }
+  # nudge, "still waiting", nudge, "still waiting": the third wake is the cap, not a third nudge
+  cr event "$id" agent "turn-ended" >/dev/null
+  wait_steers 1
+  cr event "$id" waiting "CI, still running" >/dev/null 2>&1
+  cr event "$id" note "stalled: no output or events for 10 min" >/dev/null
+  wait_steers 2
+  [ "$(jq -r '.stall_nudges' "$CHARTROOM_HOME/tasks/$id/second-mate-state.json")" -eq 2 ]
+  cr event "$id" waiting "CI, still running" >/dev/null 2>&1
+  cr event "$id" note "stalled: no output or events for 20 min" >/dev/null
+  wait_audit '.task == "'"$id"'" and .outcome == "cap-reached"' 15
+  [ "$(steers)" -eq 2 ]
+}

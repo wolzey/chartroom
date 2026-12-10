@@ -2948,7 +2948,9 @@ second_mate_handle_task() { # <task-id> <snap-off> <wakes-file> [parent-snap-off
           cur_log_sz=$(($(wc -c <"$EVENTS_PATH")))
           if (( cur_log_sz > stall_off )); then
             new_tail="$(tail -c +"$((stall_off + 1))" "$EVENTS_PATH")"
-            if grep -qE ' (progress|decision|waiting|done): ' <<<"$new_tail" ||
+            # (not `waiting`: a worker that answers each nudge with another wait would never reach the
+            # cap, and nudge, wait, nudge is a poll loop. Two nudges of one wait, then the XO hears.)
+            if grep -qE ' (progress|decision|done): ' <<<"$new_tail" ||
                grep -E ' steered: ' <<<"$new_tail" | grep -qv ' steered: \[second-mate\] '; then
               second_mate_state_reset "$cap_target" stall_nudges 2>/dev/null || true
               cap_val=0

@@ -716,3 +716,62 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   run cr accept "$id"
   [ "$status" -eq 0 ]
 }
+
+@test "waiting: no end time means a short window, said to the worker; a stated time is kept" {
+  id="$(new_task --backend command --command "STUB_MODE=waiting STUB_WAITING='CI on the branch' $STUB {id}")"
+  cr dispatch "$id" >/dev/null
+  wait_event "$id" ' exited: '
+  # the default window is 10 minutes past the event, not two hours
+  row="$(cr status --json | jq -c '.[0]')"
+  [ "$(jq -r .state <<<"$row")" = waiting ]
+  since="$(jq -r '.waiting_since | fromdateiso8601' <<<"$row")"
+  due="$(bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/store.sh'; load_config; waiting_info '$id'" | jq -r '.deadline | fromdateiso8601')"
+  [ "$((due - since))" -eq 600 ]
+  # the helper tells a worker that names no time when it is woken, and stays quiet when one is given
+  run cr event "$id" waiting 'the docs review'
+  [ "$status" -eq 0 ]; [[ "$output" == *"names no end time, so you are woken in 10 minutes"* ]]
+  run cr event "$id" waiting 'CI on PR 12 until 2031-01-05T15:30:00Z'
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  [ "$(cr status --json | jq -r '.[0].waiting_until')" = 2031-01-05T15:30:00Z ]
+  # the brief says the same: a time or a short wake, and no polling
+  grep -q 'With no time you are woken after 10 minutes' "$CHARTROOM_HOME/tasks/$id/brief.md"
+  grep -q 'Never loop,' "$CHARTROOM_HOME/tasks/$id/brief.md"
+}
+
+@test "a worker that stopped without reporting and stays silent wakes once more, by a timer and not a poll" {
+  files_only
+  id="$(new_task --backend command --command "STUB_MODE=silent $STUB {id}")"
+  cr dispatch "$id" >/dev/null
+  wait_event "$id" ' exited: '
+  run cr watch --once --timeout 5
+  [ "$status" -eq 0 ]; [[ "$output" == *"[$id]"*"exited"* ]]
+  # still inside the recheck window: nothing more
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  # the stop was 11 minutes ago and nothing was said since: one wake, recorded, never repeated
+  f="$(log_of "$id")"
+  old="$(jq -rn 'now - 660 | floor | todate')"
+  perl -pi -e "s/^\\S+ (exited: )/$old \$1/" "$f"
+  run cr watch --once --timeout 5
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[$id] [proj] waiting overdue: it stopped without reporting 11 min ago"* ]]
+  [ "$(grep -c ' note: waiting overdue: ' "$f")" -eq 1 ]
+  run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  [ "$(grep -c ' note: waiting overdue: ' "$f")" -eq 1 ]
+  # a worker that reported is never rechecked, and 0 turns the recheck off
+  rep="$(new_task --backend command --command "$STUB {id}")"
+  cr dispatch "$rep" >/dev/null
+  wait_event "$rep" ' exited: '
+  run cr watch --once --timeout 5
+  perl -pi -e "s/^\\S+ (exited: )/$old \$1/" "$(log_of "$rep")"
+  off="$(new_task --backend command --command "STUB_MODE=silent $STUB {id}")"
+  cr dispatch "$off" >/dev/null
+  wait_event "$off" ' exited: '
+  CHARTROOM_SILENT_RECHECK_MINUTES=0 run cr watch --once --timeout 5
+  perl -pi -e "s/^\\S+ (exited: )/$old \$1/" "$(log_of "$off")"
+  CHARTROOM_SILENT_RECHECK_MINUTES=0 run cr watch --once --timeout 2
+  [ "$status" -eq 124 ]
+  ! grep -q ' note: waiting overdue: ' "$(log_of "$rep")"
+  ! grep -q ' note: waiting overdue: ' "$(log_of "$off")"
+}
