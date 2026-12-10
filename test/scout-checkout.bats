@@ -19,6 +19,8 @@ files() { { git -C "$PROJECT" status --porcelain --branch; git -C "$PROJECT" rev
 snap() { { git -C "$PROJECT" status --porcelain --branch; git -C "$PROJECT" rev-parse HEAD; git -C "$PROJECT" worktree list --porcelain | grep -c '^worktree '; ls -A "$PROJECT"; }; }
 ran_in() { for _ in $(seq 1 50); do [[ -s "$CHARTROOM_HOME/tasks/$1/cwd" ]] && break; sleep 0.1; done; cat "$CHARTROOM_HOME/tasks/$1/cwd"; }
 settled() { for _ in $(seq 1 50); do events "$1" | grep -q ' done: \| exited: ' && return 0; sleep 0.1; done; return 1; }
+# (the note about the checkout is written just after the done line: wait for it, not for done)
+noted() { for _ in $(seq 1 100); do events "$1" | grep -q "is not as this scout found it" && return 0; sleep 0.1; done; return 1; }
 
 @test "a scout runs in the clean main checkout, with no worktree, and its brief and prompt hold it to read-only" {
   id="$(scout)"
@@ -170,7 +172,7 @@ settled() { for _ in $(seq 1 50); do events "$1" | grep -q ' done: \| exited: ' 
 
 @test "a scout that leaves something in the main checkout is called out at done, and the file is not removed" {
   id="$(new_task --kind scout --backend command --command "echo oops >left-behind.txt; $STUB {id}")"
-  cr dispatch "$id" >/dev/null; settled "$id"
+  cr dispatch "$id" >/dev/null; settled "$id"; noted "$id"
   events "$id" | grep -q "note: the main checkout $PHYS is not as this scout found it; it has 1 uncommitted or untracked path(s) now, and was clean when the scout started. Look before closing"
   run cr close "$id"; [ "$status" -eq 0 ]
   [ "$(cat "$PROJECT/left-behind.txt")" = oops ]
@@ -193,7 +195,7 @@ settled() { for _ in $(seq 1 50); do events "$1" | grep -q ' done: \| exited: ' 
   br="$(git -C "$PROJECT" branch --show-current)"
   id="$(new_task --kind scout --backend command --command "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m oops; git checkout -q -b elsewhere; $STUB {id}")"
   base="$(meta_of "$id" base_sha)"
-  cr dispatch "$id" >/dev/null; settled "$id"
+  cr dispatch "$id" >/dev/null; settled "$id"; noted "$id"
   [ -z "$(git -C "$PROJECT" status --porcelain)" ]
   head="$(git -C "$PROJECT" rev-parse HEAD)"; [ "$head" != "$base" ]
   events "$id" | grep -q "note: the main checkout $PHYS is not as this scout found it; it is at ${head:0:12} now, and was at ${base:0:12} when the scout started; it is on elsewhere now, and was on $br when the scout started. Look before closing"
