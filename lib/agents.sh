@@ -366,7 +366,7 @@ json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
 # Prints the path, or unreadable:<path> / malformed:<path>.
 claude_sandbox_widen() { # <id>
   local id="$1" wt cfg f rc
-  wt="$(meta "$id" worktree 2>/dev/null || true)"
+  wt="$(work_dir "$id")"
   cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   local -a files=()
   files=("$cfg/settings.json" "$cfg/settings.local.json")
@@ -507,8 +507,10 @@ sandbox_domain_list_ok() {
 # defaults. none omits the key. A host that is not listed is Claude's own to ask about or
 # refuse, by the session's permission mode. This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
-  local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0
-  wt="$(meta "$id" worktree 2>/dev/null || true)"
+  local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0 ro=0
+  wt="$(work_dir "$id")"
+  # A scout in the project's own checkout may write nothing there: not the files, not the repository.
+  [[ -z "$(meta "$id" checkout 2>/dev/null || true)" ]] || ro=1
   td="$(tdir "$id")"
   # Own dir is empty on a primary checkout (dir == common).
   if [[ -n "$wt" && -d "$wt" ]]; then
@@ -548,10 +550,10 @@ claude_sandbox_object() { # <id> -> JSON object
   if [[ ${#caches[@]} -gt 0 ]]; then mkdir -p "${caches[@]}" 2>/dev/null || true; fi
   allow="$(
     {
-      if [[ "$wt" == /* ]]; then printf '%s\0' "$wt"; fi
+      if [[ "$wt" == /* && $ro -eq 0 ]]; then printf '%s\0' "$wt"; fi
       # Objects and this worktree's git dir, plus that one branch ref and its reflog.
       # Not the common dir: refs/heads/main, packed-refs, and other worktrees stay out.
-      if [[ "$common" == /* ]]; then
+      if [[ "$common" == /* && $ro -eq 0 ]]; then
         printf '%s\0' "$common/objects"
         if [[ "$dir" == /* ]]; then printf '%s\0' "$dir"; fi
         if [[ "$refsafe" -eq 1 ]]; then
@@ -574,6 +576,8 @@ claude_sandbox_object() { # <id> -> JSON object
     {
       if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh" "$td/second-mate-state.json" "$td/second-mate.md" "$td/.sm-lock"; fi
       if [[ "${CR_DB:-}" == /* ]]; then printf '%s\0' "$CR_DB"; fi
+      # (a shared checkout whole, its repository with it: it may sit under a temp folder allowed above)
+      if [[ $ro -eq 1 && "$wt" == /* ]]; then printf '%s\0' "$wt"; [[ "$common" != /* ]] || printf '%s\0' "$common"; fi
       # The worktree gitfile only. Denying a primary checkout's .git directory would block commits.
       if [[ -n "$wt" && -f "$wt/.git" ]]; then printf '%s\0' "$wt/.git"; fi
       if [[ "$dir" == /* ]]; then printf '%s\0' "$dir/commondir" "$dir/gitdir" "$dir/config.worktree"; fi

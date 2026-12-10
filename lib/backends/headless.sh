@@ -124,7 +124,7 @@ headless_live() {
 
 headless_steer() { # <id> <msg>
   local id="$1" msg="$2" wt d agent
-  wt="$(meta "$id" worktree)"; d="$(tdir "$id")"; agent="$(backend_agent "$id")"
+  wt="$(work_dir "$id")"; d="$(tdir "$id")"; agent="$(backend_agent "$id")"
   case "$agent" in
     codex)
       pid_alive "$(meta "$id" pid)" && die "codex worker is mid-run; headless codex takes input only between runs. Wait for its stop, or 'chartroom stop $id' first."

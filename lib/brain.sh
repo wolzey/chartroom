@@ -667,7 +667,7 @@ cmd_git() {
     local why; why="$(git_readonly_refuses "$@")"; [[ -z "$why" ]] || die "$why"
     node_git "$id" "$@"; return
   fi
-  wt="$(meta "$id" worktree)"
+  wt="$(work_dir "$id")"
   [[ -n "$wt" && -d "$wt" ]] || die "task $id has no worktree here"
   git_readonly "$wt" "$@"
 }

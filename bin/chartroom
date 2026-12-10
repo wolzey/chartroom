@@ -436,7 +436,7 @@ base_settle() { # <id>
 
 cmd_new() {
   migrating_guard new
-  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0 report=0
+  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0 report=0 own_wt=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project) project="$2"; shift 2 ;;
@@ -453,6 +453,9 @@ cmd_new() {
       --review) review=1; shift ;;
       # A scout answers in its done event; --report asks it for report.md and a page as well.
       --report) report=1; shift ;;
+      # A scout runs in the project's main checkout when that is clean and at its base (scout_checkout);
+      # --worktree gives it a worktree of its own whatever the checkout is.
+      --worktree) own_wt=1; shift ;;
       # Grants were enforced by the permission broker, which is gone: the brief's Authority section
       # says what a worker may do. The flag is still taken, so an older skill or script does not fail.
       --grant) [[ $# -ge 2 ]] || die "--grant needs a name"; warn "--grant $2 is ignored: chartroom no longer enforces grants (write the authority in the brief)"; shift 2 ;;
@@ -461,7 +464,7 @@ cmd_new() {
       *) die "new: unknown arg $1" ;;
     esac
   done
-  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--review] [--report] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
+  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--review] [--report] [--worktree] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
   [[ "$kind" =~ ^(ship|scout)$ ]] || die "kind must be ship or scout (got $kind)"
   [[ $review -eq 0 || "$kind" == ship ]] || die "--review is for a ship task: a scout changes no code to review"
   local source=explicit
@@ -511,6 +514,7 @@ cmd_new() {
   log_event "$id" note "created ($kind via ${backend:-auto})"
   [[ -z "$needs" ]] || meta_set "$id" needs "$needs"
   [[ $report -eq 0 ]] || meta_set "$id" report 1
+  [[ $own_wt -eq 0 ]] || meta_set "$id" own_worktree 1
   if [[ -n "$base_fetch" ]]; then
     meta_set "$id" base_refresh 1
     base_fetch_start "$id" "$project" "$base"
@@ -610,7 +614,20 @@ write_brief() {
     delivery="This is a scout task: produce knowledge, not code. Do not commit, push, or change project files except throwaway experiments you revert. Your deliverable is the report."
   fi
   # A scout answers in its done event (brief_scout_steps) unless a report was asked for (new --report).
-  local steps
+  # Where it works: a ship task in its own worktree. A scout may be started in the project's main
+  # checkout instead (scout_checkout decides at dispatch, and the launch prompt then says so), so its
+  # brief holds it to the rule that is right in either place: change nothing where you stand.
+  local steps where
+  where="1. Work only inside your worktree (your current directory). Never touch the primary checkout
+   or other worktrees. Follow the repo's own AGENTS.md / CLAUDE.md conventions."
+  if [[ "$kind" == scout && -z "$(meta "$id" review_of)" ]]; then
+    where="1. You are read-only. Your current directory is either a worktree made for this task or the
+   project's MAIN CHECKOUT, the commander's own working copy (your first prompt says which). Either
+   way, leave it exactly as you found it: do NOT modify, stage, commit, stash, check out or reset
+   anything in it, and do NOT leave untracked files there (no builds, installs or generated output
+   written into it). Scratch files go under \`$d\` or the system temp directory, nowhere else. Never
+   touch other worktrees. Follow the repo's own AGENTS.md / CLAUDE.md conventions."
+  fi
   if [[ "$kind" == scout && "$(meta "$id" report)" != 1 ]]; then
     steps="$(brief_scout_steps "$id")"
     delivery="This is a quick scout: produce an answer, not code. Do not commit, push, or change project files. Your deliverable is the \`done\` event: no report file, no page."
@@ -637,8 +654,7 @@ write_brief() {
 You are a crew worker. Your only audience is the XO who wrote this brief; never
 address the human directly. Task id: \`$id\`.
 
-1. Work only inside your worktree (your current directory). Never touch the primary checkout
-   or other worktrees. Follow the repo's own AGENTS.md / CLAUDE.md conventions.
+$where
 $steps
 4. When you STOP for a decision or blocker, end your turn (or exit, if you are a one-shot
    process). The XO answers in this same session, or by resuming or re-running you
@@ -809,6 +825,52 @@ worktree_path() {
   fi
 }
 
+# A read-only scout needs no worktree of its own when the project's main checkout is exactly what
+# that worktree would be: clean (nothing modified, staged or untracked) and at the task's base. It
+# then runs there, and the checkout is recorded as `checkout`, never as the task's worktree (see
+# work_dir). chartroom changes nothing in that directory, with one exception that it logs: a clean
+# checkout on a branch whose upstream is the task's base, and only behind it, is fast-forwarded to
+# it (CHARTROOM_SCOUT_FF=off: never; then such a scout gets a worktree). Uncommitted work is never
+# touched: a checkout that is not clean, is mid-merge or mid-rebase, or is anywhere but at the base
+# gets the scout a worktree, as do `new --worktree` and CHARTROOM_SCOUT_CHECKOUT=worktree.
+# Returns 0 with SCOUT_CHECKOUT, or 1 with SCOUT_WHY (empty: this task was never a candidate).
+scout_checkout() { # <id>
+  local id="$1" project base_sha top phys dirty g f head branch up other
+  SCOUT_CHECKOUT="" SCOUT_WHY=""
+  [[ "$(meta "$id" kind)" == scout ]] || return 1
+  # (a cold review reads its parent's commit, a guest's checkout is the device's, a moved task has its own)
+  [[ -z "$(meta "$id" review_of)" && -z "$(meta "$id" migrated_from)" && "${CHARTROOM_GUEST:-}" != 1 ]] || return 1
+  if [[ "$(meta "$id" own_worktree)" == 1 ]]; then SCOUT_WHY="a worktree of its own was asked for (--worktree)"; return 1; fi
+  if [[ "$(cfg SCOUT_CHECKOUT '' main)" != main ]]; then SCOUT_WHY="CHARTROOM_SCOUT_CHECKOUT is not main"; return 1; fi
+  project="$(meta "$id" project)"; base_sha="$(meta "$id" base_sha)"
+  phys="$(cd "$project" 2>/dev/null && pwd -P)" || { SCOUT_WHY="its project $project is not here"; return 1; }
+  top="$(git -C "$phys" rev-parse --show-toplevel 2>/dev/null)" && top="$(cd "$top" 2>/dev/null && pwd -P)" || top=""
+  if [[ "$top" != "$phys" ]]; then SCOUT_WHY="its project is not the top of a checkout"; return 1; fi
+  if ! dirty="$(git -C "$phys" status --porcelain 2>/dev/null)"; then SCOUT_WHY="the main checkout's state could not be read"; return 1; fi
+  if [[ -n "$dirty" ]]; then SCOUT_WHY="the main checkout has uncommitted or untracked work ($(grep -c . <<<"$dirty") path(s)), which is left alone"; return 1; fi
+  g="$(git -C "$phys" rev-parse --absolute-git-dir 2>/dev/null)" || { SCOUT_WHY="the main checkout's state could not be read"; return 1; }
+  for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    if [[ -e "$g/$f" ]]; then SCOUT_WHY="the main checkout is in the middle of a merge, rebase or bisect"; return 1; fi
+  done
+  head="$(git -C "$phys" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+  if [[ -n "$head" && "$head" != "$base_sha" && "$(cfg SCOUT_FF '' on)" == on ]]; then
+    branch="$(git -C "$phys" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+    up="$(git -C "$phys" rev-parse --verify --quiet '@{upstream}' 2>/dev/null || true)"
+    if [[ -n "$branch" && "$up" == "$base_sha" ]] && git -C "$phys" merge-base --is-ancestor "$head" "$base_sha" 2>/dev/null; then
+      # (not under a scout that is reading it now)
+      task_meta_files
+      other="$(jq -r --arg c "$phys" --arg id "$id" 'select((.checkout // "") == $c and (.closed // "") == "" and .id != $id) | .id' "${TASK_METAS[@]}" 2>/dev/null | head -1)"
+      if [[ -n "$other" ]]; then SCOUT_WHY="the main checkout is behind the base, and is not moved while $other reads it"; return 1; fi
+      if git -C "$phys" -c core.hooksPath=/dev/null merge --ff-only --quiet "$base_sha" >/dev/null 2>&1; then
+        log_event "$id" note "fast-forwarded the clean main checkout $phys ($branch) from ${head:0:12} to its upstream ${base_sha:0:12}, the task's base"
+        head="$(git -C "$phys" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      fi
+    fi
+  fi
+  if [[ "$head" != "$base_sha" ]]; then SCOUT_WHY="the main checkout is at ${head:0:12}, not the task's base ${base_sha:0:12}"; return 1; fi
+  SCOUT_CHECKOUT="$phys"
+}
+
 cmd_worktree() {
   local id="${1:-}"; [[ -n "$id" ]] || die "usage: chartroom worktree <id>"; need_task "$id"
   local wt; wt="$(meta "$id" worktree)"
@@ -821,6 +883,16 @@ cmd_worktree() {
   local project base_sha kind branch
   base_settle "$id"
   project="$(meta "$id" project)"; base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"; branch="$(meta "$id" branch)"
+  # (judged at every dispatch: a checkout that has changed since no longer takes the scout)
+  if scout_checkout "$id"; then
+    if [[ "$(meta "$id" checkout)" != "$SCOUT_CHECKOUT" ]]; then
+      meta_set "$id" checkout "$SCOUT_CHECKOUT"
+      log_event "$id" note "runs read-only in the main checkout $SCOUT_CHECKOUT, clean and at its base ${base_sha:0:12}: no worktree"
+    fi
+    echo "$SCOUT_CHECKOUT"; return
+  fi
+  [[ -z "$(meta "$id" checkout)" ]] || meta_set "$id" checkout ""
+  [[ -z "$SCOUT_WHY" ]] || log_event "$id" note "gets a worktree of its own, not the main checkout: $SCOUT_WHY"
   wt="$(worktree_path "$id")"
   [[ ! -e "$wt" ]] || die "worktree path $wt already exists and is not recorded for $id"
   mkdir -p "$(dirname "$wt")"
@@ -959,6 +1031,11 @@ cmd_event() {
     text+=" Details: $detail"
   fi
   log_event "$id" "$kind" "$mark$text"
+  # A scout that shared the main checkout was to leave it as it found it: say so if it is not.
+  if [[ "$kind" == "done" || "$kind" == failed ]] && [[ -n "$(meta "$id" checkout)" ]]; then
+    local left; left="$(checkout_changed "$id")"
+    [[ -z "$left" ]] || log_event "$id" note "the main checkout $(meta "$id" checkout) is not as this scout found it${left}. Look before closing: a read-only scout leaves nothing there"
+  fi
   # A wait is bounded: with no end time in it, its worker is looked at again after CHARTROOM_WAITING_MAX_MINUTES.
   if [[ "$kind" == waiting && ! "$text" =~ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?Z ]]; then
     echo "chartroom: this wait names no end time, so you are woken in $CR_WAITING_MAX minutes. To wait longer, post it again with the time: \"<what> until <YYYY-MM-DDTHH:MM:SSZ>\" (UTC)." >&2
@@ -1837,6 +1914,13 @@ cascade_close_reviews() { # <parent> <why> [inbox_json] [cards_json] [shorts_jso
   done
 }
 
+# For a scout that shared the main checkout: what is not as it found it, as words to append, or
+# nothing. (It was clean then. The commander works there too, so this says what is, not who did it.)
+checkout_changed() { # <id>
+  local c dirty; c="$(meta "$1" checkout)"; [[ -n "$c" && -d "$c" ]] || return 0
+  dirty="$(git -C "$c" status --porcelain 2>/dev/null || true)"; [[ -n "$dirty" ]] || return 0
+  printf "; it has %s uncommitted or untracked path(s) now, and was clean when the scout started" "$(grep -c . <<<"$dirty")"
+}
 cmd_close() {
   # Several ids: each closed on its own (its worktree's own checks), the failures said by id.
   if [[ $# -gt 1 && "${2:-}" != --discard ]]; then
@@ -1872,6 +1956,13 @@ cmd_close() {
     local dirty=""; [[ -d "$wt" ]] && dirty="$(git -C "$wt" status --porcelain 2>/dev/null || true)"
     echo "left $wt as it is (a joined session's own directory; chartroom never removes or cleans it)${dirty:+; it has uncommitted changes}"
     wt=""
+  fi
+  # A scout that ran in the project's main checkout has no worktree (work_dir): there is nothing of
+  # its own to remove, and chartroom neither removes nor cleans that directory, --discard or not.
+  local shared; shared="$(meta "$id" checkout)"
+  if [[ -n "$shared" ]]; then
+    [[ "$wt" != "$shared" ]] || wt=""
+    echo "left $shared as it is (the project's main checkout: chartroom never removes or cleans it)$(checkout_changed "$id")"
   fi
   if [[ -n "$wt" && -d "$wt" ]]; then
     local dirty; dirty="$(git -C "$wt" status --porcelain)"
@@ -3156,6 +3247,7 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom doctor [--json]               backends, agent sign-ins and usability here and on nodes
   chartroom project <name|path>           resolve a repo: path, forge, default base, overrides
   chartroom new --project P --title T [--backend B] [--kind ship|scout] [--base REF] [--plan-gate]
+                [--review] [--report] [--worktree]
                 [--command TEMPLATE] [--permission MODE] [--model M]
                 [--node DEVICE|here] [--needs TOOLS]
                                           create a task record + brief scaffold. B is
@@ -3169,6 +3261,13 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           places it.
                                           --needs docker,ruby,...: only a node where those work
                                           --needs mcp or browser: use Claude (unless B is explicit)
+                                          --review: a local cold review of this ship task before it is
+                                          accepted (reviews are off unless a home turns them on)
+                                          --report: a scout writes report.md and a page too (by default
+                                          it answers in its done event)
+                                          --worktree: a scout gets its own worktree (by default it runs
+                                          read-only in the project's main checkout when that is clean
+                                          and at its base)
   chartroom join [--title T] [--kind ship|scout] [--agent A]
                                           run INSIDE a running agent session (not launched by
                                           chartroom) from its directory: records it as a joined
@@ -3178,7 +3277,8 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom listen <id> [--check] [--timeout S]
                                           a joined worker's mailbox: block until the XO's next
                                           message, print it, mark it read (--check: do not block)
-  chartroom worktree <id>                 create (or print) the task's isolated worktree
+  chartroom worktree <id>                 create (or print) the task's isolated worktree (for a scout,
+                                          the main checkout when it is clean and at the base)
   chartroom dispatch <id> [--dry-run] [--over-limit]
                                           launch the worker: on the node with the most room under
                                           its CPU and memory limits (hc workers, when a device is

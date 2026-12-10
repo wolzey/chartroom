@@ -541,7 +541,7 @@ hc_wait_ready() { # <id>
 # 0 confirmed, 2 taken but unchecked, 1 failed (logged as revive failed; the task stays parked).
 hc_revive() { # <id> [text]
   local id="$1" text="${2:-}" wt sid argv=() launcher out t tab before rc=0 why scr code args=()
-  wt="$(meta "$id" worktree)"; sid="$(meta "$id" session_id)"
+  wt="$(work_dir "$id")"; sid="$(meta "$id" session_id)"
   [[ -n "$sid" ]] || { revive_failed "$id" "no session id is recorded"; return 1; }
   # A task moved here from another machine gets its worktree on first use (lib/migrate.sh).
   if [[ -n "$wt" && ! -d "$wt" && -n "$(meta_file "$id" migrated_from)" ]]; then

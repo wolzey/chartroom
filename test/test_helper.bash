@@ -15,6 +15,9 @@ common_setup() {
   export CHARTROOM_DELIVER_WAIT=2
   unset CAP_HOME CAP_PROJECT_ROOTS CAP_CREW_WORKSPACE CAP_WATCH_INTERVAL CHARTROOM_HARNESS CHARTROOM_BACKEND_ORDER CHARTROOM_COMMAND
   unset CHARTROOM_AGY_PERMISSION
+  # Scouts get a worktree of their own in these suites, which are about worktrees, reviews, sweeps and
+  # moves. The default (a scout in the clean main checkout) is test/scout-checkout.bats's subject.
+  export CHARTROOM_SCOUT_CHECKOUT=worktree
   unset CHARTROOM_AGY_LAUNCH_PERMISSION
   unset CHARTROOM_OPENER CHARTROOM_GATE SSH_CONNECTION SSH_CLIENT # (an ssh session changes where agy's sign-in is asked)
   unset GROK_HOME # (grok_guard_file: the guard goes under this test's HOME)

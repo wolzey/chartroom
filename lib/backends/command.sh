@@ -23,7 +23,7 @@ command_render() { # <id> <prompt> -> the shell command line
   d="$(tdir "$id")"
   t="${t//\{brief\}/$(printf '%q' "$d/brief.md")}"
   t="${t//\{prompt\}/$(printf '%q' "$prompt")}"
-  t="${t//\{worktree\}/$(printf '%q' "$(meta "$id" worktree)")}"
+  t="${t//\{worktree\}/$(printf '%q' "$(work_dir "$id")")}"
   t="${t//\{task_dir\}/$(printf '%q' "$d")}"
   t="${t//\{id\}/$(printf '%q' "$id")}"
   printf '%s' "$t"
@@ -55,7 +55,7 @@ command_steer() { # <id> <msg> [--inbox]
     die "command worker is mid-run; it takes input between runs. Wait for its stop, 'chartroom stop $id', or 'chartroom steer $id --inbox <msg>'."
   fi
   log_steer_event "$id" "$msg"
-  command_run "$id" "$(meta "$id" worktree)" "$msg" "$msg"
+  command_run "$id" "$(work_dir "$id")" "$msg" "$msg"
 }
 command_stop() { headless_stop "$1"; }
 command_peek() { echo "== output (recent)"; tail -n "$2" "$(tdir "$1")/output.log" 2>/dev/null; return 0; }

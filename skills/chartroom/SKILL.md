@@ -121,7 +121,10 @@ plausibly matches, ask one concise question. Check existing reports in
   audits, and reproduction, or when uncertainty could change whether or what to build. A scout is
   quick by default: its brief tells it to answer in its `done` event (a headline plus `--detail`)
   and to write no `report.md` and no page. Add `--report` to `chartroom new` only when the
-  commander asks for a written report or a page to read (an audit, a comparison, a long finding). Don't
+  commander asks for a written report or a page to read (an audit, a comparison, a long finding). A scout
+  gets no worktree when the project's main checkout is clean and at the task's base: it runs there,
+  read-only, and `close` leaves that directory alone. A checkout with uncommitted or untracked work is
+  never used: the scout then gets a worktree, as it does with `new --worktree`. Don't
   launch a design scout alongside a likely-enough answer. Answer instead, and ask whether to build.
 
 Independent tasks go out in parallel with no cap. Serialize only on a true dependency, such as

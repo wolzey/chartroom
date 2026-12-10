@@ -949,12 +949,25 @@ slugify() {
 }
 
 # The worker's single instruction, identical on every backend.
+# Where a task's worker runs: its own worktree, or the project checkout a read-only scout shares
+# (meta checkout, set by scout_checkout). That checkout is never recorded as the task's worktree, so
+# nothing that removes, cleans or judges a task's worktree (close, sweep, migrate, move) can reach it.
+work_dir() { # <id>
+  local w; w="$(meta "$1" worktree 2>/dev/null || true)"
+  [[ -n "$w" ]] || w="$(meta "$1" checkout 2>/dev/null || true)"
+  printf '%s' "$w"
+}
+# What a scout in a shared checkout is told at launch, after "follow the brief".
+checkout_words() { # <id>
+  local c; c="$(meta "$1" checkout 2>/dev/null || true)"; [[ -n "$c" ]] || return 0
+  printf ' You are running in the main checkout of the project (%s): the commander'"'"'s own working copy, not a worktree of yours. Read only: do not modify, stage, commit, stash, check out or reset anything there, and leave no new file in it.' "$c"
+}
 task_prompt() {
   local moved; moved="$(meta "$1" moved_from 2>/dev/null || true)"
   if [[ -n "$moved" ]]; then
-    printf 'Read the brief at %s/brief.md and follow it exactly. Your task id is %s. This task was moved from %s; inspect git status/log and %s/inbox.md and continue from its existing commits.' "$(tdir "$1")" "$1" "$moved" "$(tdir "$1")"
+    printf 'Read the brief at %s/brief.md and follow it exactly. Your task id is %s. This task was moved from %s; inspect git status/log and %s/inbox.md and continue from its existing commits.%s' "$(tdir "$1")" "$1" "$moved" "$(tdir "$1")" "$(checkout_words "$1")"
   else
-    printf 'Read the brief at %s/brief.md and follow it exactly. Your task id is %s.' "$(tdir "$1")" "$1"
+    printf 'Read the brief at %s/brief.md and follow it exactly. Your task id is %s.%s' "$(tdir "$1")" "$1" "$(checkout_words "$1")"
   fi
 }
 

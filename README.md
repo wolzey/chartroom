@@ -666,6 +666,16 @@ that is recognised from Claude Code's own session record when its transcript is 
 - **Ship vs scout.** Ship tasks commit on `chartroom/<id>` in their own worktree. Scouts produce an
   answer and no commits: by default a short brief tells the scout to answer in its `done` event
   (headline plus `--detail`) and to write no `report.md` and no page; `new --report` asks for both.
+  A scout runs in the project's **main checkout**, with no worktree of its own, when that checkout is
+  clean (nothing modified, staged or untracked) and at the task's base. Its brief and its first
+  prompt hold it to read-only there, Claude's sandbox denies writes to it, and a `done` that leaves
+  the checkout changed is noted in the log. The checkout is never recorded as the task's worktree, so
+  `close`, `close --discard`, `stop` and `sweep` do not remove or clean it. Uncommitted work is never
+  touched: a checkout that is dirty, mid-merge or mid-rebase, or not at the base gets the scout a
+  worktree instead, and the log says why. One change is made, and logged: a clean checkout that is
+  only behind its own upstream, when that is the task's base, is fast-forwarded to it
+  (`CHARTROOM_SCOUT_FF=off`: never). `new --worktree`, or `CHARTROOM_SCOUT_CHECKOUT=worktree` for
+  the home, always gives a scout its own worktree.
 - **Plan gate** (`new --plan-gate`): the worker writes `plan.md`, raises a decision and stops
   until you approve.
 - **Rulings** (`rulings.log`): the commander's lasting preferences, one append-only line each
@@ -1004,6 +1014,11 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_CODEX_SHIP_SANDBOX` / `_SCOUT_SANDBOX` | `danger-full-access` / `workspace-write` | |
 | `CHARTROOM_REVIEW_NON_CLAUDE` | `off` | local cold reviews are opt-in: `opus` gates every new non-Claude ship task of the home; `new --review` gates one task either way |
 | `CHARTROOM_CLAUDE_ADVISOR` | `off` | Claude's advisor tool (the machine's `advisorModel` setting) on a chartroom worker: off unless `on`. The worker's settings file sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` |
+| `CHARTROOM_SCOUT_CHECKOUT` | `main` | a scout runs read-only in the project's main checkout when it is clean and at the task's base; `worktree` gives every scout a worktree of its own (as `new --worktree` does for one) |
+| `CHARTROOM_SCOUT_FF` | `on` | a clean main checkout that is only behind its own upstream, the scout's base, is fast-forwarded to it before the scout starts; `off` never moves it (the scout gets a worktree) |
+| `CHARTROOM_FETCH_FRESH_SECONDS` | `300` | `new` does not fetch a repository fetched this recently; older, the fetch runs in the background and `dispatch` cuts the work from what it brought. `0`: always fetch |
+| `CHARTROOM_FETCH_WAIT_SECONDS` | `20` | how long `dispatch` waits for that background fetch if it still runs |
+| `CHARTROOM_RG` | `auto` | `status` finds which open tasks name each other with ripgrep in one pass when `rg` is installed; `off` uses grep, one task at a time |
 | `CHARTROOM_CODEX_MODEL` / `CHARTROOM_AGY_MODEL` | (the agent's own) | the model a Codex or agy worker gets when its task names none (`new --model` wins); usually in a home's `config`. A task on a device carries it there |
 | `CHARTROOM_AGY_PERMISSION` | `bypass` | agy runs with `--dangerously-skip-permissions`; chartroom adds only the pattern-kill guard. `auto`, `accept-edits`, or `plan` restores agy's own approvals; task `permission` wins and the resolved setting travels to nodes |
 | `CHARTROOM_CLAUDE_PERMISSION` | *(agent default)* | interactive Claude `--permission-mode` |

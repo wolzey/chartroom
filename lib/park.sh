@@ -161,10 +161,10 @@ park_check() { # <id> <mode>
   sid="$(meta_file "$id" session_id)"; PARK_SID_FROM=meta
   if [[ -z "$sid" ]]; then
     procs="$(head -1 <<<"$procs")"
-    sid="$(claude_legacy_session "$id" "${procs#agent }" "$(meta "$id" worktree)")"; PARK_SID_FROM=legacy
+    sid="$(claude_legacy_session "$id" "${procs#agent }" "$(work_dir "$id")")"; PARK_SID_FROM=legacy
     [[ -n "$sid" ]] || { PARK_WHY="no session id is recorded for it (its next prompt records one)"; return 1; }
   fi
-  [[ -n "$(claude_transcript "$sid" "$(meta "$id" worktree)")" ]] ||
+  [[ -n "$(claude_transcript "$sid" "$(work_dir "$id")")" ]] ||
     { PARK_WHY="no transcript for its session $sid under $(claude_config_dir)/projects"; return 1; }
   PARK_SID="$sid"
   return 0
