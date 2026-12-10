@@ -10,8 +10,8 @@ WORKER_KINDS='progress|waiting|decision|blocked|done|failed'
 #   exited   a headless/command process ended (exit N)
 #   agent    an agent-native signal: "turn-ended", "awaiting-input: <why>", "prompt-cleared",
 #            "prompt-received"
-#   permit   the permission broker's record (lib/permit.sh): what the policy or the commander
-#            allowed or denied, and each card it raised ("asks p-xxxx: ...")
+#   permit   the retired permission broker's record. chartroom no longer writes it; the kind
+#            stays so the lines an older log holds are still read (and passed over)
 CORE_KINDS='note|steered|exited|agent|permit'
 EVENT_KINDS="$WORKER_KINDS|$CORE_KINDS"
 TERMINAL_KINDS='decision|blocked|done|failed'
@@ -19,6 +19,25 @@ TERMINAL_KINDS='decision|blocked|done|failed'
 die() { printf 'chartroom: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'chartroom: %s\n' "$*" >&2; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# 0 when this process runs under a chartroom worker: its environment says so, or an ancestor is a
+# claude started with a task's claude-settings.json (every launched Claude worker is), in any home,
+# while that file exists. Neither the environment nor the config decides it alone, since a worker
+# sets both. The XO, the app and the commander's terminal have no such ancestor. A process that
+# detaches itself from its worker (a double fork) escapes this check.
+from_worker() {
+  [[ -n "${CHARTROOM_TASK:-}" ]] && return 0
+  local p="$$" args i
+  for i in $(seq 1 40); do
+    args="$(ps -o args= -p "$p" 2>/dev/null || true)"
+    if [[ "$args" =~ ^[^[:space:]]*claude[^[:space:]/]*[[:space:]](.*[[:space:]])?--settings[[:space:]=]([^[:space:]]*/tasks/[^/[:space:]]+)/claude-settings\.json ]]; then
+      [[ -f "${BASH_REMATCH[2]}/claude-settings.json" ]] && return 0
+    fi
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ' || true)"
+    [[ -n "$p" && "$p" -gt 1 ]] || break
+  done
+  return 1
+}
 
 # A GUI launcher's login shell often lacks Homebrew's bin dirs on macOS (their PATH line
 # usually lives in an interactive rc file), so herdr, tmux, gh and jq go missing for chartroom
@@ -255,9 +274,6 @@ load_config() {
   cfg_set CR_STALL_BUSY_MAX STALL_BUSY_MAX_MINUTES '' 60
   [[ "$CR_STALL_MINUTES" =~ ^[0-9]+(\.[0-9]+)?$ && "$CR_STALL_BUSY_MAX" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "CHARTROOM_STALL_MINUTES and CHARTROOM_STALL_BUSY_MAX_MINUTES must be minutes, such as 10 (CHARTROOM_STALL_MINUTES=0: no stall wakes)"
   cfg_set CR_CODEX_HOOKS_DIALOG CODEX_HOOKS_DIALOG '' ask
-  # How long a permission card holds the worker's call before it is denied (lib/permit.sh).
-  cfg_set CR_PERMIT_WAIT PERMIT_WAIT_SECONDS '' 900
-  [[ "$CR_PERMIT_WAIT" =~ ^[0-9]+$ && "$CR_PERMIT_WAIT" -ge 1 ]] || die "CHARTROOM_PERMIT_WAIT_SECONDS must be whole seconds, such as 900"
   # How long a negative (not-yet-landed) .landed.json cache entry is reused on `sweep --apply`
   # before asking origin/gh again (seconds; 0 disables the TTL). landed=true has no TTL.
   cfg_set CR_LANDED_CACHE_TTL LANDED_CACHE_TTL '' 120
@@ -289,16 +305,8 @@ load_config() {
   done
   [[ -n "$_sma_norm" ]] || die "CHARTROOM_SECOND_MATE_AGENTS must list at least one agent (claude, codex, agy, grok)"
   CR_SECOND_MATE_AGENTS="$_sma_norm"
-  # Where second-mate permission escalations go: desk (write p-xxxx.escalated.json with
-  # direct_desk=true and emit zero main-session wakes; default when CHARTROOM_SECOND_MATE=on)
-  # or xo (emit es-xxxx to the XO's stream and keep the app's push hold).
-  local permit_esc_def="xo"
-  [[ "$CR_SECOND_MATE" == on ]] && permit_esc_def="desk"
-  cfg_set CR_PERMIT_ESCALATE_DIRECT PERMIT_ESCALATE_DIRECT '' "$permit_esc_def"
-  [[ "$CR_PERMIT_ESCALATE_DIRECT" =~ ^(desk|xo)$ ]] || die "CHARTROOM_PERMIT_ESCALATE_DIRECT must be desk or xo (got $CR_PERMIT_ESCALATE_DIRECT)"
   cfg_set CR_SECOND_MATE_MODEL SECOND_MATE_MODEL '' opus
   cfg_set CR_SECOND_MATE_ROUTINE_MODEL SECOND_MATE_ROUTINE_MODEL '' "$CR_SECOND_MATE_MODEL"
-  cfg_set CR_SECOND_MATE_PERMIT_MODEL SECOND_MATE_PERMIT_MODEL '' ''
   cfg_set CR_SECOND_MATE_HEARTBEAT SECOND_MATE_HEARTBEAT '' 15
   cfg_set CR_SECOND_MATE_STALE SECOND_MATE_STALE_SECONDS '' 45
   # How long the second mate must stay down or stale, sleep not counted, before the XO's watch
@@ -427,8 +435,7 @@ second_mate_clear_env() {
     CHARTROOM_SECOND_MATE_MODEL CHARTROOM_SECOND_MATE_AGENT \
     CHARTROOM_SECOND_MATE_RESPONSE_MODE CHARTROOM_SECOND_MATE_PROMPT_FILE \
     CHARTROOM_SECOND_MATE_SYSTEM_FILE CHARTROOM_SECOND_MATE_CONTEXT_FILE \
-    CHARTROOM_SECOND_MATE_ACTION_FILE CHARTROOM_SECOND_MATE_PERMIT_ID \
-    CHARTROOM_SECOND_MATE_PERMIT_IDS CHARTROOM_SECOND_MATE_PARENT_PID \
+    CHARTROOM_SECOND_MATE_ACTION_FILE CHARTROOM_SECOND_MATE_PARENT_PID \
     SM_PGID_FILE
 }
 # A line as another chartroom wrote it ("<ts> <kind>: <text>"), appended verbatim (a pinned
@@ -746,7 +753,7 @@ review_children_of() { # <parent>
 #   - unanswered inbox waiting lines (inbox_items_json, matching lib/route.jq's inbox_about_task)
 # Modes for cold reviews (review_of set):
 #   full          own decision/blocked/failed all count as open asks
-#   review_close  own non-breaking decision (including a pending permission card), blocked and
+#   review_close  own non-breaking decision, blocked and
 #                 failed do NOT hold close; only breaking alerts, open cards, and inbox lines guard
 #   desk_only     own non-breaking decision/blocked/failed stay below deck (only breaking/cards/inbox)
 TASK_OPEN_ASK=""

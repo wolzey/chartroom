@@ -3,7 +3,7 @@
 # crew already keeps, so nothing is typed in twice: open inbox items under "Waiting on the
 # commander" (the XO's questions, and the commander's own items from `todo add`), open artifacts
 # to send or run, tasks waiting on the commander's word (a decision, a blocker, finished work
-# to land), and a permission card the router has put on the desk.
+# to land).
 #
 # lib/todo.jq computes the list from the board, and board_json carries it as .todo, so the
 # terminal, the crew views (one `board --json` poll) and the app's Needs me read the same items.
@@ -61,16 +61,10 @@ inbox_remove() { # <i-xxxx>
 
 # `todo done <ref>`: an artifact (<owner>/<slug>) is marked done, an inbox item's line removed. A
 # task is never ticked: its decision clears when the XO relays the answer, finished work when the
-# commander accepts or closes it. A permission card clears when it is answered.
+# commander accepts or closes it.
 todo_done() { # <ref>
   [[ $# -eq 1 ]] || die "usage: chartroom todo done <ref> (the ref chartroom todo prints: i-7f3a, 21ba/reply-to-review)"
   if [[ "$1" == */* ]]; then artifact_done "$1"; return; fi
-  local pk=0
-  permit_answer_not_close "$1" || pk=$?
-  if (( pk == 0 )); then
-    die "a permission card clears when it is answered with chartroom permit answer $1 once|always|deny, not from the list"
-  fi
-  if (( pk == 2 )); then need_task "$1"; fi
   if [[ "$1" =~ ^q-[0-9a-f]{4,}$ ]]; then
     local qk=0
     ask_id_kind "$1" || qk=$?

@@ -24,7 +24,7 @@
 # approval prompts come from the terminal title it sets, which hc carries (below, lib/stuck.sh).
 # agy reports its state over OSC 7501 as Claude does (verified on agy 1.5.17, hc 0.1.21): working,
 # idle, done, blocked with the dialog's kind and words, and hc counts its turns; it gets no reporting hooks
-# (its permission broker runs before tools), and its brief goes in as `agy -i <brief>` (lib/agents.sh).
+# (its one hook is the pattern kill guard), and its brief goes in as `agy -i <brief>` (lib/agents.sh).
 # grok reports over OSC 7501 the same way (hc 0.1.21 names it agent grok and reads its sign-in
 # screen as blocked, kind auth); its brief is its first positional argument, as Claude's is.
 # The terminal's address is recorded and every later call checks it still carries the task's name.

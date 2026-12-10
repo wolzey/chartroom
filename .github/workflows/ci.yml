@@ -315,9 +315,6 @@ jobs:
               place.bats) echo 152 ;;
               app.bats) echo 145 ;;
               app-server.bats) echo 141 ;;
-              # (permit.bats: 870s in the pool of run 47744726797 and 1470s in run
-              # 47749763044, so it is cut into pieces instead of holding one shard)
-              permit.bats) echo 900 ;;
               store.bats) echo 131 ;;
               migrate.bats) echo 120 ;;
               park.bats) echo 116 ;;
@@ -330,7 +327,6 @@ jobs:
               nodes.bats) echo 55 ;;
               app-ticket.bats) echo 50 ;;
               app-initiative.bats) echo 46 ;;
-              app-permit.bats) echo 40 ;;
               sweep.bats) echo 38 ;;
               relay.bats) echo 35 ;;
               store-parity.bats) echo 29 ;;

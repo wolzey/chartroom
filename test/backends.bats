@@ -548,12 +548,24 @@ herdr_trust_screen() {
   [ "$(cr status --json | jq -r '.[0].live')" = in-session ]
 }
 
-@test "herdr claude workers get the prompt hook and the Bash guard; tmux/cmux get all four" {
+@test "herdr claude workers get the prompt hook and the Bash guard; tmux/cmux add stop and notification; headless the guard alone" {
   use_fake claude
   id="$(new_task --backend herdr:claude)"
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; interactive_argv '$id' claude prompt"
   [[ "$output" == *"--settings"* ]]
-  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["PermissionDenied","PermissionRequest","PreToolUse","UserPromptSubmit"]' ]
+  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["PreToolUse","UserPromptSubmit"]' ]
   run bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; interactive_argv '$id' claude 1"
-  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["Notification","PermissionDenied","PermissionRequest","PreToolUse","Stop","UserPromptSubmit"]' ]
+  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["Notification","PreToolUse","Stop","UserPromptSubmit"]' ]
+  # every mode: the guard on Bash alone, 30 seconds, and no hook that waits on a permission card
+  local mode f="$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+  for mode in headless prompt all; do
+    bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' $mode" >/dev/null
+    jq -e --arg c "hook $id guard" '(.hooks | has("PermissionRequest") or has("PermissionDenied") | not)
+      and (.hooks.PreToolUse | length == 1 and .[0].matcher == "Bash" and (.[0].hooks | length == 1)
+        and .[0].hooks[0].type == "command" and .[0].hooks[0].timeout == 30 and (.[0].hooks[0].command | endswith($c)))
+      and ([.. | strings | select(test("pre-tool|hook [^ ]+ (permission|denied)"))] == [])' "$f"
+  done
+  [ "$(jq -c '.hooks|keys' "$f")" = '["Notification","PreToolUse","Stop","UserPromptSubmit"]' ]
+  bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
+  [ "$(jq -c '.hooks|keys' "$f")" = '["PreToolUse"]' ]
 }

@@ -70,8 +70,7 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   args=(-p --input-format stream-json --output-format stream-json --verbose --replay-user-messages "${common[@]}")
   # shellcheck disable=SC2206
   [[ -n "$CR_CLAUDE_ALLOWED_TOOLS" ]] && args+=(--allowedTools $CR_CLAUDE_ALLOWED_TOOLS)
-  # The permission broker's hooks (lib/permit.sh): a headless worker has no prompt, so its
-  # PreToolUse hook holds a call the commander must see on a card itself.
+  # The pattern kill guard is its one hook: the permission mode above decides everything else.
   args+=(--settings "$(claude_settings_file "$id" headless)")
   if [[ -n "$resume" ]]; then args+=(--resume "$sid"); else args+=(--session-id "$sid"); fi
   rm -f "$d/stdin.fifo"; mkfifo "$d/stdin.fifo"
@@ -80,8 +79,8 @@ launch_claude_headless() { # <id> <wt> <prompt> [resume]
   # it once the stream ends on a `result` with nothing new for 3s, then ends claude.
   (cd "$wt" || exit 1
   second_mate_clear_env
-  # Briefs name the absolute bin with no CHARTROOM_HOME= prefix. The policy treats
-  # a leading NAME=value as stripped, so the worker must already have the home.
+  # Briefs name the absolute bin with no CHARTROOM_HOME= prefix (the sandbox exclusions match
+  # the bare command), so the worker must already have the home.
   export CHARTROOM_HOME="$CR_HOME"
   # The settings file is already written. A sandboxed child must not inherit publish tokens.
   if [[ "$(meta "$id" sandboxed 2>/dev/null || true)" == 1 ]]; then

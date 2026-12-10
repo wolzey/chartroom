@@ -2,7 +2,7 @@
 # node runner: a task pinned to an enrolled device (docs/multi-machine.md §13) runs there, in a
 # guest home of the device's own chartroom (lib/guest.sh), on that device's hc. The brain reaches
 # it only through commands the device takes by long-poll (lib/fleet.sh); what the worker writes
-# comes back the same way: its event lines, report.md and plan.md, its permission cards, and at
+# comes back the same way: its event lines, report.md and plan.md, and at
 # close its branch, as a git bundle. The brain never opens a connection to the device.
 #
 # A task gets here pinned by the commander, or placed by dispatch itself (lib/place.sh; then
@@ -122,13 +122,13 @@ node_payload() { # <id> <attempt> <over 0|1> <repos json> [claude sandbox on|off
     --arg project "$(node_project_on "$(meta "$id" node)" "$(meta "$id" project)")" --arg base "$(meta "$id" base_sha)" --arg branch "$(meta "$id" branch)" \
     --arg backend "$(meta "$id" node_backend)" --arg plan_gate "$(meta "$id" plan_gate)" --arg permission "$permission" \
     --arg model "$(task_model "$id" "$(meta "$id" node_backend | cut -d: -f2)")" --rawfile brief "$(tdir "$id")/brief.md" --arg brain_home "$CR_HOME" --arg tilde "${CR_HOME/#"$HOME"/\~}" \
-    --argjson grants "$(permit_grants_json "$id")" --argjson attempt "$2" --arg ws "$CR_WORKSPACE" --arg over "${3:-0}" \
+    --argjson attempt "$2" --arg ws "$CR_WORKSPACE" --arg over "${3:-0}" \
     --arg tools "$(place_tools "$id")" --slurpfile c "$f" --argjson r "$4" --arg setup "$(place_setup "$id")" --arg pins "$(place_pins "$id")" --arg bin "$CR_BIN" \
     --arg cs "${5:-}" --arg req "${6:-}" --arg domains "${CR_SANDBOX_ALLOW_DOMAINS:-}" \
     '{home: $home, id: $id, title: $title, kind: $kind, project: $project, base: $base, branch: $branch, backend: $backend,
       plan_gate: ($plan_gate == "1"), permission: $permission, model: $model, brief: $brief, brain_home: $brain_home,
       brain_home_tilde: (if $tilde == $brain_home then "" else $tilde end),
-      grants: $grants, attempt: $attempt, workspace: $ws, over: ($over == "1"),
+      attempt: $attempt, workspace: $ws, over: ($over == "1"),
       needs: {agent: ($backend | split(":") | .[1] // ""), tools: ($tools | split("\n") | map(select(length > 0))), repos: [], pins: ($pins | split("\n") | map(select(length > 0)))},
       repos: $r.repos, prefix: $r.prefix, setup: $setup, brain_bin: $bin,
       claude_sandbox: (if $cs == "on" or $cs == "off" then $cs else null end),
@@ -146,10 +146,11 @@ node_launch() { # <id> <wt (none here)> <agent> [over 0|1]
   NODE_REFUSED=""
   did="$(meta "$id" node)"; home="$(node_home)"; name="$(node_name_of "$id")"
   # Older launchers reject "bypass" but can lose that failure in process substitution. Do
-  # not send any agy task until the running device advertises the broker, even in opt-out modes.
+  # not send any agy task until the running device advertises that it takes agy's modes: the
+  # capability keeps the name it got when it arrived with the permission broker (agy-permit).
   if [[ "$3" == agy ]]; then agy_permission "$id" >/dev/null || return 1; fi
   if [[ "$3" == agy ]] && ! jq -e '(.caps // []) | index("agy-permit")' >/dev/null <<<"$(fleet_device_json "$did")"; then
-    NODE_REFUSED="agy permission cards need an updated device agent (chartroom node update $name)"
+    NODE_REFUSED="agy needs an updated device agent (chartroom node update $name)"
     return 0
   fi
   # Resolve auto against this device's probe and send on or off. Also send the mode
@@ -380,8 +381,9 @@ node_close_task() { # <id> <discard 0|1>
 
 # ---------------------------------------------------------------- what a device pushes (the server's)
 
-# chartroom fleet ingest events|files|permits|bundle, in the task's home: one JSON document on
-# stdin ({home, id, attempt, device, ...}), checked against the pin again here.
+# chartroom fleet ingest events|files|bundle, in the task's home: one JSON document on
+# stdin ({home, id, attempt, device, ...}), checked against the pin again here. (permits, the
+# cards of a device still running the retired permission broker, is taken and dropped.)
 node_ingest_check() { # <json> -> sets NI_ID
   local in="$1" map
   NI_ID="$(jq -r '.id // ""' <<<"$in")"
@@ -394,10 +396,11 @@ node_ingest_check() { # <json> -> sets NI_ID
 }
 
 # A line of a worker's log, as it wrote it: only the kinds a worker and its hooks write, and never
-# what only the brain writes (an accept, a close).
+# what only the brain writes (an accept, a close). (permit: what a device still running the
+# retired permission broker writes; the line is kept as its log, and nothing acts on it.)
 CR_NODE_LINE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (progress|waiting|decision|blocked|done|failed|agent|note|steered|permit|exited): '
 
-node_ingest() { # <events|files|permits|bundle>
+node_ingest() { # <events|files|bundle>
   local in; in="$(cat)"
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$in" || fleet_fail 2 "the body is not a JSON object"
   node_ingest_check "$in"
@@ -425,17 +428,9 @@ node_ingest() { # <events|files|permits|bundle>
       (( $(wc -c <"$(tdir "$id")/.$name.incoming") <= 1048576 )) || { rm -f "$(tdir "$id")/.$name.incoming"; fleet_fail 2 "$name is over 1 MB"; }
       mv "$(tdir "$id")/.$name.incoming" "$(tdir "$id")/$name"
       stamp_changed; jq -cn '{ok: true}' ;;
-    permits)
-      local pid d; d="$(permit_tdir "$id")"; mkdir -p "$d"
-      while IFS= read -r pid; do
-        [[ "$pid" =~ ^p-[0-9a-f]{4,16}$ ]] || continue
-        [[ -e "$d/$pid.json" ]] && continue
-        if jq -c --arg p "$pid" '.cards[$p] | select(type == "object")' <<<"$in" >"$d/.$pid.incoming" 2>/dev/null && [[ -s "$d/.$pid.incoming" ]]; then
-          mv "$d/.$pid.incoming" "$d/$pid.json"
-        fi
-        rm -f "$d/.$pid.incoming"
-      done < <(jq -r '.cards // {} | keys[]' <<<"$in")
-      stamp_changed; bell_ring "" watch; jq -cn '{ok: true}' ;;
+    # A device not yet updated still sends its broker's cards. Nothing here answers one, so it is
+    # acknowledged (the device stops sending it) and dropped: update the device.
+    permits) jq -cn '{ok: true}' ;;
     bundle)
       local path branch sha project have
       path="$(jq -r '.path // ""' <<<"$in")"; branch="$(jq -r '.branch // ""' <<<"$in")"; sha="$(jq -r '.sha // ""' <<<"$in")"
@@ -450,17 +445,6 @@ node_ingest() { # <events|files|permits|bundle>
       [[ "$have" == "$sha" ]] || fleet_fail 4 "after the fetch the brain's $branch is $have, not $sha"
       log_event "$id" note "branch $branch fetched from $(node_name_of "$id") at ${sha:0:12}"
       jq -cn --arg s "$sha" '{ok: true, sha: $s}' ;;
-    *) fleet_fail 2 "fleet ingest: events, files, permits or bundle" ;;
+    *) fleet_fail 2 "fleet ingest: events, files or bundle" ;;
   esac
-}
-
-# An answer given here to a card a device's worker waits on goes to that device: the answer, the
-# task's "always" patterns, its one-time pre-approvals, and steer merge tokens (lib/permit.sh's
-# files), written there only where nothing is yet (the first answer wins there too). A consumed
-# token is a sidecar, so the json is not replaced by a usable copy.
-node_permit_sync() { # <id>
-  local id="$1" files; files="$(permit_sync_files_json "$id")"
-  [[ -n "$files" ]] || files='{}'
-  node_cmd "$id" permit-sync "$(jq -cn --argjson f "$files" '{files: $f}')" 30 >/dev/null 2>&1 ||
-    warn "the answer could not reach $(node_name_of "$id") now; it is sent again with the next answer"
 }

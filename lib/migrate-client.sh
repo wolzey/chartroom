@@ -51,7 +51,7 @@ records_list() { # <home> -> NUL-separated relative paths
   find ./tasks -mindepth 2 -maxdepth 2 -type f ! -name launch.sh ! -name claude-settings.json ! -name pane.log \
     ! -name hooks.log ! -name '.*' ! -name '*.tmp' -size -4097k -print0 2>/dev/null
   # Artifacts and messages are the commander's records: whatever their size. A login's token cache
-  # (kubectl's gcloud plugin) is no record, and a task's grants (permits/) are for the machine they were given on.
+  # (kubectl's gcloud plugin) is no record, and neither is permits/, what the retired permission broker left in an older home.
   find ./tasks -mindepth 3 -type f \( -path './tasks/*/artifacts/*' -o -path './tasks/*/messages/*' -o -path './tasks/*/migrate/*' \) ! -name gke_gcloud_auth_plugin_cache \
     -print0 2>/dev/null
 }

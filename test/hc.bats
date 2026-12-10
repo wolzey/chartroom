@@ -85,7 +85,13 @@ watch_after() { # <change...>
   l="$CHARTROOM_HOME/tasks/$id/launch.sh"
   grep -q "CHARTROOM_TASK=$id" "$l"
   grep -qF -- "--settings $CHARTROOM_HOME/tasks/$id/claude-settings.json \"\$@\"" "$l"
-  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["PermissionDenied","PermissionRequest","PreToolUse","UserPromptSubmit"]' ]
+  # its hooks: the prompt hook, and the pattern-kill guard on Bash alone. Nothing that waits on a
+  # card: no catch-all PreToolUse, no PermissionRequest, no PermissionDenied.
+  [ "$(jq -c '.hooks|keys' "$CHARTROOM_HOME/tasks/$id/claude-settings.json")" = '["PreToolUse","UserPromptSubmit"]' ]
+  jq -e --arg id "$id" --arg c "hook $id guard" '.hooks.PreToolUse == [{matcher: "Bash", hooks: [.hooks.PreToolUse[0].hooks[0]]}]
+    and (.hooks.PreToolUse[0].hooks[0] | .type == "command" and .timeout == 30 and (.command | endswith($c)))
+    and (.hooks.UserPromptSubmit[0].hooks[0].command | endswith("hook " + $id + " prompt-submit"))' \
+    "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
   events "$id" | grep -q "agent: prompt-received sig=$(brief_sig "$id") len="
   events "$id" | grep -q "note: hc: new space $sp for chartroom-crew"
   refute grep -q '^send' "$FAKE_HC_DIR/calls.log"
@@ -240,14 +246,21 @@ agy_trust() {
   l="$CHARTROOM_HOME/tasks/$id/launch.sh"
   grep -qF -- "--model gemini-fake-high --dangerously-skip-permissions --add-dir $(cd "$CHARTROOM_HOME/tasks/$id" && pwd -P) -i \"\$@\"" "$l"
   refute grep -q -- "--settings\|notify=\|--no-daemon" "$l"
-  # its catch-all broker hook, in the task folder (never the worktree), outlasts the card
-  jq -e --arg c "hook $id agy-pre-tool" '."chartroom-permit".PreToolUse[0] | .matcher == ".*" and .hooks[0].timeout == 960 and (.hooks[0].command | contains($c) and contains("CHARTROOM_AGY_LAUNCH_PERMISSION=bypass"))' \
+  # its only hook, in the task folder (never the worktree): the pattern-kill guard, 30 seconds, and
+  # no broker (agy-pre-tool) that waits on a card. A guard that cannot run never fails the call.
+  jq -e --arg c "hook $id guard || true" '(keys == ["chartroom-guard"]) and (."chartroom-guard" | keys == ["PreToolUse"])
+    and (."chartroom-guard".PreToolUse | length == 1 and (.[0] | .matcher == ".*" and (.hooks | length == 1)
+      and .hooks[0].type == "command" and .hooks[0].timeout == 30 and (.hooks[0].command | endswith($c) and (contains("agy-pre-tool") | not))))' \
     "$CHARTROOM_HOME/tasks/$id/.agents/hooks.json"
-  # Execute the generated command with a missing executable: shell errors must deny too.
   local hook_cmd
-  hook_cmd="$(jq -r '."chartroom-permit".PreToolUse[0].hooks[0].command' "$CHARTROOM_HOME/tasks/$id/.agents/hooks.json")"
+  hook_cmd="$(jq -r '."chartroom-guard".PreToolUse[0].hooks[0].command' "$CHARTROOM_HOME/tasks/$id/.agents/hooks.json")"
+  [ -z "$(jq -n '{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:"ls"}}}' | bash -c "$hook_cmd")" ]
+  [ "$(jq -n '{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:"pkill -f vite"}}}' | bash -c "$hook_cmd" | jq -r .decision)" = deny ]
+  [ "$(jq -n '{hookEventName:"PreToolUse",toolCall:{name:"write_file",args:{path:"/etc/hosts"}}}' | bash -c "$hook_cmd")" = "" ]
   hook_cmd="${hook_cmd//"$CHARTROOM"/"$BATS_TEST_TMPDIR/missing-chartroom"}"
-  [ "$(bash -c "$hook_cmd" 2>/dev/null | jq -r .decision)" = deny ]
+  run bash -c "$hook_cmd"
+  [ "$status" -eq 0 ]
+  [ ! -e "$CHARTROOM_HOME/permits" ]
   [ "$(term t1 '.argv[2]')" = "Read the brief at $CHARTROOM_HOME/tasks/$id/brief.md and follow it exactly. Your task id is $id." ]
   # the trust dialog of its own worktree: Enter on "> Yes, I trust this folder", never Down
   hc_calls | grep -qx "keys t1 enter"
@@ -343,7 +356,7 @@ agy_trust() {
   [ "$(jq -r '.backends[]|select(.backend=="herdr:agy").reason' <<<"$output")" = "herdr not on PATH" ]
   [ "$(jq -r '.agents.agy.version' <<<"$output")" = "1.5.17-fake" ]
   [ "$(jq -r '.agents.agy.signed_in' <<<"$output")" = true ]
-  [[ "$(jq -r '.agents.agy.limits' <<<"$output")" == *"the broker gates all tools"*"never parked"* ]]
+  [[ "$(jq -r '.agents.agy.limits' <<<"$output")" == *"only the pattern-kill guard hook"*"never parked"* ]]
   run cr doctor
   [[ "$output" == *"agy:      1.5.17-fake at $BIN/agy, signed in; runs as hc:agy, herdr:agy, node"* ]]
   # signed out: doctor says so, and a dispatch refuses before it starts a terminal
@@ -453,7 +466,7 @@ agy_trust() {
   core_up
   export FAKE_HC_NO_HOOK=1
   run cr doctor
-  [[ "$output" == *"grok:     1.0.92-fake (fake) at $BIN/grok, signed in; runs as hc:grok, herdr:grok, node"*"only;"*"no permission cards"*"never parked"* ]]
+  [[ "$output" == *"grok:     1.0.92-fake (fake) at $BIN/grok, signed in; runs as hc:grok, herdr:grok, node"*"only;"*"only the pattern-kill guard hook"*"never parked"* ]]
   id="$(new_task --backend hc:grok)"
   FAKE_HC_STATUS=working cr dispatch "$id" >/dev/null
   # blocked at an approval: hc carries grok's kind and words, and the XO is woken with them

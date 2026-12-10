@@ -39,7 +39,7 @@ export function SecondMatePage({ data }) {
                 <span class="grow"></span>
                 <span class=${"u-state u-s-" + st}>${sm.alive ? "running" : "stopped"}</span>
               </header>
-              <div class="u-plan faint">Last 24h: ${c.answered || 0} answered · ${c.nudged || 0} nudged · ${c.verified || 0} verified · ${c.escalated || 0} escalated · ${c.fast_escalated || 0} fast-escalated</div>
+              <div class="u-plan faint">Last 24h: ${c.nudged || 0} nudged · ${c.verified || 0} verified · ${c.escalated || 0} escalated · ${c.fast_escalated || 0} fast-escalated</div>
               <footer class="u-foot faint">
                 <span>${sm.in_flight ? sm.in_flight + " in flight" : "idle"}</span>
                 <span>${sm.last_heartbeat ? "heartbeat " + M.agoText(sm.last_heartbeat) : "no heartbeat"}</span>

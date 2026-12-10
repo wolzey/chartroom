@@ -5,8 +5,7 @@
 #    messages, newest last], snoozes: {ref: until}, kept: {ref: kept_at} (lib/snooze.sh, keeps_json),
 #    drops: {ref: {at, via, told, words}} (lib/todo.sh, drops_json),
 #    focus: {projects, since, until} | null,
-#    requests, initiatives, permits: [permission cards, lib/permit.sh's rows],
-#    now: epoch seconds, hold: seconds (CHARTROOM_APP_PUSH_HOLD, default 120)}
+#    requests, initiatives, now: epoch seconds}
 # The server only caches and serves this; what an item means is decided here.
 #
 # App status (the design's seven) from a task's state (lib/route.jq app_task_status):
@@ -34,11 +33,9 @@
 include "route" {search: ".."};
 
 def cut($n): if . == null then null elif length > $n then .[0:$n - 1] + "…" else . end;
-# Live blocking permission cards first, nearest expiry first; then breaking; then oldest.
+# Breaking first; then oldest.
 def desk_order:
-  sort_by((.kind == "permission" and .blocking and (.missed | not)) as $clock
-          | [(if $clock then 0 else 1 end), (if $clock then .expires_epoch else 0 end),
-             (if .breaking then 0 else 1 end), (.at // "")]);
+  sort_by([(if .breaking then 0 else 1 end), (.at // "")]);
 # a title from free text: the first ~100 characters, at a word boundary
 def headline: if . == null then null elif length > 100 then (.[0:100] | sub("[\\s,;:(]+[^\\s]*$"; "")) + "…" else . end;
 def plan_ask: test("plan (is )?ready for (your )?approval|approve the plan|plan.md (is )?ready"; "i");
@@ -66,7 +63,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
         else {at: $d.at, via: $d.via, withdrawn: false, told: $d.told, dropped: true,
               read_by_xo: (if $d.told then ($tells[$d.told].acked // false) else null end), words: ($d.words | cut(600))} end
     else null end;
-  # each Needs me (and holding) item's own records: its answer (or its drop), its snooze, its keep,
+  # each Needs me item's own records: its answer (or its drop), its snooze, its keep,
   # and when it goes cold (lib/route.jq cold_at: 14 days from the later of asked and kept; null if
   # it never does)
   def marked:
@@ -90,48 +87,11 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
 | task_asks($tasks0; ($in.inbox.waiting // []); ($in.cards // [])) as $task_asks
 | [$tasks0[] | . as $t | . + {held: (($t.in_focus == false) and (($t | route_task({task_asks: $task_asks})).route == "desk"))}] as $tasks
 
-# Permission cards (lib/permit.sh): a worker's tool call waiting on the commander (blocking), or a
-# retry auto mode refused. An open card stays off Needs me for the hold (the same
-# CHARTROOM_APP_PUSH_HOLD the push reads) and is listed in `holding` so the push can track it
-# without a second wait. It reaches Needs me when the XO hands it over, when the hold has passed,
-# or when a blocking card has no more than the hold left on its clock, including a card on a cold
-# review. A card stays for an hour after it expired or lapsed unanswered (missed: only an allow,
-# which the worker retries). A card of a task that is done, closed or gone is dropped. While the
-# card is still in holding, the task's own decision stays on Needs me, and on the board and todo.
-# A card listed on the desk replaces that decision on all three. A breaking task is never dropped.
 | ([$tasks[] | {key: .id, value: .}] | from_entries) as $by_id
 | open_asks($tasks; ($in.inbox.waiting // []); ($in.cards // [])) as $open_asks
 | ($in.now // now) as $now
-| (if ($in.hold | type) == "number" then $in.hold else 120 end) as $hold
-| [$in.permits[]? | . as $p | ($by_id[$p.task] // null) as $t
-   | select($t != null and ($t.status | IN("done", "closed") | not))
-   | ({surface: "permit", state: ($p.state // "open"), escalated: $p.escalated,
-       created_epoch: $p.created_epoch, expires_epoch: $p.expires_epoch,
-       blocking: ($p.blocking == true)} | route({now: $now, hold: $hold})) as $rt
-   | select($rt.route == "desk" or $rt.route == "below")
-   | {where: $rt.route,
-      item: {id: $p.id, type: "permit", kind: "permission", group: "decide", ref: null, permit: $p.id,
-      task: $t.id, short_id: $t.short_id, title: $t.title, project: $t.project,
-      at: $p.created, created_epoch: $p.created_epoch, expires_epoch: $p.expires_epoch,
-      blocking: ($p.blocking == true), missed: ($p.state != "open"),
-      state_permit: $p.state, tool: $p.tool, command: (if $p.tool == "Bash" then ($p.input.command // null) else null end),
-      input: (if $p.tool == "Bash" then null else ($p.input | tojson | cut(4000)) end),
-      desc: $p.desc, why: ($p.why // ""), cwd: ($p.cwd // ""), rule: $p.rule, reason: $p.reason, pattern: $p.pattern,
-      reason_denied: ($p.reason_denied // null), summary: $p.desc, live: $t.live, state: $t.state,
-      artifacts: [$t.artifacts[] | select((route_artifact($open_asks)).route == "fold")],
-      # handed directly to the commander (by the XO, or direct_desk by the second mate): listed and
-      # pushed at once, and the card says so. A legacy second-mate record without direct_desk is no
-      # hand-over.
-      escalated: (if ($p | permit_xo_handover) then ({at: $p.escalated.at, by: ($p.escalated.by // "xo"), note: ($p.escalated.note // "")} + (if $p.escalated.direct_desk == true then {direct_desk: true} else {} end)) else null end),
-      breaking: false, held: $t.held}}] as $permit_routed
-| [$permit_routed[] | select(.where == "desk") | .item] as $permits
-| [$permit_routed[] | select(.where == "below") | .item] as $holding_items
-# Only a card on the desk replaces its task's decision. A card still in holding does not,
-# and a breaking task stays even when its card is listed.
-| ([$permits[] | select(.blocking and (.missed | not)) | .task] | unique) as $permit_tasks
 
 | [$tasks[] | select((route_task({task_asks: $task_asks})).route == "desk")
-    | select(.breaking == true or .state != "decision" or (.id | IN($permit_tasks[]) | not))
     | . as $t
     | ($t.ask) as $ask
     | (if $t.status == "review" then
@@ -192,11 +152,9 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
        live: $t.live, state: $t.state,
        sent: null,
        snoozed_until: (if $snoozes[$t.id] then $snoozes[$t.id] else null end)}] as $fyi
-| ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $permits + $desk_artifacts) as $all
-# `route` is the desk router's destination. Needs me is the desk. Holding is below it. A permit's
-# own `rule` stays the policy rule (commander:outward); this does not replace it.
+| ($desk_tasks + $desk_cards + $desk_inbox + $desk_approvals + $desk_stories + $desk_artifacts) as $all
+# `route` is the desk router's destination. Needs me is the desk.
 | ($all | map(marked + {route: "desk"})) as $all
-| ($holding_items | map(marked + {route: "below"})) as $holding
 | {schema: 1, home: $in.home_name, path: $in.home, machine: $in.machine, version: $in.version,
    generated_at: (now | todate), focus: $in.focus,
    counts: {needs: ([$all[] | select(.sent == null and .snoozed_until == null and (.held | not))] | length),
@@ -206,11 +164,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
             fyi: ([$fyi[] | select(.snoozed_until == null)] | length),
             cold: ([$all[] | select(.sent == null and .snoozed_until == null and (.held | not) and gone_cold($now))] | length)},
    cold_days: cold_days,
-   # a live blocking permission card first, nearest expiry first: the only items with a clock.
-   # `holding` is the same shape, off the desk: open cards still inside the hold. The push tracks
-   # them and sends one only once it is listed in needs. Not counted in counts.needs.
    needs: ($all | desk_order),
-   holding: ($holding | desk_order),
    fyi: ($fyi | sort_by(.at // "") | reverse),
    tasks: $tasks,
    tells: ([$in.tells[]? | {id, at, via, re, project, acked, text: (.text | cut(300))}] | .[-30:]),

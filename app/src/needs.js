@@ -15,7 +15,6 @@ function short(label) {
 }
 
 function quickLabel(it) {
-  if (it.kind === "permission") return "Review";
   const p = M.primary(it, EF);
   if (p.type === "answer") return short(p.choice);
   if (p.type === "open-round") return "Answer " + (it.questions || []).length;
@@ -70,56 +69,8 @@ function Row({ it, i, sel, ob, picked, picking, onSelect, onQuick, onPick, prs, 
       : html`<button class="btn sm" title="Enter" onClick=${(e) => { e.stopPropagation(); onQuick(it); }}>${cold ? "Keep" : quickLabel(it)}</button>`}</span>
     <span class="a-row-meta"><${HomeTag} name=${it.home} hue=${it.hue} />${it.project ? html`<span class="a-row-init truncate">${it.project}</span>` : null}</span>
     <span class="a-row-m">${it.short_id || ""}</span>
-    <span class=${"a-row-age" + (cold ? " cold" : "")}>${it.kind === "permission" ? html`<${Clock} it=${it} short=${true} />` : M.ago(ageOf(it))}</span>
+    <span class=${"a-row-age" + (cold ? " cold" : "")}>${M.ago(ageOf(it))}</span>
   </div>`;
-}
-
-// A permission card's countdown (to the broker's deny), live; amber, red in its last 2 minutes.
-function Clock({ it, short }) {
-  const [, tick] = useState(0);
-  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
-  const l = M.permitLeft(it);
-  if (!l) return null;
-  const text = !short ? l.text : l.secs == null ? "retry" : l.over ? "missed" : l.secs >= 60 ? Math.floor(l.secs / 60) + "m" : l.secs + "s";
-  return html`<span class=${"perm-clock" + (l.over ? " over" : l.secs != null && l.secs < 120 ? " soon" : "")} title=${l.text}>${text}</span>`;
-}
-
-// A worker's tool call waiting on the commander (the permission broker, lib/permit.sh). It leads
-// with what the worker wants, in plain words, and why it came to the commander; the call itself is
-// one line, unfolded on request. Nothing here is allowed by a key: only these buttons answer it.
-function PermitBody({ it, note, setNote, noteRef, busy, onAct, toast, onDoneArtifact }) {
-  const [, tick] = useState(0);
-  const [showCmd, setShowCmd] = useState(false);
-  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
-  useEffect(() => { setShowCmd(false); }, [it.key]);
-  const l = M.permitLeft(it);
-  const late = l && l.over;
-  const act = (answer) => onAct(it, { type: "permit", answer });
-  const call = it.command != null ? it.command : it.input || it.desc || "";
-  const fl = M.firstLine(it.command != null ? it.command : it.desc || "");
-  const scope = M.permitScope(it);
-  return html`
-    <p class="perm-lead">${M.permitLead(it)}</p>
-    <p class="muted perm-why">Asked because ${M.permitReason(it)}${it.project ? html`<span class="perm-repo"> · in <b>${it.project}</b></span>` : null}
-      <span class="perm-left"> · <${Clock} it=${it} /></span></p>
-    ${it.escalated ? html`<p class="perm-xo"><b>${it.escalated.by === "second-mate" ? "The second mate" : "The XO"} left this one to you.</b>${it.escalated.note ? " " + it.escalated.note : ""}</p>` : null}
-    ${!it.blocking && it.reason_denied ? html`<p class="faint perm-note">Auto mode refused it first (${it.reason_denied.replace(/^\[|\]$/g, "")}).</p>` : null}
-    <div class=${"perm-call" + (showCmd ? " open" : "")}>
-      <code class="perm-line" title=${fl.line}>${fl.line}</code>
-      ${fl.more || it.command == null ? html`<button class="link perm-toggle" aria-expanded=${showCmd} onClick=${() => setShowCmd(!showCmd)}>${showCmd ? "Hide" : "Show command"}</button>` : null}
-      ${showCmd ? html`<pre class="perm-cmd">${call}</pre>` : null}
-    </div>
-    ${late ? html`<p class="perm-late">The wait ran out. An allow still works: the worker is told to run it again.</p>` : null}
-    ${(it.artifacts || []).length ? html`<div class="q-prs"><div class="d-h">Pages and drafts <span class="count">${it.artifacts.length}</span></div>
-      <${ArtifactList} home=${it.home} items=${it.artifacts} toast=${toast} onDone=${onDoneArtifact ? (a) => onDoneArtifact(it.home, a) : null} /></div>` : null}
-    <textarea class="input note" rows="2" ref=${noteRef} data-note="1" placeholder=${late || !it.blocking ? "A note for the worker (optional)" : "A note for the worker, sent with a deny (optional)"}
-      value=${note || ""} onInput=${(e) => setNote(e.target.value)} disabled=${busy}></textarea>
-    <div class="perm-acts">
-      <button class="btn primary" disabled=${busy} onClick=${() => act("once")}>${late ? "Allow now" : "Allow once"}</button>
-      <button class="btn" disabled=${busy} onClick=${() => act("always")}>Always for this task</button>
-      ${late ? null : html`<button class="btn danger" disabled=${busy} onClick=${() => act("deny")}>Deny</button>`}
-    </div>
-    <p class="faint perm-scope">“Always” allows ${typeof scope === "string" ? scope : html`${scope.text} <code>${scope.code}</code>${scope.after}`}.</p>`;
 }
 
 function Filters({ all, filters, setFilters, homes }) {
@@ -290,8 +241,6 @@ function AskControls({ it, picks, setPick, note, setNote, busy, onAct, onDetails
     // approved on the initiative's page, where the whole checklist fits
     body = html`<p class="a-detail-sum">${it.summary}</p>
       <div class="a-detail-actions"><button class="btn primary" onClick=${() => onDetails(it)}>Review the stories <kbd>↵</kbd></button>${snoozeBtn}</div>`;
-  } else if (it.kind === "permission") {
-    body = html`<${PermitBody} it=${it} note=${note} setNote=${setNote} noteRef=${noteRef} busy=${busy} onAct=${onAct} toast=${toast} onDoneArtifact=${onDoneArtifact} />`;
   } else if (it.kind === "login") {
     // only the commander can sign in again; it leaves Needs me by itself at the next fleet check
     const cmd = (it.summary || "").replace(/^Sign in again on [^:]+: /, "").replace(/\. Until then.*$/, "");

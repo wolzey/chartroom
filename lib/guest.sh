@@ -5,10 +5,9 @@
 #                                                  store), never under ~/chartroom: a device can be
 #                                                  a client of its own homes too
 # with this machine's chartroom, hc, claude/codex, git and gh logins. Nothing of the brain's is
-# copied here but the task's brief (its paths moved to the guest home) and its grants. What the
+# copied here but the task's brief (its paths moved to the guest home). What the
 # worker writes goes back to the brain from the agent's loop (guest_push_all): its event lines
-# from the dispatch on, report.md and plan.md, and its permission cards; an answer given on the
-# brain comes back as a permit-sync command. Push state: <guest>/.push/<id>.json.
+# from the dispatch on, and report.md and plan.md. Push state: <guest>/.push/<id>.json.
 
 guest_root() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/chartroom/node/guests"; }
 guest_dir() { printf '%s/%s' "$(guest_root)" "$1"; } # <home>
@@ -412,7 +411,7 @@ guest_dispatch() { # <payload>
     [[ "$(jq -r '.plan_gate' <<<"$p")" != true ]] || args+=(--plan-gate)
     a="$(jq -r '.permission // ""' <<<"$p")"; [[ -z "$a" ]] || args+=(--permission "$a")
     a="$(jq -r '.model // ""' <<<"$p")"; [[ -z "$a" ]] || args+=(--model "$a")
-    while IFS= read -r a; do [[ -n "$a" ]] && args+=(--grant "$a"); done < <(jq -r '.grants[]? // empty' <<<"$p")
+    # (an older brain still sends .grants, which the permission broker enforced: not read)
     CHARTROOM_BRANCH_PREFIX="${branch%"$id"}" guest_run "$home" "${args[@]}" >/dev/null
     # the brain's brief, with its home's paths moved to this guest home
     # (first the checkouts and chartroom itself, which another machine may have elsewhere)
@@ -435,7 +434,7 @@ guest_dispatch() { # <payload>
     fi
     printf '%s\n' "$brief" >"$g/tasks/$id/brief.md"
     jq -cn --argjson a "$attempt" --argjson o "$(wc -l <"$(guest_log_file "$g" "$id")" | tr -d ' ')" \
-      --argjson at "$(date +%s)" '{attempt: $a, off: $o, files: {}, cards: [], at: $at}' >"$g/.push/$id.json"
+      --argjson at "$(date +%s)" '{attempt: $a, off: $o, files: {}, at: $at}' >"$g/.push/$id.json"
   fi
   guest_apply_sandbox "$p" "$home" "$id"
 }
@@ -565,17 +564,11 @@ device_cmd_close() { # <payload {phase, discard, sha}>
   esac
 }
 
-# An answer the commander gave on the brain, for a card the worker here waits on: written where
-# nothing is yet (the first answer wins), and the "always" list as the brain has it.
+# A brain not yet updated still sends its permission broker's answers. No worker here waits on
+# a card, so the command is taken and nothing is written.
 device_cmd_permit_sync() {
   guest_check "$1" || return
-  local d f; d="$G_DIR/permits/$G_ID"; mkdir -p "$d/pre" "$d/tokens"
-  while IFS= read -r f; do
-    [[ "$f" =~ ^(p-[0-9a-f]{4,16}\.(answer|late)\.json|always\.ndjson|pre/[0-9a-f]{6,64}|tokens/m-[0-9a-f]{8}\.(json|consumed))$ ]] || continue
-    if [[ "$f" == always.ndjson ]]; then jq -j --arg f "$f" '.files[$f]' <<<"$1" >"$d/.always.tmp" && mv "$d/.always.tmp" "$d/always.ndjson"
-    elif [[ ! -e "$d/$f" ]]; then jq -j --arg f "$f" '.files[$f]' <<<"$1" >"$d/$f.tmp" && mv -n "$d/$f.tmp" "$d/$f"; rm -f "$d/$f.tmp"; fi
-  done < <(jq -r '.files // {} | keys[]' <<<"$1")
-  echo "permits of $G_ID in step with the brain"
+  echo "nothing to bring in step: $G_ID runs under its agent's own permission mode"
 }
 
 # ---------------------------------------------------------------- pushes (the agent's loop)
@@ -588,7 +581,7 @@ guest_post() { # <route> <json>
 }
 
 guest_push_task() { # <home> <id>
-  local home="$1" id="$2" g sf st att off n lines res name f m pid t
+  local home="$1" id="$2" g sf st att off n lines res name f m t
   g="$(guest_dir "$home")"; sf="$g/.push/$id.json"; [[ -f "$sf" ]] || return 0
   st="$(cat "$sf")"; att="$(jq -r .attempt <<<"$st")"; off="$(jq -r .off <<<"$st")"
   t="$(jq -cn --arg id "$(device_cfg ID)" --argjson p "$CR_FLEET_PROTOCOL" --arg h "$home" --arg t "$id" --argjson a "$att" \
@@ -612,21 +605,11 @@ guest_push_task() { # <home> <id>
       st="$(jq -c --arg n "$name" --arg m "$m" '.files[$n] = $m' <<<"$st")"
     fi
   done
-  # permission cards not sent yet (never an answer: answers are the brain's)
-  for f in "$g/permits/$id"/p-*.json; do
-    [[ -f "$f" ]] || continue
-    pid="${f##*/}"; pid="${pid%.json}"
-    [[ "$pid" =~ ^p-[0-9a-f]{4,16}$ ]] || continue
-    jq -e --arg p "$pid" '.cards | index($p)' <<<"$st" >/dev/null && continue
-    if guest_post permits "$(jq -c --arg p "$pid" --slurpfile c "$f" '. + {cards: {($p): $c[0]}}' <<<"$t")"; then
-      st="$(jq -c --arg p "$pid" '.cards += [$p]' <<<"$st")"
-    fi
-  done
   [[ ! -f "$sf" ]] || printf '%s\n' "$st" >"$sf"
 }
 
 GUEST_PARKED_AT=0
-# agy has no reporting hook (its broker gates tools) to report a prompt or a turn that ends unreported, and no watch runs here: every
+# agy has no reporting hook to report a prompt or a turn that ends unreported, and no watch runs here: every
 # 5 s a home with an hc:agy task asks hc (chartroom node agy-look), whose lines go up with its log.
 # grok is the same (no reporting hook, state over OSC 7501), so an hc:grok task counts too.
 GUEST_AGY_AT=0

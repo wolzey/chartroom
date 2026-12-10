@@ -106,29 +106,6 @@ test("finished work: what got done first, its parts one a line; one that still a
   assert.deepStrictEqual([n.title, n.body], ["Ship it?", "acme · Decide: The date"]);
 });
 
-test("permission card in plain words: what it wants, why it came, what Always allows", () => {
-  const card = (extra) => Object.assign({ kind: "permission", tool: "Bash", blocking: true, rule: "commander:secrets", reason: "az token",
-    why: "Read who can approve deploys", command: "TOKEN=$(az account get-access-token)\ncurl -s https://dev.example.com/roles", pattern: "x" }, extra);
-  assert.strictEqual(M.permitLead(card()), "Wants to use your Azure login to read who can approve deploys.");
-  assert.strictEqual(M.permitReason(card()), "it uses your Azure login");
-  assert.strictEqual(M.permitLead(card({ rule: "commander:outward", reason: "git-push", why: "Push the sitemap branch" })), "Wants to push the sitemap branch.");
-  assert.strictEqual(M.permitReason(card({ rule: "commander:outward", reason: "git-push" })), "it pushes code to a shared repository");
-  assert.strictEqual(M.permitLead(card({ rule: "commander:outward", reason: "git-push", why: "CI logs for main" })), "CI logs for main.");
-  assert.strictEqual(M.permitLead(card({ rule: "commander:production", reason: "kubectl change", why: "" })), "Wants to run a command that needs your OK.");
-  assert.strictEqual(M.permitReason(card({ rule: "commander:unlisted", reason: "" })), "chartroom has no rule for it yet");
-  // no rule code ever shows
-  for (const c of ["outward", "secrets", "production", "elsewhere", "controls", "flags", "money", "unlisted"]) {
-    assert.ok(!/commander:|:/.test(M.permitReason(card({ rule: "commander:" + c, reason: "gh pr create" }))), c);
-  }
-  // Always never says less than it allows
-  assert.strictEqual(M.permitScope(card({ pattern: card().command })), "this exact command, until the task closes");
-  assert.deepStrictEqual(M.permitScope(card({ pattern: "git push:*" })), { code: "git push", text: "any command starting with", after: ", until the task closes" });
-  assert.deepStrictEqual(M.permitScope(card({ tool: "Write", command: null, pattern: "~/work/shop/.env" })).code, ".env");
-  // the call: its first line, and whether there is more
-  assert.deepStrictEqual(M.firstLine(card().command), { line: "TOKEN=$(az account get-access-token)", more: true });
-  assert.deepStrictEqual(M.firstLine("git push origin HEAD"), { line: "git push origin HEAD", more: false });
-});
-
 test("ordered: by group, then breaking first, then oldest first", () => {
   const all = M.items(state);
   const list = M.ordered(M.visible(all, { tab: "all" }));
@@ -217,16 +194,16 @@ test("gone cold: 13 days stays, 14 folds, Keep at day 20 brings it back, Drop ta
   const card = Object.assign(coldItem("q-0c01", "decide", 20, now), { type: "card" });
   assert.deepStrictEqual([M.droppable(card), M.dropTellsOnly(card)], [true, true]);
   assert.strictEqual(M.droppable(Object.assign({}, old, { type: "artifact", kind: "artifact", ref: "i-0d14/note" })), true);
-  // nothing else drops: a permission card, a story approval (neither ever folds) or an item with no ref
-  assert.deepStrictEqual([{ type: "permit" }, { type: "initiative", kind: "stories" }, { ref: null }]
-    .map((x) => M.droppable(Object.assign({}, old, x))), [false, false, false]);
+  // nothing else drops: a story approval (it never folds) or an item with no ref
+  assert.deepStrictEqual([{ type: "initiative", kind: "stories" }, { ref: null }]
+    .map((x) => M.droppable(Object.assign({}, old, x))), [false, false]);
   // once the snapshot shows the drop (sent, until the XO withdraws or closes it), it is neither cold
   // nor droppable: it sits in Sent, and is never dropped twice
   const sentTask = Object.assign({}, task, { sent: { at: "2026-06-01T12:00:00Z", via: "app", told: "cm-0d01", dropped: true, words: "The commander dropped task rev-1 …" } });
   assert.deepStrictEqual([M.standing(sentTask), M.cold(sentTask, { now }), M.droppable(sentTask)], ["sent", false, false]);
   assert.deepStrictEqual(M.visible([sentTask, fresh], { tab: "sent" }).map((x) => x.id), ["rev-1"]);
   assert.deepStrictEqual(M.fold(M.visible([sentTask, fresh], { tab: "all" }), { now, tab: "all" }).cold, []);
-  // what the snapshot never stamps (a permission card, a breaking item) never folds
+  // what the snapshot never stamps (a breaking item) never folds
   assert.strictEqual(M.cold(Object.assign({}, old, { cold_at: null }), { now }), false);
   // the rule itself: 14 days after the later of asked and kept
   assert.strictEqual(coldAt("2026-01-01T00:00:00Z", null), "2026-01-15T00:00:00Z");
@@ -411,7 +388,6 @@ test("a notification's tap lands on the item's own page: a task's details, a rou
     { id: "ev-gift-cards-12", type: "task", kind: "decide", group: "decide", task: "gift-cards", card: "ev-gift-cards-12", title: "Refund to the card?" },
     { id: "fix-b", type: "task", kind: "review", group: "read", task: "fix-b", title: "Fix the badge" },
     { id: "q-77aa", type: "card", kind: "round", group: "decide", card: "q-77aa", title: "Search" },
-    { id: "p-3c4d", type: "permit", kind: "permission", group: "decide", task: "gift-cards", permit: "p-3c4d", title: "Gift cards" },
     { id: "i-1a2b", type: "inbox", kind: "inbox", group: "decide", card: "i-1a2b", title: "Sale on Monday?" },
     { id: "stories-in-1", type: "initiative", kind: "stories", group: "approve", initiative: "in-1", title: "Approve the stories" }] } }],
     fleet: { needs: [{ id: "login-laptop-gh", type: "fleet", kind: "login", group: "unblock", machine: "laptop", title: "gh sign-in" }] } };
@@ -422,34 +398,11 @@ test("a notification's tap lands on the item's own page: a task's details, a rou
   assert.deepStrictEqual(at("acme:q-77aa"), { hash: "#/q/acme/q-77aa" });
   assert.deepStrictEqual(at("acme:stories-in-1"), { hash: "#/i/acme/in-1" });
   assert.deepStrictEqual(at("fleet:login-laptop-gh"), { hash: "#/fleet/laptop" });
-  // a permission card is its own card (Allow or Deny is the point), not the task's page
-  assert.deepStrictEqual(at("acme:p-3c4d"), { hash: "#/", select: "acme:p-3c4d" });
+  // an inbox question has no page of its own: Needs me, that card open
   assert.deepStrictEqual(at("acme:i-1a2b"), { hash: "#/", select: "acme:i-1a2b" });
   // answered since: its task, when the key names one; else Needs me
   assert.deepStrictEqual(at("acme:ev-gift-cards-40"), { hash: "#/t/acme/gift-cards", gone: true });
   assert.deepStrictEqual(at("acme:i-9999"), { hash: "#/", gone: true });
-});
-
-test("permission cards: first, nearest expiry first; a clock; never allowed by Enter", () => {
-  const now = 1_800_000_000_000;
-  const p = (id, exp, extra) => Object.assign({ key: "acme:" + id, id, kind: "permission", group: "decide", blocking: true, missed: false,
-    expires_epoch: now / 1000 + exp, at: "2026-01-01T00:00:00Z", desc: "Bash \"git push origin main\"", home: "acme", title: "Ship it" }, extra);
-  const list = M.ordered([
-    { key: "acme:q-1", kind: "decide", group: "decide", at: "2025-01-01T00:00:00Z" },
-    p("p-late", 600), { key: "acme:t-1", kind: "review", group: "read", breaking: true, at: "2024-01-01T00:00:00Z" },
-    p("p-soon", 90), p("p-retry", 0, { blocking: false }), p("p-missed", -10, { missed: true })]);
-  // the live blocking ones first by expiry; a retry card or a missed one is an ordinary Decide item
-  assert.deepStrictEqual(list.map((x) => x.id || x.key), ["p-soon", "p-late", "acme:q-1", "p-missed", "p-retry", "acme:t-1"]);
-  assert.deepStrictEqual(M.permitLeft(p("a", 725), now), { secs: 725, text: "12m left", over: false });
-  assert.deepStrictEqual(M.permitLeft(p("b", 45), now), { secs: 45, text: "45s left", over: false });
-  assert.strictEqual(M.permitLeft(p("c", -1), now).over, true);
-  assert.strictEqual(M.permitLeft(p("d", 300, { missed: true, state_permit: "lapsed" }), now).text, "the worker went on without it");
-  assert.strictEqual(M.permitLeft(p("e", 0, { blocking: false }), now).text, "auto mode refused this");
-  assert.strictEqual(M.primary(p("f", 300)).type, "focus-note");
-  // no bulk action applies to one
-  const plan = M.bulkPlan([p("g", 300)], "done");
-  assert.strictEqual(plan.run.length + M.bulkPlan([p("g", 300)], "close").run.length + M.bulkPlan([p("g", 300)], "snooze").run.length, 0);
-  assert.deepStrictEqual(M.notice(p("h", 300)), { title: "Allow Bash \"git push origin main\"?", body: "acme · Ship it", tag: "acme:h", url: "/#/n/acme%3Ah" });
 });
 
 test("move, ago and search: the keyboard's selection, short times, the palette's matches", () => {

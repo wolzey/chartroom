@@ -62,21 +62,13 @@ app_serve_url() { # <port>
   "$ts" serve status 2>/dev/null | grep -B1 "127.0.0.1:$1\$" | head -1 | awk '/^https?:/ {print $1}' || true
 }
 
-# Seconds a worker's card waits before it is the commander's (CHARTROOM_APP_PUSH_HOLD). The snapshot
-# and the app server both read this, so Needs me and the push share one hold.
+# Seconds a worker's decision waits for the XO before it is pushed to the commander's devices
+# (CHARTROOM_APP_PUSH_HOLD): the app server's --push-hold.
 app_push_hold() {
   local hold
   hold="$(cfg APP_PUSH_HOLD '' 120)"
   [[ "$hold" =~ ^[0-9]+$ ]] || hold=120
   printf '%s\n' "$hold"
-}
-
-# Permission cards (the broker, lib/permit.sh: a Claude worker's prompt chartroom's policy would not
-# answer): the open ones, and for an hour those that expired or lapsed unanswered (a late allow still
-# works: the worker is told to retry). Empty where this chartroom has no broker.
-app_permits_json() {
-  declare -F permit_desk_json >/dev/null || { echo '[]'; return; }
-  permit_desk_json
 }
 
 # One home as the app reads it (lib/app/snapshot.jq).
@@ -108,9 +100,8 @@ app_snapshot_json() {
         initiative: ($meta[0].initiative // null), milestone: ($meta[0].milestone // null),
         review_of: ($meta[0].review_of // .review_of // null)}' <<<"$row")")
   done <<<"$all_rows"
-  local answers f permit_rows
+  local answers f
   answers="$(answers_json)" || exit 1
-  permit_rows="$(app_permits_json)" || exit 1
   f="$(mktemp)"
   printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" \
@@ -118,11 +109,11 @@ app_snapshot_json() {
     --argjson inbox "$(inbox_items_json)" --argjson artifacts "$(artifacts_json --open)" \
     --argjson cards "$(asks_json --all)" --argjson answers "$answers" --argjson tells "$(tells_json --all)" \
     --argjson snoozes "$(snoozes_json)" --argjson focus "$(focus_json)" --argjson requests "$(requests_json)" --argjson initiatives "$(initiatives_json)" \
-    --argjson permits "$permit_rows" --argjson hold "$(app_push_hold)" --argjson now "$(date +%s)" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
+    --argjson now "$(date +%s)" --argjson kept "$(keeps_json)" --argjson drops "$(drops_json)" \
     '{home: $home, home_name: (if $home_name == "" then ($home | split("/") | last) else $home_name end),
       machine: $machine, version: $version, rows: ., inbox: $inbox, artifacts: $artifacts, cards: $cards,
       answers: $answers, tells: $tells, snoozes: $snoozes, focus: $focus, requests: $requests, initiatives: $initiatives,
-      permits: $permits, hold: $hold, now: $now, kept: $kept, drops: $drops}' >"$f"
+      now: $now, kept: $kept, drops: $drops}' >"$f"
   local _agents _usage _sm
   _agents="$(spread_summary)"
   _usage="$(usage_rows_json "$(jq -c '.rows // []' "$f")")"
@@ -287,7 +278,7 @@ cmd_app() {
   local push; push="$(cfg APP_PUSH '' off)"
   [[ "$push" == on ]] || push=off
   args+=(--push "$push" --push-subject "$(cfg APP_PUSH_SUBJECT '' 'mailto:chartroom@example.com')")
-  # a worker's card or decision is the XO's first: the same hold the snapshot uses to list a card
+  # a worker's decision is the XO's first: it is pushed only if still open after the hold
   local hold; hold="$(app_push_hold)"
   args+=(--push-hold "$hold")
   [[ $daemon -eq 1 ]] || exec "${CR_PY[@]}" "${args[@]}"

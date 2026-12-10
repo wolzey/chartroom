@@ -223,126 +223,19 @@ EOF
   [ "$(cr rule list --json | jq -r '[.[] | select(.topic == "merge-bar") | .text] | join("|")')" = "copied, then replaced here" ]
 }
 
-# Run outside this process tree, as a terminal/XO would (a test run inside a Claude crew worker
-# would otherwise be refused by permit_from_worker's process-tree check).
-as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
-}
-
-@test "rule permit attaches a policy rule, renders [policy], tests it, guards supersede, and deactivates on force-supersede or retire" {
-  local r1 r2
-  r1="$(cr rule add --topic review-checks "reviews may run checks in their own temp copy")"
-  run as_commander rule permit "$r1" --kind review --root /var/tmp/review-copy
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"attached permit rule to $r1"* ]]
-  block | grep -qF -- "[policy]"
-  cr rule list | grep -qF -- "$r1"
-  cr rule list | grep -qF -- "[policy]"
-  [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r1" ]
-
-  # Re-attaching on the same ruling says replaced
-  run as_commander rule permit "$r1" --kind review --root /var/tmp/review-copy
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"replaced permit rule on $r1"* ]]
-
-  run cr rule permit test "$r1" Write /var/tmp/review-copy/out.txt --kind review
-  [ "$status" -eq 0 ]
-  [[ "$output" == "allow ruling:$r1"* ]]
-  run cr rule permit test "$r1" Bash "cd /var/tmp/review-copy && npm test" --kind review
-  [ "$status" -eq 0 ]
-  [[ "$output" == "allow ruling:$r1"* ]]
-  run cr rule permit test "$r1" Write /var/tmp/review-copy/out.txt --kind ship
-  [ "$status" -eq 0 ]
-  [[ "$output" == "card commander:elsewhere"* ]]
-
-  # P2-1 & P3: Superseding or shadowing a ruling with an active permit rule is refused without --force
-  # regardless of --supersedes (auto, -, or another topic's ruling id)
-  run cr rule add --topic review-checks "unrelated note on same topic"
+@test "rule permit is gone: it says so, --force is still taken, and a ruling carries no policy" {
+  local r1
+  r1="$(cr rule add --topic review-checks "reviews may work in a scratch copy")"
+  run cr rule permit "$r1" --kind review --root /var/tmp/review-copy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"active permit rule on $r1"* ]]
-  [[ "$output" == *"--force"* ]]
-  run cr rule add --topic review-checks --supersedes - "unrelated note with dash"
+  [[ "$output" == *"rule permit is gone"* ]]
+  run cr rule permit ls --json
   [ "$status" -ne 0 ]
-  [[ "$output" == *"active permit rule on $r1"* ]]
-  local rx
-  rx="$(cr rule add --topic other-topic "something else")"
-  run cr rule add --topic review-checks --supersedes "$rx" "unrelated note superseding other topic"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"active permit rule on $r1"* ]]
-  [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r1" ]
-
-  # With --force, superseding warns and immediately deactivates the old ruling's permit rule
+  # --force was only for a ruling that carried a permit rule: still accepted, and nothing to warn of
   run cr rule add --topic review-checks --force "reviews stay inside the worktree"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"warning: superseded $r1, which deactivated its permit rule"* ]]
-  r2="$(printf '%s\n' "$output" | tail -n 1)"
-  [ "$r2" != "$r1" ]
-  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
+  [[ "$output" != *"permit rule"* ]]
   ! block | grep -qF -- "[policy]"
-
-  # Attaching to the new live ruling, then retiring it, also deactivates the rule
-  as_commander rule permit "$r2" --cmd "custom-checker" >/dev/null
-  [ "$(cr rule permit ls --json | jq -r '.[0].ruling')" = "$r2" ]
-  cr rule retire "$r2" "no longer needed" >/dev/null
-  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
-}
-
-@test "rule permit rm detaches a rule while keeping the prose ruling" {
-  local r1
-  r1="$(cr rule add --topic test-runner "allow custom checker")"
-  as_commander rule permit "$r1" --cmd "custom-checker" >/dev/null
-  [ "$(cr rule permit ls --json | jq length)" -eq 1 ]
-  run as_commander rule permit rm "$r1"
-  [ "$status" -eq 0 ]
-  [ "$(cr rule permit ls --json | jq length)" -eq 0 ]
-  cr rule list | grep -qF -- "$r1"
   ! cr rule list | grep -qF -- "[policy]"
-}
-
-@test "rule permit refuses forbidden classes, grants, roots, commands, bare write tools, retired rulings and workers" {
-  local r1 r2
-  r1="$(cr rule add --topic fence-test "test ruling")"
-  # Forbidden classes and grants
-  for c in commander:secrets commander:money commander:controls commander:production commander:outward guard:store; do
-    run as_commander rule permit "$r1" --cmd "custom-checker" --class "$c"
-    [ "$status" -ne 0 ]
-  done
-  for g in push-branch open-pr merge-auto; do
-    run as_commander rule permit "$r1" --grant "$g"
-    [ "$status" -ne 0 ]
-  done
-  # Dangerous, system, alias, config, or relative roots (P1-2)
-  for root in "/" "~" '$HOME' "/etc" "/etc/ssl" "/private/etc" "/private/var" "/opt" "/opt/tools" \
-              "$HOME/.ssh" "$HOME/.claude" "$HOME/.config" "$HOME/Library/LaunchAgents" "$HOME/.local" \
-              "$CHARTROOM_HOME" "$CHARTROOM_HOME/tasks" "$CHARTROOM_HOME/permits" "/tmp/../etc" "/tmp/a*" "relative/dir"; do
-    run as_commander rule permit "$r1" --root "$root"
-    [ "$status" -ne 0 ]
-  done
-  # Dangerous commands: shells, risky verbs, outward/infra CLIs, bare interpreters, inline code, operators (P1-2)
-  for cmd in "bash -c ls" "sudo pytest" "git push" "git remote" "git -c" "git -C /tmp" "gh api" "gh workflow run" "gh pr merge" \
-             "curl" "wget" "docker" "kubectl apply" "npm publish" "python3" "python3 -c foo" "node -e bar" \
-             "pytest && rm -rf /" 'pytest $(id)'; do
-    run as_commander rule permit "$r1" --cmd "$cmd"
-    [ "$status" -ne 0 ]
-  done
-  # Bare --tool Bash or write tools without --root (P1-2)
-  for t in Bash Write Edit MultiEdit NotebookEdit; do
-    run as_commander rule permit "$r1" --tool "$t"
-    [ "$status" -ne 0 ]
-  done
-  # Forbidden MCP tools
-  run as_commander rule permit "$r1" --tool mcp__stripe__charge_card
-  [ "$status" -ne 0 ]
-  # Superseded/retired ruling cannot receive a rule
-  r2="$(cr rule add --topic fence-test "replacement")"
-  run as_commander rule permit "$r1" --cmd "custom-checker"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"no longer live"* ]]
-  # Worker context is refused
-  run env CHARTROOM_TASK=fake-task "$CHARTROOM" rule permit "$r2" --cmd "custom-checker"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"worker may not"* ]]
+  cr rule list --json | jq -e 'all(.[]; has("permit") | not)'
 }

@@ -39,23 +39,21 @@ agent_bin() {
 # state over OSC 7501, which hc reads as Claude's: working, idle, done, and blocked (kind
 # permission or question) at a trust dialog, an approval or a question; hc counts its turns and
 # refuses to type into a blocked agy (exit 9). So an agy worker needs no hooks for chartroom to see
-# it. Its PreToolUse hook gates every tool through chartroom's permission broker. There is
-# no prompt receipt hook, and no session id chartroom picks to resume.
-AGY_LIMITS="bypass by default; the broker gates all tools and cards hold calls needing an answer; no sandbox; invoke_subagent, define_subagent and schedule denied in bypass; plugin inheritance unverified; steers are taken but not checked against their text; never parked (no resume)"
+# it. Its one hook is the pattern kill guard; its own permission mode decides everything else.
+# There is no prompt receipt hook, and no session id chartroom picks to resume.
+AGY_LIMITS="bypass by default, under agy's own permission mode; only the pattern-kill guard hook; no sandbox; steers are taken but not checked against their text; never parked (no resume)"
 
-# agy discovers hooks in every workspace folder, including the task's --add-dir. A catch-all
-# also gates MCP, browser, background input and future tools: unrecognized tools need a card.
-# Its hook timeout must outlast the broker's wait; the broker answers in agy's own protocol.
-agy_permit_hooks() { # <id> <resolved permission>
+# The pattern kill guard for agy (pattern_kill). agy discovers hooks in every workspace folder,
+# including the task's --add-dir, so the file goes in the task folder. The guard reads only a
+# shell call (run_command, and input sent to a background task), answers at once, and says
+# nothing for a call it lets through: agy's own permission mode then decides. A missing or
+# broken chartroom lets the call through too, so a failed hook never holds a worker.
+agy_guard_hooks() { # <id>
   local d c; d="$(tdir "$1")/.agents"
   mkdir -p "$d"
-  c="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") CHARTROOM_PERMIT_WAIT_SECONDS=$CR_PERMIT_WAIT CHARTROOM_AGY_LAUNCH_PERMISSION=$2 $(printf '%q' "$CR_BIN") hook $1 agy-pre-tool"
-  # Pin the wait and permission mode to this launch, even if home/task settings change mid-session.
-  # A missing/broken chartroom must deny too, before its shell can return a hook error.
-  c+=" || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"chartroom permission hook failed; this call is refused\"}'"
+  c="CHARTROOM_HOME=$(printf '%q' "$CR_HOME") $(printf '%q' "$CR_BIN") hook $1 guard || true"
   jq -n --arg c "$c" \
-    --argjson wait "$((CR_PERMIT_WAIT + 60))" \
-    '{"chartroom-permit": {PreToolUse: [{matcher: ".*", hooks: [{type: "command", command: $c, timeout: $wait}]}]}}' >"$d/hooks.json"
+    '{"chartroom-guard": {PreToolUse: [{matcher: ".*", hooks: [{type: "command", command: $c, timeout: 30}]}]}}' >"$d/hooks.json"
 }
 
 # The task wins over the home's default, including on a node (node_payload carries this value).
@@ -106,7 +104,7 @@ agy_args() { # <id>
   [[ -n "$e" ]] && printf '%s\n' --effort "$e"
   if [[ "$p" == bypass ]]; then printf '%s\n' --dangerously-skip-permissions
   else printf '%s\n' --mode "$p"; fi
-  agy_permit_hooks "$1" "$p" || return 1
+  agy_guard_hooks "$1" || return 1
   printf '%s\n' --add-dir "$(phys_dir "$(tdir "$1")")"
 }
 
@@ -118,10 +116,10 @@ agy_args() { # <id>
 # on an approval, a question or a sign-in, done, failed). So, as for agy, hc sees its prompts and
 # counts its turns, and herdr starts it itself (`--kind grok`, herdr 0.9.5). Like agy, it joins
 # the automatic full-session spread wherever it is installed and signed in.
-# What chartroom does not give it: no permission cards, grants or holds (its own approvals come up
+# What chartroom does not give it: no say over its approvals (they come up
 # as `agent: awaiting-input`), its prompts are not checked against their text (no prompt hook), and
 # it is never parked (grok can resume a session by id, but chartroom's park is Claude's only).
-GROK_LIMITS="only the pattern-kill guard hook: its own approvals wake the XO as awaiting-input, but no permission cards or grants; steers are taken but not checked against their text; never parked (chartroom does not resume grok sessions); it also runs your own Claude hooks (grok reads ~/.claude/settings.json)"
+GROK_LIMITS="only the pattern-kill guard hook: its own approvals wake the XO as awaiting-input, and chartroom has no say over them; steers are taken but not checked against their text; never parked (chartroom does not resume grok sessions); it also runs your own Claude hooks (grok reads ~/.claude/settings.json)"
 
 # The pattern kill guard for grok. grok loads hooks only from user-wide places (~/.grok/hooks/*.json,
 # ~/.grok/hooks-paths, config.toml, the Claude and Cursor files) and from the project itself, never
@@ -238,7 +236,7 @@ codex_notify_args() { # <id>
 }
 
 # The pattern kill guard for Codex (pattern_kill): a per-run PreToolUse hook on Bash that runs
-# `chartroom hook - guard`, the guard alone (no permission broker: that is Claude's). Codex runs a
+# `chartroom hook - guard`, the guard alone. Codex runs a
 # per-run hook only once it is trusted, and keeps that trust by the hook's own text ("/<session-
 # flags>/config.toml:pre_tool_use:0:0" and its hash in ~/.codex/config.toml), so the text names no
 # task: the hook reads it from CHARTROOM_TASK, which the launcher exports. Its first launch on a
@@ -256,12 +254,10 @@ codex_guard_args() {
 # rewritten at every launch and resume, so an edit to the file does not outlive the session.
 # "prompt" mode (herdr, which tracks turn state itself) adds only UserPromptSubmit, so
 # delivery can be checked against the submitted text without doubling herdr's wakes.
-# "headless" (claude -p) has its own turn signals and gets only the permission hooks.
-# Every mode carries the permission broker (lib/permit.sh): PreToolUse on every tool (the pattern
-# kill guard and the policy's guards, grants and holds), PermissionRequest (a prompt becomes a
-# card) and PermissionDenied (auto mode's refusals are recorded). Their timeout outlasts the card's
-# wait, so chartroom always answers before Claude would give up on the hook: a PreToolUse hook that
-# times out does not block the call.
+# "headless" (claude -p) has its own turn signals and gets only the guard.
+# Every mode carries the pattern kill guard (pattern_kill) as a PreToolUse hook on Bash: it
+# answers at once, never waits on anyone, and says nothing for a call it lets through, so the
+# session's own permission mode (and its sandbox, when one is written) decides everything else.
 
 # lib/nodeprobe.sh, run in its own bash so its kv/have/canon and set -u stay there.
 sandbox_probe_file() {
@@ -345,7 +341,7 @@ sandbox_extra_writes() {
     [[ "$p" == /* ]] && printf '%s\0' "$p"
   done
 }
-# Other registered homes, and each one's permits directory. The current home is skipped.
+# Other registered homes. The current home is skipped.
 sandbox_other_home_reads() {
   declare -F homes_entries >/dev/null 2>&1 || return 0
   [[ -n "${CR_HOMES_FILE:-}" && -f "$CR_HOMES_FILE" ]] || return 0
@@ -358,7 +354,7 @@ sandbox_other_home_reads() {
     # A registered home that contains this one (…/chartroom over …/chartroom/personal)
     # would denyRead the current home. A home nested under this one still is denied.
     [[ -n "$cur" && "$cur" == "$pp"/* ]] && continue
-    printf '%s\0' "$p" "$p/permits"
+    printf '%s\0' "$p"
   done < <(homes_entries)
 }
 json_paths() { jq -Rs 'split("\u0000") | map(select(length > 0)) | unique'; }
@@ -455,18 +451,14 @@ claude_sandbox_gate() { # <id>
 }
 
 # Patterns Claude matches against the text of a Bash call. Not "chartroom *": that would
-# also take `chartroom new`, `dispatch`, `set` and `steer` out of the sandbox, and the thin
-# rule would then allow them as if they still ran inside it. A pattern with no wildcard is
-# the bare command only, so each entry ends in " *". An absolute path does not match a bare
-# name. Claude 2.1.339 strips some NAME=value prefixes (TZ, LANG, GOOS) and keeps others.
-# The policy treats any leading NAME=value as stripped, so a prefixed excluded command is
-# judged unsandboxed. The env command is not stripped. The worker already has CHARTROOM_HOME
-# in its environment,
-# and briefs name the absolute bin with no prefix. `git push *`, `git fetch *`, `git pull *`,
-# `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach GitHub.
-# Claude's excludedCommands still match only a whole call that is exactly those commands.
-# The policy does not thin a line that contains one of those heads anywhere (a chain,
-# env, git -C, or a redirect): that line takes the unsandboxed verdict.
+# also take `chartroom new`, `dispatch`, `set` and `steer` out of the sandbox. A pattern with
+# no wildcard is the bare command only, so each entry ends in " *". An absolute path does not
+# match a bare name. Claude 2.1.339 strips some NAME=value prefixes (TZ, LANG, GOOS) and keeps
+# others, and does not strip the env command. The worker already has CHARTROOM_HOME in its
+# environment, and briefs name the absolute bin with no prefix. `git push *`, `git fetch *`,
+# `git pull *`, `git ls-remote *` and `gh *` leave those calls out so SSH and gh can reach
+# GitHub. Claude's excludedCommands match only a whole call that is exactly those commands: a
+# chain, env, git -C or a redirect around one stays inside the sandbox.
 claude_sandbox_exclusions() {
   local bin="${CR_BIN:-}"
   jq -n --arg bin "$bin" '
@@ -512,14 +504,13 @@ sandbox_domain_list_ok() {
 # refuses the launch when the probe is not ok.
 # network.allowedDomains is the default package-download and read hosts, plus
 # CHARTROOM_SANDBOX_ALLOW_DOMAINS. github.com, crates.io and rubygems.org are not
-# defaults. none omits the key. A host that is not listed asks
-# (a permission card when the broker is in front). This block does not set a strict deny.
+# defaults. none omits the key. A host that is not listed is Claude's own to ask about or
+# refuse, by the session's permission mode. This block does not set a strict deny.
 claude_sandbox_object() { # <id> -> JSON object
   local id="$1" wt td common="" dir="" allow denyw denyr excl branch refsafe=0
   wt="$(meta "$id" worktree 2>/dev/null || true)"
   td="$(tdir "$id")"
-  # Own dir is empty on a primary checkout (dir == common). Same resolution as sandbox_git_dirs.
-  # permit.sh is not sourced yet when the settings file is written.
+  # Own dir is empty on a primary checkout (dir == common).
   if [[ -n "$wt" && -d "$wt" ]]; then
     if { IFS= read -r common; IFS= read -r dir; } < <(git -C "$wt" rev-parse --path-format=absolute --git-common-dir --git-dir 2>/dev/null \
         || git -C "$wt" rev-parse --git-common-dir --git-dir 2>/dev/null); then
@@ -582,7 +573,6 @@ claude_sandbox_object() { # <id> -> JSON object
   denyw="$(
     {
       if [[ "$td" == /* ]]; then printf '%s\0' "$td/meta.json" "$td/claude-settings.json" "$td/launch.sh" "$td/second-mate-state.json" "$td/second-mate.md" "$td/.sm-lock"; fi
-      if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       if [[ "${CR_DB:-}" == /* ]]; then printf '%s\0' "$CR_DB"; fi
       # The worktree gitfile only. Denying a primary checkout's .git directory would block commits.
       if [[ -n "$wt" && -f "$wt/.git" ]]; then printf '%s\0' "$wt/.git"; fi
@@ -600,7 +590,6 @@ claude_sandbox_object() { # <id> -> JSON object
         "$HOME/.vault-token" "$HOME/.claude/.credentials.json" "$HOME/.config/op" \
         "$HOME/.cargo/credentials" "$HOME/.cargo/credentials.toml" "$HOME/.gem/credentials" \
         "$HOME/.yarnrc.yml"
-      if [[ "${CR_HOME:-}" == /* ]]; then printf '%s\0' "$CR_HOME/permits"; fi
       sandbox_other_home_reads
     } | json_paths
   )"
@@ -668,17 +657,14 @@ claude_settings_file() { # <id> [all|prompt|headless] -> path
   # The sandbox object is a sibling of hooks, and only when this launch is actually sandboxed.
   # meta sandboxed is set after the file is written, and cleared when the block is not emitted,
   # so a recorded sandboxed=1 always matches a settings file that contains the block.
-  jq -n --arg stop "$h stop" --arg notif "$h notification" --arg sub "$h prompt-submit" --arg pre "$h pre-tool" \
-    --arg guest "${CHARTROOM_GUEST:-}" --arg tdir "$(tdir "$id")" \
-    --arg perm "$h permission" --arg denied "$h denied" --arg mode "$mode" --argjson wait "$((CR_PERMIT_WAIT + 60))" \
+  jq -n --arg stop "$h stop" --arg notif "$h notification" --arg sub "$h prompt-submit" --arg pre "$h guard" \
+    --arg guest "${CHARTROOM_GUEST:-}" --arg tdir "$(tdir "$id")" --arg mode "$mode" \
     --argjson sandbox "$sb" \
     '{includeCoAuthoredBy: false, attribution: {commit: "", pr: ""}} + (if $guest == "1" then {permissions: {additionalDirectories: [$tdir]}} else {} end) + {hooks:(
     (if $mode == "all" then {Stop:[{hooks:[{type:"command",command:$stop}]}],
       Notification:[{hooks:[{type:"command",command:$notif}]}]} else {} end)
     + (if $mode != "headless" then {UserPromptSubmit:[{hooks:[{type:"command",command:$sub}]}]} else {} end)
-    + {PreToolUse:[{hooks:[{type:"command",command:$pre,timeout:$wait}]}],
-       PermissionRequest:[{hooks:[{type:"command",command:$perm,timeout:$wait}]}],
-       PermissionDenied:[{hooks:[{type:"command",command:$denied,timeout:30}]}]}) } + (if $sandbox == {} then {} else {sandbox: $sandbox} end)' >"$f"
+    + {PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$pre,timeout:30}]}]}) } + (if $sandbox == {} then {} else {sandbox: $sandbox} end)' >"$f"
   if [[ "$sm" == emit ]]; then meta_set "$id" sandboxed 1; else meta_set_json "$id" sandboxed ""; fi
   printf '%s' "$f"
 }

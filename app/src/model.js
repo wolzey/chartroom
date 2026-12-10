@@ -24,7 +24,6 @@ var AppModel = (function () {
     artifact: { label: "To send", glyph: "tidy" },
     stories: { label: "Stories", glyph: "approve" },
     login: { label: "Sign-in", glyph: "login" },
-    permission: { label: "Permission", glyph: "blocked" },
   };
   // A finished task waiting to be accepted is not a question: its own group, last, apart from what
   // asks the commander something (the snapshot says "read"; the app splits it off by kind).
@@ -113,15 +112,11 @@ var AppModel = (function () {
   }
 
   // The list in display order: by group, then breaking first, then oldest first.
-  // A live permission card a worker is blocked on: the only items with a clock, so they come first
-  // (nearest expiry first), ahead of every group.
-  const clocked = (it) => it.kind === "permission" && it.blocking && !it.missed;
   // "Oldest" is the age the row shows: from when it was asked, or from its keep (ageFrom).
   const since = (it) => { const f = ageFrom(it); return f ? f.at : -Infinity; };
   function ordered(list) {
     const rank = {}; GROUPS.forEach((g, i) => { rank[g.id] = i; });
     return list.slice().sort((a, b) =>
-      (clocked(b) ? 1 : 0) - (clocked(a) ? 1 : 0) || (clocked(a) ? a.expires_epoch - b.expires_epoch : 0) ||
       (rank[a.group] ?? 9) - (rank[b.group] ?? 9) || (b.breaking ? 1 : 0) - (a.breaking ? 1 : 0) ||
       (since(a) - since(b) || 0) || String(a.key).localeCompare(String(b.key)));
   }
@@ -307,19 +302,8 @@ var AppModel = (function () {
   }
 
   // What Enter does on a row: answer with the recommendation, approve, accept, or open the card.
-  // A permission card's clock (lib/permit.sh: denied when it runs out). -> {secs, text, over}.
-  function permitLeft(it, nowMs) {
-    if (!it || it.kind !== "permission") return null;
-    if (!it.blocking) return { secs: null, text: "auto mode refused this", over: false };
-    const secs = Math.floor(it.expires_epoch - (nowMs == null ? Date.now() : nowMs) / 1000);
-    if (it.missed || secs <= 0) return { secs: 0, text: it.state_permit === "lapsed" ? "the worker went on without it" : "the wait ran out: denied", over: true };
-    return { secs, text: secs >= 60 ? Math.floor(secs / 60) + "m left" : secs + "s left", over: false };
-  }
-
   function primary(it, EventFmt) {
     if (it.kind === "round" || it.kind === "stories" || it.kind === "login") return { type: "open-round" };
-    // never allowed by a key press: Enter only puts the cursor in the note
-    if (it.kind === "permission") return { type: "focus-note" };
     if (it.kind === "approve") return { type: "approve" };
     if (it.kind === "review" || it.kind === "shipped") return { type: "accept" };
     if (it.kind === "artifact") return { type: "done" };
@@ -658,7 +642,7 @@ var AppModel = (function () {
   }
   // Where a notification's tap lands (#/n/<key>): the item's own page. A task's item opens the task
   // (its question is the banner there), a round its round page, stories their initiative, a sign-in
-  // its machine. A permission card or a question of no task has no page of its own: Needs me, that
+  // its machine. A question of no task has no page of its own: Needs me, that
   // card open. An item no longer open still opens its task when the key names one (gone: true).
   // -> {hash, select?, gone?}
   function noticeTarget(all, key, state) {
@@ -668,7 +652,7 @@ var AppModel = (function () {
       if (it.kind === "round" && it.card) return { hash: "#/q/" + enc(it.home) + "/" + enc(it.card) };
       if (it.kind === "stories" && it.initiative) return { hash: "#/i/" + enc(it.home) + "/" + enc(it.initiative) };
       if (it.kind === "login" && it.machine) return { hash: "#/fleet/" + enc(it.machine) };
-      if (it.kind !== "permission" && it.task) return { hash: "#/t/" + enc(it.home) + "/" + enc(it.task) };
+      if (it.task) return { hash: "#/t/" + enc(it.home) + "/" + enc(it.task) };
       return { hash: "#/", select: it.key };
     }
     const i = String(key).indexOf(":");
@@ -681,10 +665,6 @@ var AppModel = (function () {
   // One notification: the item's key as its tag (the push of the same item replaces it), and a link
   // that opens Needs me on it.
   function notice(it) {
-    if (it.kind === "permission") {
-      return { title: ("Allow " + (it.desc || "a call") + "?").slice(0, 100), body: (it.home + " · " + it.title).slice(0, 180),
-        tag: it.key, url: "/#/n/" + encodeURIComponent(it.key) };
-    }
     const g = (GROUPS.find((x) => x.id === it.group) || {}).label || "Needs you";
     // the body says what the title does not: never the same words again
     const v = it.view;
@@ -822,7 +802,6 @@ var AppModel = (function () {
 
   // What a card shows, worked out once per state: {title, lead, list, more, asks}.
   function view(it, ids) {
-    if (it.kind === "permission") return { title: plain(it.title, ids) || it.title, lead: null, list: [], more: null, asks: true };
     const own = it.type === "inbox" || it.type === "approval";
     if (own) {
       // an inbox line is all one text: its first sentence is the title, the rest the body
@@ -842,73 +821,6 @@ var AppModel = (function () {
       return { title, lead: lead || null, intro, list, more: s.more, asks: asks(it.summary) };
     }
     return { title, lead: null, list: [], more: null, asks: true };
-  }
-
-  // ---- The permission card in plain words ----
-  // The broker's rule ("commander:<class>") and reason, said the way a person would.
-  const LOGINS = { az: "Azure", gcloud: "Google Cloud", aws: "AWS", gh: "GitHub", op: "1Password", vault: "Vault",
-    heroku: "Heroku", vercel: "Vercel", fly: "Fly", flyctl: "Fly", doctl: "DigitalOcean", stripe: "Stripe", kubectl: "Kubernetes",
-    npm: "npm", docker: "Docker", firebase: "Firebase", wrangler: "Cloudflare" };
-  function permitReason(it) {
-    const rule = String(it.rule || ""), r = String(it.reason || "");
-    const cls = rule.startsWith("commander:") ? rule.slice(10) : null;
-    const head = (r.match(/^[\w-]+/) || [""])[0].replace(/-.*$/, "");
-    const login = LOGINS[head];
-    if (cls === "secrets") return login ? "it uses your " + login + " login" : r === "a secret's path" ? "it reads a secret" : "it uses a password, key or token";
-    if (cls === "outward") {
-      if (/^git-push/.test(r)) return "it pushes code to a shared repository";
-      if (/^git-(remote|mail)/.test(r)) return r === "git-mail" ? "it sends email from git" : "it changes where git pushes to";
-      if (/^gh[- ]pr/.test(r)) return "it changes a pull request on GitHub";
-      if (/^gh /.test(r)) return "it changes something on GitHub";
-      if (/^message/.test(r)) return "it sends a message" + (/\((\w+)\)/.test(r) ? " (" + r.match(/\((\w+)\)/)[1] + ")" : "");
-      if (/^deploy/.test(r)) return "it deploys" + (/\((\w+)\)/.test(r) ? " with " + r.match(/\((\w+)\)/)[1] : "");
-      if (/publish|docker push/.test(r)) return "it publishes a package or image";
-      if (/^http write/.test(r)) return "it writes to a web service";
-      if (/^az /.test(r)) return "it changes something in Azure";
-      return "it reaches outside this machine";
-    }
-    if (cls === "production") return "it touches production";
-    if (cls === "elsewhere") {
-      if (/another machine/.test(r)) return "it works on another machine";
-      if (/sudo/.test(r)) return "it runs as an administrator";
-      return "it touches files outside its own folder";
-    }
-    if (cls === "controls") return "it changes its own permissions or settings";
-    if (cls === "flags") return "it changes feature flags";
-    if (cls === "money") return "it touches billing or payments";
-    if (cls === "unlisted") return "chartroom has no rule for it yet";
-    return r ? r.replace(/\s*\([^)]*:[^)]*\)\s*$/, "") : "chartroom's policy would not answer it";
-  }
-  // "Wants to use your Azure login to read who can approve deploys."
-  function permitLead(it) {
-    const why = String(it.why || "").trim().replace(/[.\s]+$/, "");
-    const reason = permitReason(it);
-    const login = /^it uses your (.+) login$/.exec(reason);
-    // Claude's description is mostly an order ("Check the runs"): "Wants to check the runs". One that
-    // starts with a name or a number ("CI logs for main") is said as it was written.
-    const verb = /^[A-Z][a-z]+\b/.test(why) && !/^(?:The|A|An|This|That|These|Those|All|Some|Any|Each|Every|No|My|Our|Your|Its|Their)\b/.test(why);
-    const lc = why && verb ? why[0].toLowerCase() + why.slice(1) : why;
-    if (login) return lc ? (verb ? "Wants to use your " + login[1] + " login to " + lc + "." : "Uses your " + login[1] + " login: " + lc + ".") : "Wants to use your " + login[1] + " login.";
-    if (lc) return verb ? "Wants to " + lc + "." : lc + ".";
-    return it.tool === "Bash" ? "Wants to run a command that needs your OK." : "Wants to use " + (it.tool || "a tool") + ", which needs your OK.";
-  }
-  // What "Always for this task" covers, in a few words; never less than it allows.
-  function permitScope(it) {
-    const p = String(it.pattern || ""), cmd = it.command != null ? String(it.command) : null;
-    if (!p) return "this call, until the task closes";
-    if (/^sig:/.test(p) || (cmd != null && p === cmd)) return "this exact " + (it.tool === "Bash" ? "command" : "call") + ", until the task closes";
-    const pre = /^(.+?):\*$/.exec(p);
-    if (pre && pre[1].length <= 60) return { code: pre[1], text: "any command starting with", after: ", until the task closes" };
-    if (/^[~/]/.test(p)) return { code: pathWords(p), text: "any change to", after: ", until the task closes" };
-    return { code: p.length > 60 ? p.slice(0, 59) + "…" : p, text: "calls matching", after: ", until the task closes" };
-  }
-  // The call's first line that does something, for the collapsed view: a plain variable set to a
-  // path, a `set -e` or a comment says nothing about what the call does.
-  function firstLine(text) {
-    const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
-    const idle = (l) => /^#/.test(l) || /^set\s+[-+]/.test(l) || /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=(?:"[^"$`]*"|'[^']*'|[^\s"'$`;|&]*)$/.test(l);
-    const line = lines.find((l) => !idle(l)) || lines[0] || "";
-    return { line, more: lines.length > 1 || line.length > 40 }; // a long line is cut in the card: it unfolds too
   }
 
   // Subscription usage (usage.js), from each home's snapshot `usage` (lib/usage.sh usage_rows_json:
@@ -1047,9 +959,9 @@ var AppModel = (function () {
   }
 
   return { KINDS, GROUPS, COLD, STATUS, kind, items, homes, cold, fold, coldRow, jump, ageFrom, coldLine, droppable, dropTellsOnly, coldAction, localStanding, rowState, plain, shape, repeats, asks, view, taskIds,
-    permitReason, permitLead, permitScope, firstLine, standing, visible, ordered, counts, projects, questions, details,
+    standing, visible, ordered, counts, projects, questions, details,
     primary, answerBody, answered, move, ago, agoText, snoozes, search, askText, headline, bulkPlan, range, promote, linkParts, BOARD, boardItems, boardFilter, boardColumns, initiatives, milestones,
-    freshItems, notice, noticeTarget, permitLeft, pageStale,
+    freshItems, notice, noticeTarget, pageStale,
     FLEET_STATES, REST_DAYS, SIGN_IN, fleetState, fleetMap, fleetMeters, fleetProblems, fullness, crewOf, agentLabel, ageText,
     usageRows, usageView, usageSummary, untilText, openPages, artifactOf };
 })();

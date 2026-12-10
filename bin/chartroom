@@ -57,7 +57,6 @@ fi
 CR_BASH_FROM="${_CHARTROOM_REEXEC:-}" # what this run was re-run from, for doctor
 unset _CHARTROOM_REEXEC               # workers' own chartroom calls must be free to re-run
 set -euo pipefail
-unset CR_PERMIT_TELL_INTERNAL; CR_PERMIT_TELL_INTERNAL=0
 
 _self="${BASH_SOURCE[0]}"
 if readlink -f / >/dev/null 2>&1; then _self="$(readlink -f "$_self")"
@@ -95,8 +94,6 @@ source "$CR_ROOT/lib/relay.sh"
 source "$CR_ROOT/lib/radar.sh"
 # shellcheck source=../lib/park.sh
 source "$CR_ROOT/lib/park.sh"
-# shellcheck source=../lib/permit.sh
-source "$CR_ROOT/lib/permit.sh"
 # shellcheck source=../lib/second-mate.sh
 source "$CR_ROOT/lib/second-mate.sh"
 # shellcheck source=../lib/nodes.sh
@@ -395,7 +392,7 @@ cmd_project() {
 
 cmd_new() {
   migrating_guard new
-  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" grants=() node="" needs=""
+  local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --project) project="$2"; shift 2 ;;
@@ -408,13 +405,15 @@ cmd_new() {
       --permission) permission="$2"; shift 2 ;;
       --model) model="$2"; shift 2 ;;
       --plan-gate) plan_gate=1; shift ;;
-      --grant) [[ "${2:-}" =~ ^($PERMIT_GRANTS|none)$ ]] || die "unknown grant '${2:-}' (names: ${PERMIT_GRANTS//|/, }, or none)"; grants+=("$2"); shift 2 ;;
+      # Grants were enforced by the permission broker, which is gone: the brief's Authority section
+      # says what a worker may do. The flag is still taken, so an older skill or script does not fail.
+      --grant) [[ $# -ge 2 ]] || die "--grant needs a name"; warn "--grant $2 is ignored: chartroom no longer enforces grants (write the authority in the brief)"; shift 2 ;;
       --node) node="${2:-}"; [[ -n "$node" ]] || die "--node needs a device, or here (chartroom nodes lists them)"; shift 2 ;;
       --needs) needs="$(needs_norm "${2:-}")" || exit 1; shift 2 ;;
       *) die "new: unknown arg $1" ;;
     esac
   done
-  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--command TEMPLATE] [--permission MODE] [--model M] [--grant NAME]... [--node DEVICE|here] [--needs docker,ruby,...]"
+  [[ -n "$project" && -n "$title" ]] || die "usage: chartroom new --project PATH --title TEXT [--backend RUNNER:AGENT|command|subagent|auto] [--kind ship|scout] [--base REF] [--plan-gate] [--command TEMPLATE] [--permission MODE] [--model M] [--node DEVICE|here] [--needs docker,ruby,...]"
   [[ "$kind" =~ ^(ship|scout)$ ]] || die "kind must be ship or scout (got $kind)"
   local source=explicit
   if [[ -z "$backend" || "$backend" == auto ]]; then backend=""; source=auto
@@ -455,19 +454,6 @@ cmd_new() {
   task_record_new "$id" "$doc"
   if [[ "$kind" == ship && "$(cfg REVIEW_NON_CLAUDE '' opus)" != off ]]; then meta_set "$id" review_gate 1; fi
   log_event "$id" note "created ($kind via ${backend:-auto})"
-  # a ship task's default grants (CHARTROOM_DEFAULT_GRANTS: names, or none), unless --grant says which
-  if [[ ${#grants[@]} -eq 0 && "$kind" == ship ]]; then
-    local g; for g in $(cfg DEFAULT_GRANTS '' 'push-branch open-pr comment-pr' | tr ',' ' '); do
-      [[ "$g" == none ]] && { grants=(); break; }
-      [[ "$g" =~ ^($PERMIT_GRANTS)$ ]] || die "CHARTROOM_DEFAULT_GRANTS: unknown grant '$g' (names: ${PERMIT_GRANTS//|/, }, or none)"; grants+=("$g")
-    done
-  fi
-  [[ " ${grants[*]-} " != *" none "* ]] || grants=()
-  if [[ ${#grants[@]} -gt 0 ]]; then
-    mkdir -p "$(permit_tdir "$id")"
-    jq -cn --args '$ARGS.positional | unique' "${grants[@]}" >"$(permit_tdir "$id")/grants.json"
-    log_event "$id" note "grants: $(jq -r 'join(", ")' "$(permit_tdir "$id")/grants.json")"
-  fi
   [[ -z "$needs" ]] || meta_set "$id" needs "$needs"
   write_brief "$id"
   # pinned at birth: it runs on that device (lib/backends/node.sh); a pin that cannot be is said
@@ -504,23 +490,6 @@ brief_report_steps() { # <id>
    matters. No task ids, file paths or rule codes in it. One question per \`decision\`. A \`done\`
    says what is now true and what they get from it (for example "Pasted templates keep their
    rate: PR 18817, tests green, ready to merge"), never a log of steps, and asks nothing.
-   The description you give each Bash command is the first line of a permission card when one
-   needs the commander: say what it does for them in plain words ("Read who can approve deploys"),
-   not how.
-   Batch your shell work so it asks once: put multi-step shell work in one script file in your
-   scratchpad (your agent's scratch directory; else a directory of your own under /tmp) and run it
-   with the same fixed command line every time, the directory written out in full, for example
-     S=/tmp/scratch-$id; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt
-   Change the script between runs, never the line: an "always" answer on that line then covers
-   every later run, and no card waits on the commander. Prefer the Read, Grep and Glob tools over
-   Bash for reading code.
-   Never put anything outward-facing, destructive or needing a grant in the script: git push,
-   gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad.
-   Run each such command on its own command line, so its card shows the commander what it does.
-   \`git push\`, \`git fetch\`, \`git pull\` and \`git ls-remote\` are judged unsandboxed
-   whenever the Bash line contains one of them, including a chain, \`env\`, \`git -C\`
-   or a redirect. Claude's own exclusion still matches only a call that is exactly that
-   command. Run git from the worktree with the verb first.
 3. Before \`done\` or \`failed\`, write $d/report.md containing: outcome; what changed
    (files, commits) or what you found; validation you actually ran with real results (never claim
    a check you did not run); risks and open questions.
@@ -552,11 +521,6 @@ write_brief() {
   else
     delivery="This is a scout task: produce knowledge, not code. Do not commit, push, or change project files except throwaway experiments you revert. Your deliverable is the report."
   fi
-  local grants grants_line="- Additional grants: none."
-  grants="$(permit_grants_json "$id")"
-  if [[ "$grants" != '[]' ]]; then
-    grants_line="- Additional grants (enforced by chartroom's permission hooks): you may $(permit_grants_text "$grants"). These override the Delivery line for exactly these actions; nothing else."
-  fi
   cat >"$d/brief.md" <<EOF
 # $title
 
@@ -572,7 +536,7 @@ write_brief() {
 ## Authority
 
 - Delivery: $delivery$plan
-$grants_line Anything destructive, irreversible, outward-facing (push, PR, messages, tickets, deploys), or security-sensitive needs a \`decision\` event, not your judgment.
+- Additional grants: none. Anything destructive, irreversible, outward-facing (push, PR, messages, tickets, deploys), or security-sensitive needs a \`decision\` event, not your judgment.
 
 ## Worker protocol
 
@@ -878,7 +842,8 @@ cmd_event() {
   local id="$1" kind="$2" mark="" detail="" text; shift 2
   need_task "$id"
   [[ "$kind" =~ ^($EVENT_KINDS)$ ]] || die "event kind must be one of: ${EVENT_KINDS//|/, }"
-  [[ "$kind" != permit ]] || die "permit lines are written by chartroom's permission hooks and \`permit answer\` only"
+  # (permit: the retired permission broker's record. Old logs keep their lines; none is written.)
+  [[ "$kind" != permit ]] || die "permit lines were the permission broker's record: chartroom no longer writes them"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --breaking)
@@ -900,6 +865,12 @@ cmd_event() {
   log_event "$id" "$kind" "$mark$text"
 }
 
+# The permission broker's command. It is gone: workers run under their agent's own permission
+# mode, and nothing waits on a card. An old script or skill that still calls it is told so.
+cmd_permit() {
+  die "chartroom permit is gone: the permission broker was removed, so there are no cards to list, answer or audit (workers run under their agent's own permission mode)"
+}
+
 # Agent-native signals -> events. Called by Claude Code hooks (JSON on stdin) and by
 # Codex `notify` (JSON as the last argument). Never fails the calling agent.
 #   chartroom hook <id> <what>          hooks written per task (launched workers)
@@ -918,14 +889,16 @@ cmd_hook() {
   # "-" is the task the launcher exported (CHARTROOM_TASK): a hook whose text names no task, so an
   # agent that trusts hooks by their text (Codex: codex_guard_args) trusts it once for every task.
   [[ "$id" == - ]] && id="${CHARTROOM_TASK:-}"
-  # The tool guard (claude_settings_file, codex_guard_args, agy_permit_hooks): it refuses a pattern
-  # kill whatever the task's record says, answering on stdout, and the deny goes out before anything
-  # that could fail. pre-bash is its name in settings written before the permission broker; guard
-  # is the guard alone. Claude and Codex send tool_name Bash and tool_input.command, and take
-  # hookSpecificOutput; agy sends toolCall {name: run_command, args.CommandLine} and takes
-  # {decision, reason}; grok sends toolName run_terminal_command and toolInput.command and takes
-  # Claude's hookSpecificOutput too (grok_guard_hooks). An allowed call gets no answer at all:
-  # agy's "allow" would skip its own approval, and an empty JSON object would deny.
+  # The tool guard (claude_settings_file, codex_guard_args, agy_guard_hooks, grok_guard_hooks): it
+  # refuses a pattern kill whatever the task's record says, answering on stdout, and the deny goes
+  # out before anything that could fail. It never waits and never asks anyone: every other call is
+  # the agent's own permission mode to decide. guard is its name; pre-bash, pre-tool and
+  # agy-pre-tool are its names in settings and hook files written while chartroom had a permission
+  # broker, which a session started then still calls. Claude and Codex send tool_name Bash and
+  # tool_input.command, and take hookSpecificOutput; agy sends toolCall {name: run_command,
+  # args.CommandLine} and takes {decision, reason}; grok sends toolName run_terminal_command and
+  # toolInput.command and takes Claude's hookSpecificOutput too. An allowed call gets no answer at
+  # all: agy's "allow" would skip its own approval, and an empty JSON object would deny.
   if [[ "$what" =~ ^(pre-bash|pre-tool|guard|agy-pre-tool)$ ]]; then
     [[ -n "$payload" ]] || payload="$(cat 2>/dev/null || true)"
     msg="$(jq -r 'if .toolCall then
@@ -943,17 +916,11 @@ cmd_hook() {
       if [[ -n "$id" ]] && task_exists "$id"; then log_event "$id" note "blocked a pattern kill: ${msg:0:200}" >/dev/null 2>&1 || true; fi
       exit 0
     fi
-    [[ "$what" != guard ]] || exit 0
-  fi
-  if [[ "$what" == agy-pre-tool ]]; then agy_permit_hook "$id" "$payload"; exit 0; fi
-  # The permission broker (lib/permit.sh): the policy's answer, or a card for the commander.
-  if [[ "$what" =~ ^(pre-bash|pre-tool|permission|denied)$ ]]; then
-    [[ -n "$payload" ]] || payload="$(cat 2>/dev/null || true)"
-    [[ -n "$id" ]] && task_exists "$id" && [[ -z "$(meta "$id" closed 2>/dev/null)" ]] || exit 0
-    [[ "$what" == pre-bash ]] && what=pre-tool
-    permit_hook "$what" "$id" "$payload" || true
     exit 0
   fi
+  # The retired broker's other hooks (a prompt, auto mode's refusal), still named in the settings
+  # of a session started before it was removed: no answer, so Claude's own prompt stands.
+  [[ ! "$what" =~ ^(permission|denied)$ ]] || exit 0
   [[ -n "$id" ]] && task_exists "$id" || exit 0
   case "$what" in
     stop) log_event "$id" agent "turn-ended" ;;
@@ -1015,12 +982,8 @@ live_of() { # <id> -> liveness word
 # The state of a dispatched, open task from its log alone. migrate-home runs the same program on
 # the client's records (lib/migrate-client.sh), so both machines derive a state the same way.
 CR_STATE_AWK='
-    ($2=="note:" && $3=="dispatched") || $2=="steered:" { s="working"; pa=0 }
-    $2 ~ /^(decision|blocked|failed):$/ { k=$2; sub(/:$/, "", k); s=k; pa=0 }
-    # A permission card waits on the commander (lib/permit.sh); its answer, or its expiry, ends it.
-    # (A retry card, "asks p-xxxx: allow a retry of ...", holds no call: the worker carries on.)
-    $2=="permit:" && $3=="asks" && $0 !~ / asks p-[0-9a-f]+: allow a retry of / { if (s != "decision" || pa) { s="decision"; pa=1 } }
-    $2=="permit:" && pa && ((($3=="allowed" || $3=="denied") && ($0 ~ / by (commander|app|xo|second-mate) | \(expired\)/)) || $3=="closed") { s="working"; pa=0 }
+    ($2=="note:" && $3=="dispatched") || $2=="steered:" { s="working" }
+    $2 ~ /^(decision|blocked|failed):$/ { k=$2; sub(/:$/, "", k); s=k }
     $2=="done:" { s="review" }
     $2=="note:" && $3=="accepted" && s=="review" { s="done" }
     END { print (s=="" ? "working" : s) }'
@@ -1443,40 +1406,10 @@ cmd_resolve() {
   done
   q="$(tr '[:upper:]' '[:lower:]' <<<"$q" | sed -E 's/^[[:space:]]*\[?//; s/\]?[[:space:]]*$//')"
   [[ -n "$q" ]] || die "usage: chartroom resolve <id|short id> [--json]"
-  # A permission card, a posted card and proposed stories are not tasks. Only show,
+  # A posted card and proposed stories are not tasks. Only show,
   # `resolve --json` and todo done pass --desk, and only then are these ids resolved.
   # Plain resolve, and every other caller, keeps the task and inbox lookup below.
   if (( desk )); then
-  # A permission card: --json names the card and the task it stands in for. Plain output is the
-  # card id, so close and accept cannot treat it as the task. A task whose id has this shape
-  # (a title that slugifies to p-) is that task when no card has the id.
-  local pk=0
-  if declare -F permit_id_kind >/dev/null 2>&1; then permit_id_kind "$q" || pk=$?
-  elif [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then pk=2; fi
-  if (( pk == 0 )); then
-    if [[ $json -eq 1 ]]; then
-      local short title decision pstate prow
-      short="$(jq -r --arg id "$PR_TASK" '.[$id] // $id' <<<"$(short_ids_json)")"
-      title="$(meta "$PR_TASK" title 2>/dev/null || true)"
-      prow="$(permit_rows "$PR_TASK" 1 | jq -c --arg id "$PR_ID" 'select(.id == $id)')" || prow=""
-      pstate=open
-      if [[ -n "$prow" ]]; then pstate="$(jq -r '.state // "open"' <<<"$prow")"; fi
-      case "$pstate" in open|answered|expired|lapsed) ;; *) pstate=open ;; esac
-      if [[ "$pstate" == answered ]]; then decision=""
-      else decision="$(permit_open_decision "$PR_TASK")"; fi
-      jq -nc --arg id "$PR_ID" --arg task "$PR_TASK" --arg short "$short" --arg title "$title" \
-        --arg decision "$decision" --arg state "$pstate" \
-        '{type:"permit", id:$id, short_id:$id, task:$task, task_short:$short,
-          title:(if $title == "" then null else $title end), state:$state,
-          decision:(if $decision == "" then null else $decision end)}'
-    else
-      printf '%s\n' "$PR_ID"
-    fi
-    return 0
-  fi
-  if (( pk == 2 )) && [[ "$q" =~ ^p-[0-9a-f]{4,16}$ ]]; then
-    die "${PR_ERR:-unknown id '$q' (not a task or an open inbox item)}"
-  fi
   # A posted card. Plain output is the card id. The commands that open it are on --json.
   # A task whose id has this shape is that task when no card has the id.
   local qk=0 card
@@ -1558,15 +1491,16 @@ cmd_peek() {
 
 cmd_steer() {
   migrating_guard steer
-  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] [--allow-merge <pr>:<sha>] <message>"
-  local id="$1" inbox="" by="xo" if_unchanged="" allow_merge=""; shift
+  [[ $# -ge 2 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
+  local id="$1" inbox="" by="xo" if_unchanged=""; shift
   [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] && by="second-mate"
-  # Second mate off: only --inbox and --allow-merge are flags. --by stays message text.
-  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
+  # Second mate off: only --inbox is a flag. --by stays message text. --allow-merge minted a merge
+  # token for the permission broker, which is gone: it is refused by name, not sent as a message.
+  if [[ "$CR_SECOND_MATE" == off && "${CHARTROOM_SECOND_MATE_RUN:-}" != 1 ]]; then
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --inbox) inbox=--inbox; shift ;;
-        --allow-merge) [[ $# -ge 2 ]] || die "steer: --allow-merge needs <pr>:<sha>"; [[ -z "$allow_merge" ]] || die "steer: --allow-merge given twice"; allow_merge="$2"; shift 2 ;;
+        --allow-merge) die "steer: --allow-merge is gone (chartroom no longer holds a worker's merge): say in the message that it may merge, and which commit" ;;
         *) break ;;
       esac
     done
@@ -1576,22 +1510,13 @@ cmd_steer() {
         --inbox) inbox=--inbox; shift ;;
         --by) [[ $# -ge 2 ]] || die "steer: --by needs xo, commander or second-mate"; by="$2"; shift 2 ;;
         --if-unchanged) [[ $# -ge 2 ]] || die "steer: --if-unchanged needs a byte offset"; if_unchanged="$2"; shift 2 ;;
-        --allow-merge) [[ $# -ge 2 ]] || die "steer: --allow-merge needs <pr>:<sha>"; [[ -z "$allow_merge" ]] || die "steer: --allow-merge given twice"; allow_merge="$2"; shift 2 ;;
+        --allow-merge) die "steer: --allow-merge is gone (chartroom no longer holds a worker's merge): say in the message that it may merge, and which commit" ;;
         --) shift; break ;;
         *) break ;;
       esac
     done
   fi
-  # A merge token is the coordinator's. Refuse a worker or the second mate before the
-  # second-mate --if-unchanged requirement, and write nothing.
-  if [[ -n "$allow_merge" ]]; then
-    if permit_from_worker || [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]] || [[ "$by" == second-mate ]]; then
-      die "steer: only the coordinator may mint a merge token"
-    fi
-    [[ $# -eq 0 ]] || die "steer: --allow-merge takes no message"
-  else
-    [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] [--allow-merge <pr>:<sha>] <message>"
-  fi
+  [[ $# -ge 1 ]] || die "usage: chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged <bytes>] <message>"
   [[ "$by" =~ ^(xo|commander|second-mate)$ ]] || die "steer: --by must be xo, commander or second-mate (got '$by')"
   local canon_id; canon_id="$(cmd_resolve "$id" 2>/dev/null || true)"
   if [[ -n "$canon_id" ]] && task_exists "$canon_id"; then id="$canon_id"; fi
@@ -1599,36 +1524,30 @@ cmd_steer() {
     if [[ "$by" != second-mate ]]; then
       die "second-mate authority fence: 'steer' during a second-mate run may only use --by second-mate (got --by $by)"
     fi
-    if [[ "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]]; then
-      if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
-        die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
+    if [[ -z "$if_unchanged" || ! "$if_unchanged" =~ ^[0-9]+$ ]]; then
+      die "second-mate authority fence: 'steer' during a second-mate run requires --if-unchanged <bytes> before the message"
+    fi
+    local exp_off="" parent_t=""
+    if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
+      if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
+        parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
       fi
-      local exp_off="" parent_t=""
-      if [[ -n "${CHARTROOM_SECOND_MATE_TASK:-}" ]]; then
-        if task_exists "$CHARTROOM_SECOND_MATE_TASK"; then
-          parent_t="$(meta "$CHARTROOM_SECOND_MATE_TASK" review_of 2>/dev/null || true)"
-        fi
-        if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
-          exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
-        elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
-          exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
-        fi
-      elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
-        exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
+      if [[ "$id" == "$CHARTROOM_SECOND_MATE_TASK" ]]; then
+        exp_off="${CHARTROOM_SECOND_MATE_SNAP_OFF:-}"
+      elif [[ -n "$parent_t" && "$id" == "$parent_t" ]]; then
+        exp_off="${CHARTROOM_SECOND_MATE_PARENT_SNAP_OFF:-}"
       fi
-      if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
-        die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
-      fi
+    elif [[ -n "${CHARTROOM_SECOND_MATE_SNAP_OFF:-}" ]]; then
+      exp_off="$CHARTROOM_SECOND_MATE_SNAP_OFF"
+    fi
+    if [[ -n "$exp_off" && "$if_unchanged" != "$exp_off" ]]; then
+      die "second-mate authority fence: 'steer --if-unchanged $if_unchanged' does not match snapshot offset ($exp_off)"
     fi
   fi
   [[ -z "$if_unchanged" || "$if_unchanged" =~ ^[0-9]+$ ]] || die "steer: --if-unchanged must be a byte offset (got '$if_unchanged')"
   local msg="$*"
   need_task "$id"
   [[ -n "$(meta "$id" dispatched)" ]] || die "task $id has not been dispatched"
-  if [[ -n "$allow_merge" ]]; then
-    permit_steer_mint "$id" "$allow_merge" "$by"
-    return 0
-  fi
   local r; r="$(backend_runner "$id")"
   if [[ -n "${CHARTROOM_GATE:-}" && "$r" =~ ^(headless|command)$ ]]; then
     die "steering a $r worker from a client would start its next run in the ssh session, outside this machine's login session: steer $id on the brain itself"
@@ -1650,13 +1569,12 @@ cmd_steer() {
       local cur_sz; cur_sz=$(($(wc -c <"$EVENTS_PATH")))
       if (( cur_sz > if_unchanged )); then
         new_ev="$(tail -c +"$((if_unchanged + 1))" "$EVENTS_PATH")"
-        # Exclude the second mate's own log lines (permit answers and prior steers in the same
-        # batch) from its stale-steer check so retry/late permit answers reach the worker while
-        # commander/XO steers, other permit answers, and new worker events still preempt.
+        # Exclude the second mate's own prior steers in the same batch from its stale-steer check:
+        # commander and XO steers and new worker events still preempt.
         if [[ "$by" == second-mate ]]; then
-          new_ev="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z (steered: \[second-mate\] |permit: (allowed|denied) p-[0-9a-f]{4,16} (once |always for this task )?(\(late, after it [a-z]+\) )?by second-mate \(via second-mate)' <<<"$new_ev" || true)"
+          new_ev="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z steered: \[second-mate\] ' <<<"$new_ev" || true)"
         fi
-        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)| permit: (allowed|denied|asks) p-[0-9a-f]{4,16}( |:)' <<<"$new_ev"; then
+        if grep -qE ' (steered|progress|waiting|decision|blocked|done|failed): | note: (accepted|closed)' <<<"$new_ev"; then
           log_event "$id" note "aborted stale steer (by $by): task changed since byte $if_unchanged"
           warn "aborted stale steer on $id: task received new events or steers since byte $if_unchanged"
           task_unlock "$id"; trap - EXIT; exit 78
@@ -1681,7 +1599,7 @@ cmd_steer() {
   ) || rc=$?
   STEER_LOG_PREFIX=""
   task_unlock "$id"; trap - EXIT
-  if [[ $rc -eq 0 && "${CR_PERMIT_TELL_INTERNAL:-0}" != 1 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
+  if [[ $rc -eq 0 ]] && declare -F second_mate_record_action >/dev/null 2>&1; then
     second_mate_record_action steer "$id" "" "$msg" "$id"
   fi
   return "$rc"
@@ -1784,20 +1702,12 @@ cmd_close() {
     local a rc=0 r
     for a in "$@"; do [[ "$a" != --discard ]] || die "close --discard takes one task, on the commander's explicit word"; done
     for a in "$@"; do
-      if permit_answer_not_close "$a"; then
-        echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
-        rc=1
-        continue
-      fi
       r=0; ( cmd_close "$(cmd_resolve "$a" 2>/dev/null || printf '%s' "$a")" ) || r=$?
       (( r == 0 )) || { rc=1; echo "chartroom: $a: not closed (above)" >&2; }
     done
     return "$rc"
   fi
   local id="${1:-}" discard=0; [[ -n "$id" ]] || die "usage: chartroom close <id>... [--discard]"
-  if permit_answer_not_close "$id"; then
-    die "a permission card is answered with chartroom permit answer $id once|always|deny, not closed or accepted"
-  fi
   need_task "$id"
   [[ "${2:-}" == --discard ]] && discard=1
   if [[ $discard -eq 0 && "$(state_of "$id")" == review ]]; then
@@ -1838,7 +1748,6 @@ cmd_close() {
   if [[ -n "$pruned" ]]; then echo "$pruned"; (( rc == 0 )) && log_event "$id" note "$pruned"; fi
   if [[ -n "$r" && "$r" =~ ^($SESSION_RUNNERS|joined)$ ]]; then "${r}_close" "$id" || true; fi
   meta_set "$id" closed "$(now)"
-  permit_archive "$id"
   second_mate_auto_ack_task "$id" || true
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
   elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
@@ -1861,12 +1770,7 @@ cmd_accept() {
   set -- "${ids[@]}"
   [[ $skip -eq 0 || $# -eq 1 ]] || die "accept --skip-review takes exactly one task"
   [[ $# -gt 1 ]] && { accept_many "$@"; return; }
-  local id st pk=0; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
-  permit_answer_not_close "$1" || pk=$?
-  if (( pk == 0 )); then
-    die "a permission card is answered with chartroom permit answer $1 once|always|deny, not closed or accepted"
-  fi
-  if (( pk == 2 )); then need_task "$1"; fi
+  local id st; [[ $# -eq 1 ]] || die "usage: chartroom accept <id>... [--skip-review]"
   id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   st="$(state_of "$id")"
   [[ "$st" == review ]] || die "$id is $st, not awaiting review: accept marks a worker's finished work done"
@@ -1896,11 +1800,6 @@ accept_many() {
   local a id st accepted=() lines="" rc=0 inbox cards shorts
   inbox="$(inbox_items_json)"; cards="$(asks_json)"; shorts="$(short_ids_json)"
   for a in "$@"; do
-    if permit_answer_not_close "$a"; then
-      echo "chartroom: a permission card is answered with chartroom permit answer $a once|always|deny, not closed or accepted" >&2
-      rc=1
-      continue
-    fi
     if ! id="$(cmd_resolve "$a" 2>/dev/null)" || ! task_exists "$id"; then echo "chartroom: $a: no such task" >&2; rc=1; continue; fi
     st="$(state_of "$id")"
     [[ "$st" == review ]] || { echo "chartroom: $a: $id is $st, not awaiting review" >&2; rc=1; continue; }
@@ -1942,7 +1841,7 @@ accept_many() {
 #                                        no --timeout, started again after each batch.)
 # A prompt nothing reports, and a worker gone quiet, come from the look each task gets
 # (lib/stuck.sh): `agent: awaiting-input: ...` and `stalled: ...`.
-declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() EMITTED_PERMITS=() SM_REPLAYED=() SAID=()
+declare -A OFF=() HST=() SEEN_ST=() SEEN_TURN=() WAIT_DUE=() SM_REPLAYED=() SAID=()
 CURSOR_FILE="$CR_HOME/.watch-cursor"
 WATCH_IVL_MS=3000 WATCH_SLOW_MS=60000 # cmd_watch's two intervals, from the settings
 WATCH_ROLE=full WATCH_FILTERED=0
@@ -2059,7 +1958,7 @@ watch_rescan_logged() { # <id>
 # replays: the same state as the note or stream wake the XO had, and no news of itself)
 WAKE_STATE_RE='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* )?((note|agent): )?(probe: )?(stalled: |lost: |gone: |revive failed: |waiting overdue: |awaiting-input|out-of-usage)'
 wake_state_text() { [[ "$1" =~ $WAKE_STATE_RE ]]; } # <wake text>
-# The second mate's own routine lines (its nudges and its card answers, as the steer guard in
+# The second mate's own routine lines (its nudges, as the steer guard in
 # cmd_steer leaves them out too) are no news either: a nudge between two alike alerts changes nothing.
 # That includes the nudge's echo: a Claude worker's hook logs `agent: prompt-received` for every
 # prompt it takes, a delivered nudge (and its retypes) too, until the turn that took it ends.
@@ -2069,7 +1968,7 @@ wake_news() { # <task>: how many lines of its log are news (not a state line or 
     $2 == "note:" && $3 == "probe:" { next }
     $2 == "steered:" && $3 == "[second-mate]" { nudge = 1; next }
     $2 == "agent:" && $3 ~ /^prompt-received/ && nudge { next }
-    $2 == "permit:" && $0 ~ / by second-mate \(via second-mate/ { next }
+    $2 == "permit:" { next }
     $2 == "note:" && $0 ~ / note: aborted stale steer \(by second-mate\)/ { next }
     $2 == "note:" && $0 ~ / note: (stalled|lost|gone|revive failed|waiting overdue): / { next }
     { n++; nudge = 0 } END { print n + 0 }' "$EVENTS_PATH"
@@ -2233,35 +2132,25 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
     (( pos > to )) && pos="$to"
     WAKE_END_OFF="$pos"
     kind="$(line_kind "$line")"
-    # Filtered First Mate stream (when second mate is healthy): only --breaking and guard:self-answer.
+    # Filtered First Mate stream (when second mate is healthy): only --breaking.
     if [[ "$WATCH_FILTERED" -eq 1 ]]; then
       case "$kind" in
         decision|blocked|failed)
           if [[ "$line" == *": [breaking] "* ]]; then wake "$id" "$line"; fi ;;
-        permit)
-          if [[ "$line" == *" permit: refused: a worker tried "* ]]; then wake "$id" "$line"; fi ;;
       esac
       continue
     fi
     # A fall-back replay (watch_sm_rewind) of what the filtered stream already read: what that
-    # stream printed, a card answered or run out since, and one the second mate handed the XO as
-    # its escalation, were delivered or settled.
+    # stream printed was delivered.
     if [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 && -n "${SM_REPLAYED[$id]+x}" ]] && (( pos <= SM_REPLAYED[$id] )); then
       case "$kind" in
         decision|blocked|failed) [[ "$line" == *": [breaking] "* ]] && continue ;;
-        permit)
-          [[ "$line" == *" permit: refused: a worker tried "* ]] && continue
-          if [[ "$line" =~ permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then
-            local cp="${BASH_REMATCH[1]}"
-            if ! watch_card_open "$id" "$cp" || second_mate_card_handed "$cp"; then EMITTED_PERMITS[$cp]=1; continue; fi
-          fi ;;
       esac
     fi
-    # Second mate stream: never handles --breaking or guard:self-answer (those go directly to XO).
+    # Second mate stream: never handles --breaking (those go directly to XO).
     if [[ "$WATCH_ROLE" == second-mate ]]; then
       case "$kind" in
         decision|blocked|failed) [[ "$line" == *": [breaking] "* ]] && continue ;;
-        permit) [[ "$line" == *" permit: refused: a worker tried "* ]] && continue ;;
       esac
     fi
     case "$kind" in
@@ -2289,10 +2178,7 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
           *" agent: turn-ended"*)
             is_joined "$id" && listener_alive "$id" && continue
             reported_upto "$id" "$pos" || wake "$id" "$line (stopped its turn without reporting)" ;;
-          # A permission card already woke the XO for the prompt it shows (lib/permit.sh).
-          # So did one answered in the last CHARTROOM_PERMIT_QUIET_SECONDS (300): the prompt it shows is
-          # that card's, still on the screen as the answer arrives.
-          *" agent: awaiting-input"*) permit_open "$id" || permit_answered_within "$id" "$(cfg PERMIT_QUIET_SECONDS '' 300)" || wake "$id" "$line" ;;
+          *" agent: awaiting-input"*) wake "$id" "$line" ;;
           *" agent: out-of-usage"*)
             local wake_line="$line"
             if [[ "${WATCH_PROBES:-1}" -eq 1 && "$(backend_runner "$id")" == node ]]; then
@@ -2311,11 +2197,6 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
             fi
             wake "$id" "$wake_line" ;;
         esac ;;
-      permit)
-        if [[ "$line" == *" permit: asks "* || "$line" == *" permit: refused: a worker tried "* ]]; then
-          if [[ "$line" =~ permit:\ asks\ (p-[0-9a-f]{4,16}): ]]; then EMITTED_PERMITS[${BASH_REMATCH[1]}]=1; fi
-          wake "$id" "$line"
-        fi ;;
     esac
   done < <(head -c "$to" "$f" | tail -c +"$((from + 1))")
   WAKE_END_OFF=""
@@ -2482,32 +2363,9 @@ watch_sm_rewind() { # [fresh]
   fi
 }
 
-# A permission card still waiting on an answer: no answer recorded and its clock not run out.
-watch_card_open() { # <task> <p-id>
-  permit_rows "$1" 0 2>/dev/null | jq -e --arg p "$2" 'select(.id == $p)' >/dev/null 2>&1
-}
-
-# Emit any currently open, unescalated blocking permission card that was not already emitted
-# by the rewound event scan (closes any gap during up -> down fallback).
-watch_sm_rescan_permits() {
-  declare -F permit_rows >/dev/null 2>&1 || return 0
-  local row pid tid created desc rule reason
-  while IFS= read -r row; do
-    [[ -n "$row" ]] || continue
-    IFS=$'\t' read -r pid tid created desc rule reason < <(jq -r '[.id, .task, (.created // ""), (.desc // .tool // ""), (.rule // ""), (.reason // "")] | @tsv' <<<"$row")
-    [[ -n "$pid" && -n "$tid" ]] || continue
-    [[ -z "${EMITTED_PERMITS[$pid]+x}" ]] || continue
-    is_closed "$tid" && continue
-    # (one the second mate handed over already reached the XO as its escalation)
-    second_mate_card_handed "$pid" && continue
-    EMITTED_PERMITS[$pid]=1
-    wake "$tid" "${created:-$(now)} permit: asks $pid: $desc ($rule, $reason); open card recovered on second-mate fallback"
-  done < <(permit_rows "" 0 2>/dev/null | jq -c 'select(.blocking == true and .escalated == null)' 2>/dev/null || true)
-}
-
 # Evaluate second-mate liveness for WATCH_ROLE=first-mate, and handle mode flip out of `on`
-# (role=full when the cursor previously held `@sm\tup`): rewind once to .committed and rescan
-# open permits before transitioning to `@sm\toff` so lagging wakes are never silently dropped.
+# (role=full when the cursor previously held `@sm\tup`): rewind once to .committed
+# before transitioning to `@sm\toff` so lagging wakes are never silently dropped.
 # Tracks state per cursor via WATCH_SM_STATE (`@sm\t<up|down|off>`), with two notes of its own on
 # the same line (watch_sm_line): `quiet`, a down this cursor's XO was never told of, so its end
 # brings no [second-mate back]; and `since=<epoch>`, when this cursor first found the service gone
@@ -2737,7 +2595,6 @@ cmd_watch() {
     [[ -z "$WATCH_SIG" ]] || exit "$WATCH_SIG"
     if [[ -n "${CHARTROOM_SECOND_MATE_PARENT_PID:-}" ]] && ! pid_alive "$CHARTROOM_SECOND_MATE_PARENT_PID"; then exit 0; fi
     WATCH_FOCUS="$(focus_json)"
-    EMITTED_PERMITS=()
     SM_FALLBACK_SCAN=0
     # A round that came far later than its wait asked (the first, than the run's start): the machine
     # slept (or its clock jumped), from about when the wait would have ended until now. That much of
@@ -2814,7 +2671,6 @@ cmd_watch() {
           fi
         fi
       done
-      if [[ $SM_FALLBACK_SCAN -eq 1 ]]; then watch_sm_rescan_permits; fi
       # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park (lib/park.sh): never a wake.
       [[ "$WATCH_PROBES" -eq 1 ]] && { park_due >/dev/null 2>&1 || true; }
       MC=()
@@ -3121,7 +2977,7 @@ chartroom - run a crew of coding agents from one agent session (the XO)
   chartroom doctor [--json]               backends, agent sign-ins and usability here and on nodes
   chartroom project <name|path>           resolve a repo: path, forge, default base, overrides
   chartroom new --project P --title T [--backend B] [--kind ship|scout] [--base REF] [--plan-gate]
-                [--command TEMPLATE] [--permission MODE] [--model M] [--grant NAME]...
+                [--command TEMPLATE] [--permission MODE] [--model M]
                 [--node DEVICE|here] [--needs TOOLS]
                                           create a task record + brief scaffold. B is
                                           <runner>:<agent> (runners: hc herdr cmux tmux headless;
@@ -3129,8 +2985,6 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           hc and herdr only),
                                           command, subagent, or auto
                                           (omit --backend: balance codex, agy, grok, claude in hc/herdr).
-                                          --grant (repeatable): push-branch, open-pr, merge-auto,
-                                          comment-pr, prod-read, enforced by the permission hooks
                                           --node: pin it to an enrolled device (hc:claude,
                                           hc:codex, hc:agy or hc:grok there), or here; unpinned, dispatch
                                           places it.
@@ -3157,9 +3011,6 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
                                           a parked worker is resumed with it).
-                                          --allow-merge <pr>:<sha> instead mints a 15-minute
-                                          single-use token for one squash merge of that commit
-                                          (coordinator only; no message)
   chartroom stop <id>                     interrupt a worker
   chartroom set <id> key=value...         a task's settings before dispatch: model, effort,
                                           sandbox, permission (for a file or a store task)
@@ -3328,18 +3179,14 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           artifact is ticked off first, as todo done does; a task,
                                           its ask (ev-) or a card (q-) is only told about, and the
                                           XO withdraws or closes it
-  chartroom rule add --topic T [--supersedes r-x|-] [--src S] [--force] <text>
+  chartroom rule add --topic T [--supersedes r-x|-] [--src S] <text>
                                           record a lasting commander ruling in rulings.log
                                           (append-only); the newest ruling in a topic wins and
-                                          supersedes the previous one (--force required if the
-                                          superseded ruling has an active permit rule); re-renders
+                                          supersedes the previous one; re-renders
                                           the generated block in commander.md; prints the id
   chartroom rule retire <r-id> [reason]   end a ruling's topic (appends; nothing is deleted)
   chartroom rule list [--all] [--json]    live rulings, newest first (--all: every ruling,
                                           live ones starred, with supersede links)
-  chartroom rule permit <r-id> [--tool T] [--cmd W]... [--root DIR]... [--class C] [--kind K]... [--project P]... [--grant prod-read|comment-pr]
-                                          attach a deterministic permit rule to a live ruling
-                                          (rm <r-id>, ls [--json], test <r-id> <tool> <arg>)
   chartroom rule render                   rewrite the generated block from rulings.log
   chartroom rule draft                    print an import map (TSV) of the hand-written
                                           bullets in the preferences file, to edit
@@ -3354,31 +3201,6 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           env ls; env refresh [<repo>]; env forget <repo>|--node <device>.
                                           A node that clones gets them with its next worker of the repo.
                                           Each machine shares only after chartroom device share-env on, there
-  chartroom permit ls [<id>] [--all] [--json]
-                                          permission cards a Claude worker's hooks raised (open
-                                          ones; --all: answered, expired and lapsed too)
-  chartroom permit show <p-id>            one card as JSON: the call, why, the rule, the answer
-                                          (here and below, <task>/<p-id> names a task's card)
-  chartroom permit answer <p-id> once|always|deny [--note T] [--by commander|app|xo|second-mate] [--via xo|terminal|app|second-mate] [--ruling r-xxxx]
-                                          answer a card: once allows that call, always allows
-                                          its pattern until the task closes, deny refuses it
-                                          (--by second-mate requires a live --ruling and is
-                                          fenced off from push, merge, prod-write, secrets,
-                                          money and controls).
-  chartroom permit escalate <p-id> [--note T] [--by xo|second-mate]
-                                          hand an open card to the commander: the app pushes it
-                                          to their devices now (else only once it has waited
-                                          CHARTROOM_APP_PUSH_HOLD unanswered).
-                                          The first answer wins; a late allow (after the card's
-                                          wait ran out) pre-approves the call and tells the
-                                          worker to run it again. A worker may not answer
-  chartroom permit audit [--since 7d|24h|YYYY-MM-DD] [--by commander|app|xo|second-mate|policy] [--ruling r-xxxx] [--json]
-                                          audit answered cards (open + archived) and policy
-                                          ruling allows, grouped by actor and ruling.
-  chartroom permit grant|revoke <id> <name>...
-                                          change a task's enforced grants (push-branch, open-pr,
-                                          merge-auto, comment-pr, prod-read); permit grants <id>
-                                          lists them
   chartroom focus <project>[,<project>...] [--scope WORD[,WORD...]] [--for 30m|4h|1d]
                                           focus mode: hold every other project's questions and
                                           results (non-review tasks in decision, blocked, failed

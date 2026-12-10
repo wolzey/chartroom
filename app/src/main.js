@@ -264,13 +264,6 @@ function App() {
         : M.dropTellsOnly(it) ? "Dropped; the " + it.home + " XO is told to withdraw or close it"
         : "Dropped; the " + it.home + " XO is told you no longer want it";
     }
-    else if (what.type === "permit") {
-      // a permission card: the broker answers the worker's waiting call (or steers a retry)
-      action = "permit"; body = { id: it.permit, task: it.task, answer: what.answer, note: n.trim() || undefined };
-      const late = it.missed || (M.permitLeft(it) || {}).over;
-      msg = (what.answer === "deny" ? "Denied " : what.answer === "always" ? "Allowed for the rest of the task: " : "Allowed once: ") + (it.desc || "the call") +
-        (late && what.answer !== "deny" ? "; the worker is told to run it again" : "");
-    }
     else return;
     if (action === "answer" || action === "tell") msg = viaXo(msg);
     const e = enqueue(it, action, body, msg.split(";")[0]);
@@ -369,7 +362,7 @@ function App() {
         e.preventDefault();
         if (s.route.name === "round") return submitRoundRef.current();
         const it = s.active;
-        if (!it || it.sent || it.kind === "permission") return; // a permission card answers only by its buttons
+        if (!it || it.sent) return;
         if (it.kind === "approve") return performRef.current(it, { type: "approve" });
         const t = (notesRef.current[it.key] || {})[1];
         const has = (picksRef.current[it.key] || {})[1] != null || (t && t.trim());

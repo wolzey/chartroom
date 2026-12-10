@@ -1982,7 +1982,7 @@ cmd_move() {
     esac
   fi
 
-  # 2. Clear runner handles while preserving worktree, worktree_created, branch, base_sha, brief, grants.
+  # 2. Clear runner handles while preserving worktree, worktree_created, branch, base_sha, brief.
   # When switching agents, also clear agent-specific launch settings (model, effort, permission, sandbox)
   # so a Claude model name is never passed to Codex/agy/grok (and vice versa), and preserve the non-Claude
   # cold-review requirement whenever work started on codex, agy or grok moves onto claude.

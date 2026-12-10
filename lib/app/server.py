@@ -32,8 +32,10 @@ stdin), so the CLI stays the one writer of the records and a client home's rules
   POST /api/v1/device/rotate     a device swaps its token for one it made: `chartroom fleet rotate`
   POST /api/v1/device/commands   long-poll (up to 25 s): the commands queued for that device
   POST /api/v1/device/result     a device's answer to one of its own commands
-  POST /api/v1/device/<events|files|permits>   what a worker there wrote, for a task pinned to that
+  POST /api/v1/device/<events|files>   what a worker there wrote, for a task pinned to that
                                  device at that attempt: `chartroom fleet ingest` in the task's home
+                                 (permits, from a device still running the retired permission
+                                 broker, is taken and dropped there)
   POST /api/v1/device/bundle     a pinned task's branch, as a git bundle (raw body; X-Home, X-Task,
                                  X-Attempt, X-Branch, X-Sha, X-Device): fetched into its own branch
                             The device routes (lib/fleet.sh, lib/device.sh) open by a device's own
@@ -72,7 +74,6 @@ TASK_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
 HOME_NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 CARD = re.compile(r"^(q-[0-9a-f]{4,}|i-[0-9a-f]{4,}|ev-[a-z0-9][a-z0-9-]{0,127}-[0-9]{1,12})$")
-PERMIT_ID = re.compile(r"^p-[0-9a-f]{4,16}$")
 INBOX_ID = re.compile(r"^i-[0-9a-f]{4,}$")
 ARTIFACT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,127}/[a-z0-9][a-z0-9-]{0,79}$")
 DURATION = re.compile(r"^[0-9]{1,4}[mhd]$")
@@ -217,7 +218,6 @@ class Hub:
         self.version = 0
         self.cond = threading.Condition()
         self.seen_at = 0.0  # when a page last asked for the state or held the stream
-        self.push_hold = None  # the server's hold; each snapshot is run with it, so a home's config cannot disagree
 
     def looked(self):
         self.seen_at = time.time()
@@ -254,10 +254,7 @@ class Hub:
 
     def collect(self, h):
         t0 = time.time()
-        # The hold this process started with. cfg prefers the environment, so the snapshot
-        # uses it instead of a home config or a later edit.
-        extra = {"CHARTROOM_APP_PUSH_HOLD": str(int(self.push_hold))} if self.push_hold is not None else None
-        code, out, err = run([self.cli, "app", "snapshot", "--json"], h.path, timeout=SNAPSHOT_TIMEOUT, env_extra=extra)
+        code, out, err = run([self.cli, "app", "snapshot", "--json"], h.path, timeout=SNAPSHOT_TIMEOUT)
         h.took = round(time.time() - t0, 2)
         if code != 0:
             h.ok, h.error = False, last_line(err) or "snapshot failed (exit %d)" % code
@@ -645,19 +642,14 @@ class Pusher:
     starts, or when a home is first read, is only remembered. Payloads are encrypted end to end;
     the browser maker's push service sees the endpoint, the size and the time, never the words.
 
-    The XO answers first. A worker's permission card is pushed when the snapshot lists it, on the
-    same hold the desk router used (CHARTROOM_APP_PUSH_HOLD): off the desk while that hold is
-    running (those cards are in `holding`, tracked here, not pushed), and listed once the hold has
-    passed, the XO handed it over (`chartroom permit escalate`), or less than the hold is left on
-    its clock. A decision or plan approval is pushed only if it is still open after `hold` seconds
+    The XO answers first. A decision or plan approval is pushed only if it is still open after `hold` seconds
+    (CHARTROOM_APP_PUSH_HOLD)
     from when this server first saw it, at once if it is breaking. An item answered first is never
     pushed: when its hold is over, its home is read once more and only what is still open then is
     pushed (a home is read minutes apart when nobody looks, so the last read may be older than the
     answer). One pushed and then answered is withdrawn: a "close" push to the devices that got it
     (never to Apple's service, which revokes a subscription whose push shows nothing; the app
-    clears it there when it opens). An item routed to fyi or fold is not pushed. A card
-    still inside its hold is stamped below and is not pushed while that hold is running;
-    once the hold is over, a failed confirming read can still send it. A missing route is
+    clears it there when it opens). An item routed to fyi or fold is not pushed. A missing route is
     still a desk item (a fleet sign-in has none). Landed ship work can route to FYI. A
     daily FYI digest is not sent."""
 
@@ -760,9 +752,7 @@ class Pusher:
         """The open items now; those not seen before, from a source read before, are new.
 
         Needs me items are listed when their route is the desk or absent: the push may send them.
-        A route of fyi or fold is not pushed. A card still inside its hold is stamped
-        below: it is tracked so the clock runs, and not pushed until a later read lists
-        it. A key in both is the listed one.
+        A route of fyi, below or fold is not pushed.
         """
         now, cur, read = iso(), {}, set()
         for name in list(self.hub.order):
@@ -771,26 +761,17 @@ class Pusher:
                 continue
             read.add(name)
             snap = h.snapshot
-            listed = {}
             for it in snap.get("needs") or []:
                 if it.get("route") in ("fyi", "below", "fold"):
                     continue
                 if it.get("held") or it.get("sent") or (it.get("snoozed_until") or "") > now:
                     continue
-                listed[name + ":" + str(it.get("id"))] = it
-            for key, it in listed.items():
-                cur[key] = (name, it, True)
-            for it in snap.get("holding") or []:
-                if it.get("held") or it.get("sent") or (it.get("snoozed_until") or "") > now:
-                    continue
-                key = name + ":" + str(it.get("id"))
-                if key not in listed:
-                    cur[key] = (name, it, False)
+                cur[name + ":" + str(it.get("id"))] = (name, it)
         fv = self.fleet.value
         if fv is not None:
             read.add("fleet")
             for it in fv.get("needs") or []:
-                cur["fleet:" + str(it.get("id"))] = ("fleet", it, True)
+                cur["fleet:" + str(it.get("id"))] = ("fleet", it)
         new = [k for k in cur if k not in self.seen and cur[k][0] in self.ready]
         self.ready |= read
         self.seen = set(cur) | {k for k in self.seen if k.split(":", 1)[0] not in read}
@@ -800,49 +781,19 @@ class Pusher:
 
     @staticmethod
     def xo_first(it):
-        """A worker's call or question the XO may answer before the commander sees it."""
-        return it.get("kind") == "permission" or (it.get("type") == "task" and it.get("kind") in ("decide", "approve"))
+        """A worker's question the XO may answer before the commander sees it."""
+        return it.get("type") == "task" and it.get("kind") in ("decide", "approve")
 
-    @staticmethod
-    def handed_on(it):
-        """A direct hand-over of a card to the commander (by the XO, or direct_desk by the
-        second mate), or None. A legacy second-mate record without direct_desk keeps the card
-        on the usual hold."""
-        e = it.get("escalated")
-        return e if isinstance(e, dict) and (e.get("by") != "second-mate" or e.get("direct_desk") is True) else None
-
-    def due(self, it, first, now=None):
-        """When an item seen first at `first` is pushed (epoch seconds).
-
-        A permission card uses the router's clock: created + hold, or at once when the snapshot
-        would already list it (handed over, breaking, the card's own clock is inside the hold,
-        or created_epoch is not a number, which the router fails open onto the desk). A decision
-        keeps first + hold.
-        """
-        now = time.time() if now is None else now
-        if not self.xo_first(it) or it.get("breaking") or self.handed_on(it):
+    def due(self, it, first):
+        """When an item seen first at `first` is pushed (epoch seconds): at once, or for a
+        question the XO may answer first and that is not breaking, once the hold has passed."""
+        if not self.xo_first(it) or it.get("breaking"):
             return first
-        if it.get("kind") == "permission" and it.get("blocking") and not it.get("missed"):
-            try:
-                if float(it.get("expires_epoch")) - now <= self.hold:
-                    return first
-            except (TypeError, ValueError):
-                pass
-        if it.get("kind") == "permission":
-            try:
-                created = float(it.get("created_epoch"))
-            except (TypeError, ValueError):
-                return first
-            if now - created >= self.hold:
-                return first
-            return created + self.hold
         return first + self.hold
 
     def step(self, now=None):
         """One round after a read: hold what is new, push what is due and still open, withdraw
-        what was pushed and is open no more. A card the snapshot has not listed yet asks for a
-        fresh read and is not pushed on that stale list. A read that then finishes still off the
-        desk, including one that failed and kept the last snapshot, does not hold the card back."""
+        what was pushed and is open no more."""
         now = time.time() if now is None else now
         # before the scan: a read that ends during it confirms the next round, not this older list
         reads = {n: h.read_from for n, h in list(self.hub.homes.items())}
@@ -854,19 +805,8 @@ class Pusher:
                 del self.first[key]
                 self.asked.pop(key, None)
                 continue
-            listed = hit[2] if len(hit) > 2 else True
-            due = self.due(hit[1], self.first[key], now)
-            if now >= due and not listed:
-                seen = self.asked.get(key)
-                if seen is None:
-                    self.asked[key] = now
-                    self.hub.refresh(hit[0])
-                    continue
-                # The read we asked for has not finished. read_from moves even when the read
-                # fails, the same way confirmed() counts it.
-                if hit[0] in reads and reads[hit[0]] < seen:
-                    continue
-            elif not (now >= due and (due == self.first[key] or self.confirmed(key, hit[0], now, reads))):
+            due = self.due(hit[1], self.first[key])
+            if not (now >= due and (due == self.first[key] or self.confirmed(key, hit[0], now, reads))):
                 continue
             del self.first[key]
             self.asked.pop(key, None)
@@ -899,14 +839,6 @@ class Pusher:
             self.withdrawn += len(self.send({"type": "close", "tag": key}, only=only, count=False))
 
     def payload(self, key, home, it):
-        if it.get("kind") == "permission":  # a worker's call, waiting on the commander
-            body = "%s · %s" % (home, it.get("title") or "")
-            e = self.handed_on(it)
-            if e:
-                who = "the second mate" if e.get("by") == "second-mate" else "the XO"
-                body += (" · %s left this one to you" % who) + (": " + e["note"] if e.get("note") else "")
-            return {"title": ("Allow %s?" % (it.get("desc") or "a call"))[:100], "body": body[:180],
-                    "tag": key, "url": "/#/n/" + quote(key, safe="")}
         title = str(it.get("title") or "Chartroom")
         body = home + " · " + PUSH_GROUP.get(it.get("group"), "Needs you")
         if it.get("summary"):
@@ -1077,22 +1009,6 @@ def verb_for(action, body):
         return ["ask", "answer", card, "--via", "app", "-"], json.dumps(ans).encode("utf-8")
     if action in ("accept", "close"):
         return [action, need("task", TASK_ID, "a task id")], None
-    if action == "permit":
-        # a permission card (lib/permit.sh): allow once, always for this task, or deny; the first
-        # answer wins, and the verb's refusal says who won
-        pid = need("id", PERMIT_ID, "a permission card (p-…)")
-        ans = need("answer", re.compile(r"^(once|always|deny)$"), "once, always or deny")
-        if body.get("task") is not None:  # the card of that task (an older page names only the card)
-            pid = need("task", TASK_ID, "a task id") + "/" + pid
-        argv = ["permit", "answer", pid, ans, "--by", "app", "--via", "app"]
-        note = body.get("note")
-        if note is not None:
-            if not isinstance(note, str) or len(note) > 2000:
-                raise ValueError("note: at most 2000 characters")
-            note = " ".join(note.split())
-            if note:
-                argv += ["--note", note]
-        return argv, None
     if action == "snooze":
         ref = need("ref", REF, "an item's id")
         if "keep" in body:
@@ -1878,7 +1794,7 @@ def main():
     ap.add_argument("--no-auth", action="store_true", help="no identity: requests straight to 127.0.0.1 only")
     ap.add_argument("--push", choices=("on", "off"), default="off", help="Web Push for new Needs me items (CHARTROOM_APP_PUSH)")
     ap.add_argument("--push-subject", default="mailto:chartroom@example.com", help="the VAPID contact (CHARTROOM_APP_PUSH_SUBJECT)")
-    ap.add_argument("--push-hold", type=int, default=120, help="seconds a worker's card or decision waits for the XO before it is pushed (CHARTROOM_APP_PUSH_HOLD)")
+    ap.add_argument("--push-hold", type=int, default=120, help="seconds a worker's decision waits for the XO before it is pushed (CHARTROOM_APP_PUSH_HOLD)")
     ap.add_argument("--fleet-dir", help="the device registry (lib/fleet.sh): device routes are served only with it")
     ap.add_argument("--cpu-file", default="", help="keep this machine's CPU use in this file (lib/cpuload.sh)")
     args = ap.parse_args()
@@ -1887,7 +1803,6 @@ def main():
     # Out of whatever directory started it (a task's worktree, say): sweep reaps what runs in one.
     os.chdir(os.path.dirname(args.pidfile) if args.pidfile else "/")
     hub = Hub(args.bin)
-    hub.push_hold = args.push_hold  # before discover: the first snapshot already uses this hold
     if not hub.discover():
         sys.exit("chartroom app: no registered home to show (chartroom homes; register one with: chartroom homes add <name> <path>)")
     try:

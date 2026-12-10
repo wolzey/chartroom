@@ -104,14 +104,6 @@ pushinfo() { curl -s "http://127.0.0.1:$PORT/api/v1/push"; }
   [ "$(pushinfo | jq -r '"\(.sent) \(.withdrawn)"')" = "1 1" ]
 }
 
-# The commander's word, from a process outside this one's tree (a test run by a chartroom worker
-# would otherwise be refused as that worker, rightly).
-as_commander() {
-  local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-  ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
-}
 sink_up() {
   "$NODE" "$REPO_ROOT/test/js/push-sink.js" "$BATS_TEST_TMPDIR/sub.json" "$BATS_TEST_TMPDIR/got" &
   SINK=$!
@@ -161,108 +153,7 @@ until_held() { for _ in $(seq 1 300); do [ "$(pushinfo | jq -r .holding)" -eq "$
   [ "$(lines)" -eq 2 ]
 }
 
-@test "escalate: the XO hands a card over and it is pushed at once, marked; answered after the push, it is withdrawn" {
-  [[ -n "$NODE" ]] || skip "node not available"
-  cr help 2>/dev/null | grep -q 'chartroom permit escalate' || skip "needs the permission broker"
-  PATH="${NODE%/*}:$PATH"
-  export CHARTROOM_APP_PUSH=on CHARTROOM_APP_PUSH_ALLOW_HTTP=1 CHARTROOM_APP_PUSH_HOLD=60
-  t="$(cr status --json | jq -r '.[] | select(.title | test("stock badge"; "i")) | .id')"
-  sink_up
-  # a new card, after the server read the home (one open at start is only remembered)
-  now="$(date +%s)"
-  mkdir -p "$CHARTROOM_HOME/permits/$t"
-  jq -n --arg task "$t" --argjson now "$now" '{id: "p-5e6f", task: $task, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 900),
-    event: "PermissionRequest", blocking: true, tool: "Bash", input: {command: "git push origin fix/badge", description: "Push the badge fix"},
-    sig: "s-5e6f", desc: "Bash \"git push origin fix/badge\"", cwd: "/work/shop", why: "Push the badge fix", rule: "commander:outward",
-    reason: "git-push", pattern: "git push:*", reason_denied: null, session_id: null, transcript: null, transcript_off: 0}' >"$CHARTROOM_HOME/permits/$t/p-5e6f.json"
-  printf . >"$CHARTROOM_HOME/.changed"
-  for _ in $(seq 1 50); do [ "$(pushinfo | jq -r .holding)" -eq 1 ] && break; sleep 0.2; done
-  [ "$(pushinfo | jq -r .holding)" -eq 1 ]
-  sleep 2
-  [ "$(lines)" -eq 0 ]
-  # the XO hands it over: pushed now, long before its hold, and the card says whose it is
-  run as_commander permit escalate p-5e6f --note "Your call: it goes to the shared repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == "escalated p-5e6f"* ]]
-  until_lines 1 40 # (long before its 60 s hold, however slow the read)
-  [ "$(lines)" -eq 1 ]
-  [[ "$(jq -r .body "$BATS_TEST_TMPDIR/got")" == *"the XO left this one to you: Your call: it goes to the shared repo" ]]
-  [ "$(cr app snapshot --json | jq -r '.needs[] | select(.permit == "p-5e6f") | .escalated.note')" = "Your call: it goes to the shared repo" ]
-  # answered (here, through the app): the notification is withdrawn, never left to say it was answered
-  [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Chartroom-App: 1' -H 'X-Chartroom-Action: a-esc-00001' \
-      -d '{"id":"p-5e6f","answer":"once"}' "http://127.0.0.1:$PORT/api/v1/homes/acme/permit")" = 202 ]
-  until_lines 2 60
-  [ "$(sed -n 2p "$BATS_TEST_TMPDIR/got" | jq -c .)" = '{"type":"close","tag":"acme:p-5e6f"}' ]
-  [ "$(pushinfo | jq -r '"\(.sent) \(.withdrawn)"')" = "1 1" ]
-  # escalating a card no longer open says so
-  run as_commander permit escalate p-5e6f
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"is not open"* ]]
-  # and a worker may not escalate a card at all (the broker refuses it, and says so as breaking): run
-  # as a worker is, with its task in the environment, whoever runs this suite (a worker or CI)
-  run env CHARTROOM_TASK="$t" "$CHARTROOM" permit escalate p-5e6f
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"a worker may not escalate permission card p-5e6f"* ]]
-}
-
-@test "an open permission card is on Needs me exactly when the push would send it" {
-  local now=1700000000 hold=120 snap out
-  snap="$(jq -n --argjson now "$now" --argjson hold "$hold" '
-    def card($id; $task; $age; $left; $esc):
-      {id: $id, task: $task, created: "2026-01-01T00:00:00Z", created_epoch: ($now - $age),
-       expires_epoch: ($now + $left), blocking: true, tool: "Bash",
-       input: {command: "git status"}, desc: "Bash", cwd: "/w", why: "look",
-       rule: "commander:elsewhere", reason: "outside", pattern: "git status:*",
-       state: "open", escalated: $esc};
-    {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: $hold,
-     inbox: {}, artifacts: [], cards: [], answers: {}, tells: [], snoozes: {}, focus: null,
-     requests: [], initiatives: [],
-     rows: [
-       {id: "t-work", short_id: "t-work", title: "Work", project: "shop", state: "working", live: "working", prs: []},
-       {id: "t-rev", short_id: "t-rev", title: "Cold review", project: "shop", state: "decision", live: "working", review_of: "t-work", prs: []}
-     ],
-     permits: [
-       card("p-in"; "t-work"; 0; 900; null),
-       card("p-past"; "t-work"; $hold; 900; null),
-       card("p-xo"; "t-work"; 0; 900; {at: "2026-01-01T00:00:00Z", by: "xo", note: "yours"}),
-       card("p-sm"; "t-work"; 0; 900; {at: "2026-01-01T00:00:00Z", by: "second-mate", note: "up"}),
-       card("p-clock"; "t-work"; 0; $hold; null),
-       card("p-cold"; "t-rev"; $hold; 900; null),
-       (card("p-none"; "t-work"; 0; 900; null) | .created_epoch = null)
-     ]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  [ "$(jq -r '[.needs[] | select(.task == "t-rev" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
-  [ "$(jq -r '[.needs[] | select(.permit == "p-cold")] | length' <<<"$snap")" -eq 1 ]
-  printf '%s\n' "$snap" >"$BATS_TEST_TMPDIR/listed.json"
-  out="$(python3 - "$REPO_ROOT/lib/app" "$BATS_TEST_TMPDIR/listed.json" "$hold" "$now" <<'PY'
-import json, sys
-sys.path.insert(0, sys.argv[1])
-import server
-snap = json.load(open(sys.argv[2]))
-hold, now = int(sys.argv[3]), float(sys.argv[4])
-p = server.Pusher.__new__(server.Pusher)
-p.hold = hold
-needs = {it.get("id") for it in snap["needs"]}
-cards = [it for it in list(snap["needs"]) + list(snap["holding"]) if it.get("kind") == "permission"]
-if not cards:
-    raise SystemExit("no cards")
-for it in cards:
-    listed = it["id"] in needs
-    pushable = p.due(it, now, now) <= now
-    if listed != pushable:
-        raise SystemExit("mismatch %s listed=%s pushable=%s due=%s" % (it["id"], listed, pushable, p.due(it, now, now)))
-want_needs = {"p-past", "p-xo", "p-clock", "p-cold", "p-none"}
-want_hold = {"p-in", "p-sm"}
-got_needs = {it["id"] for it in cards if it["id"] in needs}
-got_hold = {it["id"] for it in cards if it["id"] not in needs}
-if got_needs != want_needs or got_hold != want_hold:
-    raise SystemExit("placement needs=%s holding=%s" % (sorted(got_needs), sorted(got_hold)))
-print("ok")
-PY
-)"
-  [ "$out" = ok ]
-}
-
-@test "push hold: a desk item waits, a handed-over card goes at once, and below or FYI never goes" {
+@test "push hold: a desk item waits for the hold and a fresh read, and below or FYI never goes" {
   local now=1700000000 snap out
   snap="$(jq -n --argjson now "$now" '
     {home: "/h/acme", home_name: "acme", machine: "m", version: "x", now: $now, hold: 120,
@@ -282,22 +173,11 @@ PY
         landed: true, breaking: false, has_open_ask: false, live: "working",
         created: "2026-01-01T00:00:00Z", last: "done: merged to main, tests green",
         last_at: "2026-01-02T02:00:00Z", prs: [], files: [], has_report: true}
-     ],
-     permits: [
-       {id: "p-c4c4", task: "t-work", created: "2026-01-02T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 900),
-        blocking: true, tool: "Bash", input: {command: "git status"}, desc: "Bash", cwd: "/w", why: "look",
-        rule: "commander:elsewhere", reason: "outside", pattern: "git status:*", state: "open",
-        escalated: {at: "2026-01-02T00:01:00Z", by: "xo", note: "yours"}},
-       {id: "p-2222", task: "t-work", created: "2026-01-02T00:00:00Z", created_epoch: $now, expires_epoch: ($now + 900),
-        blocking: true, tool: "Bash", input: {command: "pwd"}, desc: "Bash", cwd: "/w", why: "where",
-        rule: "commander:elsewhere", reason: "outside", pattern: "pwd:*", state: "open"}
      ]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  [ "$(jq -c '[.needs[] | .id] | sort' <<<"$snap")" = '["p-c4c4","t-decide"]' ]
+  [ "$(jq -c '[.needs[] | .id] | sort' <<<"$snap")" = '["t-decide"]' ]
   [ "$(jq -c '[.fyi[] | select(.id == "t-ship") | [.route, .rule]]' <<<"$snap")" = '[["fyi","A13"]]' ]
-  [ "$(jq -c '[.holding[] | .id]' <<<"$snap")" = '["p-2222"]' ]
+  jq -e 'has("holding") | not' <<<"$snap"
   [ "$(jq -r '.needs[] | select(.id == "t-decide") | .route' <<<"$snap")" = desk ]
-  [ "$(jq -r '.needs[] | select(.id == "p-c4c4") | .route' <<<"$snap")" = desk ]
-  [ "$(jq -r '.holding[0].route' <<<"$snap")" = below ]
   [ "$(jq '[.needs[] | select(.id == "r-cold" or .id == "t-decide/note")] | length' <<<"$snap")" -eq 0 ]
   printf '%s\n' "$snap" >"$BATS_TEST_TMPDIR/routed.json"
   out="$(python3 - "$REPO_ROOT/lib/app" "$BATS_TEST_TMPDIR/routed.json" "$now" <<'PY'
@@ -309,7 +189,7 @@ now = float(sys.argv[3])
 
 class Home:
     def __init__(self):
-        self.snapshot = {"needs": [], "holding": []}
+        self.snapshot = {"needs": []}
         self.read_from = 0
 
 class Hub:
@@ -347,25 +227,24 @@ leaks = [
     {"id": "fold-1", "route": "fold", "type": "artifact", "kind": "message", "title": "Draft", "held": False},
 ]
 fleet.value = {"needs": [{"id": "login-desk-gh", "kind": "login", "group": "unblock", "title": "Sign in", "held": False}]}
-home.snapshot = {"needs": list(snap["needs"]) + leaks, "holding": list(snap["holding"])}
+home.snapshot = {"needs": list(snap["needs"]) + leaks}
 p.step(now)
-assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
+assert sorted(sent) == ["fleet:login-desk-gh"], sent
 
 p.step(now + 119)
-assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
-assert "acme:p-2222" in p.first
+assert sorted(sent) == ["fleet:login-desk-gh"], sent
+assert "acme:t-decide" in p.first
+assert hub.refreshed == [], hub.refreshed
 
-home.snapshot = {"needs": list(snap["needs"]) + leaks, "holding": []}
 p.step(now + 120)
-assert "acme:p-2222" not in p.first
 assert "acme:t-decide" in p.first
 assert hub.refreshed == ["acme"], hub.refreshed
-assert sorted(sent) == ["acme:p-c4c4", "fleet:login-desk-gh"], sent
+assert sorted(sent) == ["fleet:login-desk-gh"], sent
 
 home.read_from = now + 120
 p.step(now + 121)
-assert sorted(sent) == ["acme:p-c4c4", "acme:t-decide", "fleet:login-desk-gh"], sent
-banned = ("fyi-1", "below-1", "fold-1", "p-2222", "r-cold", "t-decide/note", "t-ship")
+assert sorted(sent) == ["acme:t-decide", "fleet:login-desk-gh"], sent
+banned = ("fyi-1", "below-1", "fold-1", "r-cold", "t-decide/note", "t-ship")
 for tag in sent:
     for b in banned:
         if b in tag:
@@ -376,160 +255,3 @@ PY
   [ "$out" = ok ]
 }
 
-@test "the push waits until the snapshot lists a card, so the hold is not applied twice" {
-  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import server
-
-class Home:
-    def __init__(self, snap):
-        self.snapshot = snap
-        self.read_from = 0
-
-class Hub:
-    def __init__(self, home):
-        self.order = ["acme"]
-        self.homes = {"acme": home}
-        self.refreshed = []
-    def refresh(self, name):
-        self.refreshed.append(name)
-
-class Fleet:
-    value = None
-
-now = 1700000000
-card = {"id": "p-hold", "kind": "permission", "type": "permit", "blocking": True, "missed": False,
-        "breaking": False, "created_epoch": now, "expires_epoch": now + 900, "title": "Work",
-        "desc": "Bash", "held": False}
-home = Home({"needs": [], "holding": []})
-hub = Hub(home)
-p = server.Pusher.__new__(server.Pusher)
-p.hold = 120
-p.hub, p.fleet = hub, Fleet()
-p.first, p.pushed, p.cur = {}, {}, {}
-p.asked = {}
-p.subs = []
-p.seen, p.ready = set(), set()
-p.sent = 0
-
-p.step(now)
-assert p.ready == {"acme"}, p.ready
-assert p.first == {}
-
-home.snapshot = {"needs": [], "holding": [card]}
-p.step(now)
-assert list(p.first) == ["acme:p-hold"], p.first
-assert hub.refreshed == []
-
-# the hold has elapsed, but this read still has the card off the desk: ask for a fresh read, do not push
-p.step(now + 120)
-assert "acme:p-hold" in p.first
-assert hub.refreshed == ["acme"], hub.refreshed
-assert p.sent == 0
-
-# the next read lists it: due at once, with no second hold
-home.snapshot = {"needs": [dict(card)], "holding": []}
-p.step(now + 120)
-assert "acme:p-hold" not in p.first
-assert p.pushed == {}
-assert hub.refreshed == ["acme"]
-print("ok")
-PY
-)"
-  [ "$out" = ok ]
-}
-
-@test "a failed read after the hold still pushes the card, and does not ask twice" {
-  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import server
-
-class Home:
-    def __init__(self, snap):
-        self.snapshot = snap
-        self.read_from = 0
-
-class Hub:
-    def __init__(self, home):
-        self.order = ["acme"]
-        self.homes = {"acme": home}
-        self.refreshed = []
-    def refresh(self, name):
-        self.refreshed.append(name)
-
-class Fleet:
-    value = None
-
-now = 1700000000
-card = {"id": "p-hold", "kind": "permission", "type": "permit", "blocking": True, "missed": False,
-        "breaking": False, "created_epoch": now, "expires_epoch": now + 900, "title": "Work",
-        "desc": "Bash", "held": False}
-home = Home({"needs": [], "holding": []})
-hub = Hub(home)
-p = server.Pusher.__new__(server.Pusher)
-p.hold = 120
-p.hub, p.fleet = hub, Fleet()
-p.first, p.pushed, p.cur = {}, {}, {}
-p.asked = {}
-p.subs = [{"endpoint": "https://push.example/x"}]
-p.seen, p.ready = set(), set()
-p.sent = 0
-sent = []
-p.send = lambda payload, only=None, count=True: sent.append(payload["tag"]) or ["https://push.example/x"]
-
-p.step(now)
-home.read_from = now
-home.snapshot = {"needs": [], "holding": [card]}
-p.step(now + 1)
-home.read_from = now + 1
-
-# hold over, this read still has the card off the desk: ask once, do not push
-p.step(now + 120)
-assert hub.refreshed == ["acme"], hub.refreshed
-assert "acme:p-hold" in p.first
-assert sent == []
-
-# the asked-for read has not finished: do not ask again, and do not push
-p.step(now + 121)
-assert hub.refreshed == ["acme"], hub.refreshed
-assert sent == []
-
-# the read fails: the snapshot stays the last good one, and read_from still moves
-home.read_from = now + 122
-p.step(now + 122)
-assert sent == ["acme:p-hold"], sent
-assert "acme:p-hold" not in p.first
-assert hub.refreshed == ["acme"]
-print("ok")
-PY
-)"
-  [ "$out" = ok ]
-}
-
-@test "the server passes its hold into each snapshot" {
-  out="$(python3 - "$REPO_ROOT/lib/app" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import server
-
-calls = []
-def fake_run(argv, home, stdin=None, timeout=180, env_extra=None):
-    calls.append((list(argv), env_extra))
-    return 0, '{"needs":[]}', ""
-server.run = fake_run
-hub = server.Hub("chartroom")
-hub.push_hold = 0
-home = server.Home("acme", "/h/acme")
-hub.collect(home)
-assert calls[0][0][-3:] == ["app", "snapshot", "--json"], calls[0][0]
-assert calls[0][1] == {"CHARTROOM_APP_PUSH_HOLD": "0"}, calls[0][1]
-hub.push_hold = None
-hub.collect(home)
-assert calls[1][1] is None, calls[1][1]
-print("ok")
-PY
-)"
-  [ "$out" = ok ]
-}

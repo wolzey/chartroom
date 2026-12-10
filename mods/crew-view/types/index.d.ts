@@ -94,9 +94,9 @@ export type TodoArtifact = {
 export type TodoItem = {
   /** What `chartroom todo done` takes (an inbox tag, `<id>/<slug>`, a task's short id); null on an untagged inbox line. */
   ref: string | null
-  /** `inbox`, `task`, `artifact`, `permit`, `card` or `initiative`. */
+  /** `inbox`, `task`, `artifact`, `card` or `initiative`. */
   type: string
-  /** `inbox`, `decision`, `blocked`, `failed`, `ready`, `message`, `runbook`, `permission`, `decide`, `round` or `stories`. */
+  /** `inbox`, `decision`, `blocked`, `failed`, `ready`, `message`, `runbook`, `decide`, `round` or `stories`. */
   kind: string
   /** The id `/continue` and `/crew` take: the task's short id or the inbox tag (an artifact's owner). */
   owner: string | null

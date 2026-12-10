@@ -54,55 +54,6 @@ show_where() { # <id>
   esac
 }
 
-# A listed permission card, opened as itself. The board is narrowed to the task, then the card
-# is picked by its id, so the decision the card replaced is on this one item. A card still
-# inside the hold is not on a lane: the card file stands in, with the task's decision beside it.
-show_permit_json() { # <p-id>
-  local pid="$1" task card decision="" pstate=open prow=""
-  declare -F permit_ref >/dev/null 2>&1 || die "unknown id '$pid' (not a task or an open inbox item)"
-  permit_ref "$pid" || die "$PR_ERR"
-  task="$PR_TASK"; pid="$PR_ID"
-  prow="$(permit_rows "$task" 1 | jq -c --arg id "$pid" 'select(.id == $id)')" || prow=""
-  if [[ -n "$prow" ]]; then pstate="$(jq -r '.state // "open"' <<<"$prow")"; fi
-  case "$pstate" in open|answered|expired|lapsed) ;; *) pstate=open ;; esac
-  card="$(CR_BOARD_ID="$task" board_json | jq -c --arg id "$pid" \
-    '[.lanes[][] | select(.type == "permit" and .short_id == $id)] | first // empty')"
-  if [[ -z "$card" ]]; then
-    if [[ "$pstate" != answered ]]; then decision="$(permit_open_decision "$task")"; fi
-    [[ -n "$prow" ]] || die "no such permission card: $pid"
-    card="$(jq -c --arg id "$pid" --arg decision "$decision" --arg pstate "$pstate" '
-      select(.id == $id)
-      | {type: "permit", id, short_id: .id, task, title: (.desc // .id), desc, text: (.desc // ""),
-         state: $pstate, lane: null, reason: "permission",
-         decision: (if $decision == "" or $pstate == "answered" then null else $decision end),
-         blocking: (.blocking == true), missed: (.state != "open"),
-         events: [], intent: null, artifacts: [], prs: []}' <<<"$prow")"
-    [[ -n "$card" ]] || die "no such permission card: $pid"
-  fi
-  # The board card already carries .decision, and only when that decision is the task's last
-  # event. An earlier decision is not filled back in. The lane keeps state "permission";
-  # this item carries the card's own state. An answered card is not asked again.
-  jq -c --arg pid "$pid" --arg task "$task" --arg pstate "$pstate" '
-    if $pstate == "answered" then
-      .state = "answered"
-      | .reason = "permission"
-      | .decision = null
-      | .intent = null
-      | .text = "already answered"
-      | .events = []
-      | del(.answer_cmd)
-    else
-      .state = $pstate
-      | .text = (.decision // .text // .desc // .title)
-      | .intent = (.intent // .decision)
-      | .events = (if ((.events // []) | length) > 0 then .events
-                   elif .decision != null then [{at: "", kind: "decision", text: .decision}]
-                   else [] end)
-      | .answer_cmd = ("chartroom permit answer " + $pid + " once|always|deny")
-    end
-    | .task = (.task // $task)' <<<"$card"
-}
-
 # A posted card, opened as itself. The answer commands are what clear it.
 show_card_json() { # <q-id>
   local id="$1" card ans
@@ -139,20 +90,14 @@ show_initiative_json() { # <stories-in-id>
 # The item's detail JSON: its board card, plus intent, events, outcome, report, brief,
 # worktree, branch and attach for a task (null or empty for an inbox item), plus artifacts
 # (the card's, [] where the board has none).
-show_json() { # <task|inbox|permit> <id>
+show_json() { # <task|inbox|card|initiative> <id>
   local type="$1" id="$2" card arts
-  if [[ "$type" == permit ]]; then show_permit_json "$id"; return; fi
   if [[ "$type" == card ]]; then show_card_json "$id"; return; fi
   if [[ "$type" == initiative ]]; then show_initiative_json "$id"; return; fi
-  local board stand=""
+  local board
   board="$(CR_BOARD_ID="$id" board_json)"
   card="$(jq -c --arg t "$type" --arg id "$id" \
     '[.lanes[][] | select(.type == $t and (if $t == "task" then .id else .short_id end) == $id)] | first // empty' <<<"$board")"
-  # A listed permission card replaces a non-breaking decision, so the task is on no lane.
-  # Name that card.
-  if [[ "$type" == task && -z "$card" ]]; then
-    stand="$(jq -r --arg id "$id" 'first(.lanes.needs_you[] | select(.type == "permit" and .task == $id) | .id) // empty' <<<"$board")"
-  fi
   arts="$(artifacts_json --open --owner "$type" "$id" | jq -c 'map({ref, owner_type, owner, slug, title, kind, updated})')"
   if [[ "$type" == inbox ]]; then
     [[ -n "$card" ]] || die "inbox item $id is not on the board"
@@ -164,8 +109,8 @@ show_json() { # <task|inbox|permit> <id>
   d="$(tdir "$id")"
   # A closed task past the recent window is on no lane: its status row stands in for the card.
   if [[ -z "$card" ]]; then
-    card="$(status_rows --id "$id" | jq -c --argjson x "$(task_extra_json "$id")" --arg stand "$stand" \
-      '{type: "task"} + . + $x + {lane: null, reason: .state, permit: (if $stand == "" then null else $stand end),
+    card="$(status_rows --id "$id" | jq -c --argjson x "$(task_extra_json "$id")" \
+      '{type: "task"} + . + $x + {lane: null, reason: .state,
         prs: ($x.prs | map({url: ., state: "UNKNOWN"}))}')"
   fi
   where="$(show_where "$id")"
@@ -208,7 +153,6 @@ cmd_show() {
     def indent: split("\n") | map("  " + .) | join("\n");
     "\(.short_id // .id)  \(if .project then "[\(.project)] " else "" end)\(.title)",
     "state: \(.state)\(if .reason and .reason != .state then " (\(.reason))" else "" end) · lane: \(.lane // "none")\(if .type == "task" then " · live: \(.live) · \(.backend)" else "" end)",
-    (if .permit then "card: \(.permit)" else empty end),
     (if .decision then "decision: \(.decision)" else empty end),
     (if .answer_cmd then "answer: \(.answer_cmd)" else empty end),
     (if .show_cmd then "show: \(.show_cmd)" else empty end),

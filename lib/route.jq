@@ -10,9 +10,6 @@
 #   A20 anything `--breaking` reaches the desk first (even a cold review or landed work)
 #   A13 a ship task in `review` whose work has landed on main (with no open ask on it) goes to
 #       FYI · Shipped (`route: "fyi"`, `group: "shipped"`), not the desk
-#   C0  an open permission card inside its hold is off the desk (below)
-#   C4  a card the XO handed to the commander is on the desk at once
-#   C5  an open card past the hold, or with no more than the hold left on its clock, is on the desk
 #   B1  a cold review task (`review_of` set), in any state, is never on the desk (below)
 #   E3  "Approvals not yet in a brief" (recorded chat approvals) leave the desk (below)
 #   A5  `awaiting-input` leaves the desk; the second mate or the XO handles it (below)
@@ -51,30 +48,12 @@ def artifact_held($f; $owner_card):
   elif $owner_card != null then ($owner_card.in_focus == false)
   else ({project: (.project // null), title: (.title // "")} | focus_item($f) | not) end;
 
-# A card handed directly to the commander (`chartroom permit escalate` by the XO, or by the
-# second mate with direct_desk=true). A missing `by` counts as the XO, the same way the pusher
-# reads it. A legacy second-mate record without direct_desk, or a boolean `escalated`, is not a
-# hand-over.
-def permit_xo_handover:
-  (.escalated | type) == "object" and (((.escalated.by // "xo") != "second-mate") or (.escalated.direct_desk == true));
-
-# An open card is past the hold the pusher uses: its age has reached the hold, or it is blocking
-# and the clock has no more than the hold left. No created time fails open onto the desk. `$now`
-# and `$hold` are epoch seconds and the hold length, from the caller, so the list and the push
-# share one clock. A non-open card is not past the hold here; it keeps today's hour on the desk.
-def permit_past_hold($now; $hold):
-  if (.state // "open") != "open" then false
-  elif (.created_epoch | type) != "number" then true
-  elif ($now - .created_epoch) >= $hold then true
-  elif (.blocking == true) and ((.expires_epoch | type) == "number") and ((.expires_epoch - $now) <= $hold) then true
-  else false end;
-
 # Route one signal against $ctx ({open_asks: {"task:<id>": true, "inbox:<short_id>": true},
-# task_asks: {"<task_id>": true}, now, hold}).
+# task_asks: {"<task_id>": true}}).
 # Signal shape:
-#   {surface: "task"|"review"|"inbox"|"approval"|"artifact"|"card"|"stories"|"permit"|"escalation"|"relay"|"tell"|"login",
+#   {surface: "task"|"review"|"inbox"|"approval"|"artifact"|"card"|"stories"|"escalation"|"relay"|"tell"|"login",
 #    id?, state?, kind?, landed?, has_open_ask?, last_event?, last?, review_of?, breaking?, owner_type?, owner?, re?,
-#    escalated?, created_epoch?, expires_epoch?, blocking?}
+#   }
 
 # Whether a task's done event line still asks the commander something (matches app/src/model.js ASKS).
 # URL tokens (anything containing ://) are stripped first so a ? in a query string never triggers it.
@@ -87,22 +66,6 @@ def route($ctx):
   | if .breaking == true then
       # A20: anything --breaking reaches the desk first (matches prototype/route.js).
       _routed("A20"; "desk"; "you"; null)
-    elif .surface == "permit" then
-      # C0/C4/C5, before the cold-review check, so a cold review's card keeps the fail-open
-      # backstop. An open card stays off the desk for the hold (the second mate or the XO answers
-      # it). The XO's hand-over is the commander's at once. A card still open past the hold, or
-      # with no more than the hold left on its clock, is on the desk. Expired and lapsed cards
-      # stay on the desk for the hour they are still listed. Answered and denied cards never
-      # reach the router.
-      if (.state // "open") == "open" and permit_xo_handover then
-        _routed("C4"; "desk"; "you"; null)
-      elif (.state // "open") == "open" and permit_past_hold($ctx.now // now; $ctx.hold // 120) then
-        _routed("C5"; "desk"; "you"; null)
-      elif (.state // "open") == "open" then
-        _routed("C0"; "below"; "second-mate"; null)
-      else
-        _routed("hour"; "desk"; "you"; null)
-      end
     elif .surface == "review" or ((.review_of // "") != "") then
       # B1: a cold review task, in any state, is never on the desk; it stays on its parent's ticket.
       _routed("B1"; "below"; "code"; null)
@@ -306,8 +269,8 @@ def board_task_reason($rt; $lane; $pr_count; $merged; $in_review):
 
 # One shared open-asks set builder, fed the same task, inbox and card arrays by snapshot.jq,
 # lanes.jq and todo.jq. Only tasks whose own route is "desk" and tagged inbox waiting items whose
-# route is "desk" count as open asks that fold an owned draft (F1); a permission card on a working
-# task does not swallow that task's draft, and an A13 Shipped task is FYI, not an open ask.
+# route is "desk" count as open asks that fold an owned draft (F1); an A13 Shipped task is FYI,
+# not an open ask.
 def open_asks($tasks; $inboxes; $cards):
   task_asks($tasks; $inboxes; $cards) as $ta
   | (([$tasks[]? | select((route_task({task_asks: $ta})).route == "desk") | {key: ask_key("task"; .id), value: true}]
@@ -329,12 +292,12 @@ def cold_at($at; $kept_at):
   | if $from == null then null else $from + cold_days * 86400 | todate end;
 # Whether an item (with its cold_at) has gone cold at $now (epoch seconds).
 def gone_cold($now): (.cold_at // null) != null and ((.cold_at | try fromdateiso8601 catch null) // infinite) <= $now;
-# What can go cold: an item the commander answers in their own time. Never a permission card (it
-# has its own clock), one with no ref (nothing to keep), nor a breaking one (A20 keeps it first).
+# What can go cold: an item the commander answers in their own time. Never one with no ref
+# (nothing to keep), nor a breaking one (A20 keeps it first).
 # Nor an initiative's story approval: nothing records when its stories were proposed (its time is
 # the initiative's), so a new proposal on an initiative two weeks old would arrive folded, and
 # that approval is what lets the initiative's work start.
-def cold_eligible: (.ref // null) != null and .kind != "permission" and .kind != "stories" and ((.breaking // false) | not);
+def cold_eligible: (.ref // null) != null and .kind != "stories" and ((.breaking // false) | not);
 # An item's records in $m ({ref: record}): its own refs, and for a task also the task itself and any
 # of its asks (ev-<task>-<offset>, the offset digits only, so a task whose id extends this one is not
 # matched). $task is null for anything but a task's own item.

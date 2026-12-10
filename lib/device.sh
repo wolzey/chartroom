@@ -157,6 +157,8 @@ device_do_join() {
 }
 
 # What this agent can be asked to do over the connection (the brain refuses a pin without it).
+# agy-permit: it takes agy's permission modes. The name dates from the permission broker, and a
+# brain still checks for it before it sends an agy task.
 CR_DEVICE_CAPS="commands update dispatch limits place clone env prepare agy-permit"
 device_rev() { git -C "$CR_ROOT" rev-parse HEAD 2>/dev/null || true; }
 

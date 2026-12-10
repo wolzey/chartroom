@@ -95,7 +95,7 @@ board_json() { # [pr-states-file]
   local prs='{}'
   if [[ -n "$prs_file" && -s "$prs_file" ]]; then prs="$(jq -c 'if type == "object" then . else {} end' "$prs_file" 2>/dev/null || echo '{}')"; fi
   arts="$(artifacts_json --open)"
-  local _agents _usage _rows_json _inbox _cards='[]' _inits='[]' permits permit_at permit_hold
+  local _agents _usage _rows_json _inbox _cards='[]' _inits='[]'
   _agents="$(spread_summary)"
   _rows_json="$(if (( ${#rows[@]} > 0 )); then printf '%s\n' "${rows[@]}" | jq -sc .; else echo '[]'; fi)"
   _usage="$(usage_rows_json "$_rows_json")"
@@ -107,22 +107,7 @@ board_json() { # [pr-states-file]
   fi
   if [[ -d "$CR_HOME/initiatives" ]] && declare -F initiatives_json >/dev/null 2>&1; then _inits="$(initiatives_json)"; fi
   _inbox="$(jq -c --argjson cards "$_cards" --argjson initiatives "$_inits" '. + {cards: $cards, initiatives: $initiatives}' <<<"$(inbox_with_relays)")"
-  # The same cards and the same hold as Needs me. A missing permit, drop, snooze or
-  # ask argument uses the defaults in lanes.jq. A snoozed item is left off.
-  permits='[]'
-  if declare -F app_permits_json >/dev/null; then
-    permits="$(app_permits_json)" || exit 1
-  fi
-  [[ "$permits" == '['* ]] || permits='[]'
-  printf -v permit_at '%(%s)T' -1
-  [[ "$permit_at" =~ ^[0-9]+$ ]] || permit_at=0
-  # cfg_set writes the variable here. app_push_hold prints it, which would be another fork.
-  if declare -F cfg_set >/dev/null; then
-    cfg_set permit_hold APP_PUSH_HOLD '' 120
-  else
-    permit_hold=120
-  fi
-  [[ "$permit_hold" =~ ^[0-9]+$ ]] || permit_hold=120
+  # A missing drop, snooze or ask argument uses the defaults in lanes.jq. A snoozed item is left off.
   # The ask id Needs me snoozes a decision, blocker or failure under (ev-<task>-<offset>).
   # A review is snoozed under the task id, so it gets no ask id. The ask's own time is
   # what a drop is compared with: a later progress line is not a newer ask.
@@ -164,7 +149,6 @@ board_json() { # [pr-states-file]
     --argjson inbox "$_inbox" --argjson prs "$prs" --argjson hours "$hours" \
     --argjson artifacts "$arts" --argjson artifact_counts "$(jq -c "$ARTIFACT_COUNTS_JQ" <<<"$arts")" \
     --arg home "$CR_HOME" --arg home_name "$(home_name_of "$CR_HOME")" --arg version "$CR_VERSION" --argjson focus "$(focus_json)" \
-    --argjson permits "$permits" --argjson permit_at "$permit_at" --argjson permit_hold "$permit_hold" \
     --argjson drops "$drops" --argjson snoozes "$snoozes" --argjson asks "$asks" --argjson asked "$asked" \
     --argjson answers "$answers" \
     -L "$CR_ROOT/lib" -f "$CR_ROOT/lib/lanes.jq" |

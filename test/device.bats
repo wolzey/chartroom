@@ -491,48 +491,28 @@ ev_has() { grep -q -- "$1" "$CHARTROOM_HOME/tasks/$ID/events.log"; }
   ev_has "progress: real line"
   ! ev_has "2026-01-01T00:00:00Z note: accepted"
   ! ev_has "2026-01-01T00:00:01Z note: closed"
-  # a card's answer comes only from the brain: a pushed answer is not a card
+  # a device older than the brain still pushes permission cards: taken (200) and dropped, nothing written
   [ "$(t2 "$t" "$(jq -cn --arg d "$id" --arg t "$ID" '{id: $d, protocol: 1, home: "acme", task: $t, attempt: 1, cards: {"p-1234.answer": {"answer": "once"}, "../x": {}}}')" permits)" = 200 ]
-  [ -z "$(ls "$CHARTROOM_HOME/permits/$ID" 2>/dev/null | grep -v '^grants.json$' || true)" ]
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+  ! ev_has "permit:"
 }
 
-@test "pinned: a permission card on the device is the brain's to answer, and the answer goes back to the worker waiting there" {
+@test "pinned: a card file left on the device by the retired broker is never sent to the brain" {
   export STUB_MODE=silent
   pinned_setup
   cr dispatch "$ID" >/dev/null
   g="$DEV/state/chartroom/node/guests/acme/permits/$ID"; mkdir -p "$g"
   now="$(date +%s)"
-  # as the device's PermissionRequest hook writes one (lib/permit.sh permit_card)
   jq -cn --arg t "$ID" --argjson now "$now" '{id: "p-abcd", task: $t, created: ($now | todate), created_epoch: $now, expires_epoch: ($now + 900),
     event: "permission", blocking: true, tool: "Bash", input: {command: "make deploy"}, sig: "0123456789ab", desc: "run make deploy",
     cwd: "", why: "", rule: "ask", reason: "a deploy", pattern: "Bash(make deploy)"}' >"$g/p-abcd.json"
-  until_true '[ -f "$CHARTROOM_HOME/permits/$ID/p-abcd.json" ]'
-  # (as the commander would: a process of its own, not one under the worker running this suite)
-  as_commander() {
-    local o="$BATS_TEST_TMPDIR/commander.$RANDOM" i
-    ( ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- & )
-    for i in $(seq 1 600); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-    cat "$o.out"; return "$(cat "$o.rc" 2>/dev/null || echo 1)"
-  }
-  run as_commander permit answer p-abcd once --note "go ahead"
-  echo "$output"
-  [ "$status" -eq 0 ]
-  until_true '[ -f "$g/p-abcd.answer.json" ]' 40
-  jq -e '.answer == "once" and .note == "go ahead"' "$g/p-abcd.answer.json"
-  # a card of the same id under another task here, long answered, does not stand in for the device's
-  mkdir -p "$CHARTROOM_HOME/permits/an-older-task"
-  cp "$g/p-abcd.json" "$CHARTROOM_HOME/permits/an-older-task/p-dcba.json"
-  printf '{"answer":"once","by":"commander","at":"2026-01-01T00:00:00Z"}\n' >"$CHARTROOM_HOME/permits/an-older-task/p-dcba.answer.json"
-  jq -c '.id = "p-dcba"' "$g/p-abcd.json" >"$g/p-dcba.json"
-  until_true '[ -f "$CHARTROOM_HOME/permits/$ID/p-dcba.json" ]'
-  run as_commander permit answer p-dcba deny
-  echo "$output"
-  [ "$status" -eq 0 ]
-  until_true '[ -f "$g/p-dcba.answer.json" ]' 40
-  jq -e '.answer == "deny"' "$g/p-dcba.answer.json"
-  # and the device never sends an answer back as if it were a card
-  sleep 3
-  [ ! -e "$CHARTROOM_HOME/permits/$ID/p-abcd.answer.json.json" ]
+  # the device goes on pushing the task's events; the card stays where it lies
+  printf '%s progress: still at work\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$DEV/state/chartroom/node/guests/acme/tasks/$ID/events.log"
+  until_true 'ev_has "progress: still at work"' 40
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+  ! ev_has "permit:"
+  [ "$(cr status --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | .state')" != decision ]
+  [ ! -e "$g/p-abcd.answer.json" ]
 }
 
 @test "pinned: a dispatch the device refuses is a failed event; the task still closes; a revoked device's task closes here" {

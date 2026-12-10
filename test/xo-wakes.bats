@@ -2,8 +2,7 @@
 # Wakes the XO no longer gets: a second mate that sleeps with the machine, or is gone for less than
 # CHARTROOM_SECOND_MATE_DOWN_SECONDS, wakes no one; a state the XO was already told of, with
 # nothing new since, is told once (the record of what was told commits with the watch's cursor);
-# a stale escalation of an agent's error is acked, not told; and a worker's one-script habit asks
-# the commander once.
+# and a stale escalation of an agent's error is acked, not told.
 #
 # The second mate here is a fake: a process that reads as `second-mate run`, with a heartbeat
 # this test writes at the age it wants. The machine's last sleep is the fake sysctl's
@@ -339,7 +338,7 @@ sm_is() { # <state> [note...]
 }
 
 @test "the fall-back stream replays what no one was given, not what the XO already had or what was settled" {
-  local id es card="$CHARTROOM_HOME/permits"
+  local id es
   id="$(quiet_task)"
   # No second mate yet: a down no one is told of (quiet), so its coming up brings no back.
   run cr watch --once --timeout 1
@@ -349,24 +348,13 @@ sm_is() { # <state> [note...]
   [ "$status" -eq 124 ]
   [ "$(count "[second-mate back]")" -eq 0 ]
   sm_is up
-  # While filtered: a breaking report (the XO gets it), a card answered since, a card the second
-  # mate handed the XO, and a question no one has handled yet.
+  # While filtered: a breaking report (the XO gets it), an escalation the second mate handed the
+  # XO, and a question no one has handled yet.
   cr event "$id" blocked --breaking "the shared database is down" >/dev/null
   run cr watch --once --timeout 2
   [ "$status" -eq 0 ]
   [ "$(count "the shared database is down")" -eq 1 ]
-  mkdir -p "$card/$id"
-  local p now; now="$(date +%s)"
-  for p in p-aa000001 p-aa000002; do
-    jq -n --arg id "$p" --arg task "$id" --argjson now "$now" '{id: $id, task: $task, created: ($now | todate),
-      created_epoch: $now, expires_epoch: ($now + 900), event: "permission", blocking: true, tool: "Bash",
-      input: {command: "ls /srv/x"}, sig: ("sig-" + $id), desc: "Bash \"ls /srv/x\"", cwd: "/tmp", why: "test call",
-      rule: "commander:elsewhere", reason: "outside-worktree", pattern: "ls /srv/x", offer: null}' >"$card/$id/$p.json"
-    printf '%s permit: asks %s: Bash "ls /srv/x" (commander:elsewhere, outside-worktree); waits 15m, then denies.\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$p" >>"$(log_of "$id")"
-  done
-  jq -n '{answer: "once", by: "commander", at: "2026-12-07T00:00:00Z"}' >"$card/$id/p-aa000001.answer.json"
-  es="$(CHARTROOM_PERMIT_ESCALATE_DIRECT=xo escalate --task "$id" --reason permit --ref p-aa000002 --summary "a read outside the worktree")"
+  es="$(escalate --task "$id" --reason blocked --summary "the staging login has lapsed")"
   cr event "$id" decision "routine question no one handled" >/dev/null
   run cr watch --once --timeout 2
   [ "$status" -eq 0 ]
@@ -379,8 +367,7 @@ sm_is() { # <state> [note...]
   [ "$(count "[second-mate down]")" -eq 1 ]
   [ "$(count "routine question no one handled")" -eq 1 ]
   [ "$(count "the shared database is down")" -eq 0 ]
-  [ "$(count "p-aa000001")" -eq 0 ]
-  [ "$(count "p-aa000002")" -eq 0 ]
+  [ "$(count "[second-mate $es]")" -eq 0 ]
 }
 
 @test "a task the XO read before the second mate started is not replayed when it goes down (a real start reconciles)" {
@@ -569,7 +556,7 @@ sm_is() { # <state> [note...]
   [ "$(count "$es2")" -eq 0 ]
   [ "$(open_es "$id" stuck)" = "[\"$es2\"]" ]
   # The second mate's own nudge, delivered (a Claude worker's hook echoes it as a prompt received,
-  # and the turn it starts ends), and its card answer in between change nothing: the same state
+  # and the turn it starts ends), and an old log's permit: line in between change nothing: the same state
   # again is still held back.
   local t; t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '%s steered: [second-mate] are you still waiting on the build machine?\n%s agent: prompt-received sig=5a1d0e77 len=45\n%s agent: turn-ended\n%s permit: allowed p-ab12cd34 once by second-mate (via second-mate, ruling r-1): Bash \"ls /srv/x\"\n' \
@@ -594,11 +581,11 @@ sm_is() { # <state> [note...]
   es4="$(escalate --task "$id" --reason stuck --summary "the build machine needs a login")"
   run cr watch --once --timeout 3
   [ "$(count "[second-mate $es4]")" -eq 1 ]
-  # Cards and decisions are never held back, even in words that differ only in their digits.
-  es1="$(escalate --task "$id" --reason permit --summary "card p-aa000001 reads outside the worktree")"
+  # Decisions are never held back, even in words that differ only in their digits.
+  es1="$(escalate --task "$id" --reason decision --summary "ship build 101 tonight or wait?")"
   run cr watch --once --timeout 3
   [ "$(count "[second-mate $es1]")" -eq 1 ]
-  es2="$(escalate --task "$id" --reason permit --summary "card p-aa000002 reads outside the worktree")"
+  es2="$(escalate --task "$id" --reason decision --summary "ship build 102 tonight or wait?")"
   run cr watch --once --timeout 3
   [ "$(count "[second-mate $es2]")" -eq 1 ]
 }
@@ -1038,30 +1025,4 @@ gate_round() { # ack|drop: one round; what it printed in $output, its exit in $s
   cr close "$a" >/dev/null; cr close "$b" >/dev/null
   run cr watch --once --timeout 2
   [ "$(grep -c '^@said:' "$CHARTROOM_HOME/.watch-cursor")" -eq 0 ]
-}
-
-@test "an always answer on the brief's fixed script line covers every later run, whatever the script holds" {
-  local wt s line out p
-  id="$(new_task --backend command --command "$STUB {id}")"
-  wt="$(cr worktree "$id")"
-  s="$BATS_TEST_TMPDIR/scratch"; mkdir -p "$s"
-  line="S=$s; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt"
-  printf 'git status\n' >"$s/job.sh"
-  ( jq -cn --arg c "$line" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run the scratch script"}, cwd: $cwd, session_id: "s-1"}' \
-      | "$CHARTROOM" hook "$id" permission >"$BATS_TEST_TMPDIR/hook.out" 3>&- ) &
-  for _ in $(seq 1 40); do p="$(ls "$CHARTROOM_HOME/permits/$id" 2>/dev/null | grep -E '^p-[0-9a-f]+\.json$' | head -1)"; [[ -n "$p" ]] && break; sleep 0.25; done
-  p="${p%.json}"; [ -n "$p" ]
-  # The card offers the line itself, exactly.
-  jq -e --arg l "$line" '.pattern == $l' "$CHARTROOM_HOME/permits/$id/$p.json"
-  as_commander permit answer "$p" always >/dev/null
-  wait
-  [ "$(jq -r '.hookSpecificOutput.decision.behavior' "$BATS_TEST_TMPDIR/hook.out")" = allow ]
-  # The script changes; the line does not: allowed by that always record, with no new card.
-  printf 'bats test/core.bats\nrm -f /tmp/elsewhere\n' >"$s/job.sh"
-  out="$(jq -cn --arg c "$line" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run the scratch script"}, cwd: $cwd, session_id: "s-1"}' | cr hook "$id" pre-tool)"
-  [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = allow ]
-  events "$id" | grep -qF "by the commander's always rule ($p)"
-  # Another line is not covered.
-  out="$(jq -cn --arg c "S=$s; bash \$S/other.sh" --arg cwd "$wt" '{tool_name: "Bash", tool_input: {command: $c, description: "Run another script"}, cwd: $cwd, session_id: "s-1"}' | cr hook "$id" pre-tool)"
-  [ "$(jq -r '.hookSpecificOutput.permissionDecision // "none"' <<<"$out")" != allow ]
 }

@@ -49,7 +49,7 @@ env_log() { # <act> <repo> <files json> <from> <to>
   mkdir -p "$(env_dir)"; ( umask 077; jq -cn --arg at "$(now)" --arg a "$1" --arg r "$2" --argjson f "$3" --arg from "$4" --arg to "$5" \
     '{at: $at, act: $a, repo: $r, files: $f, from: $from, to: $to}' >>"$(env_dir)/log.ndjson" )
 }
-env_refuse_worker() { ! permit_from_worker || die "a worker may not use chartroom env: it moves secrets, which only the commander does (through the XO or a terminal)"; }
+env_refuse_worker() { ! from_worker || die "a worker may not use chartroom env: it moves secrets, which only the commander does (through the XO or a terminal)"; }
 env_remote() { # <repo as a person names it> -> its canonical remote
   local r="$1"; [[ "$r" == */*/* || "$r" == *:* ]] || r="github.com/$r"
   r="$(node_canon_remote "$r")"

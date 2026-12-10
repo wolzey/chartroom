@@ -265,8 +265,6 @@ db() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [print("|
   out="$(grep -nE '(^|[^a-z_])(ask_dir|ask_answer_file|snooze_file|relay_dir)|\.answer\.json|snoozes\.ndjson|inbox\.ndjson|outbox\.ndjson' \
       bin/chartroom lib/*.sh lib/*/*.sh lib/*.jq lib/*/*.jq lib/*/*.py |
     grep -vE '^lib/(ask|snooze|relay|tell|store)\.sh:' |
-    # (the permission broker's own cards and answers, in the home's permits/<task>/: lib/permit.sh)
-    grep -vE '^lib/permit\.sh:' |
     # (migrate-home: another machine's records, and file homes only: it refuses one with a .home-id)
     grep -vE '^lib/migrate\.sh:' |
     grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' |
@@ -321,7 +319,6 @@ has no events\.log of its own
 ^lib/guest\.sh:[0-9]+:guest_(meta|log)_file\(\) \{
 ^lib/app/server\.py:.*GET  /api/v1/homes/<home>/tasks/<id>/files/
 ^lib/app/server\.py:.*FILE_RECORD = "meta\.json"
-^lib/permit\.jq:.*def control_files\(\$R\): \[\$R\.task_dir \+ "/meta\.json"
 ^lib/agents\.sh:.*printf '%s\\0' "\$td/meta\.json" "\$td/claude-settings\.json" "\$td/launch\.sh" "\$td/second-mate-state\.json" "\$td/second-mate\.md" "\$td/\.sm-lock"
 PATTERNS
   cd "$REPO_ROOT"

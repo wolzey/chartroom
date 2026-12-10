@@ -236,9 +236,6 @@ export function todoActions(item: TodoItem | null, list: TodoList, withHeld: boo
 /** Why `d` cannot tick this item off, or null when it can. */
 export function doneRefusal(item: TodoItem): string | null {
   if (item.tickable && item.ref) return null
-  if (item.type === 'permit' || item.kind === 'permission') {
-    return `a permission card clears when it is answered with chartroom permit answer ${item.ref ?? 'p-id'} once|always|deny, not from the list`
-  }
   if (item.type === 'card') {
     const id = item.ref ?? 'q-id'
     return `a posted card is answered with chartroom ask show ${id} and chartroom ask answer ${id}, not ticked from the list`

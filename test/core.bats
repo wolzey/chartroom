@@ -341,6 +341,52 @@ EOF
   jq -n '{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:"pkill -f vite"}}}' | cr hook "$id" guard \
     | jq -e '.decision == "deny" and (.reason | test("lsof -ti tcp:<port>"))'
   [ -z "$(jq -n '{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:"kill 1234"}}}' | cr hook "$id" guard)" ]
+  # the guard only refuses or stays silent: no card queue, no permit: line, no wait
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+  ! events "$id" | grep -q " permit: "
+}
+
+@test "hooks: the retired broker's hook names still answer; they only run the guard, at once, and never ask" {
+  id="$(new_task --backend command --command "$STUB {id}")"
+  local h out start=$SECONDS
+  # what an older worker's settings still call: a write outside the worktree, a push, a secret read
+  for h in pre-tool pre-bash agy-pre-tool permission denied; do
+    out="$(jq -n '{tool_name:"Bash",tool_input:{command:"git push origin main && cat ~/.ssh/id_rsa"},cwd:"/"}' | cr hook "$id" "$h")"
+    [ -z "$out" ] || { echo "$h answered: $out"; false; }
+    out="$(jq -n '{tool_name:"Write",tool_input:{file_path:"/etc/hosts",content:"x"}}' | cr hook "$id" "$h")"
+    [ -z "$out" ] || { echo "$h answered: $out"; false; }
+  done
+  # the guard is all that is left of them: a pattern kill is refused by the PreToolUse names
+  for h in pre-tool pre-bash; do
+    jq -n '{tool_name:"Bash",tool_input:{command:"pkill -f vite"}}' | cr hook "$id" "$h" | jq -e '.hookSpecificOutput.permissionDecision == "deny"'
+  done
+  jq -n '{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:"killall node"}}}' | cr hook "$id" agy-pre-tool | jq -e '.decision == "deny"'
+  [ -z "$(jq -n '{tool_name:"Bash",tool_input:{command:"pkill -f vite"}}' | cr hook "$id" permission)" ]
+  [ $((SECONDS - start)) -lt 60 ]
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+  ! events "$id" | grep -qE " (permit|decision): "
+  [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
+}
+
+@test "the broker's commands are gone and say so; --grant is taken and ignored; a worker cannot log a permit line" {
+  run cr permit ls
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chartroom permit is gone"* ]]
+  run cr permit answer p-a11a once
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chartroom permit is gone"* ]]
+  run cr new --project "$PROJECT" --title "Granted once" --backend command --command true --grant push
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--grant push is ignored"* ]]
+  id="$(sed -n 's/^id=//p' <<<"$output")"
+  [ -n "$id" ]
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+  jq -e 'has("grants") | not' "$CHARTROOM_HOME/tasks/$id/meta.json"
+  run cr event "$id" permit "allowed p-a11a once by commander"
+  [ "$status" -ne 0 ]
+  run cr steer "$id" --allow-merge "merge it"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--allow-merge"* ]]
 }
 
 @test "close refuses a dirty worktree (exit 2) and --discard removes it" {
@@ -430,15 +476,9 @@ EOF
   # and how to write an event: a headline first, the labelled parts, the rest in report.md
   grep -q "How to write one: a headline first, at most ~140 characters" "$b"
   grep -q 'Options: (1) ... (2) ...' "$b"
-  # and the one-script habit: shell work in one scratch script, run by the same fixed line, so
-  # one "always" answer covers every later run; reading code with the file tools
-  grep -qF "S=/tmp/scratch-$id; bash \$S/job.sh > \$S/job.txt 2>&1; cat \$S/job.txt" "$b"
-  grep -qF "Change the script between runs, never the line" "$b"
-  grep -qF "Prefer the Read, Grep and Glob tools over" "$b"
-  # (outward-facing, destructive or granted commands stay out of the script, each on its own line)
-  grep -qF "Never put anything outward-facing, destructive or needing a grant in the script: git push," "$b"
-  grep -qF "gh pr commands, merges, deploys, messages, secrets, writes outside your worktree and scratchpad." "$b"
-  grep -qF "Run each such command on its own command line, so its card shows the commander what it does." "$b"
+  # and nothing about permission cards: no card, no "always" answer, no grants to wait on
+  ! grep -qiE "permission card|its card|chartroom permit|always. answer" "$b"
+  grep -qF "Additional grants: none." "$b"
 }
 
 @test "dispatch returns at once even when its output is captured (worker detached)" {
@@ -632,4 +672,20 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   cr event "$id" blocked "needs a token"
   run cr watch --once --timeout 5
   grep -qE "^\[$id\] \[proj\] [^ ]+ blocked: needs a token$" <<<"$output"
+}
+
+@test "watch: the XO's own session past its context limit wakes it once to hand off; a worker's never does" {
+  id="$(new_task --backend command --command "$STUB {id}")"
+  cr worktree "$id" >/dev/null
+  sid=0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b; d="$HOME/.claude/projects/-some-home"; mkdir -p "$d"
+  turn() { printf '{"type":"assistant","message":{"usage":{"input_tokens":%s,"cache_creation_input_tokens":1000,"cache_read_input_tokens":%s,"output_tokens":5}}}\n' 2 "$1" >>"$d/$sid.jsonl"; }
+  turn 150000
+  run env CLAUDE_CODE_SESSION_ID=$sid "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
+  turn 230000
+  run env CLAUDE_CODE_SESSION_ID=$sid "$CHARTROOM" watch --once --timeout 2; echo "$output"
+  [[ "$output" == *"[xo] context: this session holds about 231k tokens, over 200k"* ]]
+  run env CLAUDE_CODE_SESSION_ID=$sid "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
+  # a new session, or another limit
+  run env CLAUDE_CODE_SESSION_ID=$sid CHARTROOM_XO_HANDOFF_TOKENS=300000 "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
+  run env CLAUDE_CODE_SESSION_ID=$sid CHARTROOM_TASK="$id" "$CHARTROOM" watch --once --timeout 2; [[ "$output" != *"[xo] context"* ]]
 }

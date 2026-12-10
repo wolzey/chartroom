@@ -495,10 +495,7 @@ export function detailLines(d: CrewDetail, width: number, nowMs: number): Detail
     lines.push({ key: `h-${key}`, text: title, tone: 'dim', bold: true })
     for (const [n, l] of body.entries()) lines.push({ key: `${key}-${n}`, text: `  ${l}`, tone: bodyTone })
   }
-  if (d.type === 'permit') {
-    section('DECISION', wrap(d.text ?? d.title, w - 2, 8), 'decision')
-    section('ANSWER', wrap(`chartroom permit answer ${d.ref ?? d.id} once|always|deny`, w - 2, 3), 'answer')
-  } else if (d.type === 'inbox') section('QUESTION', wrap(d.text ?? d.title, w - 2, 10), 'text')
+  if (d.type === 'inbox') section('QUESTION', wrap(d.text ?? d.title, w - 2, 10), 'text')
   else if (d.type === 'artifact') section('DRAFT', wrap(d.text ?? d.title, w - 2, 20), 'text')
   else section('INTENT', d.intent ? wrap(d.intent, w - 2, 6) : [], 'intent')
   section('LAST EVENTS', d.events.slice(-5).map(e => fit(`${age(e.at, nowMs).padStart(3)} ${e.kind}: ${e.text.replace(/\s+/g, ' ')}`, w - 2).trimEnd()), 'event')

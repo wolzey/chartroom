@@ -18,8 +18,6 @@ setup() {
         ({surface: "task", id: "r1", state: "review", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r2", state: "failed", review_of: "t-ask"} | route({open_asks: $open})),
         ({surface: "task", id: "r3", state: "stopped-silent", review_of: "t-ask"} | route({open_asks: $open})),
-        ({surface: "permit", review_of: "t-ask", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} | route({open_asks: $open, now: 1000, hold: 120})),
-        ({surface: "permit", review_of: "t-ask", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} | route({open_asks: $open, now: 1200, hold: 120})),
         ({surface: "approval"} | route({open_asks: $open})),
         ({surface: "task", id: "t-p", state: "awaiting-input"} | route({open_asks: $open})),
         ({surface: "artifact", kind: "message", owner_type: "inbox", owner: "i-10a1"} | route({open_asks: $open})),
@@ -31,33 +29,7 @@ setup() {
         ({surface: "artifact", kind: "note", owner_type: "task", owner: "t-ask"} | route({open_asks: $open}))
       ]
     | map([.rule, .route, (.into // null)])')"
-  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["C0","below",null],["C5","desk",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
-}
-
-@test "route.jq: an open permission card follows the hold, and a cold review's card still fails open" {
-  out="$(jq -nc -L "$REPO_ROOT/lib" '
-    include "route";
-    def sig($extra): {surface: "permit", state: "open", blocking: true, created_epoch: 1000, expires_epoch: 1900} + $extra;
-    def at($now; $hold): {now: $now, hold: $hold};
-    [
-      (sig({}) | route(at(1000; 120))),
-      (sig({}) | route(at(1120; 120))),
-      (sig({escalated: {by: "xo", note: "yours"}}) | route(at(1000; 120))),
-      (sig({escalated: {note: "yours"}}) | route(at(1000; 120))),
-      (sig({escalated: {}}) | route(at(1000; 120))),
-      (sig({escalated: {by: "second-mate"}}) | route(at(1000; 120))),
-      (sig({escalated: {by: "second-mate", direct_desk: true, note: "push needs commander"}}) | route(at(1000; 120))),
-      (sig({escalated: true}) | route(at(1000; 120))),
-      (sig({review_of: "t-parent"}) | route(at(1000; 120))),
-      (sig({review_of: "t-parent"}) | route(at(1120; 120))),
-      (sig({created_epoch: null}) | route(at(1000; 120))),
-      (sig({expires_epoch: 1120}) | route(at(1000; 120))),
-      (sig({state: "expired"}) | route(at(1000; 120))),
-      (sig({state: "lapsed"}) | route(at(1000; 120))),
-      (sig({blocking: false, expires_epoch: 1000}) | route(at(1000; 120))),
-      (sig({}) | route(at(1000; 0)))
-    ] | map([.rule, .route])')"
-  [ "$out" = '[["C0","below"],["C5","desk"],["C4","desk"],["C4","desk"],["C4","desk"],["C0","below"],["C4","desk"],["C0","below"],["C0","below"],["C5","desk"],["C5","desk"],["C5","desk"],["hour","desk"],["hour","desk"],["C0","below"],["C5","desk"]]' ]
+  [ "$out" = '[["A20","desk",null],["B1","below",null],["B1","below",null],["B1","below",null],["E3","below",null],["A5","below",null],["F1","fold","inbox:i-10a1"],["F1","fold","task:t-ask"],["A20","desk",null],["F4","below",null],["F2","desk",null],["F3","below",null],["F4","below",null]]' ]
 }
 
 @test "parity: snapshot.jq, lanes.jq and todo.jq produce the exact same desk set on one fixture" {
@@ -91,12 +63,11 @@ setup() {
 
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:[]}')"
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[]}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":6,"message":2,"runbook":2,"note":1,"page":1}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
-    --argjson permits '[]' --argjson permit_at 0 --argjson permit_hold 120 \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
@@ -148,9 +119,9 @@ setup() {
      cold_at(ago(1); ago(30)) == cold_at(ago(1); null),
      cold_at(null; null), ({cold_at: null} | gone_cold($now)),
      ({ref: "i-1", kind: "inbox"} | cold_eligible), ({ref: "i-1", kind: "inbox", breaking: true} | cold_eligible),
-     ({ref: null, kind: "approval"} | cold_eligible), ({ref: "p-1", kind: "permission"} | cold_eligible),
+     ({ref: null, kind: "approval"} | cold_eligible),
      kept_at_of({"t-1": ago(5), "ev-t-1-40": ago(3), "ev-t-10-9": ago(1)}; ["ev-t-1-90"]; "t-1") == ago(3)]')"
-  [ "$out" = '[14,false,true,false,false,true,true,null,false,true,false,false,false,true]' ]
+  [ "$out" = '[14,false,true,false,false,true,true,null,false,true,false,false,true]' ]
 
   # One desk, through the app's snapshot and chartroom todo: the same items have gone cold.
   local rows inbox artifacts kept snap board todo
@@ -168,7 +139,7 @@ setup() {
   kept="$(jq -nc '{"t-kept": (now | todate)}')"
   snap="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson kept "$kept" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,artifacts:$artifacts,
-     cards:[],answers:{},tells:[],snoozes:{},kept:$kept,focus:null,requests:[],initiatives:[],permits:[]}' |
+     cards:[],answers:{},tells:[],snoozes:{},kept:$kept,focus:null,requests:[],initiatives:[]}' |
     jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":1,"runbook":1}' \
@@ -195,7 +166,7 @@ setup() {
   # days ago, and t-fix itself was kept a day ago
   snap="$(jq -nc --arg a20 "$ago20" --arg a1 "$ago1" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:[],inbox:{waiting:[],approvals:[],relays:[]},
-     artifacts:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],permits:[],
+     artifacts:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],
      initiatives:[{id:"in-0c01",name:"Faster search",created:$a20,progress:{proposed:1}}],
      cards:[{id:"q-0c01",title:"Which index?",project:"shop",task:"t-fix",asked_at:$a20,questions:[{id:1,text:"One index or two?"}],answer:null}],
      kept:{"t-fix":$a1}}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
@@ -218,25 +189,8 @@ setup() {
        drop_of($d; ["q-0c01"]; null; "2026-03-01T00:00:00Z")]')" = '["cm-0d01",null,null,null]' ]
 }
 
-@test "gone cold: an item still in the push's hold carries kept_at and cold_at as Needs me's do (a card never goes cold)" {
-  local now snap
-  now="$(date +%s)"
-  snap="$(jq -nc --argjson now "$now" '
-    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",now:$now,hold:120,
-     inbox:{waiting:[],approvals:[],relays:[]},artifacts:[],cards:[],answers:{},tells:[],snoozes:{},
-     kept:{},focus:null,requests:[],initiatives:[],
-     rows:[{id:"t-work",short_id:"t-work",title:"Work",project:"shop",state:"working",live:"working",prs:[]}],
-     permits:[{id:"p-0c01",task:"t-work",created:"2026-01-01T00:00:00Z",created_epoch:$now,
-               expires_epoch:($now + 900),blocking:true,tool:"Bash",input:{command:"git status"},
-               desc:"Bash",cwd:"/w",why:"look",rule:"commander:elsewhere",reason:"outside",
-               pattern:"git status:*",state:"open",escalated:null}]}' | jq -c -f "$REPO_ROOT/lib/app/snapshot.jq")"
-  [ "$(jq -c '[.holding[] | [.id, has("kept_at"), has("cold_at"), .kept_at, .cold_at]]' <<<"$snap")" = '[["p-0c01",true,true,null,null]]' ]
-  [ "$(jq -c '[.counts.cold, .cold_days, (.needs | map(select(.kind == "permission")) | length)]' <<<"$snap")" = '[0,14,0]' ]
-}
-
-@test "parity: permission cards, posted cards, stories, untagged inbox and focus mode" {
-  local now rows inbox artifacts focus permits cards initiatives snap_in snap board todo
-  now="$(date +%s)"
+@test "parity: posted cards, stories, untagged inbox and focus mode" {
+  local rows inbox artifacts focus cards initiatives snap_in snap board todo
   focus='{"projects":["shop"],"scope":[],"since":"2026-01-01T00:00:00Z","until":null}'
   rows='[
     {"id":"t-work","short_id":"t-work","title":"Running job","project":"shop","kind":"ship","backend":"hc:claude","state":"working","live":"working","created":"2026-01-01T00:00:00Z","last":"progress: going","last_at":"2026-01-02T00:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
@@ -257,10 +211,6 @@ setup() {
     {"ref":"t-dec/steps","owner_type":"task","owner":"t-dec","slug":"steps","title":"Push steps","kind":"runbook","project":"shop","created":"2026-01-02T02:00:00Z","updated":"2026-01-02T02:00:00Z","path":"/x/steps.md"},
     {"ref":"t-old/api-draft","owner_type":"task","owner":"t-old","slug":"api-draft","title":"API release note","kind":"message","project":"api","created":"2026-01-02T03:00:00Z","updated":"2026-01-02T03:00:00Z","path":"/x/api-draft.md"}
   ]'
-  permits="$(jq -nc --argjson now "$now" '[
-    {id:"p-work",task:"t-work",created:"2026-01-02T00:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"},
-    {id:"p-dec",task:"t-dec",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"push",rule:"commander:outward",reason:"git-push",pattern:"git push:*",state:"open"}
-  ]')"
   cards="$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '[
     {id:"q-1111",title:"Scope check",project:"shop",asked_at:"2026-01-02T04:00:00Z",questions:[{id:1,text:"Ship now?"}],answer:null},
     {id:"q-2222",title:"Refund window",project:"shop",asked_at:$at,questions:[{id:1,text:"How long?"}],answer:{at:$at,via:"terminal",withdrawn:false,words:"30 days"}},
@@ -270,31 +220,23 @@ setup() {
   initiatives='[{"id":"in-1111","name":"Checkout","created":"2026-01-02T05:00:00Z","progress":{"proposed":2}}]'
 
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
-    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" '
+    --argjson focus "$focus" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
+     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},focus:$focus,requests:[],initiatives:$initiatives}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$(jq -c --argjson cards "$cards" --argjson initiatives "$initiatives" '. + {cards: $cards, initiatives: $initiatives}' <<<"$inbox")" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
-    --argjson permits "$permits" --argjson permit_at "$now" --argjson permit_hold 120 \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
-  # A working task with an open blocking permission card does NOT swallow or duplicate its draft (nor attach pages).
-  # The card is still inside the hold, so it is off Needs me, the board and todo. The decision stays.
+  # A working task does NOT swallow or duplicate its draft (nor attach pages). The decision stays.
   [ "$(jq -c '[.needs[] | select(.type == "artifact") | .id] | sort' <<<"$snap")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.lanes.needs_you[] | select(.type == "artifact") | .id] | sort' <<<"$board")" = '["t-old/api-draft","t-work/note"]' ]
   [ "$(jq -c '[.todo.items[] | select(.type == "artifact") | .ref] | sort' <<<"$todo")" = '["t-old/api-draft","t-work/note"]' ]
-  [ "$(jq '[.needs[] | select(.permit == "p-work")] | length' <<<"$snap")" -eq 0 ]
-  [ "$(jq -c '.holding[] | select(.permit == "p-work") | .artifacts' <<<"$snap")" = '[]' ]
-  [ "$(jq '[.lanes.needs_you[] | select(.type == "permit")] | length' <<<"$board")" -eq 0 ]
-  [ "$(jq '[.todo.items[] | select(.type == "permit")] | length' <<<"$todo")" -eq 0 ]
   [ "$(jq '[.lanes.needs_you[] | select(.id == "t-dec")] | length' <<<"$board")" -eq 1 ]
 
-  # A decision task's draft folds identically on the board and todo, and rides on its permission card.
-  # During the hold the card is in holding and the decision stays on Needs me, as the board and todo list it.
-  [ "$(jq -c '.holding[] | select(.permit == "p-dec") | .artifacts | map(.ref)' <<<"$snap")" = '["t-dec/steps"]' ]
+  # A decision task's draft folds identically on Needs me, the board and todo.
   [ "$(jq -c '[.needs[] | select(.task == "t-dec" and .type == "task") | .id]' <<<"$snap")" = '["t-dec"]' ]
   [ "$(jq -c '.lanes.needs_you[] | select(.id == "t-dec") | .artifacts | map(.ref)' <<<"$board")" = '["t-dec/steps"]' ]
   [ "$(jq -c '.todo.items[] | select(.ref == "t-dec") | .artifacts | map(.ref)' <<<"$todo")" = '["t-dec/steps"]' ]
@@ -327,19 +269,18 @@ setup() {
 
   # A drop newer than the ask leaves that task off all three. A drop record for an
   # inbox ref does not: nothing writes one, and the tagged line stays. The untagged
-  # line has no ref, so it stays. The card still inside the hold stays there.
+  # line has no ref, so it stays.
   local drops remain
   drops='{"t-dec":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d1","words":"dropped"},"i-20b1":{"at":"2026-01-03T00:00:00Z","via":"terminal","told":"cm-d2","words":"dropped"}}'
   remain='["i-20b1","q-1111","stories-in-1111","t-old/api-draft","t-work/note"]'
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" \
-    --argjson focus "$focus" --argjson permits "$permits" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" --argjson drops "$drops" '
+    --argjson focus "$focus" --argjson cards "$cards" --argjson answers "$answers" --argjson initiatives "$initiatives" --argjson drops "$drops" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},drops:$drops,focus:$focus,requests:[],initiatives:$initiatives,permits:$permits}')"
+     artifacts:$artifacts,cards:$cards,answers:$answers,tells:[],snoozes:{},drops:$drops,focus:$focus,requests:[],initiatives:$initiatives}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$(jq -c --argjson cards "$cards" --argjson initiatives "$initiatives" '. + {cards: $cards, initiatives: $initiatives}' <<<"$inbox")" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":3,"message":2,"runbook":1,"note":0,"page":0}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
-    --argjson permits "$permits" --argjson permit_at "$now" --argjson permit_hold 120 \
     --argjson drops "$drops" \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" --argjson drops "$drops" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
@@ -348,7 +289,6 @@ setup() {
   [ "$(jq -c '[.lanes.needs_you[] | if .type == "inbox" then .short_id else .id end | select(. != null)] | sort' <<<"$board")" = "$remain" ]
   [ "$(jq '[.lanes.needs_you[] | select(.type == "inbox" and .short_id == null)] | length' <<<"$board")" -eq 1 ]
   [ "$(jq -c '[.todo.items[].ref | select(. != null)] | sort' <<<"$todo")" = "$remain" ]
-  [ "$(jq -c '.holding[] | select(.permit == "p-dec") | .permit' <<<"$snap")" = '"p-dec"' ]
 }
 
 @test "end-to-end: status_rows carries review_of, parent ticket lists reviews, and CLI snapshot, board and todo agree" {
@@ -439,12 +379,11 @@ setup() {
   ]'
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson focus "$focus" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[],permits:[]}')"
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[]}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":2,"message":2,"runbook":0,"note":0,"page":0}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
-    --argjson permits '[]' --argjson permit_at 0 --argjson permit_hold 120 \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
@@ -476,12 +415,11 @@ setup() {
   ]'
   snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson focus "$focus" '
     {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[],permits:[]}')"
+     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:$focus,requests:[],initiatives:[]}')"
   snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
   board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
     --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":2,"message":2,"runbook":0,"note":0,"page":0}' \
     --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus "$focus" \
-    --argjson permits '[]' --argjson permit_at 0 --argjson permit_hold 120 \
     -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
   todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
 
@@ -512,80 +450,6 @@ setup() {
   [ "$b_held" = "0" ]
   [ "$t_held" = "0" ]
   [ "$a_held" = "0" ]
-}
-
-@test "parity: permission cards follow the hold, and a cold review's card past the hold is on the desk" {
-  local now rows inbox artifacts permits snap_in snap board todo desk
-  now="$(date +%s)"
-  rows='[
-    {"id":"t-parent","short_id":"t-parent","title":"Parent work","project":"shop","kind":"ship","backend":"hc:claude","state":"review","live":"done","created":"2026-01-01T00:00:00Z","last":"done: PR ready","last_at":"2026-01-02T00:00:00Z","prs":[],"files":["report.md"],"has_report":true,"breaking":false,"in_focus":true,"held":false},
-    {"id":"r-perm","short_id":"r-perm","title":"Cold review 1","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: allow tool?","last_at":"2026-01-02T01:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
-    {"id":"r-esc","short_id":"r-esc","title":"Cold review escalated","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: allow tool?","last_at":"2026-01-02T01:30:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
-    {"id":"r-brk-perm","short_id":"r-brk-perm","title":"Cold review breaking","project":"shop","kind":"scout","backend":"hc:claude","state":"decision","live":"working","review_of":"t-parent","created":"2026-01-01T00:00:00Z","last":"decision: [breaking] secret leaked","last_at":"2026-01-02T02:00:00Z","prs":[],"files":[],"has_report":false,"breaking":true,"in_focus":true,"held":false},
-    {"id":"t-push","short_id":"t-push","title":"Push the branch","project":"shop","kind":"ship","backend":"hc:claude","state":"decision","live":"working","created":"2026-01-01T00:00:00Z","last":"decision: push?","last_at":"2026-01-02T03:00:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false},
-    {"id":"t-wait","short_id":"t-wait","title":"Wait on the note","project":"shop","kind":"ship","backend":"hc:claude","state":"decision","live":"working","created":"2026-01-01T00:00:00Z","last":"decision: which note?","last_at":"2026-01-02T03:30:00Z","prs":[],"files":[],"has_report":false,"breaking":false,"in_focus":true,"held":false}
-  ]'
-  inbox='{"waiting":[],"approvals":[],"relays":[]}'
-  artifacts='[
-    {"ref":"t-push/note","owner_type":"task","owner":"t-push","slug":"note","title":"Push note","kind":"message","project":"shop","created":"2026-01-02T03:10:00Z","updated":"2026-01-02T03:10:00Z","path":"/x/note.md"},
-    {"ref":"t-wait/note","owner_type":"task","owner":"t-wait","slug":"note","title":"Wait note","kind":"message","project":"shop","created":"2026-01-02T03:40:00Z","updated":"2026-01-02T03:40:00Z","path":"/x/wait.md"}
-  ]'
-  permits="$(jq -nc --argjson now "$now" '[
-    {id:"p-rev",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
-    {id:"p-cold",task:"r-perm",created:"2026-01-02T01:05:00Z",created_epoch:($now-200),expires_epoch:($now+900),blocking:true,tool:"Bash",input:{command:"git diff"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git diff:*",state:"open"},
-    {id:"p-esc",task:"r-esc",created:"2026-01-02T01:35:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git push"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git push:*",state:"open",escalated:{at:"2026-01-02T01:36:00Z",by:"xo",note:"needs your call"}},
-    {id:"p-brk",task:"r-brk-perm",created:"2026-01-02T02:05:00Z",created_epoch:$now,expires_epoch:($now+300),blocking:true,tool:"Bash",input:{command:"git status"},desc:"Bash",cwd:"/w",why:"elsewhere",rule:"commander:elsewhere",reason:"outside",pattern:"git status:*",state:"open"},
-    {id:"p-push",task:"t-push",created:"2026-01-02T03:05:00Z",created_epoch:($now-200),expires_epoch:($now+900),blocking:true,tool:"Bash",input:{command:"ls"},desc:"git commit -m \"urgent fix\" && find . -newermt 2027-03-01",cwd:"/w",why:"see the tree",rule:"commander:elsewhere",reason:"outside",pattern:"ls:*",state:"open"},
-    {id:"p-wait",task:"t-wait",created:"2026-01-02T03:35:00Z",created_epoch:$now,expires_epoch:($now+900),blocking:true,tool:"Bash",input:{command:"pwd"},desc:"Bash",cwd:"/w",why:"where",rule:"commander:elsewhere",reason:"outside",pattern:"pwd:*",state:"open"},
-    {id:"p-lapse",task:"t-wait",created:"2026-01-02T03:40:00Z",created_epoch:($now-4000),expires_epoch:($now-100),blocking:true,tool:"Bash",input:{command:"pwd"},desc:"Bash \"pwd\"",cwd:"/w",why:"where",rule:"commander:elsewhere",reason:"outside",pattern:"pwd:*",state:"lapsed"}
-  ]')"
-  snap_in="$(jq -nc --argjson rows "$rows" --argjson inbox "$inbox" --argjson artifacts "$artifacts" --argjson permits "$permits" --argjson now "$now" '
-    {home:"/h/acme",home_name:"acme",machine:"desk",version:"0.1.0",rows:$rows,inbox:$inbox,
-     artifacts:$artifacts,cards:[],answers:{},tells:[],snoozes:{},focus:null,requests:[],initiatives:[],permits:$permits,
-     now:$now,hold:120}')"
-  snap="$(jq -c -f "$REPO_ROOT/lib/app/snapshot.jq" <<<"$snap_in")"
-  board="$(jq -c --argjson inbox "$inbox" --argjson prs '{}' --argjson hours 48 \
-    --argjson artifacts "$artifacts" --argjson artifact_counts '{"open":2,"message":2,"runbook":0,"note":0,"page":0}' \
-    --arg home "/h/acme" --arg home_name "acme" --arg version "0.1.0" --argjson focus null \
-    --argjson permits "$permits" --argjson permit_at "$now" --argjson permit_hold 120 \
-    -f "$REPO_ROOT/lib/lanes.jq" <<<"$rows")"
-  todo="$(jq -c --argjson artifacts "$artifacts" -f "$REPO_ROOT/lib/todo.jq" <<<"$board")"
-
-  # Inside the hold the card is off the desk (holding) and the task's decision stays, including a
-  # breaking one. The XO's hand-over, a cold review's card past the hold, and a decision's card
-  # past the hold are on the desk. A listed card replaces a decision that is not breaking. The
-  # board and todo list those same cards. A cold review stays on hold beside its card.
-  local desk='["p-cold","p-esc","p-lapse","p-push","r-brk-perm","t-parent","t-wait"]'
-  [ "$(jq -c '[.needs[] | select(.type != "permit") | .task // .id] | sort' <<<"$snap")" = '["r-brk-perm","t-parent","t-wait"]' ]
-  [ "$(jq -r '.needs[] | select(.id == "r-brk-perm") | .breaking' <<<"$snap")" = true ]
-  [ "$(jq -c '[.needs[] | select(.type == "permit") | .id] | sort' <<<"$snap")" = '["p-cold","p-esc","p-lapse","p-push"]' ]
-  [ "$(jq -c '[.holding[] | .id] | sort' <<<"$snap")" = '["p-brk","p-rev","p-wait"]' ]
-  [ "$(jq -r '.needs[] | select(.id == "p-esc") | .escalated.by' <<<"$snap")" = "xo" ]
-  [ "$(jq -r '.needs[] | select(.id == "p-esc") | [.route, .rule] | @tsv' <<<"$snap")" = $'desk\tcommander:elsewhere' ]
-  [ "$(jq -r '.holding[] | select(.id == "p-rev") | .route' <<<"$snap")" = "below" ]
-  [ "$(jq '[.needs[] | select(.task == "r-perm" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
-  [ "$(jq '[.needs[] | select(.task == "t-push" and .type == "task")] | length' <<<"$snap")" -eq 0 ]
-  [ "$(jq -c '[.lanes.needs_you[] | .id] | sort' <<<"$board")" = "$desk" ]
-  [ "$(jq -c '[.todo.items[] | .ref] | sort' <<<"$todo")" = "$desk" ]
-  [ "$(jq -c '[.todo.items[] | select(.ref == "p-esc") | [.type, .kind, .tickable]]' <<<"$todo")" = '[["permit","permission",false]]' ]
-  [ "$(jq -c '.needs[] | select(.id == "p-push") | [.route, (.artifacts | map(.ref))]' <<<"$snap")" = '["desk",["t-push/note"]]' ]
-  [ "$(jq -c '.lanes.needs_you[] | select(.id == "p-push") | .artifacts | map(.ref)' <<<"$board")" = '["t-push/note"]' ]
-  [ "$(jq -c '.todo.items[] | select(.ref == "p-push") | .artifacts | map(.ref)' <<<"$todo")" = '["t-push/note"]' ]
-  [ "$(jq '[.todo.items[] | select(.ref == "t-push/note")] | length' <<<"$todo")" -eq 0 ]
-  # A lapsed card does not replace the decision, and the folded draft stays on the task only.
-  [ "$(jq '[.lanes.needs_you[] | select(.id == "t-wait" or .id == "p-lapse")] | length' <<<"$board")" -eq 2 ]
-  [ "$(jq -c '.todo.items[] | select(.ref == "t-wait") | .artifacts | map(.ref)' <<<"$todo")" = '["t-wait/note"]' ]
-  [ "$(jq -c '.todo.items[] | select(.ref == "p-lapse") | .artifacts | map(.ref)' <<<"$todo")" = '[]' ]
-  [ "$(jq '[.todo.items[] | select(.ref == "t-wait/note")] | length' <<<"$todo")" -eq 0 ]
-  # Live blocking cards lead, nearest expiry first. A permit command is not an urgent due date.
-  [ "$(jq -c '[.lanes.needs_you[0:3][].id]' <<<"$board")" = '["p-esc","p-cold","p-push"]' ]
-  [ "$(jq -c '[.todo.items[0:3] | .[].ref]' <<<"$todo")" = '["p-esc","p-cold","p-push"]' ]
-  [ "$(jq -r '.todo.items[] | select(.ref == "p-push") | .breaking' <<<"$todo")" = false ]
-  [ "$(jq -r '.todo.items[] | select(.ref == "p-push") | .due' <<<"$todo")" = null ]
-  [[ "$(jq -r '.todo.items[] | select(.ref == "p-push") | .label' <<<"$todo")" == *"push?"* ]]
-  [ "$(jq '[.lanes.needs_you[] | select(.id == "t-push" or .id == "p-wait" or .id == "p-rev" or .id == "p-brk")] | length' <<<"$board")" -eq 0 ]
-  [ "$(jq -r '.tasks[] | select(.id == "r-perm") | [.status, .warning] | @tsv' <<<"$snap")" = $'waiting\tcold review (decision)' ]
-  [ "$(jq -r '.lanes.on_hold[] | select(.id == "r-perm") | .reason' <<<"$board")" = "cold review (decision)" ]
 }
 
 @test "focus rules in lib/route.jq match FOCUS_JQ in lib/focus.sh" {
@@ -1109,23 +973,12 @@ setup() {
   [ "$(cr status --json | jq -r --arg id "$t_loc" '.[] | select(.id == $id) | .landed')" = true ]
 }
 
-@test "P2 review 4: accept and close stop and close running cold reviews in permit-wait or non-breaking decision" {
-  # 1. accept stops & closes both a running review waiting on a permit card AND one in a technical decision
-  local p1 r_perm r_dec wt_perm wt_dec pid_perm pid_dec
+@test "P2 review 4: accept and close stop and close running cold reviews in a non-breaking decision" {
+  # 1. accept stops & closes a running review in a technical decision
+  local p1 r_dec wt_dec pid_dec
   p1="$(TITLE="Parent accept review decisions" new_task --backend command --command true)"
   set_meta "$p1" '.dispatched = "2026-01-01T00:00:00Z"'
   cr event "$p1" done "shipped" >/dev/null
-
-  r_perm="$(TITLE="Review waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
-  cr dispatch "$r_perm" >/dev/null
-  wt_perm="$(meta_of "$r_perm" worktree)"
-  pid_perm="$(meta_of "$r_perm" pid)"
-  set_meta "$r_perm" ".review_of = \"$p1\""
-  printf '%s permit: asks p-1234: Bash "git status" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r_perm")"
-  mkdir -p "$CHARTROOM_HOME/permits/$r_perm"
-  printf '{"id":"p-1234","task":"%s","state":"open"}\n' "$r_perm" >"$CHARTROOM_HOME/permits/$r_perm/p-1234.json"
-  kill -0 "$pid_perm"
-  [ "$(cr status --json | jq -r --arg id "$r_perm" '.[] | select(.id == $id) | .state')" = decision ]
 
   r_dec="$(TITLE="Review with technical decision" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
   cr dispatch "$r_dec" >/dev/null
@@ -1138,39 +991,32 @@ setup() {
   run cr accept "$p1"
   [ "$status" -eq 0 ]
   [[ "$output" == *"accepted $p1"* ]]
-  [[ "$output" == *"closed cold review $r_perm"* ]]
   [[ "$output" == *"closed cold review $r_dec"* ]]
-  [ -n "$(meta_of "$r_perm" closed)" ]
   [ -n "$(meta_of "$r_dec" closed)" ]
-  [ ! -d "$wt_perm" ]
   [ ! -d "$wt_dec" ]
-  [ ! -d "$CHARTROOM_HOME/permits/$r_perm" ]
-  [ -f "$CHARTROOM_HOME/tasks/$r_perm/permits/p-1234.json" ]
-  run kill -0 "$pid_perm"
-  [ "$status" -ne 0 ]
   run kill -0 "$pid_dec"
   [ "$status" -ne 0 ]
 
-  # 2. close stops & closes a running review on a permit wait, while a breaking state on the parent still blocks cascade
-  local p2 r2_perm wt2_perm pid2_perm p3 r3 wt3
-  p2="$(TITLE="Parent close review permit" new_task --backend command --command true)"
+  # 2. close stops & closes a running review in a technical decision, while a breaking state on the parent still blocks cascade
+  local p2 r2_dec wt2_dec pid2_dec p3 r3 wt3
+  p2="$(TITLE="Parent close review decision" new_task --backend command --command true)"
   set_meta "$p2" '.dispatched = "2026-01-01T00:00:00Z"'
   cr event "$p2" done "shipped" >/dev/null
-  r2_perm="$(TITLE="Review 2 waiting on permit" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
-  cr dispatch "$r2_perm" >/dev/null
-  wt2_perm="$(meta_of "$r2_perm" worktree)"
-  pid2_perm="$(meta_of "$r2_perm" pid)"
-  set_meta "$r2_perm" ".review_of = \"$p2\""
-  printf '%s permit: asks p-5678: Bash "rg foo" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r2_perm")"
-  kill -0 "$pid2_perm"
-  [ "$(cr status --json | jq -r --arg id "$r2_perm" '.[] | select(.id == $id) | .state')" = decision ]
+  r2_dec="$(TITLE="Review 2 with technical decision" new_task --kind scout --backend command --command "STUB_SLEEP=60 $STUB {id}")"
+  cr dispatch "$r2_dec" >/dev/null
+  wt2_dec="$(meta_of "$r2_dec" worktree)"
+  pid2_dec="$(meta_of "$r2_dec" pid)"
+  set_meta "$r2_dec" ".review_of = \"$p2\""
+  cr event "$r2_dec" decision "Rename the flag or keep it?" >/dev/null
+  kill -0 "$pid2_dec"
+  [ "$(cr status --json | jq -r --arg id "$r2_dec" '.[] | select(.id == $id) | .state')" = decision ]
 
   run cr close "$p2"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"closed cold review $r2_perm"* ]]
-  [ -n "$(meta_of "$r2_perm" closed)" ]
-  [ ! -d "$wt2_perm" ]
-  run kill -0 "$pid2_perm"
+  [[ "$output" == *"closed cold review $r2_dec"* ]]
+  [ -n "$(meta_of "$r2_dec" closed)" ]
+  [ ! -d "$wt2_dec" ]
+  run kill -0 "$pid2_dec"
   [ "$status" -ne 0 ]
 
   p3="$(TITLE="Parent breaking blocks cascade" new_task --backend command --command true)"
@@ -1188,356 +1034,20 @@ setup() {
   [ -d "$wt3" ]
 }
 
-@test "chartroom todo and board list a permission card once the hold has passed" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  # An undispatched task stays drafting (A1, below the desk) even after a decision event.
-  # The hold is pinned so an ambient CHARTROOM_APP_PUSH_HOLD cannot move the fresh card onto the desk.
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local past fresh now past_sid fresh_sid board todo
-  past="$(TITLE="Check the tree" new_task --backend command --command true)"
-  fresh="$(TITLE="Leave the note" new_task --backend command --command true)"
-  set_meta "$past" '.dispatched = "2026-01-02T10:00:00Z"'
-  set_meta "$fresh" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$past" decision "which file?" >/dev/null
-  cr event "$fresh" decision "which note?" >/dev/null
-  now="$(date +%s)"
-  mkdir -p "$CHARTROOM_HOME/permits/$past" "$CHARTROOM_HOME/permits/$fresh"
-  jq -n --arg id p-a11a --arg task "$past" --argjson created "$((now - 200))" --argjson now "$now" --arg cmd "git status" \
-    --arg desc 'Bash "git status"' --arg why "see the tree" --arg pattern "git status:*" \
-    '{id: $id, task: $task, created: ($created | todate), created_epoch: $created, expires_epoch: ($now + 900),
-      event: "PreToolUse", blocking: true, tool: "Bash", input: {command: $cmd},
-      sig: ("sig-" + $id), desc: $desc, cwd: "/work/shop", why: $why,
-      rule: "commander:elsewhere", reason: "outside", pattern: $pattern,
-      reason_denied: null, session_id: null, transcript: null, transcript_off: 0}' \
-    >"$CHARTROOM_HOME/permits/$past/p-a11a.json"
-  jq -n --arg id p-b22b --arg task "$fresh" --argjson created "$now" --argjson now "$now" --arg cmd "pwd" \
-    --arg desc 'Bash "pwd"' --arg why "where" --arg pattern "pwd:*" \
-    '{id: $id, task: $task, created: ($created | todate), created_epoch: $created, expires_epoch: ($now + 900),
-      event: "PreToolUse", blocking: true, tool: "Bash", input: {command: $cmd},
-      sig: ("sig-" + $id), desc: $desc, cwd: "/work/shop", why: $why,
-      rule: "commander:elsewhere", reason: "outside", pattern: $pattern,
-      reason_denied: null, session_id: null, transcript: null, transcript_off: 0}' \
-    >"$CHARTROOM_HOME/permits/$fresh/p-b22b.json"
-  past_sid="$(cr status --json | jq -r --arg id "$past" '.[] | select(.id == $id) | .short_id')"
-  fresh_sid="$(cr status --json | jq -r --arg id "$fresh" '.[] | select(.id == $id) | .short_id')"
-  board="$(cr board --json)"
-  todo="$(cr todo --json)"
-  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "permit") | .id] | sort' <<<"$board")" = '["p-a11a"]' ]
-  [ "$(jq --arg id "$past" '[.lanes.needs_you[] | select(.id == $id)] | length' <<<"$board")" -eq 0 ]
-  [ "$(jq --arg id "$fresh" '[.lanes.needs_you[] | select(.id == $id and .state == "decision")] | length' <<<"$board")" -eq 1 ]
-  run cr show "$past_sid"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"lane: none"* ]]
-  [[ "$output" == *"card: p-a11a"* ]]
-  [ "$(jq -c '[.items[] | select(.type == "permit") | [.ref, .kind, .tickable, .owner]]' <<<"$todo")" = "$(jq -nc --arg s "$past_sid" '[["p-a11a","permission",false,$s]]')" ]
-  [ "$(jq --arg s "$past_sid" '[.items[] | select(.ref == $s and .type == "task")] | length' <<<"$todo")" -eq 0 ]
-  [ "$(jq --arg s "$fresh_sid" '[.items[] | select(.ref == $s and .type == "task")] | length' <<<"$todo")" -eq 1 ]
-  [ "$(jq '[.items[] | select(.ref == "p-b22b")] | length' <<<"$todo")" -eq 0 ]
-  run cr todo done p-a11a
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
-  [[ "$(jq -r '.items[] | select(.ref == "p-a11a") | .label' <<<"$todo")" == *"which file?"* ]]
-  grep -q p-a11a <<<"$(cr board --no-color)"
-  run cr show p-a11a
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"which file?"* ]]
-  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
-  [[ "$output" == *"lane: needs_you"* ]]
-  run cr resolve p-a11a --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .type <<<"$output")" = permit ]
-  [ "$(jq -r .task <<<"$output")" = "$past" ]
-  [[ "$(jq -r .decision <<<"$output")" == *"which file?"* ]]
-  run cr resolve p-a11a
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"unknown id 'p-a11a'"* ]]
-  [[ "$output" != *"permit answer"* ]]
-  run cr todo drop p-a11a
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"unknown id 'p-a11a'"* ]]
-  [[ "$output" != *"is open"* ]]
-  [[ "$output" != *"not waiting"* ]]
-  run cr close p-a11a
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
-  [ -z "$(meta_of "$past" closed)" ]
-  run cr accept p-a11a
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
-  [ -z "$(meta_of "$past" closed)" ]
-
-  # A later progress event means the decision is no longer the task's last event.
-  cr event "$past" progress "going with the first file" >/dev/null
-  todo="$(cr todo --json)"
-  [[ "$(jq -r '.items[] | select(.ref == "p-a11a") | .label' <<<"$todo")" != *"which file?"* ]]
-  run cr show p-a11a
-  [ "$status" -eq 0 ]
-  [[ "$output" != *"which file?"* ]]
-  [[ "$output" == *"chartroom permit answer p-a11a once|always|deny"* ]]
-  run cr resolve p-a11a --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .decision <<<"$output")" = null ]
-}
-
-# One card file the desk can list. An empty answer file is written by the caller when wanted.
-write_open_permit() { # <task> <p-id> <epoch-now>
-  local task="$1" pid="$2" now="$3" created=$((now - 200))
-  mkdir -p "$CHARTROOM_HOME/permits/$task"
-  jq -n --arg id "$pid" --arg task "$task" --argjson created "$created" --argjson now "$now" --arg cmd "git status" \
-    --arg desc 'Bash "git status"' --arg why "see the tree" --arg pattern "git status:*" \
-    '{id: $id, task: $task, created: ($created | todate), created_epoch: $created, expires_epoch: ($now + 900),
-      event: "PreToolUse", blocking: true, tool: "Bash", input: {command: $cmd},
-      sig: ("sig-" + $id), desc: $desc, cwd: "/work/shop", why: $why,
-      rule: "commander:elsewhere", reason: "outside", pattern: $pattern,
-      reason_denied: null, session_id: null, transcript: null, transcript_off: 0}' \
-    >"$CHARTROOM_HOME/permits/$task/$pid.json"
-}
-
-@test "one empty or unreadable permission answer does not hide the other card" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local a b now listed
-  a="$(TITLE="Read the tree" new_task --backend command --command true)"
-  b="$(TITLE="Read the log" new_task --backend command --command true)"
-  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
-  set_meta "$b" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$a" decision "which tree?" >/dev/null
-  cr event "$b" decision "which log?" >/dev/null
-  now="$(date +%s)"
-  write_open_permit "$a" p-c33c "$now"
-  write_open_permit "$b" p-d44d "$now"
-  : >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-
-  run cr permit ls --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-d44d"]' ]
-  run cr permit ls --all --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-d44d"]' ]
-  [ "$(jq -r '.[] | select(.id == "p-c33c") | .state' <<<"$output")" = open ]
-  run cr show p-d44d
-  [ "$status" -eq 0 ]
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
-
-  printf '{' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  run cr permit ls --all --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '[.[].id]' <<<"$output")" = '["p-d44d"]' ]
-  run cr show p-d44d
-  [ "$status" -eq 0 ]
-  # Unset alone still sees this worker's claude on the parent chain. The detached
-  # command unsets the task env and has no worker parent, as the commander's terminal does.
-  run run_outside_worker permit escalate p-d44d
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"escalated p-d44d"* ]]
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
-}
-
-@test "one unreadable permission file skips only that file, and an empty desk is not cached" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local a b now listed root mark
-  a="$(TITLE="Read the tree" new_task --backend command --command true)"
-  b="$(TITLE="Read the log" new_task --backend command --command true)"
-  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
-  set_meta "$b" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$a" decision "which tree?" >/dev/null
-  cr event "$b" decision "which log?" >/dev/null
-  now="$(date +%s)"
-  write_open_permit "$a" p-c33c "$now"
-  write_open_permit "$b" p-d44d "$now"
-  root="$CHARTROOM_HOME/permits"
-  mark="$CHARTROOM_RUNTIME_DIR/cr-permit-desk-${root//\//_}"
-  mkdir -p "$CHARTROOM_RUNTIME_DIR"
-  touch -t 209901010000 "$mark"
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
-  rm -f "$mark"
-  cr board --json >/dev/null
-  [ ! -e "$mark" ]
-
-  chmod 000 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
-  if cat "$CHARTROOM_HOME/permits/$a/p-c33c.json" >/dev/null 2>&1; then
-    chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
-    skip "this user can still read a mode 000 file"
-  fi
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
-  chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.json"
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
-
-  printf '{"answer":"once","by":"commander","at":"2026-01-02T10:00:00Z"}\n' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  chmod 000 "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-d44d"]' ]
-  chmod 644 "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref]' <<<"$listed")" = '["p-d44d"]' ]
-  [ ! -e "$mark" ]
-}
-
-@test "a NUL in an answer read ahead of other cards does not drop them" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local t now root first again ans listed board
-  t="$(TITLE="Read the tree" new_task --backend command --command true)"
-  set_meta "$t" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$t" decision "which tree?" >/dev/null
-  now="$(date +%s)"
-  write_open_permit "$t" p-0001 "$now"
-  write_open_permit "$t" p-0002 "$now"
-  write_open_permit "$t" p-0003 "$now"
-  root="$CHARTROOM_HOME/permits"
-  : >"$root/$t/p-0001.answer.json"
-  : >"$root/$t/p-0002.answer.json"
-  : >"$root/$t/p-0003.answer.json"
-  # The desk walks cards in find order. The NUL goes in the first answer, so it
-  # is read ahead of the other cards. Writing an existing file does not add a
-  # directory entry, and the next find must still name that same card first.
-  first="$(find "$root" -mindepth 2 -maxdepth 2 -name 'p-*.json' \
-    ! -name 'p-*.answer.json' ! -name 'p-*.late.json' ! -name 'p-*.escalated.json' -print | head -n 1)"
-  [ -n "$first" ]
-  ans="${first%.json}.answer.json"
-  printf '\0' >"$ans"
-  again="$(find "$root" -mindepth 2 -maxdepth 2 -name 'p-*.json' \
-    ! -name 'p-*.answer.json' ! -name 'p-*.late.json' ! -name 'p-*.escalated.json' -print | head -n 1)"
-  [ "$again" = "$first" ]
-  [ "$(wc -c <"$ans" | tr -d ' ')" -eq 1 ]
-  [ "$(tr -d '\000' <"$ans" | wc -c | tr -d ' ')" -eq 0 ]
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-0001","p-0002","p-0003"]' ]
-  board="$(cr board --json)"
-  [ "$(jq -c '[.lanes.needs_you[] | select(.type == "permit") | .id] | sort' <<<"$board")" = '["p-0001","p-0002","p-0003"]' ]
-}
-
-# A command run outside this process's ancestors, with the task env unset.
-run_outside_worker() {
-  local o="$BATS_TEST_TMPDIR/outw.$RANDOM" i
-  (
-    unset CHARTROOM_TASK CLAUDECODE CLAUDE_PID CLAUDE_CODE_SESSION_ID
-    ( "$CHARTROOM" "$@" >"$o.out" 2>&1; echo $? >"$o.rc" ) 3>&- &
-  )
-  for i in $(seq 1 100); do [[ -f "$o.rc" ]] && break; sleep 0.1; done
-  cat "$o.out" 2>/dev/null || true
-  return "$(cat "$o.rc" 2>/dev/null || echo 1)"
-}
-
-@test "permission cards are read when perl and python3 are not on PATH" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  local a b e now nopy t p listed stamp
-  a="$(TITLE="Read the tree" new_task --backend command --command true)"
-  b="$(TITLE="Read the log" new_task --backend command --command true)"
-  e="$(TITLE="Read the note" new_task --backend command --command true)"
-  now="$(date +%s)"
-  write_open_permit "$a" p-c33c "$now"
-  write_open_permit "$b" p-d44d "$now"
-  write_open_permit "$e" p-e55e "$now"
-  printf '   \n' >"$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  printf '{' >"$CHARTROOM_HOME/permits/$b/p-d44d.answer.json"
-  # Two hours old, so the hour skip sees it. Space alone is no answer, so the card stays listed.
-  stamp="$(date -r "$((now - 7200))" +%Y%m%d%H%M.%S 2>/dev/null)" || stamp="$(date -d "@$((now - 7200))" +%Y%m%d%H%M.%S)"
-  touch -t "$stamp" "$CHARTROOM_HOME/permits/$a/p-c33c.answer.json"
-  nopy="$BATS_TEST_TMPDIR/nopy"
-  mkdir -p "$nopy"
-  for t in dirname basename readlink mktemp date cat stat tr wc sed awk uname mkdir rm mv cp ls grep ps sort tail head find touch; do
-    p="$(command -v "$t" 2>/dev/null || true)"
-    [[ -n "$p" ]] && ln -sf "$p" "$nopy/$t"
-  done
-  # /bin is perl and python3 where /bin and /usr/bin are the same directory. The read uses this PATH only.
-  export PATH="$BIN:$nopy"
-  run command -v python3
-  [ "$status" -ne 0 ]
-  run command -v perl
-  [ "$status" -ne 0 ]
-  run command -v find
-  [ "$status" -eq 0 ]
-  run command -v touch
-  [ "$status" -eq 0 ]
-  run cr permit ls --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]
-  run cr permit ls --all --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '[.[].id] | sort' <<<"$output")" = '["p-c33c","p-e55e"]' ]
-  [ "$(jq -r '[.[] | select(.id == "p-c33c" or .id == "p-e55e") | .state] | unique[]' <<<"$output")" = open ]
-  listed="$(cr todo --json)"
-  [ "$(jq -c '[.items[] | select(.type == "permit") | .ref] | sort' <<<"$listed")" = '["p-c33c","p-e55e"]' ]
-}
-
-@test "an unknown permission id is no such task" {
+@test "a p- id is an unknown id like any other" {
   run cr close p-deadbeef
   [ "$status" -ne 0 ]
   [[ "$output" == *"no such task"* ]]
-  [[ "$output" != *"permit answer"* ]]
   run cr accept p-deadbeef
   [ "$status" -ne 0 ]
-  [[ "$output" == *"no such task"* ]]
-  [[ "$output" != *"permit answer"* ]]
+  [[ "$output" == *"unknown id 'p-deadbeef'"* ]]
   run cr todo done p-deadbeef
   [ "$status" -ne 0 ]
-  [[ "$output" == *"no such task"* ]]
-  [[ "$output" != *"permit answer"* ]]
+  [[ "$output" == *"unknown id 'p-deadbeef'"* ]]
   run cr resolve p-deadbeef
   [ "$status" -ne 0 ]
   [[ "$output" == *"unknown id 'p-deadbeef'"* ]]
-  [[ "$output" != *"permit answer"* ]]
   [[ "$output" != *"no such task"* ]]
-}
-
-@test "an answered permission card carries its own state" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local a now at
-  a="$(TITLE="Pick one" new_task --backend command --command true)"
-  set_meta "$a" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$a" decision "pick one?" >/dev/null
-  now="$(date +%s)"
-  write_open_permit "$a" p-0007abcd "$now"
-  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  jq -n --arg at "$at" '{answer:"once", by:"commander", at:$at}' >"$CHARTROOM_HOME/permits/$a/p-0007abcd.answer.json"
-  run cr resolve p-0007abcd --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .state <<<"$output")" = answered ]
-  [ "$(jq -r .decision <<<"$output")" = null ]
-  run cr show p-0007abcd
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"state: answered"* ]]
-  [[ "$output" != *"permit answer"* ]]
-  [[ "$output" != *"pick one?"* ]]
-  run cr show p-0007abcd --json
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .text <<<"$output")" = "already answered" ]
-  [ "$(jq -r .state <<<"$output")" = answered ]
-  [ "$(jq -r .decision <<<"$output")" = null ]
-  [ "$(jq -r '.answer_cmd // empty' <<<"$output")" = "" ]
-}
-
-@test "a non-blocking card does not repeat the decision, and a lapsed card is marked missed" {
-  cr help 2>/dev/null | grep -q 'chartroom permit' || skip "needs the permission broker (chartroom permit)"
-  export CHARTROOM_APP_PUSH_HOLD=120
-  local t now sid todo exp
-  t="$(TITLE="Retry the call" new_task --backend command --command true)"
-  set_meta "$t" '.dispatched = "2026-01-02T10:00:00Z"'
-  cr event "$t" decision "retry it?" >/dev/null
-  now="$(date +%s)"
-  write_open_permit "$t" p-c33c "$now"
-  write_open_permit "$t" p-d44d "$now"
-  jq '.blocking = false' "$CHARTROOM_HOME/permits/$t/p-c33c.json" >"$BATS_TEST_TMPDIR/p-c33c.json"
-  mv "$BATS_TEST_TMPDIR/p-c33c.json" "$CHARTROOM_HOME/permits/$t/p-c33c.json"
-  exp=$((now - 30))
-  jq --argjson exp "$exp" '.expires_epoch = $exp' "$CHARTROOM_HOME/permits/$t/p-d44d.json" >"$BATS_TEST_TMPDIR/p-d44d.json"
-  mv "$BATS_TEST_TMPDIR/p-d44d.json" "$CHARTROOM_HOME/permits/$t/p-d44d.json"
-  sid="$(cr status --json | jq -r --arg id "$t" '.[] | select(.id == $id) | .short_id')"
-  todo="$(cr todo --json)"
-  [ "$(jq -r --arg id p-c33c '.items[] | select(.ref == $id) | .label | startswith("allow:")' <<<"$todo")" = true ]
-  [[ "$(jq -r --arg id p-c33c '.items[] | select(.ref == $id) | .label' <<<"$todo")" != *"retry it?"* ]]
-  [[ "$(jq -r --arg s "$sid" '.items[] | select(.ref == $s and .type == "task") | .label' <<<"$todo")" == *"retry it?"* ]]
-  [[ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label' <<<"$todo")" == *"(missed)"* ]]
-  [[ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label' <<<"$todo")" != *"retry it?"* ]]
-  [ "$(jq -r --arg id p-d44d '.items[] | select(.ref == $id) | .label | startswith("allow:")' <<<"$todo")" = true ]
 }
 
 @test "a posted card and proposed stories resolve to the command that opens them" {

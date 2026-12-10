@@ -395,7 +395,7 @@ closed_record() { # <id> [extra-json]
 }
 
 @test "sweep migration closes orphan cold reviews whose parent is closed, lists them, and skips any with an open ask" {
-  local parent r_done r_ask r_dec r_perm wt_done wt_ask wt_dec wt_perm r_ask_sid iid
+  local parent r_done r_ask r_dec wt_done wt_ask wt_dec r_ask_sid iid
   parent="$(TITLE="Closed parent" new_task --backend command --command true)"
   set_meta "$parent" '.dispatched = "2026-01-01T00:00:00Z"'
   cr event "$parent" done "shipped" >/dev/null
@@ -419,19 +419,14 @@ closed_record() { # <id> [extra-json]
   set_meta "$r_dec" ".dispatched = \"2026-01-01T00:03:00Z\" | .review_of = \"$parent\""
   cr event "$r_dec" decision "Need your call on remaining findings" >/dev/null
 
-  r_perm="$(TITLE="Orphan review waiting on permit" new_task --kind scout --backend command --command true)"
-  wt_perm="$(cr worktree "$r_perm" 2>/dev/null)"
-  set_meta "$r_perm" ".dispatched = \"2026-01-01T00:04:00Z\" | .review_of = \"$parent\""
-  printf '%s permit: asks p-9999: Bash "git status" (commander:unlisted, no rule covers it); waits 15m, then denies.\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$(log_of "$r_perm")"
 
-  # Dry run: lists what would close (including non-breaking decision and permit wait) and what is skipped, changes nothing
+  # Dry run: lists what would close (including a non-breaking decision) and what is skipped, changes nothing
   run cr sweep
   [ "$status" -eq 0 ]
-  [[ "$output" == *"3 orphan review(s) to close"* ]]
+  [[ "$output" == *"2 orphan review(s) to close"* ]]
   [[ "$output" == *"Orphan cold reviews (parent already closed):"* ]]
   [[ "$output" == *"close  $r_done"* ]]
   [[ "$output" == *"close  $r_dec"* ]]
-  [[ "$output" == *"close  $r_perm"* ]]
   [[ "$output" == *"skipped  $r_ask"*"open inbox ask ($iid)"* ]]
   [ -z "$(meta_of "$r_done" closed)" ]
   [ -d "$wt_done" ]
@@ -440,20 +435,17 @@ closed_record() { # <id> [extra-json]
   [ "$status" -eq 0 ]
   [ "$(jq -r --arg id "$r_done" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "apply" ]
   [ "$(jq -r --arg id "$r_dec" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "apply" ]
-  [ "$(jq -r --arg id "$r_perm" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "apply" ]
   [ "$(jq -r --arg id "$r_ask" '.orphan_reviews[] | select(.task == $id) | .action' <<<"$output")" = "skip" ]
 
-  # Apply: closes r_done, r_dec and r_perm (with their worktrees), skips r_ask, prints what it did
+  # Apply: closes r_done and r_dec (with their worktrees), skips r_ask, prints what it did
   run cr sweep --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"3 orphan review(s) closed"* ]]
+  [[ "$output" == *"2 orphan review(s) closed"* ]]
   [[ "$output" == *"closed  $r_done"* ]]
   [[ "$output" == *"closed  $r_dec"* ]]
-  [[ "$output" == *"closed  $r_perm"* ]]
   [[ "$output" == *"skipped  $r_ask"* ]]
   [ -n "$(meta_of "$r_done" closed)" ]; [ ! -d "$wt_done" ]
   [ -n "$(meta_of "$r_dec" closed)" ]; [ ! -d "$wt_dec" ]
-  [ -n "$(meta_of "$r_perm" closed)" ]; [ ! -d "$wt_perm" ]
   [ -z "$(meta_of "$r_ask" closed)" ]; [ -d "$wt_ask" ]
   events "$r_done" | grep -q "sweep: parent $parent is already closed"
 
@@ -462,7 +454,6 @@ closed_record() { # <id> [extra-json]
   [ "$status" -eq 0 ]
   [[ "$output" != *"$r_done"* ]]
   [[ "$output" != *"$r_dec"* ]]
-  [[ "$output" != *"$r_perm"* ]]
   [[ "$output" == *"skipped  $r_ask"* ]]
 }
 

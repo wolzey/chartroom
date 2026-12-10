@@ -109,8 +109,7 @@ EOF
   [[ "$output" == *"t-decision waits on your decision: it clears when the XO relays your answer (/continue t-decision)"* ]]
   run cr todo done p-a11a
   [ "$status" -ne 0 ]
-  [[ "$output" == *"no such task"* ]]
-  [[ "$output" != *"permit answer"* ]]
+  [[ "$output" == *"unknown id 'p-a11a'"* ]]
   [ "$(cr todo --json | jq -c '[.items[].ref]')" = '["t-decision"]' ]
 }
 

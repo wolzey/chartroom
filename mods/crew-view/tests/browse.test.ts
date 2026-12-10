@@ -105,21 +105,6 @@ test('/crew <id> opens that item; an id chartroom does not know says why', async
   expect(await ui.find({ type: 'Text', text: "zzzz · chartroom show failed: unknown id 'zzzz'" })).toBeDefined()
 })
 
-test('a permission card shows the decision and how to answer it', () => {
-  const parsed = parseDetail(showJson({
-    type: 'permit', id: 'p-a11a', short_id: 'p-a11a', title: 'Check the tree', project: 'shop',
-    state: 'permission', reason: 'permission', lane: 'needs_you', text: 'which file?', intent: 'which file?',
-    events: [{ at: '2026-01-02T10:00:00Z', kind: 'decision', text: 'which file?' }],
-    prs: [], artifacts: [], report: null, attach: null, worktree: null,
-  }))
-  if ('error' in parsed) throw new Error(parsed.error)
-  const lines = detailLines(parsed.detail, 80, NOW).map(l => l.text)
-  expect(lines).toContain('DECISION')
-  expect(lines.some(l => l.includes('which file?'))).toBe(true)
-  expect(lines).toContain('ANSWER')
-  expect(lines.some(l => l.includes('chartroom permit answer p-a11a once|always|deny'))).toBe(true)
-})
-
 test('an inbox item: its question in full, no worker, continue and copy id only', () => {
   const parsed = parseDetail(showJson({
     type: 'inbox', id: 'inbox-0', short_id: 'i-7f3a', project: null, title: 'Waiting on legal', text: 'Waiting on legal', date: '2026-10-12',
