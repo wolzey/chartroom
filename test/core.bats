@@ -797,3 +797,38 @@ shorts() { cr status --all --json | jq -r 'map("\(.id)=\(.short_id)") | join(" "
   # and one task asked by id reads the same
   [ "$(cr status --json | jq -c --arg id "$c" '.[] | select(.id == $id) | .mentions')" = '["pre","pre-fix"]' ]
 }
+
+@test "new does not wait on the fetch of its base: it runs behind, and dispatch cuts the work from what it brought" {
+  # a remote with a default branch, a commit ahead of what this checkout last fetched
+  git clone -q --bare "$PROJECT" "$BATS_TEST_TMPDIR/origin.git"
+  git -C "$PROJECT" remote add origin "$BATS_TEST_TMPDIR/origin.git"
+  git -C "$PROJECT" fetch -q origin
+  git -C "$PROJECT" remote set-head origin -a >/dev/null
+  old="$(git -C "$PROJECT" rev-parse origin/HEAD)"
+  git clone -q "$BATS_TEST_TMPDIR/origin.git" "$BATS_TEST_TMPDIR/other"
+  git -C "$BATS_TEST_TMPDIR/other" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 'feat: landed elsewhere'
+  git -C "$BATS_TEST_TMPDIR/other" push -q origin HEAD
+  new="$(git -C "$BATS_TEST_TMPDIR/other" rev-parse HEAD)"
+  [ "$new" != "$old" ]
+  # fetched a moment ago: new enough, no fetch at all
+  touch "$PROJECT/.git/FETCH_HEAD"
+  fresh="$(new_task --kind scout)"
+  [ -z "$(meta_of "$fresh" base_refresh)" ]; [ "$(meta_of "$fresh" base_sha)" = "$old" ]
+  [ "$(git -C "$PROJECT" rev-parse origin/HEAD)" = "$old" ]
+  # not fetched lately: `new` returns with the base as it is here, and the fetch runs behind
+  export CHARTROOM_FETCH_FRESH_SECONDS=0
+  id="$(new_task --backend command --command "$STUB {id}")"
+  [ "$(meta_of "$id" base_refresh)" = 1 ]; [ "$(meta_of "$id" base_sha)" = "$old" ]
+  cr dispatch "$id" >/dev/null
+  [ -z "$(meta_of "$id" base_refresh)" ]; [ "$(meta_of "$id" base_sha)" = "$new" ]
+  events "$id" | grep -q "note: base origin/.* is now ${new:0:12} (fetched after the task was made)"
+  [ "$(git -C "$(meta_of "$id" worktree)" merge-base HEAD "$new")" = "$new" ]
+  # a fetch that fails leaves the base as it was, and says so; an explicit --base never fetches
+  git -C "$PROJECT" remote set-url origin "$BATS_TEST_TMPDIR/gone.git"
+  bad="$(new_task --backend command --command "$STUB {id}")"
+  cr dispatch "$bad" >/dev/null
+  [ "$(meta_of "$bad" base_sha)" = "$new" ]
+  events "$bad" | grep -q 'note: fetch of origin/.* failed; using the local ref'
+  pinned="$(new_task --base "$old")"
+  [ -z "$(meta_of "$pinned" base_refresh)" ]; [ "$(meta_of "$pinned" base_sha)" = "$old" ]
+}

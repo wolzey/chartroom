@@ -390,6 +390,50 @@ cmd_project() {
 
 # ---------------------------------------------------------------- new / worktree
 
+git_common_dir() { # <project> -> its repository's own directory, absolute (a worktree's is its main checkout's)
+  local g; g="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [[ "$g" == /* ]] || g="$1/$g"
+  printf '%s' "$g"
+}
+# The fetch `new` does not wait for. Tasks made together share one: a second fetch of the same repo
+# while the first runs only waits on its lock, or fails on it.
+base_fetch_start() { # <id> <project> <base>
+  local d g pid; d="$(tdir "$1")"; g="$(git_common_dir "$2")" || return 0
+  pid="$(cat "$g/chartroom-fetch.pid" 2>/dev/null || true)"
+  if ! pid_alive "$pid"; then
+    spawn_detached "$g/chartroom-fetch.pid" git -C "$2" fetch --quiet origin "${3#origin/}" </dev/null >"$d/fetch.log" 2>&1 3>&- || return 0
+    pid="$(cat "$g/chartroom-fetch.pid" 2>/dev/null || true)"
+  fi
+  [[ -z "$pid" ]] || printf '%s\n' "$pid" >"$d/.fetch.pid"
+}
+# Was this repo fetched in the last CHARTROOM_FETCH_FRESH_SECONDS (300; 0: never new enough)?
+base_fetched_lately() { # <project>
+  local keep f now at
+  keep="$(cfg FETCH_FRESH_SECONDS '' 300)"; [[ "$keep" =~ ^[0-9]+$ ]] && (( keep > 0 )) || return 1
+  f="$(git_common_dir "$1")/FETCH_HEAD"; [[ -f "$f" ]] || return 1
+  now="$(date +%s)"; at="$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)" || return 1
+  [[ "$at" =~ ^[0-9]+$ ]] && (( now - at < keep ))
+}
+# A base whose fetch `new` did not wait for is read again before the task's work is cut from it:
+# the fetch is given up to CHARTROOM_FETCH_WAIT_SECONDS (20) to finish if it still runs. A fetch that
+# failed or ran out of time leaves the base as `new` recorded it, and says so.
+base_settle() { # <id>
+  local id="$1" d project base old sha pid wait i=0
+  [[ "$(meta "$id" base_refresh)" == 1 ]] || return 0
+  d="$(tdir "$id")"; project="$(meta "$id" project)"; base="$(meta "$id" base)"; old="$(meta "$id" base_sha)"
+  pid="$(cat "$d/.fetch.pid" 2>/dev/null || true)"
+  wait="$(cfg FETCH_WAIT_SECONDS '' 20)"; [[ "$wait" =~ ^[0-9]+$ ]] || wait=20
+  while pid_alive "$pid" && (( i < wait * 5 )); do sleep 0.2; i=$((i + 1)); done
+  if pid_alive "$pid"; then log_event "$id" note "the fetch of $base has not finished after ${wait}s; using it as it was when the task was made"
+  elif [[ -s "$d/fetch.log" ]]; then log_event "$id" note "fetch of $base failed; using the local ref"; fi
+  rm -f "$d/.fetch.pid"
+  meta_set "$id" base_refresh ""
+  sha="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+  [[ -n "$sha" && "$sha" != "$old" ]] || return 0
+  meta_set "$id" base_sha "$sha"
+  log_event "$id" note "base $base is now ${sha:0:12} (fetched after the task was made)"
+}
+
 cmd_new() {
   migrating_guard new
   local project="" title="" kind="ship" backend="" base="" id="" plan_gate=0 command="" permission="" model="" node="" needs="" review=0 report=0
@@ -433,10 +477,15 @@ cmd_new() {
   mkdir -p "$CR_HOME/tasks"
   ensure_cursor
 
+  # The default base is the remote's default branch, as fetched. `new` does not wait on that fetch
+  # (it took 9 to 20 seconds of every task's start): one made in the last
+  # CHARTROOM_FETCH_FRESH_SECONDS is new enough, and otherwise the fetch runs behind while the XO
+  # writes the brief, and dispatch reads the base again once it is in (base_settle).
+  local base_fetch=""
   if [[ -z "$base" ]]; then
     base="$(git -C "$project" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-    if [[ -n "$base" ]]; then git -C "$project" fetch --quiet origin "${base#origin/}" 2>/dev/null || warn "fetch of $base failed; using local ref"
-    else base="$(git -C "$project" branch --show-current)"; fi
+    if [[ -z "$base" ]]; then base="$(git -C "$project" branch --show-current)"
+    elif ! base_fetched_lately "$project"; then base_fetch=1; fi
   fi
   local base_sha
   base_sha="$(git -C "$project" rev-parse --verify --quiet "$base^{commit}")" || die "base ref '$base' not found in $project"
@@ -462,6 +511,10 @@ cmd_new() {
   log_event "$id" note "created ($kind via ${backend:-auto})"
   [[ -z "$needs" ]] || meta_set "$id" needs "$needs"
   [[ $report -eq 0 ]] || meta_set "$id" report 1
+  if [[ -n "$base_fetch" ]]; then
+    meta_set "$id" base_refresh 1
+    base_fetch_start "$id" "$project" "$base"
+  fi
   write_brief "$id"
   # pinned at birth: it runs on that device (lib/backends/node.sh); a pin that cannot be is said
   # and the task stays here, unpinned
@@ -766,6 +819,7 @@ cmd_worktree() {
     migrate_materialize "$id" | tail -1; return
   fi
   local project base_sha kind branch
+  base_settle "$id"
   project="$(meta "$id" project)"; base_sha="$(meta "$id" base_sha)"; kind="$(meta "$id" kind)"; branch="$(meta "$id" branch)"
   wt="$(worktree_path "$id")"
   [[ ! -e "$wt" ]] || die "worktree path $wt already exists and is not recorded for $id"
@@ -801,6 +855,7 @@ cmd_dispatch() {
     esac
   done
   [[ -n "$id" ]] || die "usage: chartroom dispatch <id> [--dry-run] [--over-limit]"; need_task "$id"
+  [[ $dry -eq 1 ]] || base_settle "$id"
   local kind wt="" runner agent refused='[]'
   kind="$(meta "$id" kind)"
   is_joined "$id" && die "task $id joined from a running session; it is never dispatched (steer it instead)"
