@@ -320,7 +320,7 @@ cmd_nodes() {
 # ---------------------------------------------------------------- node probe / node init
 
 # (this machine's login shell as chartroom's settings name it, the config file included)
-node_probe_local() { CHARTROOM_LOGIN_SHELL="$(login_shell)" CR_PROBE_PROJECT="${1:-}" bash "$CR_ROOT/lib/nodeprobe.sh" </dev/null; }
+node_probe_local() { CHARTROOM_LOGIN_SHELL="$([[ "${CR_PROBE_LIGHT:-}" == 1 ]] || login_shell)" CR_PROBE_PROJECT="${1:-}" bash "$CR_ROOT/lib/nodeprobe.sh" </dev/null; }
 
 # Writes this machine's node file: its limits, so `chartroom nodes` and placement count it in.
 # Defaults: cpu 80% on a machine without a battery (its own probe says) and 50% on one with, memory
@@ -474,9 +474,12 @@ nodes_for() { # <id> <json 0|1>
 }
 
 # This machine's row, every checkout listed (what placement goes by, lib/place.sh).
-node_row_local() {
-  local dir; dir="$(mktemp -d)"; nodes_settings
-  CR_PROBE_CHECKOUTS=1 node_probe_local >"$dir/out" 2>"$dir/err" && echo 0 >"$dir/rc" || echo $? >"$dir/rc"
+# light: this machine's use, budgets and runner only, without the tool and login checks and the list
+# of checkouts (placement, for a task that stays here and needs none of them: about 6 seconds less).
+node_row_local() { # [light]
+  local dir light=0; dir="$(mktemp -d)"; nodes_settings
+  [[ "${1:-}" != light ]] || light=1
+  CR_PROBE_CHECKOUTS=$((1 - light)) CR_PROBE_LIGHT=$light node_probe_local >"$dir/out" 2>"$dir/err" && echo 0 >"$dir/rc" || echo $? >"$dir/rc"
   node_contact "$dir/out" "$dir/err" "$dir/rc"
   local now_s; now_s="$(date +%s)"
   jq -cn --argjson m "$(jq -cn --arg m "$(radar_machine_name)" '{machine: $m, local: true, target: null, via: "this machine"}')" \

@@ -63,6 +63,7 @@
 # Settings it reads: CHARTROOM_NODE_CONFIG (default ${XDG_CONFIG_HOME:-~/.config}/chartroom/node),
 # CR_PROBE_PROJECT (a canonical remote, host/owner/repo, to look for among the checkouts),
 # CR_PROBE_CHECKOUTS=1 (list them all), CR_PROBE_SAMPLE (seconds its own CPU sample takes, 3),
+# CR_PROBE_LIGHT=1 (leave out the tools and logins: the machine, its budgets, hc and usage only),
 # CR_SANDBOX_OS (Darwin or Linux, else uname), CR_SANDBOX_EXEC (default /usr/bin/sandbox-exec),
 # CR_BWRAP / CR_SOCAT (default the ones on PATH), CR_BWRAP_PACKAGED (default /usr/bin/bwrap, the
 # path Ubuntu's AppArmor profile covers), and HC_SOCKET / HC_SESSION / XDG_STATE_HOME as hc reads them.
@@ -428,6 +429,8 @@ probe_main() {
   done <<<"$named"
 
   # ---------------------------------------------------------------- tools and logins
+  # (not with CR_PROBE_LIGHT=1: a row for a task that stays on this machine and needs none of them)
+  if [[ "${CR_PROBE_LIGHT:-}" != 1 ]]; then
   # (on the login shell's PATH when there is one: the tools a worker launched here would run)
   lp="$(login_path_probe)"
   if [[ -n "$lp" ]]; then kv path_source login; else kv path_source inherited; lp="$PATH"; fi
@@ -441,6 +444,7 @@ probe_main() {
   else
     kv context shell
     ( PATH="$lp"; checks 1 )
+  fi
   fi
 
   # ---------------------------------------------------------------- subscription usage (read-only)

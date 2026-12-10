@@ -89,8 +89,11 @@ spread_local_near() { # -> JSON array of local agents whose usage state is "near
   if (( ${#near[@]} == 0 )); then echo '[]'
   else printf '%s\n' "${near[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))'; fi
 }
+# (place_task asks once and keeps the answer in SPREAD_LOCAL_BS: each ask is four sign-in checks)
+SPREAD_LOCAL_BS="" SPREAD_LOCAL_BS_SET=0
 spread_local_backends() {
   local a r
+  if [[ "$SPREAD_LOCAL_BS_SET" == 1 ]]; then [[ -z "$SPREAD_LOCAL_BS" ]] || printf '%s\n' "$SPREAD_LOCAL_BS"; return 0; fi
   for a in codex agy grok claude; do
     agent_login_why "$a" >/dev/null || continue
     if declare -F usage_agent_out >/dev/null 2>&1 && usage_agent_out "$a" >/dev/null; then continue; fi

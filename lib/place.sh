@@ -328,10 +328,19 @@ place_prep_bad() { # <remote> -> {"<device id>": why}
 place_clone_cost() { local c; c="$(cfg CLONE_COST '' 0.1)"; [[ "$c" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "CHARTROOM_CLONE_COST is a number, such as 0.1 (got '$c')"; printf '%s' "$c"; }
 
 # Every node's row, this machine's first: what is measured here now, and each device's last word.
-place_rows() { # <fleet devices json>
-  local n i now; nodes_settings; now="$(date +%s)"; n="$(jq length <<<"$1")"
-  { node_row_local
-    for ((i = 0; i < n; i++)); do nodes_device_row "$(jq -c --argjson i "$i" '.[$i]' <<<"$1")" "$now"; done
+# For a task that stays on this machine (a pin, a local runner, a brief that speaks of this machine),
+# this machine's row is the only one: no other node is weighed, read or named. Its probe is the
+# light one unless the task needs a tool that the probe must check.
+place_rows() { # <fleet devices json> [needs json]
+  local n i now here=0 light=""; nodes_settings; now="$(date +%s)"; n="$(jq length <<<"$1")"
+  if [[ -n "${2:-}" ]] && jq -e '.here != null' <<<"$2" >/dev/null 2>&1; then
+    here=1
+    jq -e '(.tools | length) == 0' <<<"$2" >/dev/null 2>&1 && light=light
+  fi
+  { node_row_local $light
+    if (( here == 0 )); then
+      for ((i = 0; i < n; i++)); do nodes_device_row "$(jq -c --argjson i "$i" '.[$i]' <<<"$1")" "$now"; done
+    fi
   } | jq -s -c .
 }
 
@@ -380,7 +389,7 @@ place_words() { # <choice json>
 # says it runs there. Dies when every node is at its limit or lacks what the task needs.
 place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
   local id="$1" over="$2" dry="$3" x="${4:-[]}" devs needs rows out pick name b nb why
-  PLACED="" PLACE_WORDS=""
+  PLACED="" PLACE_WORDS="" PLACE_STAYS=""
   place_mode >/dev/null # (its refusal, here: place_on reads it in a subshell)
   devs="$(fleet_devices_json)"
   place_on "$devs" || return 0
@@ -406,11 +415,16 @@ place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
   [[ "$b" =~ ^($nb)$ ]] || return 0
   if [[ -n "$(meta "$id" dispatched)" ]]; then return 0; fi # (a worker started again where it was: not new work)
   needs="$(place_needs "$id" "$b")"
-  rows="$(place_rows "$devs")"
+  # (the agents signed in here, asked once: the rows and the pick below both read them)
+  if spread_auto "$id"; then SPREAD_LOCAL_BS="$(spread_local_backends)"; SPREAD_LOCAL_BS_SET=1; fi
+  rows="$(place_rows "$devs" "$needs")"
   if spread_auto "$id"; then rows="$(spread_node_agents "$rows")"; fi
   nodes_settings
   out="$(place_choose "$id" "$needs" "$rows" "$x" "$dry" "$over")" || die "placement failed"
   PLACE_WORDS="$(place_words "$out")"
+  # (why it stays here: no other machine's row is there to say it now)
+  PLACE_STAYS="$(jq -r '.here // empty' <<<"$needs")"
+  [[ -z "$PLACE_STAYS" ]] || PLACE_WORDS="$PLACE_WORDS (the task stays on this machine: $PLACE_STAYS)"
   pick="$(jq -r '.pick.id // empty' <<<"$out")"; name="$(jq -r '.pick.name // empty' <<<"$out")"
   if [[ -z "$pick" ]]; then
     [[ "$dry" == 1 ]] || log_event "$id" note "not dispatched: no node can take it now. $PLACE_WORDS"
@@ -423,7 +437,7 @@ place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
   fi
   if [[ "$dry" == 1 ]]; then PLACE_NAME="$name"; return 0; fi
   if [[ "$pick" == here ]]; then
-    log_event "$id" note "placed here$(jq -r 'if .here then " (it stays on this machine: \(.here))" else "" end' <<<"$needs"). $PLACE_WORDS"
+    log_event "$id" note "placed here. $PLACE_WORDS"
     return 0
   fi
   meta_set "$id" node "$pick"; meta_set "$id" node_name "$name"; meta_set "$id" node_backend "$b"; meta_set "$id" node_placed 1

@@ -492,3 +492,33 @@ probe_is() { sed -i.bak -e "$1" "$BATS_TEST_TMPDIR/m3.probe"; again; }
   run cr nodes --for "$id"; [[ "$output" == *"  m3: no: the task stays on this machine: pinned here"* ]]
   run cr nodes --for "$id" --json; jq -e '.pick.id == "here" and (.nodes | length) == 3' <<<"$output"
 }
+
+@test "placement: a task that stays here reads no other machine, and this one without its tool and sign-in checks" {
+  seed m3 $M3 5 10
+  id="$(new_task --backend command --node here 2>/dev/null)"
+  # no other machine is weighed or named, and the line still says why
+  dry "$id"
+  [[ "$output" == "$id would run here, as command. studio: cpu 20% of 80%, memory 30% of 75% (the task stays on this machine: pinned here)" ]]
+  # this machine's own row is the light one: its use, budgets and runner, not its tools and sign-ins
+  : >"$BATS_TEST_TMPDIR/probes"
+  realbash="$(readlink "$BIN/bash")"; rm -f "$BIN/bash"
+  cat >"$BIN/bash" <<SH
+#!$realbash
+case "\${1:-}" in */nodeprobe.sh) echo "light=\${CR_PROBE_LIGHT:-} checkouts=\${CR_PROBE_CHECKOUTS:-} shell=\${CHARTROOM_LOGIN_SHELL:-}" >>"$BATS_TEST_TMPDIR/probes" ;; esac
+exec "$realbash" "\$@"
+SH
+  chmod +x "$BIN/bash"
+  dry "$id"; [[ "$output" == "$id would run here"* ]]
+  [ "$(cat "$BATS_TEST_TMPDIR/probes")" = "light=1 checkouts=0 shell=" ]
+  light="$(CR_PROBE_LIGHT=1 "$realbash" "$REPO_ROOT/lib/nodeprobe.sh" </dev/null)"; full="$("$realbash" "$REPO_ROOT/lib/nodeprobe.sh" </dev/null)"
+  grep -q '^login' <<<"$full"; ! grep -q '^login\|^tool\|^path_source\|^context' <<<"$light"
+  [ "$(grep -c '^cpu\|^mem\|^cores' <<<"$light")" = "$(grep -c '^cpu\|^mem\|^cores' <<<"$full")" ]
+  # a task free to go elsewhere still reads every machine, in full
+  : >"$BATS_TEST_TMPDIR/probes"
+  cr set "$id" node=any >/dev/null; dry "$id"; [[ "$output" == *"run on m3"*"m3: cpu 5% of 90%"* ]]
+  grep -q '^light=0 checkouts=1 ' "$BATS_TEST_TMPDIR/probes"
+  # and a real dispatch of the pinned task says where it went, and why
+  rm -f "$BIN/bash"; ln -s "$realbash" "$BIN/bash"; cr set "$id" node=here >/dev/null
+  run cr dispatch "$id"; [ "$status" -eq 0 ]
+  events "$id" | grep -q 'note: placed here\. studio: .*(the task stays on this machine: pinned here)'
+}
