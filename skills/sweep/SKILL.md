@@ -36,6 +36,9 @@ dashboard). Run `chartroom dashboard stop` to end it, and do not relay that line
 
 Use `--verbose` (the safe set item by item) or `--json` only when the commander asks for detail.
 
-Never add a daemon for this. A harness that can schedule may run `chartroom sweep --apply`
-periodically (Claude Code: `/loop 2h chartroom sweep --apply`; or cron); a sweep with nothing to
-do changes nothing.
+Never schedule this yourself (no `/loop`, cron or daemon). Chartroom already runs the same
+`sweep --apply` on a timer: the app server in every home on the brain, and a device's agent in
+its guest homes, every `CHARTROOM_AUTO_SWEEP_HOURS` (6; `0`: never; `chartroom doctor` shows the
+timer and the last pass). Your own run is still right at the moments above: it is the one whose
+"needs a human" lines reach the commander. `chartroom sweep --all-homes [--apply]` covers every
+home on this machine in one command, when the commander asks about the machine as a whole.

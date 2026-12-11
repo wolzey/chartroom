@@ -51,6 +51,10 @@ in, and stops if it does not, so a session never drives another home by mistake.
 | the `watch` cursor and wake stream | the list of homes; herdr agent names (task ids, unique per machine) |
 | what `sweep` frees: another registered home's workers, loops and listeners are neither freed nor listed | a project two homes both work in (its `.worktrees/` holds both homes' worktrees, by task id) |
 
+**Sweeping across homes.** `chartroom sweep --all-homes` runs each home's own sweep in turn (a dry run
+unless `--apply`), leaving out client homes, whose sweep is their brain's. The app server does that
+by itself every `CHARTROOM_AUTO_SWEEP_HOURS` (see [Housekeeping](../README.md#housekeeping-sweep)).
+
 **Reading across homes.** `status`, `board`, `todo`, `inbox list` and `relay list` take `--all-homes`: the
 same command, read-only, run in every registered home with that home's own settings, one
 `== <home> · <path>` section each (`--json`: an array of `{home, path, current, result}`). A home

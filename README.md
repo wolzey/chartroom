@@ -522,6 +522,7 @@ chartroom sweep              # dry run: one summary line, then what needs a huma
 chartroom sweep --apply      # free the safe set; prints the same summary of what it did
 chartroom sweep --verbose    # the safe set item by item: processes, age, CPU time, %CPU, RSS
 chartroom sweep --json       # everything, for tools
+chartroom sweep --all-homes  # the same in every home on this machine (with --apply: each frees its own safe set)
 ```
 
 ```
@@ -577,9 +578,23 @@ another home. Those are raised only once the task has been idle for `--idle-hour
 
 The `sweep` skill has the XO run `chartroom sweep --apply` at session start, when the fleet goes
 quiet, and when you say the machine is hot or slow; it relays the summary only when you asked or
-an item needs a human, asking only about those, and otherwise says nothing. There is no daemon: a
-harness that can schedule (Claude Code's `/loop`, cron) can run `chartroom sweep --apply` now and
-then.
+an item needs a human, asking only about those, and otherwise says nothing.
+
+**The sweep also runs by itself.** Nobody has to remember it, and it needs no cron job or
+LaunchAgent of its own:
+
+- On the brain, the app server (`chartroom app service on`) runs `chartroom sweep --apply` in
+  every home registered on its machine, one home at a time, every `CHARTROOM_AUTO_SWEEP_HOURS`
+  (default `6`; `0` turns it off). A client home is left out: its sweep is its brain's.
+- On an enrolled device, the agent (`chartroom device run`) does the same in each of its guest
+  homes, beside its heartbeats.
+
+It is the same command with the same rules, so nothing in flight, dirty or unlanded is touched.
+The time of the last pass is kept across restarts (the first pass comes one interval after the
+first start). Every act is in each home's `sweep.log`; the app's log and the agent's log get one
+line only for a home where something was freed or the sweep failed. `chartroom doctor` and
+`chartroom app doctor` show the timer and the last pass. `chartroom sweep --all-homes --apply`
+does one pass by hand; a client home is left to its brain there too.
 
 ## Stuck workers wake the XO
 
@@ -1060,6 +1075,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_SILENT_RECHECK_MINUTES` | `10` | a worker that stopped without reporting, and is still stopped and silent this long after, wakes once more as `waiting overdue`; `0` turns it off |
 | `CHARTROOM_SWEEP_IDLE_HOURS` | `24` | `sweep` raises a finished-but-open task's leftovers (and its own long-running processes) only after this long idle (`--idle-hours` overrides) |
 | `CHARTROOM_SWEEP_SETTLE_MINUTES` | `60` | `sweep --apply` closes a done task only this long after its `done` report, so the XO sees it first |
+| `CHARTROOM_AUTO_SWEEP_HOURS` | `6` | whole hours between automatic `sweep --apply` passes: by the app server over every home on its machine, and by a device's agent over its guest homes; `0` turns them off. Set it in the config file of the machine it is for |
 | `CHARTROOM_LANDED_CACHE_TTL` | `120` | seconds `sweep --apply` reuses a negative `.landed.json` cache entry before re-checking origin/`gh` (`0` disables TTL; `landed=true` has no TTL) |
 | `CHARTROOM_PARK_AFTER_MINUTES` | `60` | the watch (and `sweep --apply`) parks an hc:claude worker at rest this long; `0` never parks on its own ([Idle workers park](#idle-workers-park)) |
 | `CHARTROOM_LOOK_INTERVAL` | `60` | seconds between the watch's looks at one task: its screen or output, for a prompt nothing reports, a brief behind a dialog, and a stall ([Stuck workers wake the XO](#stuck-workers-wake-the-xo)) |

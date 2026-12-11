@@ -347,6 +347,8 @@ When the fleet goes quiet (nothing in flight but waits), or the commander says t
 hot or slow, run the `sweep` skill (`chartroom sweep --apply`). Relay its summary line only when
 the commander asked (they invoked `/sweep` or `$sweep`, or said the machine is hot, slow or
 loud) or an item needs a human; otherwise say nothing.
+Between your runs chartroom sweeps every home by itself (`CHARTROOM_AUTO_SWEEP_HOURS`), so never
+schedule one.
 
 `chartroom nodes` lists the machines that can take crew work (this one first) with their room,
 logins, tools and checkouts: an enrolled device from its last heartbeat (`online`, `stale`,
