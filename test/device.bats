@@ -1090,3 +1090,71 @@ values_nowhere() { ! grep -rqE 'dev-secret-123|live-secret-456' "$1"; }
   until_true 'grep -qx CHARTROOM_NODE_CPU_BUDGET=70 "$DEV/node"'
   grep -qx CHARTROOM_NODE_MEM_BUDGET=65 "$DEV/node"
 }
+
+# ---- the automatic sweep of a device's guest homes (lib/guest.sh)
+# guest <home> <verb...>: chartroom in one of the device's guest homes, as the agent runs it
+guest() { local g="$DEV/state/chartroom/node/guests/$1"; shift
+  HOME="$DEV/home" XDG_STATE_HOME="$DEV/state" CHARTROOM_CONFIG="$DEV/config" CHARTROOM_NODE_CONFIG="$DEV/node" \
+    CHARTROOM_HOME="$g" CHARTROOM_GUEST=1 CHARTROOM_STORE=files "$CHARTROOM" "$@" 3>&-; }
+# guest_task <home> <last event line>: a task there with a worktree, untouched since 2025; prints "<id> <worktree>"
+guest_task() {
+  local g="$DEV/state/chartroom/node/guests/$1" id old="2025-01-01T00:00:00Z"
+  id="$(sed -n 's/^id=//p' <<<"$(guest "$1" new --project "$PROJECT" --title "guest work" --backend command --command true)")"
+  guest "$1" worktree "$id" >/dev/null
+  jq --arg t "$old" '.dispatched = $t | .updated = $t | .created = $t' "$g/tasks/$id/meta.json" >"$g/tasks/$id/meta.json.t" && mv "$g/tasks/$id/meta.json.t" "$g/tasks/$id/meta.json"
+  printf '%s %s\n' "$old" "$2" >"$g/tasks/$id/events.log"
+  printf '%s %s' "$id" "$(jq -r .worktree "$g/tasks/$id/meta.json")"
+}
+
+@test "auto sweep: the agent sweeps its guest homes on the timer, 0 turns it off; work in flight, a worktree with changes and the project's own checkout are never touched" {
+  export CHARTROOM_SWEEP_ONLY_UNDER="$BATS_TEST_TMPDIR"
+  joined
+  G="$DEV/state/chartroom/node/guests"; N="$DEV/state/chartroom/node"
+  guest acme init >/dev/null; guest globex init >/dev/null
+  read -r stale stale_wt <<<"$(guest_task acme 'done: waiting in review')"
+  read -r dirty dirty_wt <<<"$(guest_task acme 'done: waiting, with work not committed')"
+  read -r flight flight_wt <<<"$(guest_task acme 'decision: A or B?')"
+  read -r other other_wt <<<"$(guest_task globex 'done: waiting in review')"
+  echo 'work not committed' >"$dirty_wt/wip.txt"
+  mkdir -p "$dirty_wt/node_modules/pkg" "$flight_wt/node_modules/pkg" "$PROJECT/node_modules/pkg"
+  stale_br="$(jq -r .branch "$G/acme/tasks/$stale/meta.json")"
+  # off: the agent runs and reports, and sweeps nothing
+  ( CHARTROOM_AUTO_SWEEP_HOURS=0 CHARTROOM_DEVICE_HEARTBEAT=1 dev device run >/dev/null 2>&1 ) 3>&- &
+  off=$!; AGENTS="${AGENTS:-} $off"
+  until_true 'grep -q "agent started" "$DEV/state/chartroom/device/agent.log" && [ "$(jq -r .state "$DEV/state/chartroom/device/agent.json")" = ok ]'
+  sleep 3
+  [ -d "$stale_wt" ] && [ ! -e "$N/auto-sweep" ] && [ ! -e "$G/acme/sweep.log" ]
+  run env CHARTROOM_AUTO_SWEEP_HOURS=0 HOME="$DEV/home" XDG_STATE_HOME="$DEV/state" CHARTROOM_CONFIG="$DEV/config" CHARTROOM_HOME="$DEV/nohome" "$CHARTROOM" doctor
+  [[ "$output" == *"sweep:    automatic sweep off (CHARTROOM_AUTO_SWEEP_HOURS=0)"* ]]
+  kill_tree_of "$off"
+  # on: the first pass comes an interval after the agent first ran, then every guest home is swept
+  ( CHARTROOM_AUTO_SWEEP_SECONDS=1 CHARTROOM_DEVICE_HEARTBEAT=1 dev device run >/dev/null 2>&1 ) 3>&- &
+  AGENTS="${AGENTS:-} $!"
+  until_true '[ ! -d "$stale_wt" ] && [ ! -d "$other_wt" ] && [ ! -d "$dirty_wt/node_modules" ]'
+  until_true 'grep -q "guest home(s)" "$N/auto-sweep"'
+  cat "$DEV/state/chartroom/device/agent.log" "$N/auto-sweep"
+  # a clean worktree idle past its time is released, its branch and record kept
+  git -C "$PROJECT" rev-parse -q --verify "refs/heads/$stale_br" >/dev/null
+  [ -z "$(jq -r '.worktree // ""' "$G/acme/tasks/$stale/meta.json")" ]
+  grep -q "released worktree: $stale " "$G/acme/sweep.log"
+  grep -q "released worktree: $other " "$G/globex/sweep.log"
+  # a worktree with changes in it stays, changes and all: only what can be built again went
+  [ "$(cat "$dirty_wt/wip.txt")" = 'work not committed' ]
+  # a task still in flight is not touched at all, nor is the project's own checkout
+  [ -d "$flight_wt/node_modules/pkg" ] && [ -d "$PROJECT/node_modules/pkg" ]
+  ! grep -q "$flight" "$G/acme/sweep.log"
+  # the agent's log has a line only for a home where something was freed; the pass is on record
+  grep -q "auto-sweep acme: freed 1 stale worktree(s) released, 1 idle worktree(s) deps pruned; needs a human: " "$DEV/state/chartroom/device/agent.log"
+  grep -q "auto-sweep globex: freed 1 stale worktree(s) released; needs a human: " "$DEV/state/chartroom/device/agent.log"
+  [[ "$(sed -n 2p "$N/auto-sweep")" =~ :\ 2\ guest\ home\(s\),\ [0-2]\ with\ something\ freed,\ 0\ failed$ ]]
+  # later passes find nothing, say nothing, and the heartbeats never stopped
+  n="$(grep -c 'auto-sweep ' "$DEV/state/chartroom/device/agent.log")"
+  first="$(sed -n 1p "$N/auto-sweep")"
+  until_true '[ "$(sed -n 1p "$N/auto-sweep")" -gt "$first" ] && grep -q "0 with something freed" "$N/auto-sweep"'
+  [ "$(grep -c 'auto-sweep ' "$DEV/state/chartroom/device/agent.log")" -eq "$n" ]
+  [ "$(jq -r .state "$DEV/state/chartroom/device/agent.json")" = ok ]
+  [ ! -d "$N/locks/auto-sweep" ] || until_true '[ ! -d "$N/locks/auto-sweep" ]'
+  run env CHARTROOM_AUTO_SWEEP_SECONDS=1 HOME="$DEV/home" XDG_STATE_HOME="$DEV/state" CHARTROOM_CONFIG="$DEV/config" CHARTROOM_HOME="$DEV/nohome" "$CHARTROOM" doctor
+  echo "$output"
+  [[ "$output" == *"sweep:    automatic every 1s by this device's agent, in its guest homes (CHARTROOM_AUTO_SWEEP_HOURS; 0 turns it off); last pass "*" guest home(s), "* ]]
+}

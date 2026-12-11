@@ -323,6 +323,8 @@ cmd_device_run() {
     fi
     now_s="$(date +%s)"
     if declare -F guest_push_all >/dev/null; then guest_push_all || true; fi
+    # the guest homes are swept on a timer of their own (lib/guest.sh; not with --once)
+    if (( ! once )) && declare -F guest_auto_sweep >/dev/null; then guest_auto_sweep || true; fi
     if (( now_s >= next )); then
       next=$((now_s + every))
       if declare -F usage_device_refresh >/dev/null; then usage_device_refresh 0 || true; fi
@@ -506,4 +508,5 @@ cmd_device() {
 device_doctor_line() {
   [[ -f "$(device_config_path)" ]] || return 0
   cmd_device_status | paste -sd '|' - | sed 's/|/; /g; s/^/device:   /'
+  if declare -F guest_sweep_stamp >/dev/null && [[ -d "$(guest_root)" ]]; then auto_sweep_doctor "$(guest_sweep_stamp)" "this device's agent, in its guest homes"; fi
 }

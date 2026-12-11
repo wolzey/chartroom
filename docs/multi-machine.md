@@ -464,6 +464,11 @@ uses too.
   `$XDG_STATE_HOME/chartroom/node/guests/<home>/`. That is an ordinary chartroom home of the
   device's own: `new --id` with the brain's brief (its home's paths moved there), then `dispatch`.
   A dispatch sent twice finds the task and starts nothing.
+- **Housekeeping there.** The device's agent runs `chartroom sweep --apply` in each guest home every
+  `CHARTROOM_AUTO_SWEEP_HOURS` (6; `0`: never; set in the device's own config file), as the app
+  server does for the brain's homes. The rules are the sweep's own: a clean worktree idle past its
+  time is released with its branch kept, so `close` still brings the branch home; work in flight,
+  a worktree with changes in it and an unlanded branch stay. Its log is the guest home's `sweep.log`.
 - **What comes back.** The agent's loop pushes the guest log's lines from the dispatch on. The
   brain appends each one verbatim, by offset (`meta.node_off`), so a replay never doubles one.
   report.md and plan.md come back the same way.

@@ -19,7 +19,10 @@ guest_run() { # <home> <chartroom verb...>: in the guest home, with the login PA
   # (a project's pinned tools come with mise on first use: its shims, where the login PATH has none)
   sh="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
   if guest_clones_on && [[ -d "$sh" && ":$lp:" != *":$sh:"* ]]; then lp="$sh:$lp"; fi
-  CHARTROOM_GUEST=1 CHARTROOM_HOME="$g" CHARTROOM_STORE=files PATH="$lp" CHARTROOM_WORKSPACE="${ws:-chartroom-guest}" "$CR_BIN" "$@"
+  # (GUEST_RUN_SECONDS, when set: the verb and everything it starts end after that long, exit 124)
+  # shellcheck disable=SC2086 # two words, or none
+  CHARTROOM_GUEST=1 CHARTROOM_HOME="$g" CHARTROOM_STORE=files PATH="$lp" CHARTROOM_WORKSPACE="${ws:-chartroom-guest}" \
+    ${GUEST_RUN_SECONDS:+guest_run_group "$GUEST_RUN_SECONDS"} "$CR_BIN" "$@"
 }
 
 # A guest home is always a files store (guest_run sets CHARTROOM_STORE=files), so its task
@@ -660,6 +663,55 @@ guest_push_all() {
     GUEST_PARKED_AT="$now_s"
     for g in "$(guest_root)"/*/; do [[ -d "$g/.push" ]] && guest_run "$(basename "$g")" park --due >/dev/null 2>&1 || true; done
   fi
+}
+
+# ---------------------------------------------------------------- the automatic sweep
+# A device's guest homes are swept as the brain's own are (lib/sweep.sh, lib/app/server.py): every
+# CHARTROOM_AUTO_SWEEP_HOURS (6; 0: never) the agent runs a plain `sweep --apply` in each, one home
+# at a time, beside its loop so no heartbeat waits on it. The rules are the sweep's own: a task at
+# work, a worktree with changes in it, a branch that has not landed and a project's main checkout
+# are never touched. When the last pass began is kept in <state>/auto-sweep (line 1, epoch seconds;
+# line 2, what it did), so an agent that restarts neither skips a pass nor adds one, and the first
+# pass comes a whole interval after the agent first ran. A pass still running is never joined by
+# another (GUEST_SWEEP_PID here, the auto-sweep lock for an agent started meanwhile).
+GUEST_SWEEP_NEXT=0 GUEST_SWEEP_PID=""
+GUEST_SWEEP_SECONDS=1800 # one guest home's sweep --apply, at most
+guest_sweep_stamp() { printf '%s/auto-sweep' "$(guest_state)"; }
+
+guest_auto_sweep() {
+  local every now_s stamp last
+  now_s="$(date +%s)"
+  (( now_s >= GUEST_SWEEP_NEXT )) || return 0
+  # (off, or a value that is no number, which doctor names: looked at again in an hour)
+  every="$(auto_sweep_seconds)" && (( every > 0 )) || { GUEST_SWEEP_NEXT=$((now_s + 3600)); return 0; }
+  [[ -z "$GUEST_SWEEP_PID" ]] || ! pid_alive "$GUEST_SWEEP_PID" || return 0
+  stamp="$(guest_sweep_stamp)"; last="$(sed -n '1p' "$stamp" 2>/dev/null || true)"
+  if [[ ! "$last" =~ ^[0-9]+$ ]]; then mkdir -p "${stamp%/*}"; printf '%s\n\n' "$now_s" >"$stamp"; last="$now_s"; fi
+  if (( now_s - last < every )); then GUEST_SWEEP_NEXT=$((last + every)); return 0; fi
+  GUEST_SWEEP_NEXT=$((now_s + every))
+  guest_sweep_all "$now_s" </dev/null >/dev/null 2>&1 & GUEST_SWEEP_PID=$!
+}
+
+# One pass: every guest home in turn. A line in the agent's log only for a home where something
+# was freed or the sweep failed (each home's own sweep.log has every act).
+guest_sweep_all() { # <began, epoch seconds>
+  local began="$1" stamp g home out rc line n=0 freed=0 failed=0
+  guest_lock auto-sweep 1 || return 0
+  stamp="$(guest_sweep_stamp)" # (what the pass before did stays on line 2 until this one ends)
+  printf '%s\n%s\n' "$began" "$(sed -n '2p' "$stamp" 2>/dev/null || true)" >"$stamp.tmp" && mv "$stamp.tmp" "$stamp"
+  for g in "$(guest_root)"/*/; do
+    [[ -d "$g/tasks" ]] || continue
+    home="$(basename "$g")"; n=$((n + 1)); rc=0
+    out="$(GUEST_RUN_SECONDS="$GUEST_SWEEP_SECONDS" guest_run "$home" sweep --apply 2>&1)" || rc=$?
+    if (( rc != 0 )); then
+      failed=$((failed + 1)); device_log "auto-sweep $home: failed (exit $rc): $(tail -n 1 <<<"$out" | cut -c1-300)"
+    else
+      line="$(auto_sweep_line "$out")"
+      [[ -z "$line" ]] || { freed=$((freed + 1)); device_log "auto-sweep $home: $line"; }
+    fi
+  done
+  printf '%s\n%s\n' "$began" "$(jq -rn --argjson t "$began" '$t | todate'): $n guest home(s), $freed with something freed, $failed failed" >"$stamp.tmp" && mv "$stamp.tmp" "$stamp"
+  guest_unlock auto-sweep
 }
 
 # Each pinned task's liveness here, for the heartbeat: {"<home>/<id>": live word}.
