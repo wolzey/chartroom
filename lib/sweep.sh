@@ -372,19 +372,115 @@ sweep_refresh_landed_reviews() {
     | [.id, (":" + (.project // "")), (":" + (.branch // "")), (":" + (.base // "")), (":" + (.base_sha // ""))] | @tsv' "${metas[@]}" 2>/dev/null || true)
 }
 
+# Idle worktree disk hygiene:
+#   1. Stale worktree TTL (CHARTROOM_SWEEP_WORKTREE_TTL_DAYS, default 7; 0 disables):
+#      non-working tasks idle >= TTL days with no live processes whose worktree is clean
+#      (or is a cold review) have their worktree released while keeping branch + task records.
+#   2. Idle dep stripping (CHARTROOM_SWEEP_PRUNE_DEPS_HOURS, default 48; 0 disables):
+#      non-working tasks idle >= N hours with no live processes have regenerable dependency/build
+#      directories (node_modules, .next, .nuxt, .turbo, dist, target) removed from their worktree.
+CR_SWEEP_DEP_DIRS=(node_modules .next .nuxt .turbo dist target)
+sweep_disk_hygiene_json() { # <tasks-json> <procs-json>
+  local tasks="$1" procs="$2" dep_h ttl_d dep_s ttl_s rows=() id st live wt idle review_of proj
+  dep_h="$(cfg SWEEP_PRUNE_DEPS_HOURS '' 48)"
+  ttl_d="$(cfg SWEEP_WORKTREE_TTL_DAYS '' 7)"
+  [[ "$dep_h" =~ ^[0-9]+$ ]] || dep_h=48
+  [[ "$ttl_d" =~ ^[0-9]+$ ]] || ttl_d=7
+  (( dep_h > 0 || ttl_d > 0 )) || { echo '[]'; return 0; }
+  dep_s=$((dep_h * 3600))
+  ttl_s=$((ttl_d * 86400))
+  local busy_wts
+  busy_wts="$(jq -r '[.[] | .root | select(. != null and . != "")] | unique[]' <<<"$procs" 2>/dev/null || true)"
+  while IFS=$'\t' read -r id st live wt idle; do
+    [[ -n "$id" && -n "$wt" && -d "$wt" ]] || continue
+    [[ "$live" =~ ^(working|running|blocked|in-session)$ ]] && continue
+    [[ -n "$busy_wts" ]] && grep -Fqx -- "$wt" <<<"$busy_wts" && continue
+    review_of="$(meta "$id" review_of)"
+    proj="$(meta "$id" project)"
+    # 1. Stale worktree TTL: clean worktree (or read-only cold review) idle >= ttl_d days
+    if (( ttl_d > 0 && idle >= ttl_s )); then
+      if [[ -n "$review_of" ]] || [[ -z "$(git -C "$wt" status --porcelain 2>/dev/null || echo '?')" ]]; then
+        rows+=("$(jq -cn --arg t "$id" --arg w "$wt" --arg p "${proj##*/}" --arg a "release_worktree" \
+          --arg r "idle $((idle / 86400))d >= ${ttl_d}d TTL (${review_of:+cold review, }clean worktree)" \
+          '{task: $t, worktree: $w, project: $p, action: $a, reason: $r}')")
+        continue
+      fi
+    fi
+    # 2. Idle dep stripping: regenerable dep/build dirs in worktrees idle >= dep_h hours
+    if (( dep_h > 0 && idle >= dep_s )); then
+      local found=() d
+      for d in "${CR_SWEEP_DEP_DIRS[@]}"; do
+        [[ -d "$wt/$d" ]] && found+=("$d")
+      done
+      if (( ${#found[@]} > 0 )); then
+        local dirs_csv; dirs_csv="$(IFS=,; echo "${found[*]}")"
+        rows+=("$(jq -cn --arg t "$id" --arg w "$wt" --arg p "${proj##*/}" --arg a "prune_deps" --arg d "$dirs_csv" \
+          --arg r "idle $((idle / 3600))h >= ${dep_h}h ($dirs_csv)" \
+          '{task: $t, worktree: $w, project: $p, action: $a, dirs: ($d | split(",")), reason: $r}')")
+      fi
+    fi
+  done < <(jq -r \
+    '.[] | select((.state | test("^(review|done|failed|stopped-silent|parked)$")) and (.joined | not) and .wt != "") | [.id, .state, .live, .wt, (.idle | tostring)] | @tsv' <<<"$tasks" 2>/dev/null || true)
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
+sweep_disk_hygiene_apply() { # <plan-json> -> [{task, action, result}]
+  local plan="$1" id wt act dirs_csv proj rows=() d
+  while IFS=$'\t' read -r id wt act dirs_csv; do
+    [[ -n "$id" && -n "$wt" && -d "$wt" ]] || continue
+    proj="$(meta "$id" project)"
+    if [[ "$act" == release_worktree ]]; then
+      if [[ -z "$(meta "$id" review_of)" && -n "$(git -C "$wt" status --porcelain 2>/dev/null || echo '?')" ]]; then
+        rows+=("$(jq -cn --arg t "$id" --arg a "$act" '{task: $t, action: $a, result: "skipped: worktree is now dirty"}')")
+        continue
+      fi
+      if [[ -n "$proj" && -d "$proj" ]]; then
+        git -C "$proj" worktree remove --force "$wt" >/dev/null 2>&1 || { rm -rf "$wt" 2>/dev/null || true; git -C "$proj" worktree prune >/dev/null 2>&1 || true; }
+      else
+        rm -rf "$wt" 2>/dev/null || true
+      fi
+      if [[ ! -d "$wt" ]]; then
+        meta_set "$id" worktree ""
+        log_event "$id" note "sweep: released stale worktree $wt (branch and records kept)"
+        sweep_log "released worktree: $id $wt"
+        rows+=("$(jq -cn --arg t "$id" --arg a "$act" '{task: $t, action: $a, result: "released"}')")
+      else
+        rows+=("$(jq -cn --arg t "$id" --arg a "$act" '{task: $t, action: $a, result: "failed: could not remove worktree"}')")
+      fi
+    elif [[ "$act" == prune_deps ]]; then
+      local removed=()
+      IFS=, read -r -a dlist <<<"$dirs_csv"
+      for d in "${dlist[@]+"${dlist[@]}"}"; do
+        [[ -n "$d" && -d "$wt/$d" ]] || continue
+        rm -rf "${wt:?}/$d" 2>/dev/null && removed+=("$d")
+      done
+      if (( ${#removed[@]} > 0 )); then
+        local rcsv; rcsv="$(IFS=,; echo "${removed[*]}")"
+        log_event "$id" note "sweep: pruned idle deps ($rcsv) in $wt"
+        sweep_log "pruned deps: $id ($rcsv)"
+        rows+=("$(jq -cn --arg t "$id" --arg a "$act" '{task: $t, action: $a, result: "pruned"}')")
+      else
+        rows+=("$(jq -cn --arg t "$id" --arg a "$act" '{task: $t, action: $a, result: "already gone"}')")
+      fi
+    fi
+  done < <(jq -r '.disk_hygiene[]? | [.task, .worktree, .action, ((.dirs // []) | join(","))] | @tsv' <<<"$plan")
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
 # One plan: the snapshot classified (lib/sweep.jq). <close-failed> is a JSON array of task
 # ids whose close failed in this run, so nothing of theirs counts as safe.
 # .parkable: the workers at rest that --apply parks (lib/park.sh); their sessions are left to that.
 sweep_plan() { # [close-failed-json]
-  local procs tasks parkable
+  local procs tasks parkable hygiene
   procs="$(sweep_procs_json | sweep_procs_to_json)"
   tasks="$(sweep_tasks_json)"
   parkable="$(park_due_json)"
+  hygiene="$(sweep_disk_hygiene_json "$tasks" "$procs")"
   jq -n -c --argjson procs "$procs" --argjson tasks "$tasks" --argjson panes "$(sweep_herdr_panes)" \
     --argjson homes "$(sweep_forms "$CR_HOME" | jq -R -s -c 'split("\n") | map(select(length > 0))')" \
     --argjson self "$$" --argjson idle "$((CR_SWEEP_IDLE_HOURS * 3600))" \
     --argjson failed "${1:-[]}" --argjson others "$(sweep_others_json)" --argjson parkable "$parkable" \
-    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" '.parkable = $p | .leftovers = $l | .orphan_reviews = $orph'
+    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" --argjson dh "$hygiene" '.parkable = $p | .leftovers = $l | .orphan_reviews = $orph | .disk_hygiene = $dh'
 }
 
 # Kill pids (TERM, then KILL whatever is still there after 5s), but only those whose argv is
@@ -449,6 +545,8 @@ sweep_apply() { # <plan-json>
   local leftover_results; leftover_results="$(sweep_leftovers_apply "$plan")"
   # 1c. orphan cold reviews whose parent is already closed (skips any with an open ask)
   local orphan_review_results; orphan_review_results="$(sweep_orphan_reviews_apply "$plan")"
+  # 1c2. disk hygiene: release stale clean/review worktrees (>= TTL) and prune idle worktree deps
+  local hygiene_results; hygiene_results="$(sweep_disk_hygiene_apply "$plan")"
   # 1d. refresh landed cache (origin fetch + merged PRs via gh) for open ship tasks in review
   sweep_refresh_landed_reviews
   # 2. herdr sessions of closed tasks: close the tab, but only the one herdr says the task's
@@ -506,11 +604,13 @@ sweep_apply() { # <plan-json>
         pcpu: ([$done[].pcpu] | add // 0 | . * 10 | round / 10), cpu_s: ([$done[].cpu_s] | add // 0)}
     | .summary.human = ([.items[] | select(.action == "human" or ((.result // "") | test("^(failed|skipped|not run)"))) | .task // "pid \(.pids[0])"] | unique | length)' <<<"$final")"
   final="$(printf '%s\n' "${parked[@]+"${parked[@]}"}" | jq -R -s -c --argjson f "$final" '$f + {parked: (split("\n") | map(select(length > 0)))}')"
-  final="$(jq -c --argjson plan "$plan" --argjson lr "$leftover_results" --argjson orr "$orphan_review_results" '
+  final="$(jq -c --argjson plan "$plan" --argjson lr "$leftover_results" --argjson orr "$orphan_review_results" --argjson dhr "$hygiene_results" '
     ($lr | map({key: .task, value: .result}) | from_entries) as $r
     | ($orr | map({key: .task, value: .result}) | from_entries) as $or_res
+    | ($dhr | map({key: "\(.task):\(.action)", value: .result}) | from_entries) as $dh_res
     | .leftovers = [$plan.leftovers[]? | if .action == "apply" then .result = ($r[.task] // "not run") else . end]
-    | .orphan_reviews = [$plan.orphan_reviews[]? | if .action == "apply" then .result = ($or_res[.task] // "not run") else . end]' <<<"$final")"
+    | .orphan_reviews = [$plan.orphan_reviews[]? | if .action == "apply" then .result = ($or_res[.task] // "not run") else . end]
+    | .disk_hygiene = [$plan.disk_hygiene[]? | .result = ($dh_res["\(.task):\(.action)"] // "not run")]' <<<"$final")"
   while IFS=$'\t' read -r id what reason res pids; do
     sweep_log "$res: ${id:+$id }$what (pid $pids): $reason"
     [[ -n "$id" && "$res" =~ ^(stopped|killed) ]] && log_event "$id" note "sweep: $res $what (pid $pids): $reason"
@@ -613,7 +713,11 @@ sweep_print() { # <plan-json> <verbose: 0|1>
           ([.leftovers[]? | select(.action == "apply" and (if $applied then .result == "deleted" else true end))] | length) as $lb
           | (if $lb > 0 then "\($lb) landed branch(es) of closed tasks \(if $applied then "deleted" else "to delete" end)" else empty end),
           ([.orphan_reviews[]? | select(.action == "apply" and (if $applied then .result == "closed" else true end))] | length) as $or_n
-          | (if $or_n > 0 then "\($or_n) orphan review(s) \(if $applied then "closed" else "to close" end)" else empty end)] | if length > 0 then join(", ") else "nothing" end)
+          | (if $or_n > 0 then "\($or_n) orphan review(s) \(if $applied then "closed" else "to close" end)" else empty end),
+          ([.disk_hygiene[]? | select(.action == "release_worktree" and (if $applied then .result == "released" else true end))] | length) as $dh_wt
+          | (if $dh_wt > 0 then "\($dh_wt) stale worktree(s) \(if $applied then "released" else "to release" end)" else empty end),
+          ([.disk_hygiene[]? | select(.action == "prune_deps" and (if $applied then .result == "pruned" else true end))] | length) as $dh_dep
+          | (if $dh_dep > 0 then "\($dh_dep) idle worktree(s) deps \(if $applied then "pruned" else "to prune" end)" else empty end)] | if length > 0 then join(", ") else "nothing" end)
       + (if $a.processes > 0 then " = \($a.processes) proc(s), \($a.rss_kb | mem) RSS, \($a.pcpu)% CPU" else "" end)
       + "; needs a human: \($h | length); left alone: \($s.kept) proc(s) of live work"
       + "; load \(if .load.avg then (.load.avg | map(tostring) | join(" ")) else "?" end)\(if .load.cpus then " on \(.load.cpus) CPUs" else "" end)",

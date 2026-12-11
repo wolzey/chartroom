@@ -204,6 +204,29 @@ review_verdict() { # Explicit verdict, tolerant of case, punctuation and ordinar
   elif grep -qE '(^|[^a-z])(not[[:space:]]+clean|rework|needs? (rework|changes|fixes)|changes requested)([^a-z]|$)' <<<"$line"; then echo rework
   elif grep -qE '(^|[^a-z])(clean|no (actionable )?findings|no issues)([^a-z]|$)' <<<"$line"; then echo clean; fi
 }
+# Release a cold-review task's worktree and source.diff once finished or superseded,
+# keeping report.md, brief.md, source-brief.md, meta.json, and events.log intact.
+review_release_worktree() { # <review-id> <why>
+  local rid="$1" why="$2" wt project d
+  [[ -n "$rid" ]] && task_exists "$rid" || return 0
+  [[ -n "$(meta "$rid" review_of)" ]] || return 0
+  d="$(tdir "$rid")"
+  rm -f "$d/source.diff"
+  wt="$(meta "$rid" worktree)"
+  [[ -n "$wt" ]] || return 0
+  project="$(meta "$rid" project)"
+  if [[ -d "$wt" ]]; then
+    if [[ -n "$project" && -d "$project" ]]; then
+      git -C "$project" worktree remove --force "$wt" >/dev/null 2>&1 || { rm -rf "$wt" 2>/dev/null || true; git -C "$project" worktree prune >/dev/null 2>&1 || true; }
+    else
+      rm -rf "$wt" 2>/dev/null || true
+    fi
+  fi
+  if [[ ! -d "$wt" ]]; then
+    meta_set "$rid" worktree ""
+    log_event "$rid" note "cold review worktree released ($why)"
+  fi
+}
 review_record_verdict() { # Caller holds the original task's review lock.
   local id="$1" parent verdict n
   n="$(review_count "$id")"
@@ -214,6 +237,7 @@ review_record_verdict() { # Caller holds the original task's review lock.
   [[ -n "$verdict" ]] || return 0
   meta_set "$id" review_result "$verdict"
   meta_set "$id" review_error ""
+  review_release_worktree "$id" "$verdict"
   if [[ "$(meta "$parent" review_task)" == "$id" ]]; then
     if [[ "$(meta "$parent" review_checked)" == "$(review_count "$parent")" ]]; then meta_set "$parent" review_pending ""; fi
     meta_set "$parent" review_result "$verdict"
@@ -285,12 +309,17 @@ review_sync() ( # Background worker; serialize creation/verdicts for the origina
       rm -f "$lock"; ln -s "$BASHPID" "$lock" 2>/dev/null || return 0
     else return 0; fi
   fi
-  trap '[[ "$(readlink "$lock" 2>/dev/null)" != "$BASHPID" ]] || rm -f "$lock"' EXIT
+  trap 'rm -f "${d:+$d/review.diff.tmp}"; [[ "$(readlink "$lock" 2>/dev/null)" != "$BASHPID" ]] || rm -f "$lock"' EXIT
   review_due "$id" || return 0
   if [[ -n "$parent" ]]; then review_record_verdict "$id"; return; fi
   n="$(review_count "$id")"; d="$(tdir "$id")"
   # cmd_git can die/exit, so the subshell is essential to reach the blocked/retry path.
-  if ! (cmd_git "$id" diff "$(meta "$id" base_sha)...") >"$d/review.diff.tmp" 2>"$d/review-git.log"; then
+  # Exclude lockfiles and minified bundles/sourcemaps so source.diff cannot balloon to hundreds of MB.
+  if ! (cmd_git "$id" diff "$(meta "$id" base_sha)..." -- . \
+        ':(glob,exclude)**/pnpm-lock.yaml' ':(glob,exclude)**/package-lock.json' ':(glob,exclude)**/yarn.lock' \
+        ':(glob,exclude)**/Gemfile.lock' ':(glob,exclude)**/Cargo.lock' ':(glob,exclude)**/go.sum' \
+        ':(glob,exclude)**/*.min.js' ':(glob,exclude)**/*.min.css' ':(glob,exclude)**/*.map') >"$d/review.diff.tmp" 2>"$d/review-git.log"; then
+    rm -f "$d/review.diff.tmp"
     review_make_task "$id" || return 1
     review_blocked "$REVIEW_ID" 'Cold review is blocked: the worker diff is unavailable. The watch will retry.'
     meta_set "$id" review_pending 1
@@ -299,17 +328,22 @@ review_sync() ( # Background worker; serialize creation/verdicts for the origina
   hash="$(git hash-object "$d/review.diff.tmp")"; old="$(meta "$id" review_diff)"
   rid="$(meta "$id" review_task)"; pending="$(meta "$id" review_waiting_task)"
   if [[ "$hash" == "$old" && -n "$rid" ]] && task_exists "$rid"; then
+    rm -f "$d/review.diff.tmp"
     # A duplicate done is the same work, not a second full review.
     if [[ -n "$pending" && "$pending" != "$rid" ]]; then
       meta_set "$pending" closed "$(now)"
       log_event "$pending" note "closed: unchanged diff already has review $rid"
     fi
   else
-    review_make_task "$id" || return 1; rid="$REVIEW_ID"
-    cp "$d/review.diff.tmp" "$(tdir "$rid")/source.diff"
+    local prev_rid="$rid"
+    review_make_task "$id" || { rm -f "$d/review.diff.tmp"; return 1; }; rid="$REVIEW_ID"
+    mv -f "$d/review.diff.tmp" "$(tdir "$rid")/source.diff"
     meta_set "$id" review_task "$rid"
     meta_set "$id" review_diff "$hash"
     meta_set "$id" review_result ""
+    if [[ -n "$prev_rid" && "$prev_rid" != "$rid" ]]; then
+      review_release_worktree "$prev_rid" "superseded by $rid"
+    fi
   fi
   meta_set "$id" review_waiting_task ""
   meta_set "$id" review_checked "$n"

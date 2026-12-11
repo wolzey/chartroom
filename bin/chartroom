@@ -900,12 +900,28 @@ cmd_worktree() {
   [[ ! -e "$wt" ]] || die "worktree path $wt already exists and is not recorded for $id"
   mkdir -p "$(dirname "$wt")"
   # Run in a command substitution (dispatch), where errexit does not apply: every failure is checked.
-  if [[ "$kind" == ship ]] && git -C "$project" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
-    git -C "$project" worktree add --quiet "$wt" "$branch" >&2 || die "could not add a worktree for $id on its existing branch $branch"
-  elif [[ "$kind" == ship ]]; then
-    git -C "$project" worktree add --quiet -b "$branch" "$wt" "$base_sha" >&2 || die "could not add a worktree for $id (branch $branch from $base_sha)"
+  local cow_def=off cow_on=0
+  [[ "${OSTYPE:-}" == darwin* ]] && cow_def=on
+  [[ "$(cfg WORKTREE_COW '' "$cow_def")" == on && -f "$CR_ROOT/lib/cow_checkout.py" ]] && command -v python3 >/dev/null 2>&1 && cow_on=1
+  if (( cow_on == 1 )); then
+    if [[ "$kind" == ship ]] && git -C "$project" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
+      git -C "$project" worktree add --quiet --no-checkout "$wt" "$branch" >&2 || die "could not add a worktree for $id on its existing branch $branch"
+    elif [[ "$kind" == ship ]]; then
+      git -C "$project" worktree add --quiet --no-checkout -b "$branch" "$wt" "$base_sha" >&2 || die "could not add a worktree for $id (branch $branch from $base_sha)"
+    else
+      git -C "$project" worktree add --quiet --no-checkout --detach "$wt" "$base_sha" >&2 || die "could not add a worktree for $id at $base_sha"
+    fi
+    python3 "$CR_ROOT/lib/cow_checkout.py" "$project" "$wt" >/dev/null 2>&1 || true
+    git -C "$wt" read-tree HEAD >&2 && git -C "$wt" checkout-index --all --quiet >&2 || git -C "$wt" checkout --quiet -f HEAD >&2 || die "could not materialize worktree for $id"
+    git -C "$wt" update-index -q --refresh >/dev/null 2>&1 || true
   else
-    git -C "$project" worktree add --quiet --detach "$wt" "$base_sha" >&2 || die "could not add a worktree for $id at $base_sha"
+    if [[ "$kind" == ship ]] && git -C "$project" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
+      git -C "$project" worktree add --quiet "$wt" "$branch" >&2 || die "could not add a worktree for $id on its existing branch $branch"
+    elif [[ "$kind" == ship ]]; then
+      git -C "$project" worktree add --quiet -b "$branch" "$wt" "$base_sha" >&2 || die "could not add a worktree for $id (branch $branch from $base_sha)"
+    else
+      git -C "$project" worktree add --quiet --detach "$wt" "$base_sha" >&2 || die "could not add a worktree for $id at $base_sha"
+    fi
   fi
   wt="$(cd "$wt" && pwd -P)" || die "the new worktree $wt for $id is not there"
   [[ -n "$wt" ]] || die "no worktree for $id"
