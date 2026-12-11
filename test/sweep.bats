@@ -505,3 +505,51 @@ closed_record() { # <id> [extra-json]
   [[ "$output" == *"closed  $r_pguard"* ]]
   [ -n "$(meta_of "$r_pguard" closed)" ]; [ ! -d "$wt_pguard" ]
 }
+
+# A review task idle since 2025 with a clean worktree (released at the TTL, lib/sweep.sh), in the
+# home CHARTROOM_HOME names; prints "<id> <worktree>".
+stale_review() {
+  local id wt old="2025-01-01T00:00:00Z"
+  id="$(new_task --backend command --command "$STUB {id}")"
+  cr worktree "$id" >/dev/null
+  wt="$(meta_of "$id" worktree)"
+  set_meta "$id" ".dispatched=\"$old\" | .updated=\"$old\" | .created=\"$old\""
+  printf '%s done: waiting in review\n' "$old" >"$CHARTROOM_HOME/tasks/$id/events.log"
+  printf '%s %s' "$id" "$wt"
+}
+
+@test "sweep --all-homes: every home on this machine in turn, a dry run unless --apply; a client home is left to its brain" {
+  files_only "a task's events.log, written by hand"
+  other="$BATS_TEST_TMPDIR/other"; client="$BATS_TEST_TMPDIR/client"
+  CHARTROOM_HOME="$other" cr init --name other >/dev/null
+  CHARTROOM_HOME="$client" cr init --name client >/dev/null
+  printf 'CHARTROOM_BRAIN=studio\n' >>"$client/config"
+  cr homes add here >/dev/null
+  read -r mine mine_wt <<<"$(stale_review)"
+  read -r theirs theirs_wt <<<"$(CHARTROOM_HOME="$other" stale_review)"
+  # a dry run: both homes say what they would free, nothing is freed or logged
+  run cr sweep --all-homes
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^== ' <<<"$output")" -eq 2 ]
+  [[ "$output" == *"== other · "*"== here · "*"(this home)"* || "$output" == *"== here · "*"(this home)"*"== other · "* ]]
+  [[ "$output" != *"client"* ]]
+  [ "$(grep -c 'sweep (dry run): safe to free 1 stale worktree(s) to release' <<<"$output")" -eq 2 ]
+  [ -d "$mine_wt" ] && [ -d "$theirs_wt" ]
+  [ ! -e "$CHARTROOM_HOME/sweep.log" ] && [ ! -e "$other/sweep.log" ]
+  run cr sweep --all-homes --json
+  [ "$(jq -c '[.[] | [.home, .result.applied, (.result.disk_hygiene | length)]] | sort' <<<"$output")" = '[["here",false,1],["other",false,1]]' ]
+  # --apply: each home frees its own safe set, by its own rules
+  run cr sweep --all-homes --apply --json
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[] | [.home, .result.applied, .result.disk_hygiene[0].result]] | sort' <<<"$output")" = '[["here",true,"released"],["other",true,"released"]]' ]
+  [ ! -d "$mine_wt" ] && [ ! -d "$theirs_wt" ]
+  grep -q "released worktree: $mine " "$CHARTROOM_HOME/sweep.log"
+  grep -q "released worktree: $theirs " "$other/sweep.log"
+  [ ! -e "$client/sweep.log" ]
+  # the branches stay: only the worktrees went
+  git -C "$PROJECT" rev-parse -q --verify "refs/heads/$(meta_of "$mine" branch)" >/dev/null
+  run cr sweep --all-homes --apply
+  [ "$(grep -c 'sweep (applied): freed nothing' <<<"$output")" -eq 2 ]
+}

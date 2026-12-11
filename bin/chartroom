@@ -3619,7 +3619,7 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           on the parent; its branch goes only once its work has
                                           landed (a joined task's directory is never touched)
                                           (--discard only on the commander's explicit word)
-  chartroom sweep [--apply] [--verbose|--json] [--idle-hours N]
+  chartroom sweep [--apply] [--verbose|--json] [--idle-hours N] [--all-homes]
                                           audit what the crew left running: sessions of
                                           finished tasks, accepted tasks safe to close, orphan
                                           cold reviews whose parent is already closed, orphaned
@@ -3633,6 +3633,8 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           refreshes landed status for ship reviews, stops closed
                                           tasks' sessions, kills orphans and those daemons), logs
                                           it to sweep.log; never in-flight work, never --discard
+                                          --all-homes: every home on this machine in turn, each by
+                                          its own rules (a client home is left to its brain).
   chartroom install-skills [--claude|--agents|--pi|--all|--dir D] [--uninstall] [--dry-run]
   chartroom version
 EOF
@@ -3648,8 +3650,9 @@ fi
 # A client home (lib/brain.sh): the command runs on the brain, and this run exits there. Local
 # commands, and every command in a home that is not a client, carry on below.
 brain_route "$cmd" "$@"
-# The read-only view across every home (lib/homes.sh): status, board, todo, inbox list, relay list.
-if [[ "$cmd" =~ ^(status|ls|board|dashboard|todo|inbox|relay)$ ]]; then
+# The view across every home (lib/homes.sh): status, board, todo, inbox list, relay list, read-only;
+# and sweep, each home by its own rules (a dry run unless --apply; client homes are their brain's).
+if [[ "$cmd" =~ ^(status|ls|board|dashboard|todo|inbox|relay|sweep)$ ]]; then
   for _a in "$@"; do
     [[ "$_a" == --all-homes ]] || continue
     [[ "$cmd" == dashboard && " $* " != *" --json "* ]] && break # (only the lanes JSON spans homes; the app shows every home)

@@ -627,7 +627,7 @@ cmd_sweep() {
       --apply) apply=1; shift ;;
       --verbose|-v) verbose=1; shift ;;
       --idle-hours) [[ $# -ge 2 ]] || die "--idle-hours needs a number"; CR_SWEEP_IDLE_HOURS="$2"; shift 2 ;;
-      *) die "sweep: unknown arg $1 (usage: chartroom sweep [--apply] [--verbose|--json] [--idle-hours N])" ;;
+      *) die "sweep: unknown arg $1 (usage: chartroom sweep [--apply] [--verbose|--json] [--idle-hours N] [--all-homes])" ;;
     esac
   done
   [[ "$CR_SWEEP_IDLE_HOURS" =~ ^[0-9]+$ ]] || die "--idle-hours (CHARTROOM_SWEEP_IDLE_HOURS) must be a whole number of hours"

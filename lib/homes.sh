@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # homes.sh - several homes on one machine: the list of homes (`chartroom homes`) and the
-# read-only view across them (`--all-homes`).
+# view across them (`--all-homes`: read-only, and `sweep`).
 #
 # Each home is a whole chartroom of its own (tasks, preferences, inbox, worktrees), usually one
 # per company, with its own XO session. What would collide on one machine comes from the home's
@@ -170,9 +170,10 @@ cmd_homes() {
 
 # ---------------------------------------------------------------- the view across homes
 
-# `<command> --all-homes`: the command, read-only, in every registered home (and this one, when
-# it is not registered), each run by its own chartroom with CHARTROOM_HOME set to that home, so
-# each home's own config applies. Text: one "== <name> · <path>" section per home with the
+# `<command> --all-homes`: the command in every registered home (and this one, when
+# it is not registered; read-only but for `sweep --apply`, which frees each home's own safe set
+# and leaves out client homes, whose records and sweep are their brain's), each run by its own
+# chartroom with CHARTROOM_HOME set to that home, so each home's own config applies. Text: one "== <name> · <path>" section per home with the
 # command's own output. --json: an array, one {home, path, current, result} per home (result is
 # the command's own --json output), or {home, path, current, error}. Exits 1 when any home
 # could not be read, after printing the rest.
@@ -190,6 +191,7 @@ all_homes() { # <command> [args...]
   # board and todo color their own output only on a terminal; theirs is a pipe here.
   if [[ $color -eq 0 && $json -eq 0 && -t 1 && -z "${NO_COLOR:-}" && "$cmd" =~ ^(board|todo)$ ]]; then args+=(--color); fi
   rows="$(homes_rows | jq -s -c .)"
+  [[ "$cmd" != sweep ]] || rows="$(jq -c 'map(select(.brain == null))' <<<"$rows")" # (a client home's sweep is its brain's)
   n="$(jq length <<<"$rows")"
   [[ "$n" -gt 0 ]] || die "no homes registered ($CR_HOMES_FILE)"
   err="$(mktemp)"
