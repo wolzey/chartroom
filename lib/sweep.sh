@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # sweep.sh - `chartroom sweep`: what the crew left running, and (with --apply) freeing the
-# part of it that is safe to free. Nothing here is a daemon; the XO runs it now and then.
+# part of it that is safe to free. Nothing here is a daemon: the XO runs it now and then, and so,
+# every CHARTROOM_AUTO_SWEEP_HOURS, do the app server for the homes on its machine (lib/app/server.py)
+# and a device's agent for its guest homes (lib/guest.sh), each with a plain `sweep --apply`.
 #
 # It looks at this user's processes (ps, plus each one's working directory) against the
 # home's task records, and sorts what it finds into four classes:
@@ -741,4 +743,40 @@ sweep_print() { # <plan-json> <verbose: 0|1>
            else "close" end) as $act
         | "  \($act)  \(.task)  (parent \(.parent): \(.reason))")
      else empty end)' <<<"$plan"
+}
+
+# ---------------------------------------------------------------- the automatic sweep
+# How often `sweep --apply` runs by itself, in seconds (0: never): CHARTROOM_AUTO_SWEEP_HOURS,
+# whole hours, 6 unless set. CHARTROOM_AUTO_SWEEP_SECONDS (the tests' only) says it in seconds
+# instead. Fails, printing nothing, on a value that is no whole number.
+auto_sweep_seconds() {
+  local s h; s="$(cfg AUTO_SWEEP_SECONDS '' '')"
+  if [[ -n "$s" ]]; then [[ "$s" =~ ^[0-9]+$ ]] || return 1; printf '%s' "$s"; return 0; fi
+  h="$(cfg AUTO_SWEEP_HOURS '' 6)"
+  [[ "$h" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$((h * 3600))"
+}
+
+# What one home's `sweep --apply` printed, as the one line worth logging: nothing when it freed
+# nothing, else its summary without the machine's load ("freed 1 stale worktree(s) released;
+# needs a human: 0").
+auto_sweep_line() { # <output>
+  local l; l="$(sed -n '1p' <<<"$1")"
+  [[ "$l" == "sweep (applied): freed "* && "$l" != "sweep (applied): freed nothing;"* ]] || return 0
+  l="${l#sweep (applied): }"; printf '%s' "${l%%; left alone:*}"
+}
+
+# The last pass, as its runner left it in <file> (line 1: when it began, or when the timer first
+# started, in epoch seconds; line 2: what it did, empty before the first pass). For doctor.
+auto_sweep_doctor() { # <file> <who runs it> [why that runner is not running]
+  local s at="" did="" every
+  s="$(auto_sweep_seconds)" || { echo "sweep:    CHARTROOM_AUTO_SWEEP_HOURS is not a whole number of hours: the automatic sweep is off"; return 0; }
+  if (( s == 0 )); then echo "sweep:    automatic sweep off (CHARTROOM_AUTO_SWEEP_HOURS=0); chartroom sweep --all-homes --apply does it by hand"; return 0; fi
+  if (( s % 3600 == 0 )); then every="$((s / 3600))h"; else every="${s}s"; fi
+  if [[ -n "${3:-}" ]]; then echo "sweep:    automatic every $every (CHARTROOM_AUTO_SWEEP_HOURS), but $2 runs it and $3"; return 0; fi
+  [[ ! -f "$1" ]] || { at="$(sed -n '1p' "$1")"; did="$(sed -n '2p' "$1")"; }
+  if [[ -n "$did" ]]; then did="last pass $did"
+  elif [[ "$at" =~ ^[0-9]+$ ]]; then did="first pass due $(jq -rn --argjson t "$((at + s))" '$t | todate')"
+  else did="no pass yet"; fi
+  echo "sweep:    automatic every $every by $2 (CHARTROOM_AUTO_SWEEP_HOURS; 0 turns it off); $did"
 }

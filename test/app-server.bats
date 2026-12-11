@@ -274,6 +274,104 @@ PYEOF
   [ "$(jq --argjson p "$pid" '[.items[] | select((.pids // [.pid]) | index($p))] | length' <<<"$output")" -eq 0 ]
 }
 
+# The automatic sweep (Sweeper in lib/app/server.py). A review task idle since 2025 with a clean
+# worktree, which sweep --apply releases, in the home CHARTROOM_HOME names; prints the worktree.
+stale_worktree() {
+  local id wt old="2025-01-01T00:00:00Z"
+  id="$(sed -n 's/^id=//p' <<<"$(cr new --project "$PROJECT" --title "old work" --backend command --command true)")"
+  cr worktree "$id" >/dev/null
+  wt="$(jq -r .worktree "$CHARTROOM_HOME/tasks/$id/meta.json")"
+  set_meta "$id" ".dispatched=\"$old\" | .updated=\"$old\" | .created=\"$old\""
+  printf '%s done: waiting in review\n' "$old" >"$CHARTROOM_HOME/tasks/$id/events.log"
+  printf '%s' "$wt"
+}
+
+@test "auto sweep: every home on its timer, one home at a time, never a client home; a line in the log only where something was freed" {
+  export CHARTROOM_SWEEP_ONLY_UNDER="$BATS_TEST_TMPDIR"
+  mkdir -p "$BATS_TEST_TMPDIR/h/client" "$BATS_TEST_TMPDIR/sw"
+  CHARTROOM_HOME="$BATS_TEST_TMPDIR/h/client" cr init >/dev/null
+  printf 'CHARTROOM_BRAIN=studio\n' >>"$BATS_TEST_TMPDIR/h/client/config"
+  cr homes add client "$BATS_TEST_TMPDIR/h/client" >/dev/null
+  wt="$(stale_worktree)"
+  # chartroom, but each sweep takes over a second (longer than the timer) and says when it began and ended
+  calls="$BATS_TEST_TMPDIR/sw/calls"; : >"$calls"
+  printf '#!/usr/bin/env bash\nif [[ "${1:-}" == sweep ]]; then\n  echo "begin ${CHARTROOM_HOME##*/} $*" >>"%s"; sleep 1.2\n  "%s" "$@"; rc=$?\n  echo "end ${CHARTROOM_HOME##*/}" >>"%s"; exit $rc\nfi\nexec "%s" "$@"\n' \
+    "$calls" "$CHARTROOM" "$calls" "$CHARTROOM" >"$BATS_TEST_TMPDIR/sw/chartroom"
+  chmod +x "$BATS_TEST_TMPDIR/sw/chartroom"
+  ( python3 "$REPO_ROOT/lib/app/server.py" --port 0 --pidfile "$BATS_TEST_TMPDIR/sw/app.pid" --bin "$BATS_TEST_TMPDIR/sw/chartroom" \
+      --root "$REPO_ROOT" --no-auth --sweep-interval 1 >"$BATS_TEST_TMPDIR/sw/log" 2>&1 3>&- & echo $! >"$BATS_TEST_TMPDIR/sw/kept.pid" )
+  # the timer's start is kept, and the first pass comes an interval later, not at once
+  for i in $(seq 1 50); do [[ -f "$BATS_TEST_TMPDIR/sw/auto-sweep" ]] && break; sleep 0.1; done
+  [[ "$(sed -n 1p "$BATS_TEST_TMPDIR/sw/auto-sweep")" =~ ^[0-9]+$ ]]
+  [ ! -s "$calls" ]
+  # two whole passes
+  for i in $(seq 1 150); do [ "$(grep -c '^end ' "$calls")" -ge 4 ] && break; sleep 0.2; done
+  cat "$calls"
+  [ "$(grep -c '^end ' "$calls")" -ge 4 ]
+  # a plain sweep --apply, in the homes the app shows only, in their order
+  [ "$(grep '^begin ' "$calls" | sort -u | tr '\n' '|')" = "begin acme sweep --apply|begin globex sweep --apply|" ]
+  [ "$(sed -n '1,4p' "$calls" | awk '{print $1, $2}' | tr '\n' '|')" = "begin acme|end acme|begin globex|end globex|" ]
+  # never two at once, though each takes longer than the timer: every begin is followed by its own end
+  awk '$1 == "begin" { if (open != "") exit 1; open = $2 } $1 == "end" { if (open != $2) exit 1; open = "" }' "$calls"
+  # what it freed, by the sweep's own rules
+  [ ! -d "$wt" ]
+  grep -q 'released worktree: ' "$CHARTROOM_HOME/sweep.log"
+  [ ! -e "$BATS_TEST_TMPDIR/h/client/sweep.log" ]
+  # the server's log: one line for the home where something was freed, none for the rest
+  cat "$BATS_TEST_TMPDIR/sw/log"
+  [ "$(grep -c '^auto-sweep ' "$BATS_TEST_TMPDIR/sw/log")" -eq 1 ]
+  grep -q '^auto-sweep acme: freed 1 stale worktree(s) released; needs a human: ' "$BATS_TEST_TMPDIR/sw/log"
+  for i in $(seq 1 50); do grep -q 'home(s)' "$BATS_TEST_TMPDIR/sw/auto-sweep" && break; sleep 0.1; done
+  [[ "$(sed -n 2p "$BATS_TEST_TMPDIR/sw/auto-sweep")" =~ ^[0-9T:Z-]+:\ 2\ home\(s\),\ [01]\ with\ something\ freed,\ 0\ failed$ ]]
+  # the server answered throughout
+  port="$(awk '{print $2}' "$BATS_TEST_TMPDIR/sw/app.pid")"
+  [ "$(get "http://127.0.0.1:$port/healthz")" = 200 ]
+}
+
+@test "auto sweep: CHARTROOM_AUTO_SWEEP_HOURS sets the timer, 0 turns it off, a restart keeps it; a failed sweep is said; doctor shows it" {
+  export CHARTROOM_SWEEP_ONLY_UNDER="$BATS_TEST_TMPDIR"
+  # off: nothing is swept and no timer is kept
+  wt="$(stale_worktree)"
+  CHARTROOM_AUTO_SWEEP_HOURS=0 CHARTROOM_AUTO_SWEEP_SECONDS='' start --no-auth
+  state
+  sleep 2
+  [ -d "$wt" ]
+  [ ! -e "$CHARTROOM_HOME/sweep.log" ] && [ ! -e "$BATS_TEST_TMPDIR/auto-sweep" ]
+  run env CHARTROOM_AUTO_SWEEP_HOURS=0 "$CHARTROOM" doctor
+  [[ "$output" == *"sweep:    automatic sweep off (CHARTROOM_AUTO_SWEEP_HOURS=0)"* ]]
+  cr app stop >/dev/null
+  # the default: every 6 hours, the first pass an interval after the first start
+  start --no-auth
+  for i in $(seq 1 50); do [[ -f "$BATS_TEST_TMPDIR/auto-sweep" ]] && break; sleep 0.1; done
+  began="$(sed -n 1p "$BATS_TEST_TMPDIR/auto-sweep")"
+  run cr app doctor
+  [[ "$output" == *"sweep: automatic every 6h by the app server (CHARTROOM_AUTO_SWEEP_HOURS; 0 turns it off); first pass due "* ]]
+  [ -d "$wt" ]
+  cr app stop >/dev/null
+  run cr doctor
+  [[ "$output" == *"sweep:    automatic every 6h (CHARTROOM_AUTO_SWEEP_HOURS), but the app server runs it and it is not running"* ]]
+  # a restart keeps the timer: a pass that was due while the server was down runs now, once
+  printf '%s\n\n' "$((began - 6 * 3600))" >"$BATS_TEST_TMPDIR/auto-sweep"
+  # (globex's sweep fails: its own config has a setting sweep refuses)
+  printf 'CHARTROOM_SWEEP_SETTLE_MINUTES=soon\n' >>"$BATS_TEST_TMPDIR/h/globex/config"
+  start --no-auth
+  for i in $(seq 1 150); do grep -q 'home(s)' "$BATS_TEST_TMPDIR/auto-sweep" && break; sleep 0.2; done
+  cat "$BATS_TEST_TMPDIR/app.log" "$BATS_TEST_TMPDIR/auto-sweep"
+  [ ! -d "$wt" ]
+  [ "$(sed -n 1p "$BATS_TEST_TMPDIR/auto-sweep")" -ge "$began" ]
+  [[ "$(sed -n 2p "$BATS_TEST_TMPDIR/auto-sweep")" == *": 2 home(s), 1 with something freed, 1 failed" ]]
+  grep -q '^auto-sweep acme: freed 1 stale worktree(s) released' "$BATS_TEST_TMPDIR/app.log"
+  grep -q '^auto-sweep globex: failed (exit 1): ' "$BATS_TEST_TMPDIR/app.log"
+  [ "$(grep -c 'released worktree: ' "$CHARTROOM_HOME/sweep.log")" -eq 1 ]
+  run cr doctor
+  [[ "$output" == *"sweep:    automatic every 6h by the app server (CHARTROOM_AUTO_SWEEP_HOURS; 0 turns it off); last pass "*": 2 home(s), 1 with something freed, 1 failed"* ]]
+  # a value that is no number: the app still starts, with the sweep off, and says so
+  cr app stop >/dev/null
+  CHARTROOM_AUTO_SWEEP_HOURS=often run cr app serve --daemon --port 0 --no-auth
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"CHARTROOM_AUTO_SWEEP_HOURS is not a whole number of hours: the automatic sweep is off"* ]]
+}
+
 @test "open: this machine's browser gets 127.0.0.1 only from a --no-auth server; otherwise Serve's URL" {
   printf 'CHARTROOM_APP_USER=owner@example.com\n' >"$CHARTROOM_CONFIG"
   start

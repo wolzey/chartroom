@@ -174,6 +174,15 @@ app_stop() {
   echo "app stopped (pid $pid, port $port)"
 }
 
+# The automatic sweep (lib/sweep.sh), for doctor: the app server runs it, so one that is down sweeps nothing.
+app_sweep_doctor() {
+  local down=""
+  app_running >/dev/null || down="it is not running (chartroom app serve --daemon)"
+  # (a device with no app of its own: its agent sweeps its guest homes, and says so in its own line)
+  [[ -z "$down" || ! -f "$(device_config_path)" ]] || return 0
+  auto_sweep_doctor "$(app_state_dir)/auto-sweep" "the app server" "$down"
+}
+
 # What the commander needs to know to reach the app: the server, the allowed user, and Serve.
 app_doctor() {
   local pid port user ts serve=""
@@ -184,6 +193,7 @@ app_doctor() {
   else echo "server: not running (chartroom app serve --daemon)"; port="$(app_port)"; fi
   if [[ -n "$user" ]]; then echo "allowed: $user (CHARTROOM_APP_USER)"
   else echo "allowed: nobody yet; set CHARTROOM_APP_USER=<your Tailscale login> in $CR_CONFIG_FILE"; fi
+  app_sweep_doctor | sed 's/^sweep:    /sweep: /'
   # notifications: local ones need only the HTTPS address; Web Push also needs node and the switch
   if [[ "$(cfg APP_PUSH '' off)" != on ]]; then
     echo "push: off (CHARTROOM_APP_PUSH=on turns on Web Push: new items reach a closed app through the browser maker's push service, encrypted end to end)"
@@ -281,6 +291,10 @@ cmd_app() {
   # a worker's decision is the XO's first: it is pushed only if still open after the hold
   local hold; hold="$(app_push_hold)"
   args+=(--push-hold "$hold")
+  # the automatic sweep (lib/sweep.sh): sweep --apply in every home the app shows, on this timer
+  local sweep_s
+  sweep_s="$(auto_sweep_seconds)" || { warn "CHARTROOM_AUTO_SWEEP_HOURS is not a whole number of hours: the automatic sweep is off"; sweep_s=0; }
+  args+=(--sweep-interval "$sweep_s")
   [[ $daemon -eq 1 ]] || exec "${CR_PY[@]}" "${args[@]}"
   # the server is a LaunchAgent here (app service on): launchd starts it, never a nohup copy beside it
   if [[ -f "$(app_plist)" && -n "$(device_launchctl)" && "$port" == "$(app_port)" && $noauth -eq 0 ]]; then

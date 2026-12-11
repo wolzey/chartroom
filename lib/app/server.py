@@ -11,6 +11,8 @@ What a task or an item means is never decided here. Each home is read by `chartr
 home's change stamp moves and at least every REFRESH_MAX seconds, and the latest snapshot is
 served. Every write runs a chartroom verb in that home (FIXED argv; the commander's words go on
 stdin), so the CLI stays the one writer of the records and a client home's rules stay the brain's.
+The same homes are swept by themselves: `chartroom sweep --apply` in each, every --sweep-interval
+seconds (Sweeper below; CHARTROOM_AUTO_SWEEP_HOURS).
 
   /                         app/index.html
   /app/<path>               app/ files (styles, src, vendor)
@@ -465,6 +467,102 @@ class Fleet:
                 self.value = v
                 self.hub.bump()
             self.wake.wait(5)
+
+
+SWEEP_TIMEOUT = 1800  # one home's sweep --apply, at most
+
+
+class Sweeper:
+    """The automatic sweep: `chartroom sweep --apply` in every home the hub shows (never a client
+    home: its sweep is its brain's), one home at a time, every <every> seconds
+    (CHARTROOM_AUTO_SWEEP_HOURS; 0: never). The rules are the sweep's own (lib/sweep.sh): this only
+    runs it. When the last pass began is kept in <state>/auto-sweep (line 1, epoch seconds; line 2,
+    what it did, for doctor), so a restart neither skips a pass nor adds one; the first pass comes
+    a whole interval after the first start. Each home's own sweep.log has every act; a line goes
+    to this server's log only for a home where something was freed or the sweep failed."""
+
+    def __init__(self, hub, cli, every, state_dir, timeout=SWEEP_TIMEOUT):
+        self.hub, self.cli, self.every, self.timeout = hub, cli, max(0, int(every)), timeout
+        self.stamp = os.path.join(state_dir, "auto-sweep") if state_dir else None
+        self.lock = threading.Lock()  # one pass at a time, whoever starts it
+        self.did = ""  # what the last finished pass did
+        self.last = self.read()
+
+    def read(self):
+        try:
+            with open(self.stamp) as fh:
+                began = float(fh.readline().strip())
+                self.did = fh.readline().strip()
+                return began
+        except (OSError, ValueError, TypeError):
+            now = time.time()
+            if self.every:
+                self.write(now, "")
+            return now
+
+    def write(self, began, did):
+        if not self.stamp:
+            return
+        try:
+            tmp = self.stamp + ".tmp"
+            with open(tmp, "w") as fh:
+                fh.write("%d\n%s\n" % (began, did))
+            os.replace(tmp, self.stamp)
+        except OSError:
+            pass
+
+    def one(self, home):
+        """One home's sweep, in a process group of its own: out of time, all of it ends. -> (code, out, err)"""
+        try:
+            p = subprocess.Popen([self.cli, "sweep", "--apply"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env=child_env(home.path), cwd=home.path, start_new_session=True)
+        except OSError as exc:
+            return 127, "", str(exc)
+        try:
+            out, err = p.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
+                try:
+                    os.killpg(p.pid, sig)
+                except OSError:
+                    pass
+                try:
+                    p.communicate(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            return 124, "", "timed out after %ds" % self.timeout
+        return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+    def sweep(self):
+        """One pass over the homes; False when one is already under way."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            self.last = time.time()
+            self.write(self.last, self.did)
+            freed = failed = 0
+            homes = [self.hub.homes[n] for n in list(self.hub.order)]
+            for h in homes:
+                code, out, err = self.one(h)
+                line = (out.splitlines() or [""])[0]
+                if code != 0:
+                    failed += 1
+                    print("auto-sweep %s: failed (exit %d): %s" % (h.name, code, last_line(err) or last_line(out) or "no output"), flush=True)
+                elif line.startswith("sweep (applied): freed ") and not line.startswith("sweep (applied): freed nothing;"):
+                    freed += 1
+                    print("auto-sweep %s: %s" % (h.name, line[len("sweep (applied): "):].split("; left alone:")[0]), flush=True)
+            self.did = "%s: %d home(s), %d with something freed, %d failed" % (iso(self.last), len(homes), freed, failed)
+            self.write(self.last, self.did)
+            return True
+        finally:
+            self.lock.release()
+
+    def loop(self):
+        while self.every:
+            if time.time() - self.last >= self.every:
+                self.sweep()
+            time.sleep(min(30.0, max(0.2, self.every / 4.0)))
 
 
 DEVICE_ID = re.compile(r"^n-[0-9a-f]{12}$")
@@ -1797,6 +1895,7 @@ def main():
     ap.add_argument("--push-hold", type=int, default=120, help="seconds a worker's decision waits for the XO before it is pushed (CHARTROOM_APP_PUSH_HOLD)")
     ap.add_argument("--fleet-dir", help="the device registry (lib/fleet.sh): device routes are served only with it")
     ap.add_argument("--cpu-file", default="", help="keep this machine's CPU use in this file (lib/cpuload.sh)")
+    ap.add_argument("--sweep-interval", type=int, default=0, help="seconds between automatic sweeps of every home (CHARTROOM_AUTO_SWEEP_HOURS); 0: never")
     args = ap.parse_args()
     if not args.no_auth and not (args.user or "").strip():
         sys.exit("chartroom app: --user (CHARTROOM_APP_USER) or --no-auth")
@@ -1815,6 +1914,7 @@ def main():
     prs = Prs(hub)
     fleet = Fleet(hub, args.bin)
     pusher = Pusher(hub, fleet, args.root, os.path.dirname(args.pidfile) if args.pidfile else None, args.push, args.push_subject, args.push_hold)
+    sweeper = Sweeper(hub, args.bin, args.sweep_interval, os.path.dirname(args.pidfile) if args.pidfile else None)
     devices = None
     if args.fleet_dir:
         os.environ["CHARTROOM_FLEET_DIR"] = args.fleet_dir  # the fleet verbs this server runs read the same registry
@@ -1859,6 +1959,7 @@ def main():
     threading.Thread(target=prs.loop, daemon=True).start()
     threading.Thread(target=fleet.loop, daemon=True).start()
     threading.Thread(target=pusher.loop, daemon=True).start()
+    threading.Thread(target=sweeper.loop, daemon=True).start()
     httpd.serve_forever()
 
 

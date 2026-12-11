@@ -3169,6 +3169,7 @@ cmd_doctor() {
     usage_doctor_lines
     second_mate_doctor_line
     if [[ "$sstat" == ok ]]; then echo "sandbox:  ok"; else echo "sandbox:  no ($swhy)"; fi
+    app_sweep_doctor
     node_doctor_line
     fleet_doctor_line
     device_doctor_line
@@ -3635,6 +3636,9 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           it to sweep.log; never in-flight work, never --discard
                                           --all-homes: every home on this machine in turn, each by
                                           its own rules (a client home is left to its brain).
+                                          The app server and a device's agent run sweep --apply
+                                          by themselves every CHARTROOM_AUTO_SWEEP_HOURS (6; 0:
+                                          never) in every home here and every guest home there
   chartroom install-skills [--claude|--agents|--pi|--all|--dir D] [--uninstall] [--dry-run]
   chartroom version
 EOF
