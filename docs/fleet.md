@@ -231,8 +231,9 @@ chartroom dispatch <id>                      # the device runs it; its events, r
 The record stays on the brain, so the board and the app show the task as any other, with its
 machine, and `status` shows its runner as `node:claude`. Steer, stop, peek and `close` go to the device over its connection, and
 `close` brings the branch to the brain before the device deletes its copy. A running task never
-moves. A pinned one whose device is away waits for it. When no machine has room, dispatch says so
-with each one's numbers, and the task stays undispatched (`--over-limit` sends it all the same).
+moves. A pinned one whose device is away waits for it. When no machine has room the task is queued, and
+starts by itself when one does (`chartroom queue` lists what waits; `--over-limit` sends one all the
+same). A task no machine could run as things are is refused at once, with what each one lacks.
 [docs/multi-machine.md §12](multi-machine.md#pinned-dispatch-built) has the protocol.
 
 ## 6. Permissions

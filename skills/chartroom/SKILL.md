@@ -183,8 +183,12 @@ another tool to do its work or run its tests, say so when you create it (`--need
 only lands where that works. A project that always needs it has `needs=docker` on its `projects.md` line.
 Files of this home that the brief names by full path go along; a file outside it (in `/tmp`, another
 home) keeps the task here. If it needs something that runs only on this machine (a local stack, a
-signed-in browser), pin it here (`--node here`). When no machine has room, dispatch refuses with each one's numbers:
-dispatch again later, and pass `--over-limit` only on the commander's word.
+signed-in browser), pin it here (`--node here`). When no machine has room, dispatch queues the task
+(`queued: ...`, exit 0) and it starts by itself when one does: don't dispatch it again, don't check on it, and
+tell the commander only that it waits. `chartroom queue` lists what waits. You are woken once if it has waited
+30 minutes (`queue stalled: ...`): then tell the commander, and pass `--over-limit` only on their word. A dispatch
+that is refused with "as things are" needs something no machine has (a tool, a sign-in): room will not help, so
+fix what it names or change the task's `needs` or pin.
 
 **6. Supervise.** See Supervision. Stay quiet while work is under way.
 
