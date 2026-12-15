@@ -70,7 +70,7 @@ initiative_json() { # <id>
   comments="$( { [[ -f "$(init_dir "$id")/comments.ndjson" ]] && cat "$(init_dir "$id")/comments.ndjson"; true; } | jq -R -s -c '[split("\n")[] | fromjson? | select(type == "object")]')"
   jq -c --argjson rows "$rows" --argjson decisions "$decisions" --argjson comments "$comments" \
     --rawfile plan <(cat "$(init_dir "$id")/plan.md" 2>/dev/null || true) '
-    def st7: {"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
+    def st7: {"drafting": "drafting", "queued": "queued", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
               "stopped-silent": "waiting", "decision": "needs", "blocked": "needs", "failed": "needs",
               "awaiting-input": "working", "review": "review", "done": "done", "closed": "done"}[.] // "working";
     .stories = [.stories[]? | . as $s | ($rows[$s.task // ""] // null) as $r

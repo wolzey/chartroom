@@ -111,7 +111,8 @@ dry() { run cr dispatch "$1" --dry-run; echo "$output"; }
   [[ "$output" == *"m3: cpu 90% of 90%, memory 10% of 75% (cpu 90% in use, its limit is 90%)"* ]]
   [[ "$output" == *"m5: cpu 5% of 90%, memory 75% of 75% (memory 75% in use, its limit is 75%)"* ]]
   fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
-  run cr dispatch "$id"
+  # (refused, as before the queue, with --no-queue: what the queue does with it is tested below)
+  run cr dispatch "$id" --no-queue
   echo "$output"
   [ "$status" -ne 0 ]
   [[ "$output" == *"no node can take $id now"*"studio: cpu 81% of 80%"* ]]
@@ -127,7 +128,7 @@ dry() { run cr dispatch "$1" --dry-run; echo "$output"; }
   fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 70 30
   id2="$(new_task --backend command)"
   dry "$id2"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]; [[ "$output" == "$id2 would wait in the queue (behind 0): no machine has room."* ]]
   [[ "$output" == *"studio: cpu 70% of 80%, memory 30% of 75% (cpu 70% in use and about 30% for this worker and 1 just placed"*"is over its 80% limit)"* ]]
   # this machine when its use cannot be read: the last resort, never a stop to all work here
   mv "$FAKE_NODE_DIR/vm_stat" "$FAKE_NODE_DIR/vm_stat.off"
@@ -176,7 +177,7 @@ dry() { run cr dispatch "$1" --dry-run; echo "$output"; }
   echo "$got"
   [ "$got" = mmsmsmsms ]
   id="$(TITLE="burst 10" new_task --backend command)"
-  run cr dispatch "$id"
+  run cr dispatch "$id" --no-queue
   echo "$output"
   [ "$status" -ne 0 ]
   [[ "$output" == *"and 5 just placed"* && "$output" == *"and 4 just placed"* ]]
@@ -282,10 +283,10 @@ dry() { run cr dispatch "$1" --dry-run; echo "$output"; }
   id="$(new_task --backend command)"; cr worktree "$id" >/dev/null; stays "$id" "its worktree is here"
   # a runner that is not one of those a device runs is not placed at all
   export CHARTROOM_HARNESS=claude; id="$(new_task --backend subagent)"; dry "$id"; [[ "$output" == *"(not placed)" ]]
-  # a pin to a full node is refused with its numbers; --over-limit passes it
+  # a pin to a full node waits for it (below: the queue), or with --no-queue is refused with its numbers; --over-limit passes it
   tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t95\t60/'; answering
   id="$(new_task --backend command --node m3 2>/dev/null)"
-  run cr dispatch "$id"
+  run cr dispatch "$id" --no-queue
   echo "$output"
   [ "$status" -ne 0 ]
   [[ "$output" == *"it is pinned to m3"* || "$output" == *"is pinned to m3, and cpu 95% in use, its limit is 90%"* ]]
@@ -315,9 +316,9 @@ dry() { run cr dispatch "$1" --dry-run; echo "$output"; }
   ! events "$id" | grep -q " failed: "
   [ ! -e "$FLEET/tasks/acme/$id.json" ]
   [ "$(jq -r .node "$FLEET/placed/acme.$id.json")" = here ]
-  # a pin is not passed over: it says so, and can be dispatched again
+  # a pin is not passed over: it waits for that machine (below: the queue), or with --no-queue says so and can be dispatched again
   id="$(new_task --backend command --node m3 2>/dev/null)"
-  run cr dispatch "$id"
+  run cr dispatch "$id" --no-queue
   [ "$status" -ne 0 ]
   [[ "$output" == *"m3 did not take $id: cpu 97% in use"* ]]
   [ -z "$(meta_of "$id" dispatched)" ]
@@ -521,4 +522,213 @@ SH
   rm -f "$BIN/bash"; ln -s "$realbash" "$BIN/bash"; cr set "$id" node=here >/dev/null
   run cr dispatch "$id"; [ "$status" -eq 0 ]
   events "$id" | grep -q 'note: placed here\. studio: .*(the task stays on this machine: pinned here)'
+}
+
+@test "placement: no node is told apart: no room (it could wait), away (it could, once back), or never as things are" {
+  later() { cr nodes --for "$1" --json | jq -c '[.nodes[] | {key: .name, value: .later}] | from_entries'; } # <id>
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  # every machine at a limit: room is all that is missing
+  id="$(new_task --backend command)"
+  [ "$(later "$id")" = '{"studio":"room","m3":"room"}' ]
+  run cr dispatch "$id" --no-queue; echo "$output"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no node can take $id now"*"Dispatch it again when one has room"* ]]
+  # a tool no machine has: never, whatever the room, and the refusal says so
+  d="$(new_task --backend command --needs docker)"
+  [ "$(later "$d")" = '{"studio":null,"m3":null}' ]
+  run cr dispatch "$d"; echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no node can take $d as things are"*"(docker is down)"*"More room would not change that"* && "$output" != *"when one has room"* ]]
+  events "$d" | grep -q " note: not dispatched: no node can take it as things are"
+  [ -z "$(meta_of "$d" dispatched)" ]
+  # the one machine that has it is away: it could take it once back
+  seed m5 $M5 5 10; tweak m5 $M5 $'s/^tool\tdocker\tdown/tool\tdocker\tok/'
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M5.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M5.seen.json"
+  [ "$(later "$d" | jq -r .m5)" = back ]
+  dry "$d"; [[ "$output" == *"m5: "*"(it is stale)"* ]]
+  # back, and full: room; a machine that is away and lacks it too is never
+  tweak m5 $M5 $'s/^cpu_use\t.*/cpu_use\t95\t60/'
+  [ "$(later "$d" | jq -r .m5)" = room ]
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M3.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M3.seen.json"
+  [ "$(later "$d" | jq -r .m3)" = null ]
+  # a machine that takes it now has nothing to wait for
+  tweak m5 $M5 $'s/^cpu_use\t.*/cpu_use\t5\t60/'
+  [ "$(later "$d" | jq -r .m5)" = null ]; dry "$d"; [[ "$output" == "$d would run on m5"* ]]
+}
+
+# ---------------------------------------------------------------- the queue (lib/queue.sh)
+
+state() { cr status --json --all | jq -r --arg i "$1" '.[] | select(.id == $i) | .state'; } # <id>
+qfile() { printf '%s/queued/acme.%s.json' "$FLEET" "$1"; } # <id>
+notes() { events "$1" | grep -c " note: $2" || true; } # <id> <words>
+# passes until a task has started and left the line (a verb's own pass may hold the lock when this one asks)
+drained() { local i; for i in $(seq 1 40); do cr queue drain; [[ -n "$(meta_of "$1" dispatched)" && -z "$(meta_of "$1" queued)" ]] && return 0; sleep 0.25; done; return 1; } # <id>
+
+@test "queue: a dispatch that finds every machine full waits, and starts by itself once one has room" {
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  id="$(new_task --backend command)"
+  run cr dispatch "$id"; echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "queued: $id waits for a machine (first in line): no machine has room. "*"m3: cpu 95% of 90%"* ]]
+  [ "$(state "$id")" = queued ]
+  [ -z "$(meta_of "$id" dispatched)" ] && [ -z "$(meta_of "$id" worktree)" ] && [ ! -e "$FLEET/placed/acme.$id.json" ]
+  [ -f "$(qfile "$id")" ] && [ "$(meta_of "$id" queued_why)" = "no machine has room" ]
+  [ "$(notes "$id" "queued: no machine has room")" = 1 ]
+  # asked again, and passed over by a pass: it keeps its place, and its record says nothing more
+  at="$(meta_of "$id" queued)"
+  run cr dispatch "$id"; [ "$status" -eq 0 ]; [[ "$output" == "still queued (first in line): no machine has room."* ]]
+  cr queue drain; cr queue drain --force
+  [ "$(meta_of "$id" queued)" = "$at" ] && [ "$(notes "$id" "queued: ")" = 1 ] && [ "$(notes "$id" "not dispatched")" = 0 ]
+  # what says so: the dry run (which writes nothing), the queue, show, status and the board
+  dry "$id"; [ "$status" -eq 0 ]; [[ "$output" == "$id is queued (first in line) and would not start now: no machine has room."* ]]
+  run cr queue; [[ "$output" == *"acme"*"$id"* ]]
+  [ "$(cr queue --json | jq -r '.[0].id')" = "$id" ]
+  run cr show "$id"; echo "$output"; [[ "$output" == *"state: queued (waiting for a machine: no machine has room)"*"lane: in_progress"* && "$output" == *"queued: since $at, 1 in line: no machine has room"* ]]
+  run cr status; [[ "$output" == *"1 queued for a machine"* ]]
+  [ "$(cr board --json | jq -r --arg i "$id" '.lanes.needs_you | map(select(.id == $i)) | length')" = 0 ]
+  # a machine has room: the next pass starts it there, and the line is empty
+  answering
+  tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t5\t60/'
+  cr queue drain
+  [ "$(where "$id")" = "$M3" ] && [ -n "$(meta_of "$id" dispatched)" ]
+  [ ! -e "$(qfile "$id")" ] && [ -z "$(meta_of "$id" queued)" ] && [ -z "$(meta_of "$id" queued_why)" ]
+  [ "$(notes "$id" "left the queue after")" = 1 ] && [ "$(notes "$id" "placed on m3")" = 1 ]
+  [ "$(state "$id")" != queued ]
+  run cr queue; [[ "$output" == "nothing is queued" ]]
+}
+
+@test "queue: the oldest goes first, and two never go to a machine with room for one" {
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  a="$(new_task --backend command)"; cr dispatch "$a" >/dev/null; sleep 1
+  b="$(new_task --backend command)"; cr dispatch "$b" >/dev/null
+  run cr dispatch "$b"; [[ "$output" == "still queued (2nd in line)"* ]]
+  [ "$(cr queue --json | jq -c '[.[].id]')" = "[\"$a\",\"$b\"]" ]
+  answering
+  # room for one worker on m3 (15% of its 10 cores each, under a limit of 90%)
+  tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t70\t60/'
+  cr queue drain
+  [ "$(where "$a")" = "$M3" ] && [ -z "$(meta_of "$b" dispatched)" ] && [ -f "$(qfile "$b")" ]
+  # the same numbers again: what the first was just given still counts, so the second waits
+  beat m3 $M3; cr queue drain; cr queue drain --force
+  [ -z "$(meta_of "$b" dispatched)" ] && [ "$(state "$b")" = queued ]
+  # room for two, with the one just placed
+  tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t55\t60/'
+  cr queue drain
+  [ "$(where "$b")" = "$M3" ]
+  [ "$(notes "$a" "dispatched via")" = 1 ] && [ "$(notes "$b" "dispatched via")" = 1 ]
+}
+
+@test "queue: two passes at once start each task once; an entry with no waiting task behind it is dropped" {
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  a="$(new_task --backend command)"; cr dispatch "$a" >/dev/null
+  b="$(new_task --backend command)"; cr dispatch "$b" >/dev/null
+  jq -cn --arg p "$CHARTROOM_HOME" '{home: "acme", home_path: $p, id: "gone-0000", at: "2020-01-01T00:00:00Z"}' >"$FLEET/queued/acme.gone-0000.json"
+  jq -cn '{home: "left", home_path: "/nowhere/at/all", id: "x-0000", at: "2020-01-01T00:00:00Z"}' >"$FLEET/queued/left.x-0000.json"
+  answering
+  tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t5\t60/'
+  cr queue drain & p1=$!; cr queue drain & p2=$!; cr queue drain & p3=$!; wait "$p1" "$p2" "$p3"
+  drained "$a"; drained "$b"
+  [ "$(notes "$a" "dispatched via")" = 1 ] && [ "$(notes "$b" "dispatched via")" = 1 ]
+  [ -z "$(ls "$FLEET/queued" | grep -v '^\.' || true)" ] && [ ! -e "$FLEET/queued/.lock" ]
+}
+
+@test "queue: what no machine could run is refused at once; a machine that is away is waited for; one that stops being able fails it" {
+  seed m3 $M3 5 10
+  d="$(new_task --backend command --needs docker)"
+  run cr dispatch "$d"; echo "$output"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no node can take $d as things are"* ]]
+  [ "$(state "$d")" = drafting ] && [ ! -e "$(qfile "$d")" ] && [ -z "$(meta_of "$d" queued)" ]
+  # only m5 has Docker, and it is away
+  seed m5 $M5 5 10; tweak m5 $M5 $'s/^tool\tdocker\tdown/tool\tdocker\tok/'
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M5.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M5.seen.json"
+  run cr dispatch "$d"; echo "$output"
+  [ "$status" -eq 0 ]; [[ "${lines[0]}" == "queued: $d waits for a machine (first in line): waits for m5 to be available."* ]]
+  [ "$(state "$d")" = queued ]
+  # it is back, without it: nothing room would change now, so it leaves the line as a failure the XO hears of
+  tweak m5 $M5 $'s/^tool\tdocker\tok/tool\tdocker\tdown/'
+  cr queue drain
+  [ ! -e "$(qfile "$d")" ] && [ -z "$(meta_of "$d" queued)" ] && [ "$(state "$d")" = drafting ]
+  events "$d" | grep -q " failed: not started: it was queued, and no machine can run it as things are"
+  # back with it: the pass starts it there
+  e="$(new_task --backend command --needs docker)"
+  tweak m5 $M5 $'s/^tool\tdocker\tdown/tool\tdocker\tok/'
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M5.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M5.seen.json"
+  cr dispatch "$e" >/dev/null; [ "$(state "$e")" = queued ]
+  answering; beat m5 $M5
+  cr queue drain
+  [ "$(where "$e")" = "$M5" ]
+}
+
+@test "queue: a pinned task waits for its own machine; a pin taken away lets it go where there is room" {
+  seed m3 $M3 95 10; seed m5 $M5 5 10
+  p="$(new_task --backend command --node m3)"
+  run cr dispatch "$p"; echo "$output"
+  [ "$status" -eq 0 ]; [[ "${lines[0]}" == "queued: $p waits for a machine (first in line): m3 has no room (pinned). m3: cpu 95% in use, its limit is 90%"* ]]
+  [ "$(state "$p")" = queued ]
+  answering
+  cr queue drain --force
+  [ -z "$(meta_of "$p" dispatched)" ] && [ "$(where "$p")" = "$M3" ] && [ -f "$(qfile "$p")" ]
+  at="$(meta_of "$p" queued)"
+  cr set "$p" node=any >/dev/null
+  drained "$p"
+  [ "$(where "$p")" = "$M5" ]
+  events "$p" | grep -q " note: left the queue after"
+  # and its own machine, once it has room
+  q="$(new_task --backend command --node m3)"; cr dispatch "$q" >/dev/null; [ "$(state "$q")" = queued ]
+  tweak m3 $M3 $'s/^cpu_use\t.*/cpu_use\t5\t60/'
+  drained "$q"; [ "$(where "$q")" = "$M3" ]
+}
+
+@test "queue: --no-queue and CHARTROOM_QUEUE=off refuse as before; --over-limit, stop, close and remove take a task out of the line" {
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  id="$(new_task --backend command)"
+  run cr dispatch "$id" --no-queue; echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not dispatched: no node can take $id now. "*"Dispatch it again when one has room (chartroom node limits shows and sets the limits), or add --over-limit." ]]
+  [ "$(state "$id")" = drafting ] && [ ! -e "$(qfile "$id")" ]
+  events "$id" | grep -q " note: not dispatched: no node can take it now"
+  CHARTROOM_QUEUE=off run cr dispatch "$id"; [ "$status" -ne 0 ]; [ ! -e "$(qfile "$id")" ]
+  CHARTROOM_QUEUE=maybe run cr dispatch "$id"; [ "$status" -ne 0 ]; [[ "$output" == *"CHARTROOM_QUEUE is on or off"* ]]
+  dry "$id"; [ "$status" -eq 0 ]; [[ "$output" == "$id would wait in the queue (behind 0): no machine has room."* ]]
+  [ ! -e "$(qfile "$id")" ] && [ "$(notes "$id" "queued")" = 0 ]
+  # queued, then --no-queue: still refused for this call, and it keeps its place
+  cr dispatch "$id" >/dev/null; [ "$(state "$id")" = queued ]
+  run cr dispatch "$id" --no-queue; [ "$status" -ne 0 ]; [ "$(state "$id")" = queued ] && [ -f "$(qfile "$id")" ]
+  # stop: back to a draft
+  run cr stop "$id"; [ "$status" -eq 0 ]; [[ "$output" == "$id is taken out of the queue; chartroom dispatch $id starts it again" ]]
+  [ "$(state "$id")" = drafting ] && [ ! -e "$(qfile "$id")" ] && [ "$(notes "$id" "taken out of the queue (stop)")" = 1 ]
+  # --over-limit starts it past the limits, here
+  cr dispatch "$id" >/dev/null; [ "$(state "$id")" = queued ]
+  cr set "$id" node=here >/dev/null
+  run cr dispatch "$id" --over-limit; echo "$output"; [ "$status" -eq 0 ]
+  [ -n "$(meta_of "$id" dispatched)" ] && [ ! -e "$(qfile "$id")" ] && [ -z "$(meta_of "$id" queued)" ]
+  # close
+  c="$(new_task --backend command)"; cr dispatch "$c" >/dev/null; [ -f "$(qfile "$c")" ]
+  run cr close "$c"; echo "$output"; [ "$status" -eq 0 ]
+  [ ! -e "$(qfile "$c")" ] && [ "$(state "$c")" = closed ]
+}
+
+@test "queue: a task that has waited long says so once, moves to On hold, and wakes the watch; it still waits" {
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  id="$(new_task --backend command)"
+  cr dispatch "$id" >/dev/null
+  cr watch --once --timeout 1 >/dev/null 2>&1 || true
+  [ -z "$(meta_of "$id" queue_stale)" ]
+  [ "$(cr board --json | jq -r --arg i "$id" '.lanes.in_progress[] | select(.id == $i) | .reason')" = "waiting for a machine: no machine has room" ]
+  # no machine has room, and it is past the notice: that pass looks at it all the same
+  export CHARTROOM_QUEUE_STALE_MINUTES=0
+  cr queue drain
+  [ -n "$(meta_of "$id" queue_stale)" ] && [ "$(notes "$id" "queue stalled: it has waited")" = 1 ]
+  cr queue drain; cr queue drain --force
+  [ "$(notes "$id" "queue stalled")" = 1 ] && [ "$(state "$id")" = queued ] && [ -f "$(qfile "$id")" ]
+  [ "$(cr board --json | jq -r --arg i "$id" '.lanes.on_hold[] | select(.id == $i) | .reason')" = "waiting long for a machine: no machine has room" ]
+  [ "$(cr board --json | jq -r --arg i "$id" '.lanes.needs_you | map(select(.id == $i)) | length')" = 0 ]
+  run cr watch --once --timeout 20; echo "$output"
+  [[ "$output" == *"$id"*"queue stalled: it has waited"* ]]
+  run cr watch --once --timeout 2; [[ "$output" != *"queue stalled"* ]]
 }

@@ -32,6 +32,7 @@ map(
   | (($r.live | IN("working", "blocked")) or ($r.state | IN("working", "awaiting-input"))) as $live
   | (if $live then ["d", "live worker"]
      elif $r.state == "drafting" then ["b", "drafted, never dispatched"]
+     elif $r.state == "queued" then ["b", "queued for a machine, never started"]
      elif ($r.state | IN("decision", "blocked", "failed")) then ["b", $r.state]
      elif $merged and $clean and ($openpr | not) and ($mergedhead or ($own | not)) and ($swt | not) then ["a", "PR merged at this HEAD, nothing local"]
      elif $closedonly and $clean and ($swt | not) then ["a", "PR closed or abandoned, nothing local"]

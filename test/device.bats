@@ -629,6 +629,56 @@ placed_setup() { # [agent heartbeat seconds]
   [ "$(grep -c ' done: stub finished' "$CHARTROOM_HOME/tasks/$ID/events.log")" = 1 ]
 }
 
+@test "queue: with every machine full the task waits; the device's next heartbeat with room starts it there, with nobody dispatching" {
+  export CHARTROOM_NODE_STALE_SECONDS=300
+  fake_use "$BATS_TEST_TMPDIR/fake-brain" "$XDG_STATE_HOME" 97 30
+  placed_setup 1
+  fake_use "$BATS_TEST_TMPDIR/fake-dev" "$DEV/state" 97 10
+  until_true 'jq -r .probe "$FLEET/devices/$(dev_id).seen.json" | grep -q "^cpu_use.97"'
+  ID="$(new_task --backend command 2>/dev/null)"
+  run cr dispatch "$ID"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "queued: $ID waits for a machine (first in line): no machine has room."* ]]
+  [ -f "$FLEET/queued/acme.$ID.json" ]
+  # heartbeats keep coming, with no room in them: it waits, and its record stays as it is
+  sleep 4
+  [ -z "$(jq -r '.dispatched // ""' "$CHARTROOM_HOME/tasks/$ID/meta.json")" ]
+  [ "$(grep -c ' note: queued: ' "$CHARTROOM_HOME/tasks/$ID/events.log")" = 1 ]
+  # the device has room: its heartbeat brings a pass, and the pass starts the worker there
+  fake_use "$BATS_TEST_TMPDIR/fake-dev" "$DEV/state" 5 10
+  until_true 'ev_has " done: stub finished"' 240
+  [ "$(jq -r .node "$CHARTROOM_HOME/tasks/$ID/meta.json")" = "$(dev_id)" ]
+  ev_has " note: left the queue after" && ev_has " note: placed on m3"
+  [ ! -e "$FLEET/queued/acme.$ID.json" ] && [ -z "$(jq -r '.queued // ""' "$CHARTROOM_HOME/tasks/$ID/meta.json")" ]
+  [ "$(grep -c ' done: stub finished' "$CHARTROOM_HOME/tasks/$ID/events.log")" = 1 ]
+}
+
+@test "queue: a pinned task its device refuses for room, as it takes the work, waits for that device and starts there on a later pass" {
+  export CHARTROOM_NODE_STALE_SECONDS=300
+  placed_setup 200
+  # it has filled up since its last heartbeat, which still says it has room
+  fake_use "$BATS_TEST_TMPDIR/fake-dev" "$DEV/state" 97 10
+  ID="$(new_task --backend command --node m3 2>/dev/null)"
+  run cr dispatch "$ID"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"queued: $ID waits for a machine (first in line): m3 has no room (pinned). m3: cpu 97% in use, its limit is"* ]]
+  [ -z "$(jq -r '.dispatched // ""' "$CHARTROOM_HOME/tasks/$ID/meta.json")" ] && [ -f "$FLEET/queued/acme.$ID.json" ]
+  [ "$(cr status --json | jq -r --arg i "$ID" '.[] | select(.id == $i) | .state')" = queued ]
+  ! ev_has " failed: "
+  [ ! -e "$DEV/state/chartroom/node/guests/acme/tasks/$ID" ]
+  # refused again on the next pass: it keeps its place and nothing is made there
+  cr queue drain --force
+  [ -f "$FLEET/queued/acme.$ID.json" ] && [ "$(grep -c ' note: queued: ' "$CHARTROOM_HOME/tasks/$ID/events.log")" = 1 ]
+  fake_use "$BATS_TEST_TMPDIR/fake-dev" "$DEV/state" 5 10
+  cr queue drain --force
+  until_true 'ev_has " done: stub finished"' 240
+  [ "$(jq -r .node "$CHARTROOM_HOME/tasks/$ID/meta.json")" = "$(dev_id)" ]
+  [ ! -e "$FLEET/queued/acme.$ID.json" ] && ev_has " note: left the queue after"
+  [ "$(grep -c ' done: stub finished' "$CHARTROOM_HOME/tasks/$ID/events.log")" = 1 ]
+}
+
 # A project on GitHub (a local bare stands for it) that the device has no checkout of, and a device
 # that may clone: its roots are its own, and it has a gh that is signed in.
 clone_setup() {

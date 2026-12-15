@@ -131,6 +131,10 @@ marks_apply() { # <op> <args...>
     out="$(printf '%s' "$items" | store_py mark "${STORE_HOME_ARGS[@]}" --op "$op" --by "${CHARTROOM_CLIENT:+$CHARTROOM_CLIENT:}${CHARTROOM_VIA:-terminal}" --why "$why")" ||
       die "the store did not take the marks (${STORE_DB:-$CR_DB}): nothing changed"
     store_reset; store_stamp; stamp_changed
+    # (a removed task that waited for a machine leaves the queue: lib/queue.sh)
+    if [[ "$op" == remove ]]; then
+      while IFS= read -r a; do [[ -z "$a" || -z "$(meta "$a" queued)" ]] || queue_leave "$a"; done < <(jq -r '.applied[]? | select((.kind // "task") == "task") | .ref' <<<"$out")
+    fi
   fi
   out="$(jq -c --argjson f "$failed" '.failed = ($f + .failed)' <<<"$out")"
   if [[ $json -eq 1 ]]; then jq . <<<"$out"

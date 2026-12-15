@@ -277,11 +277,11 @@ PLACE_JQ='
         | select((($row | place_mise) and ($t | IN("ruby", "go", "node")) and (($n.pins // []) | index($t)) != null) | not)
         | "\($t) is \($row.tools[$t].status // "missing")"] | .[0])
       // (if ($n.tools | index("gh")) and ($row.logins.gh.status // "missing") != "ok" then "gh is not logged in" else null end);
-  def place_remote_lacks($n):
+  def place_remote_lacks($n; $usage):
     if $n.agent != "" and .runner.hc != "up" then "hc is not answering"
     elif $n.agent != "" and $n.agent != "auto" and (.tools[$n.agent].status // "missing") != "ok" then "\($n.agent) is \(.tools[$n.agent].status // "missing")"
     elif $n.agent != "" and $n.agent != "auto" and (.logins[$n.agent].status // "missing") != "ok" then "\($n.agent) is not logged in"
-    elif $n.agent != "" and $n.agent != "auto" and (.usage[$n.agent].out // false) then (.usage[$n.agent].out_reason // "\($n.agent) is out of usage")
+    elif $usage and $n.agent != "" and $n.agent != "auto" and (.usage[$n.agent].out // false) then (.usage[$n.agent].out_reason // "\($n.agent) is out of usage")
     elif (.disk_free_pct // 100) < 15 then "its disk is \(.disk_free_pct)% free"
     else . as $row | ($n.own // "") as $own
       | ([$row.repos[]? | select(.remote == $own)]) as $mine
@@ -293,7 +293,18 @@ PLACE_JQ='
           then "it has no mise for the tools \($own) pins (\($n.pins | join(", ")))" else null end)
       // (if ($n.tools | index("env")) and ($person | not) and ($n.stored | not) and (any($mine[]; (.flags // []) | index("env")) | not)
           then "it has no env file of \($own), and the fleet store has none (chartroom env)" else null end)
-    end;'
+    end;
+  def place_remote_lacks($n): place_remote_lacks($n; true);
+  # What only a person can change, for this task on this node (null: it could take it later as things
+  # are, once it has room or is back). A node that is away is still judged by its last heartbeat.
+  def place_never($n):
+    (if .local then null
+     elif $n.here != null then "the task stays on this machine"
+     elif (.device.caps | index("place")) == null then "its agent is older" else null end)
+    // (if $n.agent == "auto" and ([.spread_agents[]? | select(($n.claude_only | not) or . == "claude")] | length) == 0 then "no signed-in full-session agent for this task" else null end)
+    // (if .budgets.accept == "off" then "it is not accepting work" else null end)
+    // place_lacks($n)
+    // (if .local then null else place_remote_lacks($n; false) end);'
 
 place_holds() { # -> {"<device id|here>": count}, of the holds still counted; old ones are dropped
   local d f now hold; d="$(fleet_dir)/placed"; hold="$(place_hold_s)"; now="$(date +%s)"
@@ -357,7 +368,9 @@ place_choose() { # <id> <needs json> <rows json> <excluded ids json> <dry 0|1> <
       | {id: $id, name: .machine, local: .local, held: $h, cpu: .cpu_use, cpu_limit: (.budgets.cpu // 80), mem: .mem_used_pct, mem_limit: (.budgets.mem // 80),
          prep: (if .local or .contact != "ok" then [] else place_missing($n) end),
          u: (place_u($h; $c; $mg)),
-         why: ((if ($x | index($id)) then "it refused" else null end)
+         never: place_never($n),
+         lim: (if $over == "1" then null else place_limit($h; $c; $mg; .local) end),
+         pre: ((if ($x | index($id)) then "it refused" else null end)
            // (if .local then null
                elif $n.here != null then "the task stays on this machine: " + $n.here
                elif .device.status != "online" then "it is " + .device.status
@@ -367,8 +380,13 @@ place_choose() { # <id> <needs json> <rows json> <excluded ids json> <dry 0|1> <
            // (if $n.agent == "auto" and ([.spread_agents[]? | select(($n.claude_only | not) or . == "claude")] | length) == 0 then "no signed-in full-session agent for this task" else null end)
            // place_paused // place_lacks($n)
            // (if .local then null else place_remote_lacks($n) end)
-           // (if $bad[$id] then "\($bad[$id])" else null end)
-           // (if $over == "1" then null else place_limit($h; $c; $mg; .local) end))}]
+           // (if $bad[$id] then "\($bad[$id])" else null end))}
+      # later: could it take the task with nothing changed by a person? "room" when only a limit is in
+      # the way, "back" when it is away, paused on battery, out of usage or refused just now; null when
+      # it takes it now (why is null) or never will as things are.
+      | .why = (.pre // .lim)
+      | .later = (if .why == null or .never != null then null elif .pre == null then "room" else "back" end)
+      | del(.pre, .lim, .never)]
     | map(if .u != null and (.prep | length) > 0 then .u += $cost else . end) as $nodes
     | ([$nodes[] | select(.why == null)] | sort_by([(if $mode == "pack" then -(.u // 0) else (.u // 9) end), (if .local then 0 else 1 end), .name]) | .[0]) as $p
     | {pick: (if $p then {id: $p.id, name: $p.name} else null end), nodes: $nodes, mode: $mode}')" || { fleet_unlock; return 1; }
@@ -386,10 +404,12 @@ place_words() { # <choice json>
 
 # Is this task placed at all, and where? Called by dispatch once its backend is chosen (SELECTED).
 # Sets PLACED to "" (not placed: as before), "here", or a device's id, after which the task's record
-# says it runs there. Dies when every node is at its limit or lacks what the task needs.
+# says it runs there. When no node takes it, nothing is placed and PLACE_VERDICT says which it is: wait
+# (one would with room, or once it is back: PLACE_WAIT_WHY) or never (only a person can change it);
+# PLACE_NOTE and PLACE_DIE are the words for the record and for the caller, who decides (dispatch_unplaced).
 place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
   local id="$1" over="$2" dry="$3" x="${4:-[]}" devs needs rows out pick name b nb why
-  PLACED="" PLACE_WORDS="" PLACE_STAYS=""
+  PLACED="" PLACE_WORDS="" PLACE_STAYS="" PLACE_VERDICT="" PLACE_NOTE="" PLACE_DIE="" PLACE_WAIT_WHY=""
   place_mode >/dev/null # (its refusal, here: place_on reads it in a subshell)
   devs="$(fleet_devices_json)"
   place_on "$devs" || return 0
@@ -404,8 +424,16 @@ place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
       why="$(jq -r --argjson h "$(place_holds | jq --arg i "$did" '.[$i] // 0')" --argjson c "$NODE_C" --argjson mg "$NODE_MG" --arg over "$over" \
         "$PLACE_JQ"' place_paused // (if $over == "1" then null else place_limit($h; $c; $mg; false) end) // empty' <<<"$row")"
       if [[ -n "$why" ]]; then
-        [[ "$dry" == 1 ]] || log_event "$id" note "not dispatched: it is pinned to $(node_name_of "$id"), and $why"
-        die "not dispatched: $id is pinned to $(node_name_of "$id"), and $why (--over-limit sends it all the same; chartroom set $id node=any lets it go where there is room)"
+        name="$(node_name_of "$id")"
+        PLACE_NOTE="not dispatched: it is pinned to $name, and $why"
+        PLACE_WORDS="$name: $why"
+        PLACE_DIE="not dispatched: $id is pinned to $(node_name_of "$id"), and $why (--over-limit sends it all the same; chartroom set $id node=any lets it go where there is room)"
+        case "$why" in
+          "it is not accepting work") PLACE_VERDICT=never ;;
+          "it is on battery") PLACE_VERDICT="wait"; PLACE_WAIT_WHY="waits for $name to be available (pinned)" ;;
+          *) PLACE_VERDICT="wait"; PLACE_WAIT_WHY="$name has no room (pinned)" ;;
+        esac
+        return 0
       fi
     fi
     [[ "$dry" == 1 ]] || place_hold "$id" "$did"
@@ -427,8 +455,20 @@ place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
   [[ -z "$PLACE_STAYS" ]] || PLACE_WORDS="$PLACE_WORDS (the task stays on this machine: $PLACE_STAYS)"
   pick="$(jq -r '.pick.id // empty' <<<"$out")"; name="$(jq -r '.pick.name // empty' <<<"$out")"
   if [[ -z "$pick" ]]; then
-    [[ "$dry" == 1 ]] || log_event "$id" note "not dispatched: no node can take it now. $PLACE_WORDS"
-    die "not dispatched: no node can take $id now. $PLACE_WORDS. Dispatch it again when one has room (chartroom node limits shows and sets the limits), or add --over-limit."
+    # no room now (it can wait for some), or nothing that room would change
+    if jq -e 'any(.nodes[]; .later == "room")' <<<"$out" >/dev/null; then
+      PLACE_VERDICT="wait"; PLACE_WAIT_WHY="no machine has room"
+    elif jq -e 'any(.nodes[]; .later == "back")' <<<"$out" >/dev/null; then
+      PLACE_VERDICT="wait"; PLACE_WAIT_WHY="waits for $(jq -r '[.nodes[] | select(.later == "back") | .name] | join(" or ")' <<<"$out") to be available"
+    else PLACE_VERDICT=never; fi
+    if [[ "$PLACE_VERDICT" == wait ]]; then
+      PLACE_NOTE="not dispatched: no node can take it now. $PLACE_WORDS"
+      PLACE_DIE="not dispatched: no node can take $id now. $PLACE_WORDS. Dispatch it again when one has room (chartroom node limits shows and sets the limits), or add --over-limit."
+    else
+      PLACE_NOTE="not dispatched: no node can take it as things are. $PLACE_WORDS"
+      PLACE_DIE="not dispatched: no node can take $id as things are. $PLACE_WORDS. More room would not change that: chartroom nodes --for $id says what each machine lacks; change that, or the task's needs or pin (chartroom set $id needs=... | node=...)."
+    fi
+    return 0
   fi
   PLACED="$pick"
   if spread_auto "$id"; then

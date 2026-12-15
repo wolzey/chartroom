@@ -662,7 +662,8 @@ def status_rows(conn, home, which, only, since, pool, grace, wmax, with_removed=
         elif json.loads(row["extra"] or "{}").get("review_error"):
             st = "blocked"
         elif not row.get("dispatched"):
-            st = "drafting"
+            # (queued: briefed and dispatched, waiting for a machine, lib/queue.sh)
+            st = "queued" if json.loads(row["extra"] or "{}").get("queued") else "drafting"
         else:
             st = state_of(lines)
         wait = waiting_info(lines, grace, wmax, now_s) if st != "closed" else None

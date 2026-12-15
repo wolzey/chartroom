@@ -1061,6 +1061,8 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_WORKER_CPU` / `CHARTROOM_WORKER_MEM_GB` | `1.5` / `1.5` | a worker's assumed cost in cores and GB: in a node's UTIL, and for each worker just placed |
 | `CHARTROOM_PLACEMENT` | `spread` | where `dispatch` sends a task: `spread` (the node with the most room), `pack` (the fullest with room) or `local` (this machine, always) ([placement](docs/multi-machine.md#5-placement)) |
 | `CHARTROOM_PLACE_HOLD_SECONDS` | `180` | how long a worker just placed counts at its assumed cost, on top of what its node measures |
+| `CHARTROOM_QUEUE` | `on` | a dispatch that finds every machine full queues the task, which starts by itself when one has room; `off` refuses it, as before ([the queue](docs/multi-machine.md#5-placement)) |
+| `CHARTROOM_QUEUE_STALE_MINUTES` | `30` | how long a task waits in the queue before the XO is told, once, and the board shows it On hold |
 | `CHARTROOM_CPU_SAMPLER` | `on` | `off`: the app server and a device's agent do not keep the minute's CPU use |
 | `CHARTROOM_NODE_CONFIG` | `~/.config/chartroom/node` | environment only: this machine's node file (`chartroom node init`), with `CHARTROOM_NODE_CPU_BUDGET`, `_MEM_BUDGET` (its limits, percent in use: `chartroom node limits`), `_ON_BATTERY` (`pause`/`allow`), `_PRIORITY` (`normal`/`nice`/`background`), `_PROJECT_ROOTS`, `_ACCEPT` (`on`/`off`) and `_CLONE` (`on`: it may clone a project it has no checkout of; off at first) |
 | `CHARTROOM_RADAR_REMOTE_PATH` | `$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin` | put first on PATH on another machine (its non-interactive ssh shell lacks them) |

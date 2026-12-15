@@ -118,7 +118,7 @@ messages go on **stdin as JSON**, never interpolated into the shell line. Remote
 
   The node counts its own homes' workers too: the desk runs its own crew and is a node at the same time.
 - **Two dispatchers.** Both may read the same probe and both may pick `mini`. The first `lease` under the lock gets the
-  slot. The second gets a refusal with fresh numbers and re-places: at most 3 tries, then it queues (stage 3).
+  slot. The second gets a refusal with fresh numbers and re-places: at most 3 tries, then it queues (§5, "The queue").
 - **Name collisions.** hc and herdr terminal names are task ids. `lease` refuses an id that any origin already holds on
   that node, and `hc_clear_stale` already refuses a live terminal of the same name. Ids are `slug-hex4`, so this is
   rare and loud, never silent.
@@ -177,9 +177,56 @@ U(n)  = max(u_cpu, u_mem)
 2. `spread` (the default): the lowest `U`. `pack`: the highest. `local`: no placement. Equal: this machine
    first, then the name. Each node is measured against its own limits, so the machines fill
    evenly, and a bigger one takes more.
-3. None left: the dispatch is refused, with every node's numbers, and the task stays undispatched
-   (the queue is not built). `dispatch --over-limit` passes the limits; `dispatch --dry-run` only says
-   where a task would go and why.
+3. None left: the task is queued when a node could take it with room or once it is back, and
+   refused when none could as things are (**The queue**, below). `dispatch --over-limit` passes the
+   limits; `dispatch --dry-run` only says where a task would go and why.
+
+**The queue.** Built (lib/queue.sh). When no node takes a task, placement says which of two things
+that is.
+
+- **It could run, later.** A node that passes every check and is only at a limit, or one that is
+  away, paused on battery, out of usage or refused just now. The task is **queued**: its state is
+  `queued`, and it starts by itself when a machine can take it. Nobody dispatches it again.
+- **Nothing would run it as things are.** A tool no machine has, an agent signed in nowhere, no
+  checkout a node may clone. More room changes none of that, so the dispatch is refused at once and
+  names what each machine lacks. A node that is away is judged by its last heartbeat: one that is
+  stale and lacks the tool too does not count as coming back.
+
+```bash
+chartroom queue                       # what waits, on every home here, oldest first
+chartroom dispatch <id> --over-limit  # send one now, past the limits (the commander's word)
+chartroom dispatch <id> --no-queue    # refuse instead of queueing, for this call
+chartroom stop <id>                   # take it out of the queue: it is a draft again
+```
+
+`CHARTROOM_QUEUE=off` in a home's config refuses for the whole home, as before the queue.
+
+- **What a queued task is.** Its record: `queued` (when it joined the line), `queued_why` (the kind
+  of wait: "no machine has room", "m3 has no room (pinned)", "waits for m5 to be available") and no
+  `dispatched`. So it is still work not started: `set node=` moves it, `close` and `remove` treat it
+  as a draft, and it has no worktree and holds nothing. Its log says `queued: ...` once, and again
+  only if the kind of wait changes; a pass that finds no room writes nothing.
+- **The line** is `fleet/queued/<home>.<id>.json`, for every home on the brain, oldest first. A task
+  that cannot go now is passed over, not waited behind. Every worker counts the same, so the room a
+  newer task takes is room the older one was offered and could not use.
+- **A pass** (`chartroom queue drain`) is the ordinary dispatch of each waiting task in turn, one
+  pass at a time under a lock. Each placement leaves its hold, as in a burst, so the next task in
+  the same pass sees that machine fuller: two tasks never go to a machine with room for one. The
+  device still decides last, and a refusal for room puts the task back at its place.
+- **What runs a pass.** The app server, when a device's heartbeat arrives and once a minute while a
+  task waits (at most every 10 s); the watch, twice a minute, where no app server runs; and
+  `close`, `stop`, `node limits` and `set node=`/`needs=`. With nothing waiting, nothing is read. With
+  a full fleet, a pass reads the machines' use once and tries nothing. No model turn is spent
+  waiting, and a queued task that starts wakes no one.
+- **A pin** waits for its own machine and goes nowhere else. `set node=any` on it lets it go where
+  there is room.
+- **Waiting long.** After `CHARTROOM_QUEUE_STALE_MINUTES` (30) its log says `queue stalled: ...`
+  once, the watch wakes the XO with that line, and the board shows it On hold. It stays in the line.
+- **No longer possible.** A waiting task that no machine can run any more (its one capable device
+  lost the tool) leaves the line with a `failed` event, which wakes the XO.
+- `--dry-run` says "would wait in the queue" and joins nothing. A client home's dispatch runs on
+  the brain, so the line is the brain's. With no device enrolled, or `CHARTROOM_PLACEMENT=local`,
+  no limit is applied and nothing is ever queued.
 
 **A burst.** What a node reports is up to 15 s old and a minute's average, so ten dispatches in ten
 seconds would all see the same idle node. Each placement therefore leaves a hold
@@ -206,7 +253,7 @@ decide, holding and sending nothing.
 its setup now, with the home's `setup=` and the env store's files for it. It says ready, or why not. A success clears that node's
 pause for the repo.
 
-**A pin** (`--node`, `set node=`) is kept, and is refused with the numbers when its node is at a limit.
+**A pin** (`--node`, `set node=`) is kept, and waits in the queue for its node when that is at a limit.
 `set node=here` keeps a task on this machine; `node=any` lets dispatch place it.
 
 **Never moved.** A running task never migrates. `steer`, `peek`, `attach`, `park`/resume and `close` always go to its
@@ -401,7 +448,7 @@ are hard requirements; what keeps a task on this machine whatever the others off
 |---|---|---|
 | **1** (built) | `lib/nodeprobe.sh`, `chartroom node probe`, `chartroom node init` (budgets file, written on the node itself), `chartroom nodes` table | No. The dispatcher only reads |
 | **2** | an `install.sh` node mode (an install with no home: today's install runs `chartroom init`, which makes one); `new/dispatch --machine <m>` end to end: lease, accept (fetch + worktree + login-session runner), stream into `watch`, `node.json`, steer, peek, attach, park, close, branch fetch-back, `recover`, `lost` | Yes: the protocol's M verbs |
-| **3** | Automatic placement (`spread`/`pack`/`local`), limits enforced by the device as it takes the work, `new --needs` (built, §5); the `queued` state with a drain on capacity (not built) | Yes |
+| **3** | Automatic placement (`spread`/`pack`/`local`), limits enforced by the device as it takes the work, `new --needs` (built, §5); the `queued` state with a drain on capacity (built, §5 "The queue") | Yes |
 | **4** | Yield while the commander is at the keyboard (HID idle < `CHARTROOM_NODE_IDLE_MINUTES`: stop placing there, `background` priority for running guests), battery pause, cached images in locality, rebalancing the **queue** (never running workers) | Yes |
 
 **Later, not planned:** `chartroom adopt <id>` would let another home take over a task's record by moving its
