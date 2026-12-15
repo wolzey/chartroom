@@ -409,10 +409,12 @@ hc_attach() {
 
 # Wakes from hc's own state, polled with the watch loop (HST: the last status seen per task;
 # HC_TURNS: the turn count then, so a whole turn between two looks still counts).
-hc_watch_word() { # <id> -> sets W (working|idle|done|blocked|error|starting|replaced|gone|parked)
+hc_watch_word() { # <id> -> sets W (working|idle|done|blocked|error|starting|replaced|gone|parked|released)
   # A parked worker has no terminal to ask. Its turn count starts again from 0, so the revived
   # terminal's first finished turn counts (lib/park.sh).
   if [[ -n "$(meta "$1" parked)" ]]; then W=parked; HC_TURN=0; return 0; fi
+  # A released worker has none either, and its end is no loss (lib/park.sh, release).
+  if [[ -n "$(meta "$1" released)" ]]; then W=released; HC_TURN=0; return 0; fi
   hc_info "$1"
   case "$HC_STATE" in live) W="${HC_STATUS:-starting}" ;; replaced) W=replaced ;; *) W=gone ;; esac
 }
@@ -517,6 +519,46 @@ hc_park() { # <id> <session id> <state>
     return 1
   fi
   [[ "$HC_STATE" == finished ]] && { hcx rm "$t" >/dev/null 2>&1 || true; }
+  return 0
+}
+
+# Ends a worker's terminal for good (lib/park.sh, release), keeping its work. <kind> finished: a
+# finished task's agent at rest; shell: the shell hc's keep left in place of an agent that ended.
+# The screen goes to pane.log, and for a task that is finished the release is recorded (meta
+# released, the note) before the terminal ends, so nothing reads its end as a lost worker; then
+# the terminal is removed and its address forgotten. A worker that was lost mid-task (a shell
+# under a task still at work) is ended without that record: it reads gone, as it was.
+# 1 (release undone) when the terminal would not end.
+hc_release() { # <id> <finished|shell> <state>
+  local id="$1" kind="$2" st="$3" t i up fin=""
+  t="$(meta "$id" hc_terminal)"
+  # (A shell under a task that never reported is a worker lost mid-task, not a finished one.)
+  if [[ "$kind" == shell ]]; then [[ "$st" =~ ^(review|done|failed)$ ]] && fin=1
+  else [[ "$st" =~ ^(review|done|failed|stopped-silent)$ ]] && fin=1; fi
+  hcx read "$t" --lines 2000 >>"$(tdir "$id")/pane.log" 2>/dev/null || true
+  if [[ -n "$fin" ]]; then
+    meta_set "$id" released "$(now)"
+    if [[ "$kind" == shell ]]; then
+      log_event "$id" note "released (hc terminal $t; $st, a shell hc left in place of its ended agent): its worktree, branch and report are kept; chartroom dispatch $id starts a fresh worker"
+    else
+      log_event "$id" note "released (hc terminal $t; $st, its agent at rest ${CR_PARK_AFTER}m and not resumable): its session ended to free memory, its worktree, branch and report are kept; chartroom dispatch $id starts a fresh worker"
+    fi
+  fi
+  hcx kill "$t" >/dev/null 2>&1 || true
+  up="${HCS_UP:-}"; HCS_UP=""
+  for i in $(seq 1 20); do hc_info "$id"; [[ "$HC_STATE" =~ ^(live|replaced)$ ]] || break; sleep 0.25; done
+  HCS_UP="$up"
+  if [[ "$HC_STATE" =~ ^(live|replaced)$ ]]; then
+    if [[ -n "$fin" ]]; then meta_set "$id" released ""; log_event "$id" note "release undone: hc terminal $t did not end"; fi
+    RELEASE_WHY="hc terminal $t did not end"
+    return 1
+  fi
+  [[ "$HC_STATE" == finished ]] && { hcx rm "$t" >/dev/null 2>&1 || true; }
+  if [[ -n "$fin" ]]; then
+    meta_set "$id" hc_terminal ""; meta_set "$id" hc_launched ""
+  else
+    log_event "$id" note "ended the shell hc left in place of its lost agent (hc terminal $t; its screen is in pane.log); chartroom dispatch $id starts a fresh worker"
+  fi
   return 0
 }
 

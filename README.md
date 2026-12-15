@@ -546,6 +546,14 @@ either. herdr's agent and pane lists add the sessions it hosts. All the rules li
   its report first;
 - parks the hc:claude workers at rest for `CHARTROOM_PARK_AFTER_MINUTES` (see
   [Idle workers park](#idle-workers-park)): their sessions resume on steer or attach;
+- releases the finished hc workers that cannot park (agy, grok, Codex; a Claude worker with no
+  session to resume) once they have been at rest as long: the session ends, the work stays (see
+  [Finished workers that cannot park are released](#finished-workers-that-cannot-park-are-released));
+- ends the hc terminals no worker runs in any more, with `hc kill` and `hc rm`, each screen saved
+  to its task's `pane.log` first: a closed task's terminal, and the shell Herdr's keep leaves in
+  place of an agent that ended. Only a terminal on this machine that carries this home's labels and
+  names one of its tasks: never a terminal of your own, never another machine's, and never a
+  shell that is on screen in Herdr or has a command running in it;
 - stops the sessions of closed tasks (a herdr tab or pane only when herdr places it in the task's
   own tab or worktree; otherwise the processes);
 - kills orphaned chartroom loops: a `watch` run from this home whose session is gone (its nearest
@@ -671,6 +679,34 @@ with its whole conversation.
 hc:claude only, for now. Each launch gives claude a session id of chartroom's choosing
 (`--session-id`), and the prompt hook records the one Claude reports. A worker started before
 that is recognised from Claude Code's own session record when its transcript is the task's.
+
+### Finished workers that cannot park are released
+
+An agy, grok or Codex worker cannot be resumed, so it never parks. Left alone, one that reported
+and sits at its prompt holds 200 MB to 2 GB for as long as its task stays open. So once its task
+is finished (`review`, `done`, `failed`, or stopped without reporting) and its agent has been at
+rest for `CHARTROOM_PARK_AFTER_MINUTES`, chartroom **releases** it: the screen goes to
+`tasks/<id>/pane.log`, the terminal ends (`hc kill`, `hc rm`), and the worktree, branch, commits,
+`report.md` and task record stay exactly as they were. A Claude worker with no session id or
+transcript to resume from is released the same way. The watch does this within the grace, and
+`sweep --apply` and `chartroom park --due` do it too.
+
+- **Never** a worker mid-turn, one blocked at a dialog, a task waiting or at a decision or
+  blocker, one that took a prompt after its turn ended, one running a tool command, one whose tab
+  is on screen in Herdr, a joined session, or a terminal on another machine. A refusal is kept in
+  `tasks/<id>/.release-check` and looked at again after another grace; it is not written to the
+  task's log.
+- **Seeing it.** `status` and the board show `live: stopped` and the task keeps its state. It is
+  never `gone`, and the watch never wakes `lost` for it: `note: released (...)` is logged before
+  the terminal ends. `peek` shows the saved screen.
+- **Afterwards.** Nothing resumes a released session. `steer` and `attach` say it was released
+  and that `chartroom dispatch <id>` starts a fresh worker on its brief, in the same worktree.
+- **Dead shells.** When an agent dies, Herdr's keep puts your shell in its place under the same
+  terminal. Once the task's log is as old as the grace, that shell is ended too, unless a command
+  runs in it or it is on screen. A finished task then reads `stopped`; a worker lost mid-task was
+  lost, and keeps reading `gone`.
+- `CHARTROOM_PARK_AFTER_MINUTES=0` turns automatic parking and releasing off. `sweep --apply`
+  still ends terminals of closed tasks and shells under terminals no task records.
 
 ## Concepts
 
@@ -1079,7 +1115,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_SWEEP_SETTLE_MINUTES` | `60` | `sweep --apply` closes a done task only this long after its `done` report, so the XO sees it first |
 | `CHARTROOM_AUTO_SWEEP_HOURS` | `6` | whole hours between automatic `sweep --apply` passes: by the app server over every home on its machine, and by a device's agent over its guest homes; `0` turns them off. Set it in the config file of the machine it is for |
 | `CHARTROOM_LANDED_CACHE_TTL` | `120` | seconds `sweep --apply` reuses a negative `.landed.json` cache entry before re-checking origin/`gh` (`0` disables TTL; `landed=true` has no TTL) |
-| `CHARTROOM_PARK_AFTER_MINUTES` | `60` | the watch (and `sweep --apply`) parks an hc:claude worker at rest this long; `0` never parks on its own ([Idle workers park](#idle-workers-park)) |
+| `CHARTROOM_PARK_AFTER_MINUTES` | `60` | the watch (and `sweep --apply`) parks an hc:claude worker at rest this long, and releases a finished hc worker that cannot park; `0` never parks or releases on its own ([Idle workers park](#idle-workers-park)) |
 | `CHARTROOM_LOOK_INTERVAL` | `60` | seconds between the watch's looks at one task: its screen or output, for a prompt nothing reports, a brief behind a dialog, and a stall ([Stuck workers wake the XO](#stuck-workers-wake-the-xo)) |
 | `CHARTROOM_STALL_MINUTES` | `10` | a task in flight with no new output or event for this long wakes once as `stalled`; `0` turns it off |
 | `CHARTROOM_STALL_BUSY_MAX_MINUTES` | `60` | a quiet command still using CPU holds the `stalled` wake back for up to this long |

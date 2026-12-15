@@ -1987,7 +1987,7 @@ cmd_move() {
   # so a Claude model name is never passed to Codex/agy/grok (and vice versa), and preserve the non-Claude
   # cold-review requirement whenever work started on codex, agy or grok moves onto claude.
   local k cleared=()
-  for k in hc_terminal hc_launched hc_space hc_tab herdr_pane herdr_tab tmux_session tmux_window tmux_pane cmux_workspace cmux_surface pid session_id thread_id parked brief_pending dispatched; do
+  for k in hc_terminal hc_launched hc_space hc_tab herdr_pane herdr_tab tmux_session tmux_window tmux_pane cmux_workspace cmux_surface pid session_id thread_id parked released brief_pending dispatched; do
     [[ -z "$(meta "$id" "$k")" ]] || meta_set "$id" "$k" ""
   done
   if [[ "$old_agent" != "$new_agent" ]]; then

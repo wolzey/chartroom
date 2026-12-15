@@ -10,6 +10,8 @@
 #   $idle    seconds a finished-but-open task must be idle before its leftovers are raised
 #   $failed  task ids whose close failed in this run: nothing of theirs is safe
 #   $parkable  the ids of workers at rest that --apply parks (lib/park.sh): their sessions are kept
+#   $releasable  the ids of finished workers that cannot park, which --apply releases through
+#            their runner (lib/park.sh, release): their sessions are left to that
 #   $others  the other registered homes: {homes: their dirs, ids: their task ids, wts: the
 #            worktrees their tasks record}
 #
@@ -32,6 +34,8 @@
 #            is init) -> apply; from an unknown home -> human. `listen <id>` of this home's
 #            task: orphaned or its task closed -> apply. The retired web dashboard's server
 #            for this home, still running from before -> apply (the app replaces it).
+#   released a finished worker that cannot park, which this sweep releases through its runner
+#            ($releasable; lib/park.sh): its session is kept out of the kills, as a parkable one is.
 #   daemon   in a closed task's worktree, or one that closes in this sweep -> apply; in a
 #            dir under this home's worktrees/ that no longer exists -> apply; in any other
 #            chartroom worktree dir no task of this home records -> human; in a review/done/failed/stopped-silent task's worktree, running
@@ -196,8 +200,8 @@ def wrapper: (.args | words) as $w | (($w[0] // "") | base) as $b
     + {class: "session", task: $t.id, state: $t.state, backend: $t.backend, project: $t.project,
        herdr_tab: (if $hl and $t.herdr.tab == $t.herdr_tab then $t.herdr_tab else null end),
        herdr_panes: (if $t.state == "closed" then $tp else [] end), worktree: $t.wt}
-    # a worker at rest that this sweep parks (lib/park.sh) is not a human's to end
-    | . + (if IN($t.id; $parkable[]) then {action: "keep"}
+    # a worker at rest that this sweep parks or releases (lib/park.sh) is not a human's to end
+    | . + (if IN($t.id; $parkable[], $releasable[]) then {action: "keep"}
            elif ($t.state | finished | not) then {action: "keep"}
            elif $t.joined then {action: "human", reason: "a joined session is the commander's own; ask before ending it"}
            elif $t.state == "closed" then

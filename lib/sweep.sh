@@ -20,6 +20,12 @@
 # work has landed since it closed (merged, on origin at that commit, or a merged PR at it: lib/core.sh
 # task_branch_judge), with its worktree when that is still here and clean. --apply deletes them;
 # a branch that has not landed is never touched.
+# And it reads hc (lib/backends/hc.sh), whose terminals outlive what ran in them: a finished worker
+# that cannot park is released (lib/park.sh: its session ends, its work stays), and a terminal no
+# worker runs in any more (a closed task's, or the shell hc's keep left in place of an agent that
+# ended) is ended with `hc kill` and `hc rm`, its screen kept in the task's pane.log. Only this
+# home's tasks' terminals on this machine: never one without chartroom's labels, never another
+# machine's (sweep_hc_strays_json).
 #
 # Each item's action is `apply` (the safe set --apply acts on), `human` (the reason says why
 # not) or `keep` (in-flight work, or too fresh to judge; counted, never listed). The rules
@@ -252,6 +258,70 @@ sweep_herdr_panes() {
   printf '%s\n' "${r:-[]}"
 }
 
+# hc terminals of this home's tasks that no worker runs in any more, beyond the ones the release
+# pass sees to (lib/park.sh: a task's recorded terminal, after the grace). These are what piles
+# up in `hc ls`: [{task, terminal, kind, action, reason}], kind closed (its task is closed) or
+# shell (the shell hc's keep left in place of an agent that ended, under a terminal the task no
+# longer records), action apply or skip (a bare shell someone is using: on screen in Herdr, or
+# with a command running in it). Only a live terminal on this machine (no "/" in its address)
+# that carries this workspace's label and names a task of this home: a terminal with no
+# chartroom labels (the commander's own) is never listed, and neither is another machine's.
+# Nothing while no core answers: any hc command would start one.
+sweep_hc_strays_json() {
+  local a j state ws task pid tab ours kind action reason line rows=()
+  { [[ -n "$(hc_bin)" ]] && sock_answers "$(hc_socket)"; } || { echo '[]'; return 0; }
+  while IFS= read -r a; do
+    [[ -n "$a" && "$a" != */* ]] || continue
+    j="$(hcx get "$a" --json 2>/dev/null)" || continue
+    IFS=$'\x1f' read -r state ws task pid tab ours < <(jq -r '(.labels // {}) as $l | ($l["chartroom.task"] // "") as $t
+      | [(.state // ""), ($l["chartroom.workspace"] // ""), $t, (.pid // "" | tostring), ($l["herdr.tab"] // ""),
+         (any((.argv // [])[]; tostring | endswith("/tasks/" + $t + "/launch.sh")) | tostring)] | join("\u001f")' <<<"$j" 2>/dev/null) || continue
+    [[ "$state" == live && "$ws" == "$CR_WORKSPACE" && -n "$task" && "$task" != */* ]] || continue
+    task_exists "$task" || continue
+    is_joined "$task" && continue
+    if [[ -n "$(meta "$task" closed)" ]]; then kind=closed reason="its task is closed"
+    elif [[ "$a" == "$(meta "$task" hc_terminal)" || "$ours" == true ]]; then continue
+    else kind=shell reason="a shell hc left in place of an agent that ended, in a terminal its task no longer uses"; fi
+    action=apply
+    if [[ "$ours" != true ]]; then
+      line=""; [[ "$pid" =~ ^[0-9]+$ ]] && line="$(release_procs "$pid" shell | grep -m1 '^busy ' || true)"
+      if [[ ! "$pid" =~ ^[0-9]+$ ]]; then action=skip reason="hc gives no process for it, so sweep cannot tell whether it is in use"
+      elif [[ -n "$line" ]]; then line="${line#busy }"; action=skip reason="a command runs in it: $(park_tool_cmd "${line#* }") (pid ${line%% *})"
+      elif hc_tab_on_screen "$tab"; then action=skip reason="it is on screen in Herdr"; fi
+    fi
+    rows+=("$(jq -cn --arg t "$task" --arg a "$a" --arg k "$kind" --arg ac "$action" --arg r "$reason" \
+      '{task: $t, terminal: $a, kind: $k, action: $ac, reason: $r}')")
+  done < <(hcx ls --json --label "chartroom.workspace=$CR_WORKSPACE" 2>/dev/null | jq -r '.terminals[]?.address // empty' 2>/dev/null || true)
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
+# --apply's part for them, listed again now: the screen to the task's pane.log, then hc kill and
+# hc rm, so the terminal ends through hc and keep has nothing to put a shell in place of.
+sweep_hc_strays_apply() { # -> [{task, terminal, kind, action, reason, result}]
+  local id a kind action reason i st rows=() row
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    IFS=$'\x1f' read -r id a kind action reason < <(jq -r '[.task, .terminal, .kind, .action, .reason] | join("\u001f")' <<<"$row")
+    if [[ "$action" != apply ]]; then rows+=("$row"); continue; fi
+    hcx read "$a" --lines 2000 >>"$(tdir "$id")/pane.log" 2>/dev/null || true
+    hcx kill "$a" >/dev/null 2>&1 || true
+    st=live
+    for i in $(seq 1 20); do
+      st="$(hcx get "$a" --json 2>/dev/null | jq -r '.state // "gone"' 2>/dev/null || true)"; st="${st:-gone}"
+      [[ "$st" == live ]] || break; sleep 0.25
+    done
+    if [[ "$st" == live ]]; then
+      sweep_log "hc terminal did not end: $id $a ($kind)"
+      rows+=("$(jq -c '.result = "failed: the terminal did not end"' <<<"$row")"); continue
+    fi
+    [[ "$st" != finished ]] || hcx rm "$a" >/dev/null 2>&1 || true
+    log_event "$id" note "sweep: ended hc terminal $a ($reason); its screen is in pane.log"
+    sweep_log "ended hc terminal: $id $a ($kind): $reason"
+    rows+=("$(jq -c '.result = "ended"' <<<"$row")")
+  done < <(sweep_hc_strays_json | jq -c '.[]')
+  printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s -c .
+}
+
 # The leftovers of closed tasks: [{task, branch, project, sha, worktree, action, reason}], action
 # apply (landed: --apply deletes it, and first its clean worktree when that is still here) or
 # keep (not landed, or its worktree has uncommitted changes).
@@ -472,17 +542,20 @@ sweep_disk_hygiene_apply() { # <plan-json> -> [{task, action, result}]
 # One plan: the snapshot classified (lib/sweep.jq). <close-failed> is a JSON array of task
 # ids whose close failed in this run, so nothing of theirs counts as safe.
 # .parkable: the workers at rest that --apply parks (lib/park.sh); their sessions are left to that.
+# .releasable: the finished workers that cannot park, which --apply releases (lib/park.sh, release).
+# .hc_strays: hc terminals no worker runs in any more (sweep_hc_strays_json).
 sweep_plan() { # [close-failed-json]
-  local procs tasks parkable hygiene
+  local procs tasks parkable releasable hygiene
   procs="$(sweep_procs_json | sweep_procs_to_json)"
   tasks="$(sweep_tasks_json)"
   parkable="$(park_due_json)"
+  releasable="$(release_due_json)"
   hygiene="$(sweep_disk_hygiene_json "$tasks" "$procs")"
   jq -n -c --argjson procs "$procs" --argjson tasks "$tasks" --argjson panes "$(sweep_herdr_panes)" \
     --argjson homes "$(sweep_forms "$CR_HOME" | jq -R -s -c 'split("\n") | map(select(length > 0))')" \
     --argjson self "$$" --argjson idle "$((CR_SWEEP_IDLE_HOURS * 3600))" \
-    --argjson failed "${1:-[]}" --argjson others "$(sweep_others_json)" --argjson parkable "$parkable" \
-    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" --argjson dh "$hygiene" '.parkable = $p | .leftovers = $l | .orphan_reviews = $orph | .disk_hygiene = $dh'
+    --argjson failed "${1:-[]}" --argjson others "$(sweep_others_json)" --argjson parkable "$parkable" --argjson releasable "$releasable" \
+    -f "$CR_ROOT/lib/sweep.jq" | jq -c --argjson p "$parkable" --argjson rl "$releasable" --argjson hs "$(sweep_hc_strays_json)" --argjson l "$(sweep_leftovers_json)" --argjson orph "$(sweep_orphan_reviews_json)" --argjson dh "$hygiene" '.parkable = $p | .releasable = $rl | .hc_strays = $hs | .leftovers = $l | .orphan_reviews = $orph | .disk_hygiene = $dh'
 }
 
 # Kill pids (TERM, then KILL whatever is still there after 5s), but only those whose argv is
@@ -519,12 +592,18 @@ sweep_kill() { # <pid<TAB>args>... on stdin
 # herdr tabs of closed tasks, then a fresh plan (the closes changed what is safe) whose
 # process kills run at once. Prints the final plan with a `result` on every item acted on.
 sweep_apply() { # <plan-json>
-  local plan="$1" id out rc failed='[]' results='{}' tab st r line parked=()
+  local plan="$1" id out rc failed='[]' results='{}' tab st r line parked=() released=()
   # 0. park the workers at rest (lib/park.sh): they resume on steer or attach, so this is safe
   while IFS= read -r line; do
     [[ "$line" == parked\ * ]] || continue
     id="${line#parked }"; id="${id%% *}"; parked+=("$id"); sweep_log "parked: $id"
   done < <(park_due)
+  # 0b. release the finished workers that cannot park (lib/park.sh): their work stays, and a
+  #     dispatch starts a fresh worker
+  while IFS= read -r line; do
+    [[ "$line" == released\ * ]] || continue
+    id="${line#released }"; id="${id%% *}"; released+=("$id"); sweep_log "released: $id"
+  done < <(release_due)
   # 1. close done tasks that are clean and landed (re-checked now, not trusted from the plan)
   while IFS= read -r id; do
     r="$(sweep_close_check "$id" "$(status_rows --id "$id" | jq -r .live)")"
@@ -573,6 +652,10 @@ sweep_apply() { # <plan-json>
       results="$(jq -c --arg k "tab:$id" '.[$k] = "herdr pane closed"' <<<"$results")"
     fi
   done < <(jq -r '.items[] | select(.class == "session" and .action == "apply") | .task as $t | .worktree as $w | .herdr_panes[]? | [$t, ., $w] | @tsv' <<<"$plan")
+  # 2b. hc terminals no worker runs in any more (listed again now: the closes above ended some).
+  #     Before the kills below, so a terminal ends through hc and not by its processes dying,
+  #     which is what hc's keep answers with a shell.
+  local stray_results; stray_results="$(sweep_hc_strays_apply)"
   # 3. a fresh plan (the closes changed what is safe); kill its safe process set at once
   local final kills what reason res pids
   final="$(sweep_plan "$failed")"
@@ -606,6 +689,7 @@ sweep_apply() { # <plan-json>
         pcpu: ([$done[].pcpu] | add // 0 | . * 10 | round / 10), cpu_s: ([$done[].cpu_s] | add // 0)}
     | .summary.human = ([.items[] | select(.action == "human" or ((.result // "") | test("^(failed|skipped|not run)"))) | .task // "pid \(.pids[0])"] | unique | length)' <<<"$final")"
   final="$(printf '%s\n' "${parked[@]+"${parked[@]}"}" | jq -R -s -c --argjson f "$final" '$f + {parked: (split("\n") | map(select(length > 0)))}')"
+  final="$(printf '%s\n' "${released[@]+"${released[@]}"}" | jq -R -s -c --argjson f "$final" --argjson hs "$stray_results" '$f + {released: (split("\n") | map(select(length > 0))), hc_strays: $hs}')"
   final="$(jq -c --argjson plan "$plan" --argjson lr "$leftover_results" --argjson orr "$orphan_review_results" --argjson dhr "$hygiene_results" '
     ($lr | map({key: .task, value: .result}) | from_entries) as $r
     | ($orr | map({key: .task, value: .result}) | from_entries) as $or_res
@@ -699,6 +783,12 @@ sweep_print() { # <plan-json> <verbose: 0|1>
       (.applied as $applied | .leftovers[] | [(if .action == "keep" then "keep" elif $applied then (.result // "not run") else "delete" end), .task, .project, .branch, .reason] | @tsv)' <<<"$plan" | table | sed 's/^/  /'
     echo
   fi
+  if [[ "$verbose" == 1 && "$(jq '[.hc_strays[]?] | length' <<<"$plan")" -gt 0 ]]; then
+    echo "hc terminals no worker runs in any more"
+    jq -r '(["ACTION", "TASK", "TERMINAL", "WHY"] | @tsv),
+      (.applied as $applied | .hc_strays[] | [(if .action == "skip" then "skip" elif $applied then (.result // "not run") else "end" end), .task, .terminal, .reason] | @tsv)' <<<"$plan" | table | sed 's/^/  /'
+    echo
+  fi
   jq -r --argjson verbose "$verbose" "$CR_SWEEP_FMT"'
     .summary as $s | $s.apply as $a
     | (.applied // false) as $applied | ((if $applied then .parked else .parkable end) // []) as $pk
@@ -712,6 +802,10 @@ sweep_print() { # <plan-json> <verbose: 0|1>
           (if $a.orphans > 0 then "\($a.orphans) orphaned loop(s)" else empty end),
           (if $a.daemons > 0 then "\($a.daemons) dev process tree(s)" else empty end),
           (if ($pk | length) > 0 then "\($pk | length) idle worker(s) \(if $applied then "parked" else "to park" end)" else empty end),
+          (((if $applied then .released else .releasable end) // []) | length) as $rl
+          | (if $rl > 0 then "\($rl) finished worker(s) \(if $applied then "released" else "to release" end)" else empty end),
+          ([.hc_strays[]? | select(.action == "apply" and (if $applied then .result == "ended" else true end))] | length) as $hs
+          | (if $hs > 0 then "\($hs) dead hc terminal(s) \(if $applied then "ended" else "to end" end)" else empty end),
           ([.leftovers[]? | select(.action == "apply" and (if $applied then .result == "deleted" else true end))] | length) as $lb
           | (if $lb > 0 then "\($lb) landed branch(es) of closed tasks \(if $applied then "deleted" else "to delete" end)" else empty end),
           ([.orphan_reviews[]? | select(.action == "apply" and (if $applied then .result == "closed" else true end))] | length) as $or_n

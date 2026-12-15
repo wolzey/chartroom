@@ -26,6 +26,9 @@
 # Runners provide <r>_park <id> <session id> <why> and <r>_revive <id> [text] (0 confirmed, 2
 # taken but unchecked, 1 failed); the rest here is runner-neutral. A per-task lock (park, revive,
 # steer, attach) keeps a park from ending a worker while a message is typed into it.
+#
+# A finished worker that cannot park is released instead (below: release): its session ends for
+# good, its work stays. Runners provide <r>_release <id> <finished|shell> <state>.
 
 CR_PARK_RUNNERS='hc'
 
@@ -111,6 +114,7 @@ park_check() { # <id> <mode>
   PARK_WHY=""; PARK_SID=""; PARK_SID_FROM=""; PARK_STATE=""
   [[ -z "$(meta_file "$id" closed)" ]] || { PARK_WHY="it is closed"; return 1; }
   [[ -z "$(meta_file "$id" parked)" ]] || { PARK_WHY="it is already parked"; return 1; }
+  [[ -z "$(meta_file "$id" released)" ]] || { PARK_WHY="its worker was released (chartroom dispatch $id starts a fresh one)"; return 1; }
   is_joined "$id" && { PARK_WHY="a joined session is the commander's own"; return 1; }
   park_supported "$id" || { PARK_WHY="only hc:claude workers can be parked and resumed (this is $(meta "$id" backend))"; return 1; }
   [[ -n "$(meta_file "$id" dispatched)" ]] || { PARK_WHY="it was never dispatched"; return 1; }
@@ -239,9 +243,9 @@ park_candidates() {
     is_closed "$id" && continue
     # (From the watch round's meta cache when it holds the task: no fork per parked task.)
     if [[ "${MC["$id/"]:-}" == open ]]; then
-      [[ -z "${MC["$id/parked"]:-}" && -n "${MC["$id/dispatched"]:-}" && "${MC["$id/backend"]:-}" =~ ^($CR_PARK_RUNNERS):claude$ ]] || continue
+      [[ -z "${MC["$id/parked"]:-}" && -z "${MC["$id/released"]:-}" && -n "${MC["$id/dispatched"]:-}" && "${MC["$id/backend"]:-}" =~ ^($CR_PARK_RUNNERS):claude$ ]] || continue
     else
-      [[ -z "$(meta "$id" parked)" && -n "$(meta "$id" dispatched)" ]] || continue
+      [[ -z "$(meta "$id" parked)" && -z "$(meta "$id" released)" && -n "$(meta "$id" dispatched)" ]] || continue
     fi
     park_supported "$id" || continue
     PARK_CANDIDATES+=("$id")
@@ -279,6 +283,206 @@ park_due_json() {
   printf '%s\n' "${ids[@]+"${ids[@]}"}" | jq -R -s -c 'split("\n") | map(select(length > 0))'
 }
 
+# ---------------------------------------------------------------- release
+# A finished worker that cannot park still holds its agent: 200 MB to 2 GB for an agy, grok or
+# Codex worker that reported and sits at its prompt, for as long as its task stays open. Releasing
+# ends that session for good and keeps the work: its screen goes to pane.log, the terminal ends,
+# and the worktree, branch, commits, report and task record stay as they are. Nothing resumes it:
+# `chartroom dispatch <id>` starts a fresh worker on its brief.
+#
+#   released  an hc worker whose task is finished (review, done, failed, stopped-silent), that
+#             cannot park (agy, grok, codex; a claude with no session id or transcript), at rest
+#             for CHARTROOM_PARK_AFTER_MINUTES. Also the shell hc's keep leaves in place of an
+#             agent that ended (HC_STATE replaced), once its log is as old.
+#   never     what never parks: a turn under way, an agent blocked at a dialog, a task waiting
+#             or at a decision, a prompt taken since its turn ended, a tab on screen in Herdr, a
+#             tool command still running under the agent, a joined session, a terminal on
+#             another machine.
+#   record    meta `released` holds the time and liveness reads `stopped`, never `gone`; the log
+#             carries `note: released (...)`, written before the terminal ends, so neither its
+#             end nor the launcher's `exited` is a lost worker (reported_awk, hc_watch_word).
+#             The shell of a worker lost mid-task is ended without that record: it was lost, and
+#             `status` keeps saying so.
+is_released() { [[ -n "$(meta "$1" released)" ]]; }
+# What steer and attach say of a released worker.
+released_words() { # <id>
+  printf 'the worker of %s was released at %s once it had finished and sat idle (its session ended to free memory; its worktree, branch and report are kept): chartroom dispatch %s starts a fresh worker on its brief' "$1" "$(meta "$1" released)" "$1"
+}
+
+# Is the tab <tab id> the one Herdr shows now? (The commander may be reading it, or typing.)
+hc_tab_on_screen() { # <tab id>
+  [[ -n "$1" ]] && happ ls 2>/dev/null | jq -e --arg t "$1" 'any(.spaces[]? | select(.active == true) | .tabs[]?; .id == $t and .active == true)' >/dev/null 2>&1
+}
+# What runs under a terminal's program <root>, whatever the agent is called. <mode> agent: the
+# root is the launcher and its children the agent (or a wrapper of it), so "busy <pid> <args>"
+# is every shell below those, as park_procs says of Claude's tool shells, and "agent <pid>"
+# each child. <mode> shell: the root is a bare shell, so every child of it is "busy".
+release_procs() { # <root pid> <agent|shell>
+  park_ps | awk -v root="$1" -v mode="$2" '
+    function base(s,   w) { split(s, w, " "); s = w[1]; sub(/.*\//, "", s); sub(/^-/, "", s); return s }
+    { a = $0; sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]*/, "", a); args[$1] = a; kids[$2] = kids[$2] " " $1 }
+    END {
+      n = split(kids[root], k, " "); h = 1; t = 0
+      for (i = 1; i <= n; i++) {
+        if (mode == "shell") print "busy " k[i] " " args[k[i]]; else { print "agent " k[i]; q[++t] = k[i] }
+      }
+      while (h <= t) {
+        x = q[h++]; m = split(kids[x], c, " ")
+        for (j = 1; j <= m; j++) {
+          y = c[j]; q[++t] = y
+          if (args[y] ~ /shell-snapshots\/snapshot-/ || base(args[y]) ~ /^(sh|bash|zsh|dash|ksh|fish)$/) print "busy " y " " args[y]
+        }
+      }
+    }'
+}
+
+# Whether the task's worker may be released now. Sets RELEASE_WHY (why not), and on success
+# RELEASE_KIND (finished: an agent at rest; shell: hc's shell in place of an agent that ended)
+# and RELEASE_STATE (the task's state). Reads only.
+release_check() { # <id>
+  local id="$1" st t j pid ms now_s last lp agent procs line up scr
+  RELEASE_WHY=""; RELEASE_KIND=""; RELEASE_STATE=""
+  [[ "$(backend_runner "$id")" == hc ]] || { RELEASE_WHY="only hc workers are released (this is $(meta "$id" backend))"; return 1; }
+  [[ -z "$(meta_file "$id" closed)" ]] || { RELEASE_WHY="it is closed"; return 1; }
+  [[ -z "$(meta_file "$id" parked)" ]] || { RELEASE_WHY="it is parked"; return 1; }
+  [[ -z "$(meta_file "$id" released)" ]] || { RELEASE_WHY="it is already released"; return 1; }
+  is_joined "$id" && { RELEASE_WHY="a joined session is the commander's own"; return 1; }
+  [[ -n "$(meta_file "$id" dispatched)" ]] || { RELEASE_WHY="it was never dispatched"; return 1; }
+  t="$(meta_file "$id" hc_terminal)"
+  [[ -n "$t" ]] || { RELEASE_WHY="it has no hc terminal"; return 1; }
+  [[ "$t" != */* ]] || { RELEASE_WHY="its hc terminal $t is on another machine"; return 1; }
+  # (A task at rest that is "working" by its log said nothing since its last prompt, or is waiting.)
+  st="$(state_of "$id")"
+  [[ "$st" != working ]] || { st=stopped-silent; [[ -z "$(waiting_info "$id" 2>/dev/null || true)" ]] || st=waiting; }
+  RELEASE_STATE="$st"
+  j="$(hcx get "$t" --json 2>/dev/null)" || { RELEASE_WHY="its hc terminal $t does not answer"; return 1; }
+  # From hc itself, as in park_check: the watch's event stream is as old as its round.
+  up="${HCS_UP:-}"; HCS_UP=""; hc_info "$id"; HCS_UP="$up"
+  pid="$(jq -r '.pid // empty' <<<"$j")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || { RELEASE_WHY="hc gives no process for its terminal"; return 1; }
+  if hc_tab_on_screen "$(meta_file "$id" hc_tab)"; then RELEASE_WHY="it is on screen in Herdr"; return 1; fi
+  if [[ "$HC_STATE" == replaced ]]; then
+    line="$(release_procs "$pid" shell | grep -m1 '^busy ' || true)"
+    if [[ -n "$line" ]]; then
+      line="${line#busy }"
+      RELEASE_WHY="a command runs in the shell hc left in its place: $(park_tool_cmd "${line#* }") (pid ${line%% *})"; return 1
+    fi
+    RELEASE_KIND=shell
+    return 0
+  fi
+  [[ "$HC_STATE" == live ]] || { RELEASE_WHY="its hc terminal is $HC_STATE"; return 1; }
+  [[ "$st" =~ ^(review|done|failed|stopped-silent)$ ]] || { RELEASE_WHY="its task is $st, not finished"; return 1; }
+  agent="$(backend_agent "$id")"
+  if [[ "$agent" == claude ]]; then
+    # Parking keeps a Claude session, so it wins; and every reason it refuses but these two is
+    # a reason not to end the worker at all.
+    if park_check "$id" auto; then RELEASE_WHY="it can be parked"; return 1; fi
+    case "$PARK_WHY" in
+      "no session id is recorded"*|"no transcript for its session"*) RELEASE_KIND=finished; return 0 ;;
+      *) RELEASE_WHY="$PARK_WHY"; return 1 ;;
+    esac
+  fi
+  case "$HC_STATUS" in
+    idle|done) ;;
+    "")
+      # An agent that reports no state to hc (Codex, on an hc that does not read it): at rest
+      # only by its own notify's word and a screen with no turn under way.
+      [[ "$agent" == codex && "$(hook_state "$id")" == idle ]] || { RELEASE_WHY="its agent has reported no state"; return 1; }
+      scr="$(hcx read "$t" 2>/dev/null || true)"
+      if grep -qiE 'esc to interrupt|working \(' <<<"$scr"; then RELEASE_WHY="its screen shows a turn under way"; return 1; fi ;;
+    *) RELEASE_WHY="its agent is $HC_STATUS"; return 1 ;;
+  esac
+  ms="$(jq -r '.status_ms // empty' <<<"$j")"
+  [[ "$ms" =~ ^[0-9]+$ ]] || ms=0
+  printf -v now_s '%(%s)T' -1
+  events_path "$id"
+  last="$(grep -E ' (steered: |agent: prompt-received)' "$EVENTS_PATH" | tail -1 | cut -c1-20 || true)"
+  lp="$(jq -rn --arg t "$last" '$t | fromdateiso8601? // 0')"
+  if (( ms > 0 && lp * 1000 > ms )); then RELEASE_WHY="a prompt went in after its turn ended"; return 1; fi
+  if [[ -n "$HC_STATUS" ]] && (( ms == 0 || now_s - ms / 1000 < CR_PARK_AFTER * 60 )); then
+    RELEASE_WHY="at rest less than ${CR_PARK_AFTER}m"; return 1
+  fi
+  procs="$(release_procs "$pid" agent)"
+  [[ "$procs" == agent\ * ]] || { RELEASE_WHY="no agent process was found under the terminal's program (pid $pid)"; return 1; }
+  line="$(grep -m1 '^busy ' <<<"$procs" || true)"
+  if [[ -n "$line" ]]; then
+    line="${line#busy }"
+    RELEASE_WHY="a tool command is still running under its agent: $(park_tool_cmd "${line#* }") (pid ${line%% *})"; return 1
+  fi
+  RELEASE_KIND=finished
+  return 0
+}
+
+# Release the task's worker if release_check allows it. 0 released; 1 not (RELEASE_WHY says why).
+release_task() { # <id>
+  local id="$1"
+  task_lock "$id" 0 || { RELEASE_WHY="a steer, attach or park of it is under way"; return 1; }
+  if ! release_check "$id"; then task_unlock "$id"; return 1; fi
+  if ! "$(backend_runner "$id")_release" "$id" "$RELEASE_KIND" "$RELEASE_STATE"; then
+    RELEASE_WHY="${RELEASE_WHY:-its terminal could not be ended}"; task_unlock "$id"; return 1
+  fi
+  rm -f "$(tdir "$id")/.release-check"
+  task_unlock "$id"
+  return 0
+}
+
+# The tasks worth a release check: open hc tasks with a terminal on this machine, dispatched,
+# neither parked nor released, with nothing in their log (and no refusal) for the grace. None
+# while no core answers: any hc command would start one. Sets RELEASE_CANDIDATES.
+release_candidates() {
+  RELEASE_CANDIDATES=()
+  park_ref || return 0
+  local m id chk t
+  task_meta_files
+  for m in "${TASK_METAS[@]+"${TASK_METAS[@]}"}"; do
+    id="${m%/meta.json}"; id="${id##*/}"; chk="$CR_HOME/tasks/$id/.release-check"
+    events_path "$id"
+    [[ -f "$EVENTS_PATH" && "$EVENTS_PATH" -ot "$PARK_REF" ]] || continue
+    [[ ! -e "$chk" || "$chk" -ot "$PARK_REF" ]] || continue
+    is_closed "$id" && continue
+    # (From the watch round's meta cache when it holds the task: no fork per task at rest.)
+    if [[ "${MC["$id/"]:-}" == open ]]; then
+      t="${MC["$id/hc_terminal"]:-}"
+      [[ "${MC["$id/backend"]:-}" == hc:* && -z "${MC["$id/parked"]:-}" && -z "${MC["$id/released"]:-}" && -n "${MC["$id/dispatched"]:-}" && "${MC["$id/joined"]:-}" != 1 ]] || continue
+    else
+      [[ "$(backend_runner "$id")" == hc ]] || continue
+      [[ -z "$(meta "$id" parked)" && -z "$(meta "$id" released)" && -n "$(meta "$id" dispatched)" ]] || continue
+      is_joined "$id" && continue
+      t="$(meta "$id" hc_terminal)"
+    fi
+    [[ -n "$t" && "$t" != */* ]] || continue
+    RELEASE_CANDIDATES+=("$id")
+  done
+  # (Asked only with a candidate in hand: a core that does not answer would be started by the look.)
+  (( ${#RELEASE_CANDIDATES[@]} == 0 )) || { [[ -n "$(hc_bin)" ]] && sock_answers "$(hc_socket)"; } || RELEASE_CANDIDATES=()
+}
+# Release every worker due (the watch's full round, `park --due`, sweep --apply). Prints one
+# line per worker released. A refusal is kept in <task>/.release-check, so the task is looked at
+# again only after another grace; it is not logged (a finished task's log stays as it ended).
+release_due() {
+  local id out
+  release_candidates
+  for id in "${RELEASE_CANDIDATES[@]+"${RELEASE_CANDIDATES[@]}"}"; do
+    # In a subshell: nothing in a release may end the caller (the watch), whatever fails.
+    out="$( ( MC=(); if release_task "$id"; then printf 'released\t%s' "$RELEASE_KIND"; else printf 'no\t%s' "$RELEASE_WHY"; fi ) 2>/dev/null || true)"
+    if [[ "$out" == released$'\t'* ]]; then
+      echo "released $id (${out#released$'\t'})"
+      continue
+    fi
+    [[ -n "$(meta_file "$id" released)" ]] || printf '%s\n' "${out#no$'\t'}" >"$(tdir "$id")/.release-check"
+  done
+  return 0
+}
+# The ids release_due would release now, as a JSON array (sweep's plan). Reads only.
+release_due_json() {
+  local id ids=()
+  release_candidates
+  for id in "${RELEASE_CANDIDATES[@]+"${RELEASE_CANDIDATES[@]}"}"; do
+    ( MC=(); release_check "$id" ) >/dev/null 2>&1 && ids+=("$id")
+  done
+  printf '%s\n' "${ids[@]+"${ids[@]}"}" | jq -R -s -c 'split("\n") | map(select(length > 0))'
+}
+
 # ---------------------------------------------------------------- revive
 # A revive that did not take: logged as the one line that wakes the XO; the task stays parked.
 revive_failed() { # <id> <why>
@@ -292,13 +496,14 @@ revive_task() { # <id> [text]
   "${r}_revive" "$1" "${2:-}"
 }
 
-# `chartroom park <id>` (now) or `chartroom park --due` (every worker at rest for the grace).
+# `chartroom park <id>` (now) or `chartroom park --due` (every worker at rest for the grace: parked
+# when it can resume, released when it is finished and cannot).
 cmd_park() {
   local usage="usage: chartroom park <id> | chartroom park --due"
   [[ $# -eq 1 ]] || die "$usage"
   if [[ "$1" == --due ]]; then
     (( CR_PARK_AFTER > 0 )) || { echo "parking is off (CHARTROOM_PARK_AFTER_MINUTES=0)"; return 0; }
-    park_due; return 0
+    park_due; release_due; return 0
   fi
   local id; id="$(cmd_resolve "$1")" || exit 1; need_task "$id"
   park_task "$id" now || die "$id not parked: $PARK_WHY"

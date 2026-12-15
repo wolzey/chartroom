@@ -993,13 +993,14 @@ line_kind() { local k; k="$(awk '{print $2}' <<<"$1")"; printf '%s' "${k%:}"; }
 # exiting is news.) A parked worker (lib/park.sh) is at rest until a revive takes (its note,
 # or the resumed agent taking its first prompt, which may finish its turn before the note is
 # written), so the launcher's `exited` after a park, or after a resume that failed, is not news.
+# A released worker (lib/park.sh) ended for good on purpose: its `exited` is not news either.
 # Reads stdin, so callers can cut the log short.
 reported_awk() {
   awk '
     ($2=="note:" && $3=="dispatched") || $2=="steered:" { t=0; w=0 }
     $2=="note:" && $3=="dispatched" { p=0 }
-    $2=="note:" && $3=="parked" { p=1 }
-    $2=="note:" && ($3=="revived" || ($3=="park" && $4=="undone:")) { p=0 }
+    $2=="note:" && ($3=="parked" || $3=="released") { p=1 }
+    $2=="note:" && ($3=="revived" || (($3=="park" || $3=="release") && $4=="undone:")) { p=0 }
     $2=="agent:" && $3=="prompt-received" { p=0 }
     $2 ~ /^(decision|blocked|done|failed):$/ { t=1; w=0 }
     $2=="waiting:" { w=1 }
