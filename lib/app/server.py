@@ -565,6 +565,59 @@ class Sweeper:
             time.sleep(min(30.0, max(0.2, self.every / 4.0)))
 
 
+QUEUE_GAP = 10.0  # between two passes over the queue, however many devices report
+QUEUE_EVERY = 60.0  # while a task waits: a pass this often with no device reporting (this machine's own use, a hold that ran out)
+QUEUE_TIMEOUT = 900  # one pass, at most
+
+
+class Drainer:
+    """The passes over the dispatch queue (lib/queue.sh): `chartroom queue drain` when a device's
+    heartbeat arrives, and every QUEUE_EVERY seconds, while a task waits in <fleet>/queued; never
+    sooner than QUEUE_GAP after the last, and one at a time. With nothing waiting, nothing runs:
+    a heartbeat costs one listing of that directory. The rules are the queue's own (which task,
+    which machine, the lock against a second pass): this only says when."""
+
+    def __init__(self, hub, cli, fleet_dir):
+        self.hub, self.cli = hub, cli
+        self.dir = os.path.join(fleet_dir, "queued")
+        self.wake = threading.Event()
+        self.passes = 0
+
+    def waiting(self):
+        try:
+            return any(n.endswith(".json") for n in os.listdir(self.dir))
+        except OSError:
+            return False
+
+    def poke(self):
+        """A machine's numbers changed (its heartbeat): a pass, if anything waits."""
+        if self.waiting():
+            self.wake.set()
+
+    def one(self):
+        home = next(iter(self.hub.homes.values()), None)
+        code, out, err = run([self.cli, "queue", "drain"], home.path if home else None, timeout=QUEUE_TIMEOUT)
+        self.passes += 1
+        if code != 0:
+            print("queue: a pass failed (exit %d): %s" % (code, last_line(err) or last_line(out) or "no output"), flush=True)
+
+    def loop(self):
+        last = 0.0
+        while True:
+            self.wake.wait(5)
+            gap = QUEUE_GAP - (time.time() - last)
+            if gap > 0:
+                time.sleep(min(gap, 1.0))
+                continue
+            if not self.waiting():
+                self.wake.clear()
+                continue
+            if self.wake.is_set() or time.time() - last >= QUEUE_EVERY:
+                self.wake.clear()
+                last = time.time()
+                self.one()
+
+
 DEVICE_ID = re.compile(r"^n-[0-9a-f]{12}$")
 DEVICE_TOKEN = re.compile(r"^[0-9a-f]{64}$")
 DEVICE_PROTOCOL = 1
@@ -584,8 +637,8 @@ class Devices:
     uptime (so a device's silence while this server was down is never held against it), and the
     seen files this server writes."""
 
-    def __init__(self, cli, fleet_dir, fleet):
-        self.cli, self.dir, self.fleet = cli, fleet_dir, fleet
+    def __init__(self, cli, fleet_dir, fleet, drainer=None):
+        self.cli, self.dir, self.fleet, self.drainer = cli, fleet_dir, fleet, drainer
         self.since = int(time.time())
         self.fails = []
         self.lock = threading.Lock()
@@ -648,6 +701,9 @@ class Devices:
         # a device that (re)appears: Fleet reads the machines again now, not at its next turn
         if not before or now - int(before.get("last_seen") or 0) > 45:
             self.fleet.wake.set()
+        # its numbers are new: a task that waits for a machine may fit now (lib/queue.sh)
+        if self.drainer:
+            self.drainer.poke()
 
     @staticmethod
     def tasks_of(v):
@@ -1915,10 +1971,11 @@ def main():
     fleet = Fleet(hub, args.bin)
     pusher = Pusher(hub, fleet, args.root, os.path.dirname(args.pidfile) if args.pidfile else None, args.push, args.push_subject, args.push_hold)
     sweeper = Sweeper(hub, args.bin, args.sweep_interval, os.path.dirname(args.pidfile) if args.pidfile else None)
-    devices = None
+    devices = drainer = None
     if args.fleet_dir:
         os.environ["CHARTROOM_FLEET_DIR"] = args.fleet_dir  # the fleet verbs this server runs read the same registry
-        devices = Devices(args.bin, args.fleet_dir, fleet)
+        drainer = Drainer(hub, args.bin, args.fleet_dir)
+        devices = Devices(args.bin, args.fleet_dir, fleet, drainer)
         devices.start()
     sampler = None
     if args.cpu_file:  # (it ends by itself when this process does)
@@ -1960,6 +2017,8 @@ def main():
     threading.Thread(target=fleet.loop, daemon=True).start()
     threading.Thread(target=pusher.loop, daemon=True).start()
     threading.Thread(target=sweeper.loop, daemon=True).start()
+    if drainer:
+        threading.Thread(target=drainer.loop, daemon=True).start()
     httpd.serve_forever()
 
 
