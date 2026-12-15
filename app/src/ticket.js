@@ -209,7 +209,7 @@ export function TicketPage({ home, hue, id, version, prs, item, machine, askProp
       <span class="faint">${machine || ""}${o.dispatched ? " · " + M.ago(o.dispatched) : ""}</span></div>`;
   } else {
     const coldRev = !!(o.review_of && !o.breaking);
-    const line = { drafting: "Being briefed", queued: "Waiting for a slot", waiting: o.waiting_on ? "Waiting on " + o.waiting_on + (o.waiting_until ? " until " + o.waiting_until : "") : "Waiting",
+    const line = { drafting: "Being briefed", queued: o.queued_why ? "Waiting for a machine: " + o.queued_why : "Waiting for a machine with room", waiting: o.waiting_on ? "Waiting on " + o.waiting_on + (o.waiting_until ? " until " + o.waiting_until : "") : "Waiting",
       needs: "Waiting on you", review: coldRev ? "Cold review finished; see its parent task" : "The worker reported done. Accept it, or close it", done: "Accepted", closed: "Closed" }[o.status] || o.status;
     banner = html`<div class=${"q-line q-" + o.status + " big"}><${Status} status=${o.status} only=${true} /><span class="grow">${line}</span>
       ${o.status === "review" && !coldRev ? html`<button class="btn primary sm" onClick=${() => onAct("accept", { task: id }, "Accepted " + o.short_id)}>Accept</button>` : null}</div>`;

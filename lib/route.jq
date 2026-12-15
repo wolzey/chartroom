@@ -214,7 +214,7 @@ def app_task_status:
   if ((.review_of // "") != "") and ((.breaking // false) | not)
      and (.state | IN("decision", "blocked", "failed")) then "waiting"
   else
-    {"drafting": "drafting", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
+    {"drafting": "drafting", "queued": "queued", "working": "working", "waiting": "waiting", "waiting-overdue": "waiting",
      "stopped-silent": "waiting", "decision": "needs", "blocked": "needs", "failed": "needs",
      "awaiting-input": "working", "review": "review", "done": "done", "closed": "closed"}[.state] // "working"
   end;
@@ -225,6 +225,7 @@ def app_task_warning:
   elif .state == "stopped-silent" then "stopped without reporting"
   elif ((.review_of // "") != "") and ((.breaking // false) | not)
        and (.state | IN("decision", "blocked", "failed")) then "cold review (\(.state))"
+  elif .state == "queued" and (.queue_stale // null) != null then "has waited long for a machine"
   elif (.last_event // "") | startswith("stalled: ") then "stalled"
   else null end;
 
@@ -242,6 +243,8 @@ def board_task_lane($rt; $closed_recent; $merged; $in_review; $waits_on_person; 
     (if .state == "review" or .state == "done" then null
      elif .state == "working" or .state == "drafting" or .state == "waiting" or .state == "awaiting-input" then "in_progress"
      else "on_hold" end)
+  # (waiting for a machine, lib/queue.sh: under way, and on hold once it has waited past the notice)
+  elif .state == "queued" then (if (.queue_stale // null) != null then "on_hold" else "in_progress" end)
   elif .state == "stopped-silent" or .state == "waiting-overdue" then "on_hold"
   elif .state == "waiting" or .state == "awaiting-input" then "in_progress"
   elif .state == "done" then
@@ -254,7 +257,8 @@ def board_task_reason($rt; $lane; $pr_count; $merged; $in_review):
     (if $merged then "PR merged" elif $pr_count > 0 then "PR to review" elif .has_report then "report to read" else "awaiting review" end)
   elif $lane == "needs_you" then .state
   elif $lane == "on_hold" then
-    (if .state == "stopped-silent" then "stopped without reporting"
+    (if .state == "queued" then "waiting long for a machine" + (if .queued_why then ": " + .queued_why else "" end)
+     elif .state == "stopped-silent" then "stopped without reporting"
      elif .state == "waiting-overdue" then "waiting overdue"
      elif $rt.rule == "B1" then "cold review (\(.state))"
      elif $in_review then "PR awaiting review"
@@ -263,6 +267,7 @@ def board_task_reason($rt; $lane; $pr_count; $merged; $in_review):
   elif $lane == "shipped" then "shipped"
   elif $lane == "recent" then (if $merged then "merged" else "closed" end)
   elif .state == "drafting" then "drafting the brief"
+  elif .state == "queued" then "waiting for a machine" + (if .queued_why then ": " + .queued_why else "" end)
   elif .state == "waiting" then "waiting"
   elif .state == "awaiting-input" then "at a prompt (XO)"
   else .live end;

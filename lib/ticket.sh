@@ -241,12 +241,12 @@ cmd_set() {
   local id="${1:-}"; need_task "$id"; shift
   [[ $# -ge 1 ]] || die "$(ticket_usage)"
   # node=<device>|here: where it runs (lib/backends/node.sh), set on its own
-  if [[ "$1" == node=* ]]; then [[ $# -eq 1 ]] || die "set: node=... goes on its own"; node_pin "$id" "${1#node=}"; return; fi
+  if [[ "$1" == node=* ]]; then [[ $# -eq 1 ]] || die "set: node=... goes on its own"; node_pin "$id" "${1#node=}"; queue_poke; return; fi
   # needs=docker,ruby|none: what a node must have for it (lib/place.sh), set on its own
   if [[ "$1" == needs=* ]]; then
     [[ $# -eq 1 ]] || die "set: needs=... goes on its own"
     local needs; needs="$(needs_norm "${1#needs=}")" || exit 1
-    meta_set "$id" needs "$needs"; log_event "$id" note "needs: $needs"; echo "$id needs $needs"; return
+    meta_set "$id" needs "$needs"; log_event "$id" note "needs: $needs"; echo "$id needs $needs"; queue_poke; return
   fi
   local kv k v l keys=() vals=() json=()
   for kv in "$@"; do

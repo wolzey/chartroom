@@ -126,3 +126,20 @@ same() {
   [ "$(card "$S" | jq -c '.[0] | map(.url)')" = '["https://github.com/acme/app/pull/12","https://gitlab.com/x/y/merge_requests/3"]' ]
   [ "$(card "$S" | jq -c '.[1]')" = '["brief.md","report.md","events.log"]' ]
 }
+
+@test "parity: a task that waits for a machine is queued in both, with when and why; a draft without the key, and no longer queued once dispatched" {
+  F="$(TITLE=file new_task --backend command --command true)"
+  printf 'CHARTROOM_STORE=sqlite\n' >>"$CHARTROOM_HOME/config"
+  S="$(TITLE=store new_task --backend command --command true)"
+  sed -i.bak '/^CHARTROOM_STORE=/d' "$CHARTROOM_HOME/config"
+  [ "$(same | jq -c '[.state, .queued, .queued_why, .queue_stale]')" = '["drafting",null,null,null]' ]
+  for t in "$F" "$S"; do set_meta "$t" '.queued = "2026-03-01T10:00:00Z" | .queued_why = "no machine has room"'; done
+  [ "$(same | jq -c '[.state, .queued, .queued_why, .queue_stale]')" = '["queued","2026-03-01T10:00:00Z","no machine has room",null]' ]
+  for t in "$F" "$S"; do set_meta "$t" '.queue_stale = "2026-03-01T10:30:00Z"'; done
+  [ "$(same | jq -c '[.state, .queue_stale]')" = '["queued","2026-03-01T10:30:00Z"]' ]
+  [ "$(cr board --json | jq -c '[.lanes.on_hold[] | .reason] | unique')" = '["waiting long for a machine: no machine has room"]' ]
+  [ "$(cr board --json | jq '.lanes.needs_you | length')" = 0 ]
+  # dispatched: what it does is its state, whatever the record still says of the queue
+  for t in "$F" "$S"; do set_meta "$t" '.dispatched = "2026-03-01T10:31:00Z"'; done
+  [ "$(same | jq -r .state)" != queued ]
+}

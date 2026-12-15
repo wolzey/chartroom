@@ -426,6 +426,7 @@ place_task() { # <id> <over 0|1> <dry 0|1> [refused ids json]
       if [[ -n "$why" ]]; then
         name="$(node_name_of "$id")"
         PLACE_NOTE="not dispatched: it is pinned to $name, and $why"
+        PLACE_WORDS="$name: $why"
         PLACE_DIE="not dispatched: $id is pinned to $(node_name_of "$id"), and $why (--over-limit sends it all the same; chartroom set $id node=any lets it go where there is room)"
         case "$why" in
           "it is not accepting work") PLACE_VERDICT=never ;;

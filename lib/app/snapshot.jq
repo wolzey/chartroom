@@ -10,6 +10,8 @@
 #
 # App status (the design's seven) from a task's state (lib/route.jq app_task_status):
 #   drafting                                  -> drafting
+#   queued                                    -> queued    (waits for a machine, lib/queue.sh; waiting
+#                                                           long: a warning, never Needs me)
 #   working                                   -> working   (stalled: a warning, never a status)
 #   waiting, waiting-overdue, stopped-silent  -> waiting   (overdue / stopped without reporting: a warning)
 #   decision, blocked, failed                 -> needs     (waiting for non-breaking cold reviews: a warning)
@@ -18,7 +20,7 @@
 #   review                                    -> review
 #   done                                      -> done      (accepted)
 #   closed                                    -> closed
-# queued has no source until initiatives hold stories (slice 4) or remote dispatch places work.
+# queued: a task that waits for a machine (lib/queue.sh), and an initiative's approved stories not yet briefed.
 #
 # Needs me groups: decide (worker decisions, posted cards, inbox questions), approve (plan
 # approvals, proposed initiative stories), unblock (blocked, failed), read (a done report or PR to
@@ -76,6 +78,7 @@ def askline: sub("^[^ ]+ [a-z-]+: ?"; "");
   | {id, short_id: (.short_id // .id), title, project, kind, backend, state, live,
      status: ($t | app_task_status), warning: ($t | app_task_warning),
      created, dispatched: (.dispatched // null), closed: (.closed // null),
+     queued: (.queued // null), queued_why: (.queued_why // null),
      last_event: (.last_event // .last), last_at: (.last_event_at // .last_at // .dispatched // .created),
      waiting_on, waiting_until, branch: (.branch // null), prs: (.prs // []), files: (.files // []),
      has_report, breaking: (.breaking // false), in_focus: (.in_focus != false), held: (.held // false),

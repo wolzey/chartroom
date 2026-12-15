@@ -43,7 +43,7 @@ dispatched_task() {
   [ "$(jq -c '[.artifacts[] | [.ref, .title, .kind]]' <<<"$detail")" = "[[\"$short/reply-to-review\",\"Reply to review\",\"message\"]]" ]
   [ "$(cr artifact show "$(jq -r '.artifacts[0].ref' <<<"$detail")")" = "Thanks for the review." ]
   # it only adds to the card: every field the board has, with the board's values
-  [ "$(jq -c 'del(.intent, .events, .outcome, .report, .brief, .worktree, .branch, .attach)' <<<"$detail")" = \
+  [ "$(jq -c 'del(.intent, .events, .outcome, .report, .brief, .worktree, .branch, .queue, .attach)' <<<"$detail")" = \
     "$(cr board --json | jq -c --arg id "$id" '.lanes[][] | select(.id == $id)')" ]
   # the same through the full id, and as text
   [ "$(cr show "$id" --json | jq -r .id)" = "$id" ]

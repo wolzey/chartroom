@@ -499,7 +499,7 @@ cmd_node() {
         *) die "usage: chartroom node probe [--json]" ;;
       esac ;;
     init) cmd_node_init "$@" ;;
-    limits) cmd_node_limits "$@" ;;
+    limits) cmd_node_limits "$@"; [[ $# -le 0 ]] || queue_poke ;; # (a limit raised: a waiting task may fit)
     add) cmd_node_add "$@" ;;
     rename) cmd_node_rename "$@" ;;
     revoke) cmd_node_revoke "$@" ;;

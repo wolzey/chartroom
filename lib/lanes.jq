@@ -40,10 +40,10 @@
 #                Non-breaking cold reviews (review_of set, B1) stay off the desk; awaiting-input
 #                (A5), approvals (E3) and non-breaking drafts owned by an open ask (F1) never land
 #                here.
-#   in_progress  working, drafting, awaiting-input (for the second mate / XO), or waiting (a
+#   in_progress  working, drafting, queued (it waits for a machine: lib/queue.sh), awaiting-input (for the second mate / XO), or waiting (a
 #                stopped worker inside its `waiting` window; the card carries what it waits on
 #                and until when)
-#   on_hold      stopped-silent or waiting-overdue; non-breaking cold reviews in failed, blocked
+#   on_hold      stopped-silent or waiting-overdue; queued past its notice (queue_stale); non-breaking cold reviews in failed, blocked
 #                or decision (finished cold reviews in review/done stay out of the lanes, under
 #                their parent); working/done whose last event (other than the worker's own
 #                `waiting` event) says it waits on a person; done with an open PR that still needs

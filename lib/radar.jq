@@ -68,6 +68,7 @@ def radar($home; $is_local):
      elif $s == "stopped-silent" then (if $live == "gone" then "lost" else "stopped-silent" end)
      elif $s == "working" then (if $t.waiting_on != null or $inferred then "waiting" else "working" end)
      elif $s == "drafting" or $s == "closed" then $s
+     elif $s == "queued" then "drafting" # (waiting for a machine, lib/queue.sh: no worker to draw yet)
      else "unknown" end) as $rs
   | ($rs == "working" and ($live | IN("unknown", "not-started"))) as $uncertain
   | ($t.last | event_of | if . then . + {at: $t.last_at} else null end) as $ev

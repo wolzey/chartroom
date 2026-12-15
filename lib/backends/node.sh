@@ -221,7 +221,9 @@ node_dispatch_outcome() { # <id> <result json>
       place_undo "$id"; log_event "$id" note "$name did not take it: $why; it is placed again"; node_again "$id"
     else
       meta_set "$id" dispatched ""; place_unhold "$id"
-      log_event "$id" failed "$name did not take it: $why (dispatch it again)"
+      # (its machine has no room after all: it waits for that machine, lib/queue.sh)
+      if queue_on && queue_refusal_waits "$(sed -E 's/^[[:space:]]+//' <<<"$why")"; then queue_enter "$id" "$name has no room (pinned)" "$name: $why"
+      else log_event "$id" failed "$name did not take it: $why (dispatch it again)"; fi
     fi
     return 1
   fi

@@ -122,7 +122,8 @@ show_json() { # <task|inbox|card|initiative> <id>
     --arg outcome "$outcome" --arg report "$report" --arg summary "$summary" \
     --arg brief "$([[ -f "$d/brief.md" ]] && printf '%s' "$d/brief.md")" \
     --arg worktree "$(meta "$id" worktree)" --arg branch "$(meta "$id" branch)" \
-    --arg where "${where%$'\t'*}" --argjson attachable "${where##*$'\t'}" '
+    --arg where "${where%$'\t'*}" --argjson attachable "${where##*$'\t'}" \
+    --arg qat "$(meta "$id" queued)" --arg qwhy "$(meta "$id" queued_why)" --arg qpos "$([[ -z "$(meta "$id" queued)" ]] || queue_position "$id")" '
     def ev: {at: .[0:20], kind: (.[21:] | split(":")[0]), text: (.[21:] | sub("^[^:]*: "; ""))};
     def str: if . == "" then null else . end;
     . + {artifacts: $arts,
@@ -131,6 +132,7 @@ show_json() { # <task|inbox|card|initiative> <id>
       outcome: (if $outcome == "" then null else ($outcome | ev) end),
       report: (if $report == "" then null else {path: $report, summary: ($summary | str)} end),
       brief: ($brief | str), worktree: ($worktree | str), branch: ($branch | str),
+      queue: (if $qat == "" then null else {since: $qat, why: ($qwhy | str), position: ($qpos | tonumber? // null)} end),
       attach: {where: $where, command: (if $attachable == 1 then "chartroom attach " + .id else null end)}}' <<<"$card"
 }
 
@@ -153,6 +155,7 @@ cmd_show() {
     def indent: split("\n") | map("  " + .) | join("\n");
     "\(.short_id // .id)  \(if .project then "[\(.project)] " else "" end)\(.title)",
     "state: \(.state)\(if .reason and .reason != .state then " (\(.reason))" else "" end) · lane: \(.lane // "none")\(if .type == "task" then " · live: \(.live) · \(.backend)" else "" end)",
+    (if .queue then "queued: since \(.queue.since)\(if .queue.position then ", \(.queue.position) in line" else "" end)\(if .queue.why then ": \(.queue.why)" else "" end) (it starts by itself when a machine can take it)" else empty end),
     (if .decision then "decision: \(.decision)" else empty end),
     (if .answer_cmd then "answer: \(.answer_cmd)" else empty end),
     (if .show_cmd then "show: \(.show_cmd)" else empty end),

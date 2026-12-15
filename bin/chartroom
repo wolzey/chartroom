@@ -104,6 +104,8 @@ source "$CR_ROOT/lib/fleet.sh"
 source "$CR_ROOT/lib/device.sh"
 # shellcheck source=../lib/place.sh
 source "$CR_ROOT/lib/place.sh"
+# shellcheck source=../lib/queue.sh
+source "$CR_ROOT/lib/queue.sh"
 # shellcheck source=../lib/spread.sh
 source "$CR_ROOT/lib/spread.sh"
 # shellcheck source=../lib/usage.sh
@@ -934,25 +936,52 @@ cmd_worktree() {
 
 # ---------------------------------------------------------------- dispatch
 
-# No node took it (lib/place.sh, PLACE_VERDICT): the record says so, and the dispatch ends.
-dispatch_unplaced() { # <id> <dry 0|1>
+# No node took it (lib/place.sh, PLACE_VERDICT). One that could, with room or once it is back: the
+# task waits in the queue (lib/queue.sh) and this returns 3, the dispatch being over; with --no-queue
+# or CHARTROOM_QUEUE=off it is refused, as it was. None that could as things are: refused, and a task
+# that was waiting leaves the queue as failed, which is the commander's to see.
+dispatch_unplaced() { # <id> <dry 0|1> <no queue 0|1>
   [[ -n "$PLACE_VERDICT" ]] || return 0
-  [[ "$2" == 1 ]] || log_event "$1" note "$PLACE_NOTE"
-  die "$PLACE_DIE"
+  local id="$1" n
+  if [[ "$PLACE_VERDICT" == never ]]; then
+    if [[ "$2" != 1 && -n "$(meta "$id" queued)" ]]; then
+      queue_leave "$id"
+      log_event "$id" failed "not started: it was queued, and no machine can run it as things are. $PLACE_WORDS (chartroom nodes --for $id; change what is missing, or its needs or pin, and dispatch it again)"
+    elif [[ "$2" != 1 ]]; then log_event "$id" note "$PLACE_NOTE"; fi
+    die "$PLACE_DIE"
+  fi
+  if [[ "$3" == 1 ]] || ! queue_on; then
+    [[ "$2" == 1 ]] || log_event "$id" note "$PLACE_NOTE"
+    die "$PLACE_DIE"
+  fi
+  if [[ "$2" == 1 ]]; then
+    n="$(queue_position "$id")"
+    if [[ -n "$n" ]]; then echo "$id is queued ($(queue_nth "$n") in line) and would not start now: $PLACE_WAIT_WHY. $PLACE_WORDS"
+    else echo "$id would wait in the queue (behind $(queue_list_json | jq length)): $PLACE_WAIT_WHY. $PLACE_WORDS"; fi
+    return 3
+  fi
+  queue_enter "$id" "$PLACE_WAIT_WHY" "$PLACE_WORDS"
+  n="$(queue_position "$id")"
+  if [[ "$QUEUE_FIRST" == 1 ]]; then
+    echo "queued: $id waits for a machine ($(queue_nth "${n:-1}") in line): $PLACE_WAIT_WHY. $PLACE_WORDS"
+    echo "it starts by itself when one can take it (chartroom dispatch $id --over-limit sends it now; chartroom stop $id takes it out of the queue)"
+  else echo "still queued ($(queue_nth "${n:-1}") in line): $PLACE_WAIT_WHY. $PLACE_WORDS"; fi
+  return 3
 }
 
 cmd_dispatch() {
   migrating_guard dispatch
-  local id="" over=0 dry=0
+  local id="" over=0 dry=0 noq=0 usage="usage: chartroom dispatch <id> [--dry-run] [--over-limit] [--no-queue]"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --over-limit) over=1; shift ;;
       --dry-run) dry=1; shift ;;
-      -*) die "usage: chartroom dispatch <id> [--dry-run] [--over-limit]" ;;
-      *) [[ -z "$id" ]] || die "usage: chartroom dispatch <id> [--dry-run] [--over-limit]"; id="$1"; shift ;;
+      --no-queue) noq=1; shift ;;
+      -*) die "$usage" ;;
+      *) [[ -z "$id" ]] || die "$usage"; id="$1"; shift ;;
     esac
   done
-  [[ -n "$id" ]] || die "usage: chartroom dispatch <id> [--dry-run] [--over-limit]"; need_task "$id"
+  [[ -n "$id" ]] || die "$usage"; need_task "$id"
   [[ $dry -eq 1 ]] || base_settle "$id"
   local kind wt="" runner agent refused='[]'
   kind="$(meta "$id" kind)"
@@ -970,7 +999,7 @@ cmd_dispatch() {
   # where it runs: the node with the most room (lib/place.sh), unless nothing can be placed
   if [[ $dry -eq 1 ]]; then
     place_task "$id" "$over" 1
-    dispatch_unplaced "$id" 1
+    dispatch_unplaced "$id" 1 "$noq" || return 0
     case "$PLACED" in
       "") echo "$id would run here, as $SELECTED (not placed)" ;;
       here) echo "$id would run here, as $SELECTED. $PLACE_WORDS" ;;
@@ -980,7 +1009,7 @@ cmd_dispatch() {
   fi
   while true; do
     place_task "$id" "$over" 0 "$refused"
-    dispatch_unplaced "$id" 0
+    dispatch_unplaced "$id" 0 "$noq" || return 0
     if [[ "$SELECTED" == node:* && -n "$SELECTED_NODE_BACKEND" ]]; then meta_set "$id" node_backend "$SELECTED_NODE_BACKEND"; fi
     meta_set "$id" backend "$SELECTED"
     runner="${SELECTED%%:*}"; agent=""; [[ "$SELECTED" == *:* ]] && agent="${SELECTED#*:}"
@@ -1016,6 +1045,11 @@ cmd_dispatch() {
     local name did; name="$(node_name_of "$id")"; did="$(meta "$id" node)"
     if [[ -z "$(meta "$id" node_placed)" ]]; then
       meta_set "$id" dispatched ""; place_unhold "$id"; rm -f "$(node_map "$(node_home)" "$id")"
+      # (its machine has no room after all: it waits for that machine)
+      if [[ $noq -eq 0 ]] && queue_on && queue_refusal_waits "$NODE_REFUSED"; then
+        PLACE_VERDICT="wait"; PLACE_WAIT_WHY="$name has no room (pinned)"; PLACE_WORDS="$name: $NODE_REFUSED"
+        dispatch_unplaced "$id" 0 0 || return 0
+      fi
       log_event "$id" note "not dispatched: $name did not take it: $NODE_REFUSED"
       die "not dispatched: $name did not take $id: $NODE_REFUSED (--over-limit sends it past a limit; chartroom set $id node=any lets it go where there is room)"
     fi
@@ -1025,6 +1059,7 @@ cmd_dispatch() {
     SELECTED="$(canon_backend "$(meta "$id" backend)")"
     refused="$(jq -c --arg d "$did" '. + [$d]' <<<"$refused")"
   done
+  [[ -z "$(meta "$id" queued)" ]] || queue_leave "$id" "left the queue after $(queue_waited "$id")"
   echo "steering: $(steer_mode_of "$SELECTED")"
 }
 
@@ -1198,7 +1233,11 @@ state_of() { # derived from the last wake-worthy event; a restart re-derives the
   local id="$1"
   [[ -n "$(meta "$id" closed)" ]] && { echo closed; return; }
   [[ -z "$(meta "$id" review_error)" ]] || { echo blocked; return; }
-  [[ -n "$(meta "$id" dispatched)" ]] || { echo drafting; return; }
+  if [[ -z "$(meta "$id" dispatched)" ]]; then
+    # (briefed and dispatched, waiting for a machine: lib/queue.sh)
+    if [[ -n "$(meta "$id" queued)" ]]; then echo queued; else echo drafting; fi
+    return
+  fi
   awk "$CR_STATE_AWK" "$(events_path "$id"; printf '%s' "$EVENTS_PATH")"
 }
 
@@ -1394,7 +1433,7 @@ status_file_rows() {
       'include "route"; {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$last,last_at:(if $last_at=="" then null else $last_at end),
         last_event:(if $last_ev=="" then null else $last_ev end),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
+        updated,dispatched,closed,queued:(if (.queued // "") == "" then null else .queued end),queued_why:(if (.queued_why // "") == "" then null else .queued_why end),queue_stale:(if (.queue_stale // "") == "" then null else .queue_stale end),branch,base:(.base // null),review_of:(.review_of // null),landed:$landed,mentions:($ment | split("\n") | map(select(length > 0))),has_report:$has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
        | . + focus_task_marks($focus)' "$m"
@@ -1454,7 +1493,7 @@ status_store_rows() {
     | {id,title,kind,backend:(if (.backend//"")=="" then "auto" else .backend end),project:((.project//"")|rtrimstr("/")|split("/")|last),
         state:$st,live:$live,created,last:$c.last,last_at:(if $c.last_at=="" then null else $c.last_at end),
         last_event:($c.last_event // null),
-        updated,dispatched,closed,branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
+        updated,dispatched,closed,queued:(if (.queued // "") == "" then null else .queued end),queued_why:(if (.queued_why // "") == "" then null else .queued_why end),queue_stale:(if (.queue_stale // "") == "" then null else .queue_stale end),branch,base:(.base // null),review_of:(.review_of // null),landed:($landed_map[.id] // false),mentions:$c.mentions,has_report:$c.has_report,
         waiting_on:($wait.on // null),waiting_until:($wait.until // null),waiting_since:($wait.since // null),
         short_id:($shorts[.id] // .id),breaking:$brk,machine:(if (.node // "") != "" then (.node_name // .node) else null end)}
     | . + focus_task_marks($focus)
@@ -1480,6 +1519,8 @@ cmd_status() {
     printf '%s\n' "${rows[@]}" | jq -r '[.id,(if .project == "" then "-" else .project end),.state,.live,.backend,.kind,(.last|.[0:70])] | @tsv' |
       { printf 'ID\tPROJECT\tSTATE\tLIVE\tBACKEND\tKIND\tLAST\n'; cat; } | table
   fi
+  local nq; nq="$(printf '%s\n' "${rows[@]+"${rows[@]}"}" | jq -s '[.[] | select(.state == "queued")] | length')"
+  [[ "$nq" == 0 ]] || echo "$nq queued for a machine: each starts by itself when one can take it (chartroom queue)"
   spread_line "$(spread_summary)"
   second_mate_status_line
   inbox_line
@@ -1864,6 +1905,11 @@ steer_parked() { # <id> <msg>
 
 cmd_stop() {
   local id="${1:-}"; [[ -n "$id" ]] || die "usage: chartroom stop <id>"; need_task "$id"
+  # a task that waits for a machine has no worker to stop: it leaves the queue (lib/queue.sh)
+  if [[ -z "$(meta "$id" dispatched)" && -n "$(meta "$id" queued)" ]]; then
+    queue_leave "$id" "taken out of the queue (stop)"
+    echo "$id is taken out of the queue; chartroom dispatch $id starts it again"; return 0
+  fi
   "$(backend_runner "$id")_stop" "$id"
   if [[ "${CHARTROOM_SECOND_MATE_RUN:-}" == 1 ]]; then
     log_event "$id" note "stopped by second-mate"
@@ -1872,6 +1918,7 @@ cmd_stop() {
     log_event "$id" note "stopped by XO"
   fi
   echo "stopped $id"
+  queue_poke # (a machine may have room now)
 }
 
 # chartroom recall <id>: a task dispatched to another machine comes back, its record kept (lib/backends/node.sh).
@@ -2013,7 +2060,9 @@ cmd_close() {
   pruned="$(cat "$tmp")"; rm -f "$tmp"
   if [[ -n "$pruned" ]]; then echo "$pruned"; (( rc == 0 )) && log_event "$id" note "$pruned"; fi
   if [[ -n "$r" && "$r" =~ ^($SESSION_RUNNERS|joined)$ ]]; then "${r}_close" "$id" || true; fi
+  [[ -z "$(meta "$id" queued)" ]] || queue_leave "$id"
   meta_set "$id" closed "$(now)"
+  queue_poke # (a machine may have room now)
   second_mate_auto_ack_task "$id" || true
   if [[ $discard -eq 1 ]]; then log_event "$id" note "closed (uncommitted work discarded on commander's order)"
   elif [[ -n "${CR_CLOSE_WHY:-}" ]]; then log_event "$id" note "closed ($CR_CLOSE_WHY)"
@@ -2425,8 +2474,8 @@ watch_scan_lines() { # <id> <from-offset> <to-offset>
       # A parked worker that could not be resumed (lib/park.sh): its one wake.
       # In passive shadow mode or on second-mate fallback rewind, also surface probe-logged notes.
       note)
-        if [[ "$line" == *" note: revive failed: "* ]]; then
-          wake "$id" "$line"
+        if [[ "$line" == *" note: revive failed: "* || "$line" == *" note: queue stalled: "* ]]; then
+          wake "$id" "$line" # (the second: a task that has waited long for a machine, lib/queue.sh; said once)
         elif [[ "$line" == *" note: probe: "* ]] && [[ "$WATCH_ROLE" == second-mate || "${SM_FALLBACK_SCAN:-0}" -eq 1 ]]; then
           wake "$id" "$line"
         elif [[ "${SM_FALLBACK_SCAN:-0}" -eq 1 || "$WATCH_ROLE" == second-mate ]]; then
@@ -2975,6 +3024,8 @@ cmd_watch() {
           fi
         fi
       done
+      # Tasks that wait for a machine (lib/queue.sh): a pass, at most twice a minute, beside this watch.
+      if [[ "$WATCH_PROBES" -eq 1 ]] && (( SECONDS - ${QUEUE_POKED:--30} >= 30 )); then QUEUE_POKED=$SECONDS; queue_poke; fi
       # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park (lib/park.sh): never a wake.
       [[ "$WATCH_PROBES" -eq 1 ]] && { park_due >/dev/null 2>&1 || true; }
       MC=()
@@ -3314,18 +3365,24 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           message, print it, mark it read (--check: do not block)
   chartroom worktree <id>                 create (or print) the task's isolated worktree (for a scout,
                                           the main checkout when it is clean and at the base)
-  chartroom dispatch <id> [--dry-run] [--over-limit]
+  chartroom dispatch <id> [--dry-run] [--over-limit] [--no-queue]
                                           launch the worker: on the node with the most room under
                                           its CPU and memory limits (hc workers, when a device is
                                           enrolled; CHARTROOM_PLACEMENT=spread|pack|local), else
-                                          here. Refused, with each node's numbers, when none can
-                                          take it. --dry-run only says where; --over-limit passes
-                                          the limits
+                                          here. When every machine that could take it is at a
+                                          limit or away, it is queued and starts by itself when
+                                          one can (--no-queue, or CHARTROOM_QUEUE=off: refused,
+                                          with each node's numbers). Refused when none could as
+                                          things are. --dry-run only says where, or that it would
+                                          wait; --over-limit passes the limits
+  chartroom queue [--json]                the tasks that wait for a machine, on every home here,
+                                          oldest first. queue drain [--force]: one pass over them
+                                          now (the app server and the watch run it by themselves)
   chartroom steer <id> [--inbox] [--by xo|commander|second-mate] [--if-unchanged N] <msg>
                                           deliver an answer or follow-up to the worker (joined:
                                           to its mailbox; "delivered" only once it is read;
                                           a parked worker is resumed with it).
-  chartroom stop <id>                     interrupt a worker
+  chartroom stop <id>                     interrupt a worker; a queued task leaves the queue
   chartroom set <id> key=value...         a task's settings before dispatch: model, effort,
                                           sandbox, permission (for a file or a store task)
   chartroom recall <id>                   take a task back from the machine it was placed on, keeping its
@@ -3696,7 +3753,7 @@ case "$cmd" in
     done
     cmd_resolve "${_ra[@]+"${_ra[@]}"}" "${_rd[@]+"${_rd[@]}"}"
     ;;
-  init|project|new|join|listen|worktree|dispatch|event|hook|status|board|inbox|relay|artifact|rule|focus|peek|git|steer|stop|attach|park|accept|close|sweep|watch|dashboard|radar|node|nodes|fleet|device|doctor|homes|brain|tell|ask|snooze|app|attachment|link|brief|set|request|initiative|permit|version|help|store|remove|restore|done|removed|usage|move) "cmd_$cmd" "$@" ;;
+  init|project|new|join|listen|worktree|dispatch|event|hook|status|board|inbox|relay|artifact|rule|focus|peek|git|steer|stop|attach|park|accept|close|sweep|watch|dashboard|radar|node|nodes|fleet|device|doctor|homes|brain|tell|ask|snooze|app|attachment|link|brief|set|request|initiative|permit|version|help|store|remove|restore|done|removed|usage|move|queue) "cmd_$cmd" "$@" ;;
   review-sync) need_task "${1:-}"; review_sync "$1" ;;
   migrate-home) cmd_migrate_home "$@" ;;
   second-mate) cmd_second_mate "$@" ;;
