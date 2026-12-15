@@ -386,7 +386,7 @@ closed_record() { # <id> [extra-json]
       {pid:301, ppid:1, age:500, cpu:1, pcpu:0, rss:1000, tty:"", cwd:$h, args:"/usr/local/bin/chartroom watch --role second-mate", root:"", root_gone:false}
     ]')" \
     --argjson tasks '[]' --argjson panes '[]' --argjson homes "$(jq -cn --arg h "$h" '[$h]')" \
-    --argjson self 99999 --argjson idle 60 --argjson failed '[]' --argjson parkable '[]' \
+    --argjson self 99999 --argjson idle 60 --argjson failed '[]' --argjson parkable '[]' --argjson releasable '[]' \
     --argjson others '{"homes":[],"ids":[],"wts":[]}')"
   # pid 201 (child of live second-mate run) must NOT be in items
   [ "$(jq '[.items[] | select(.pids | index(201))] | length' <<<"$out")" -eq 0 ]

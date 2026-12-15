@@ -237,3 +237,92 @@ keep_shell() { set_term "$1" '.argv = ["/bin/zsh"] | .status = null | .agent = "
   grep -q "a command runs in the shell hc left in its place: vim notes.md (pid 9100)" "$CHARTROOM_HOME/tasks/$c/.release-check"
   [ -z "$(meta_of "$d" released)" ]
 }
+
+@test "sweep: a finished worker that cannot park is listed as one to release, and --apply releases it, not asking a human about its session" {
+  core_up
+  export CHARTROOM_SWEEP_ONLY_UNDER="$BATS_TEST_TMPDIR" CHARTROOM_SWEEP_SETTLE_MINUTES=0
+  id="$(worker agy done "finished")"; t="$(meta_of "$id" hc_terminal)"
+  busy="$(worker grok)"; set_term "$(meta_of "$busy" hc_terminal)" '.status.state = "working"'
+  at_rest_long "$id"; at_rest_long "$busy"
+  : >"$FAKE_HC_DIR/calls.log"
+  run cr sweep --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .releasable <<<"$output")" = "[\"$id\"]" ]
+  [ -z "$(meta_of "$id" released)" ]
+  refute grep -qE "^(kill|rm) " "$FAKE_HC_DIR/calls.log"
+  run cr sweep
+  [[ "$output" == *"1 finished worker(s) to release"* ]]
+  run cr sweep --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 finished worker(s) released"* ]]
+  [[ "$output" == *"needs a human: 0"* ]]
+  [ -n "$(meta_of "$id" released)" ]
+  [ ! -f "$FAKE_HC_DIR/terms/$t.json" ]
+  grep -q "released: $id" "$CHARTROOM_HOME/sweep.log"
+  # the worker still at work is untouched
+  [ -z "$(meta_of "$busy" released)" ]
+  [ "$(term "$(meta_of "$busy" hc_terminal)" .state)" = live ]
+  refute grep -qx "kill $(meta_of "$busy" hc_terminal)" "$FAKE_HC_DIR/calls.log"
+}
+
+@test "sweep: dead hc terminals of this home's tasks are ended with their screens kept; the commander's own terminal, another machine's, a live worker's and a shell in use are never touched" {
+  core_up
+  export CHARTROOM_SWEEP_ONLY_UNDER="$BATS_TEST_TMPDIR" CHARTROOM_SWEEP_SETTLE_MINUTES=0
+  # a live worker, whose terminal names the workspace the crew's terminals carry
+  live="$(worker agy)"; tl="$(meta_of "$live" hc_terminal)"; set_term "$tl" '.status.state = "working"'
+  ws="$(term "$tl" '.labels["chartroom.workspace"]')"
+  # the commander's own terminal: no chartroom labels at all
+  hc run --bg --json --name "Main Session" -- /bin/zsh >/dev/null
+  main="$(hc get "Main Session" | jq -r .address)"
+  # a closed task whose terminal still runs
+  closed="$(worker grok done "finished")"; tc="$(meta_of "$closed" hc_terminal)"
+  set_meta "$closed" '.closed = "2026-01-01T00:00:00Z"'
+  # a shell keep left under a terminal the task no longer records (agent=zsh)
+  dead="$(worker agy done "finished")"; td="$(meta_of "$dead" hc_terminal)"
+  keep_shell "$td"; set_meta "$dead" '.hc_terminal = ""'
+  echo "zsh: what the dead worker left on screen" >"$FAKE_HC_DIR/screen.$td"
+  # the same, but someone runs a command in it
+  used="$(worker agy done "finished")"; tu="$(meta_of "$used" hc_terminal)"
+  keep_shell "$tu"; set_meta "$used" '.hc_terminal = ""'
+  # a recorded terminal that turned into a shell just now: the release pass's, after the grace
+  fresh="$(worker agy done "finished")"; tf="$(meta_of "$fresh" hc_terminal)"; keep_shell "$tf"
+  : >"$CHARTROOM_PS_FILE"
+  printf '%s 1 /bin/zsh\n9200 %s npm run dev\n' "$(term "$tu" .pid)" "$(term "$tu" .pid)" >>"$CHARTROOM_PS_FILE"
+  # another machine's terminal, as hc lists one (node/address), carrying this home's own labels
+  jq -n --arg ws "$ws" --arg t "$dead" '{address: "m9/t3", name: $t, cwd: "/x", argv: ["/bin/bash"], state: "live", status: null, turn: 0, pid: 49999,
+    labels: {"chartroom.workspace": $ws, "chartroom.task": $t}}' >"$FAKE_HC_DIR/terms/remote.json"
+  cr watch --once --timeout 1 >/dev/null 2>&1 || true
+  : >"$FAKE_HC_DIR/calls.log"
+  # a dry run lists them and ends nothing
+  run cr sweep --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.hc_strays[] | select(.action == "apply") | .terminal] | sort' <<<"$output")" = "$(jq -cn --arg a "$tc" --arg b "$td" '[$a, $b] | sort')" ]
+  [ "$(jq -r --arg t "$tu" '.hc_strays[] | select(.terminal == $t) | .action + ": " + .reason' <<<"$output")" = "skip: a command runs in it: npm run dev (pid 9200)" ]
+  [ "$(jq -r --arg t "$tc" '.hc_strays[] | select(.terminal == $t) | .kind' <<<"$output")" = closed ]
+  [ "$(jq -r --arg t "$td" '.hc_strays[] | select(.terminal == $t) | .kind' <<<"$output")" = shell ]
+  refute grep -qE "^(kill|rm) " "$FAKE_HC_DIR/calls.log"
+  run cr sweep
+  [[ "$output" == *"2 dead hc terminal(s) to end"* ]]
+  run cr sweep --apply --verbose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"2 dead hc terminal(s) ended"* ]]
+  [[ "$output" == *"hc terminals no worker runs in any more"* ]]
+  for t in "$tc" "$td"; do
+    hc_calls | grep -qx "kill $t"
+    hc_calls | grep -qx "rm $t"
+    [ ! -f "$FAKE_HC_DIR/terms/$t.json" ]
+  done
+  grep -q "what the dead worker left on screen" "$CHARTROOM_HOME/tasks/$dead/pane.log"
+  events "$dead" | grep -q "note: sweep: ended hc terminal $td (a shell hc left in place of an agent that ended"
+  grep -q "ended hc terminal: $dead $td (shell)" "$CHARTROOM_HOME/sweep.log"
+  grep -q "ended hc terminal: $closed $tc (closed)" "$CHARTROOM_HOME/sweep.log"
+  # never: the commander's own terminal, another machine's, the live worker's, the shell in use,
+  # the one the release pass will see to
+  for t in "$main" "$tl" "$tu" "$tf"; do
+    [ "$(term "$t" .state)" = live ]
+    refute grep -qE "^(kill|rm|read) $t( |$)" "$FAKE_HC_DIR/calls.log"
+  done
+  [ -f "$FAKE_HC_DIR/terms/remote.json" ]
+  refute grep -q "m9/t3" "$FAKE_HC_DIR/calls.log"
+  refute grep -q "Main Session" "$FAKE_HC_DIR/calls.log"
+}
