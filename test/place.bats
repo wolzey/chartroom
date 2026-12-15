@@ -522,3 +522,35 @@ SH
   run cr dispatch "$id"; [ "$status" -eq 0 ]
   events "$id" | grep -q 'note: placed here\. studio: .*(the task stays on this machine: pinned here)'
 }
+
+@test "placement: no node is told apart: no room (it could wait), away (it could, once back), or never as things are" {
+  later() { cr nodes --for "$1" --json | jq -c '[.nodes[] | {key: .name, value: .later}] | from_entries'; } # <id>
+  seed m3 $M3 95 10
+  fake_use "$FAKE_NODE_DIR" "$XDG_STATE_HOME" 81 30
+  # every machine at a limit: room is all that is missing
+  id="$(new_task --backend command)"
+  [ "$(later "$id")" = '{"studio":"room","m3":"room"}' ]
+  run cr dispatch "$id"; echo "$output"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no node can take $id now"*"Dispatch it again when one has room"* ]]
+  # a tool no machine has: never, whatever the room, and the refusal says so
+  d="$(new_task --backend command --needs docker)"
+  [ "$(later "$d")" = '{"studio":null,"m3":null}' ]
+  run cr dispatch "$d"; echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no node can take $d as things are"*"(docker is down)"*"More room would not change that"* && "$output" != *"when one has room"* ]]
+  events "$d" | grep -q " note: not dispatched: no node can take it as things are"
+  [ -z "$(meta_of "$d" dispatched)" ]
+  # the one machine that has it is away: it could take it once back
+  seed m5 $M5 5 10; tweak m5 $M5 $'s/^tool\tdocker\tdown/tool\tdocker\tok/'
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M5.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M5.seen.json"
+  [ "$(later "$d" | jq -r .m5)" = back ]
+  dry "$d"; [[ "$output" == *"m5: "*"(it is stale)"* ]]
+  # back, and full: room; a machine that is away and lacks it too is never
+  tweak m5 $M5 $'s/^cpu_use\t.*/cpu_use\t95\t60/'
+  [ "$(later "$d" | jq -r .m5)" = room ]
+  jq -c '.last_seen -= 400' "$FLEET/devices/$M3.seen.json" >"$FLEET/t" && mv "$FLEET/t" "$FLEET/devices/$M3.seen.json"
+  [ "$(later "$d" | jq -r .m3)" = null ]
+  # a machine that takes it now has nothing to wait for
+  tweak m5 $M5 $'s/^cpu_use\t.*/cpu_use\t5\t60/'
+  [ "$(later "$d" | jq -r .m5)" = null ]; dry "$d"; [[ "$output" == "$d would run on m5"* ]]
+}

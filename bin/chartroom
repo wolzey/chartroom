@@ -934,6 +934,13 @@ cmd_worktree() {
 
 # ---------------------------------------------------------------- dispatch
 
+# No node took it (lib/place.sh, PLACE_VERDICT): the record says so, and the dispatch ends.
+dispatch_unplaced() { # <id> <dry 0|1>
+  [[ -n "$PLACE_VERDICT" ]] || return 0
+  [[ "$2" == 1 ]] || log_event "$1" note "$PLACE_NOTE"
+  die "$PLACE_DIE"
+}
+
 cmd_dispatch() {
   migrating_guard dispatch
   local id="" over=0 dry=0
@@ -963,6 +970,7 @@ cmd_dispatch() {
   # where it runs: the node with the most room (lib/place.sh), unless nothing can be placed
   if [[ $dry -eq 1 ]]; then
     place_task "$id" "$over" 1
+    dispatch_unplaced "$id" 1
     case "$PLACED" in
       "") echo "$id would run here, as $SELECTED (not placed)" ;;
       here) echo "$id would run here, as $SELECTED. $PLACE_WORDS" ;;
@@ -972,6 +980,7 @@ cmd_dispatch() {
   fi
   while true; do
     place_task "$id" "$over" 0 "$refused"
+    dispatch_unplaced "$id" 0
     if [[ "$SELECTED" == node:* && -n "$SELECTED_NODE_BACKEND" ]]; then meta_set "$id" node_backend "$SELECTED_NODE_BACKEND"; fi
     meta_set "$id" backend "$SELECTED"
     runner="${SELECTED%%:*}"; agent=""; [[ "$SELECTED" == *:* ]] && agent="${SELECTED#*:}"
