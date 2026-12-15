@@ -997,6 +997,8 @@ cmd_dispatch() {
       log_event "$id" note "the parked session $(meta "$id" session_id) is left behind: a dispatch starts a fresh worker"
       meta_set "$id" parked ""
     fi
+    # Nor is a released one: its session is over, and this is the fresh worker its note names.
+    [[ -z "$(meta "$id" released)" ]] || meta_set "$id" released ""
     log_event "$id" note "dispatched via $SELECTED"
     meta_set "$id" dispatched "$(now)"
     if [[ "$runner" != node ]]; then "${runner}_launch" "$id" "$wt" "$agent"; break; fi
@@ -1170,6 +1172,8 @@ live_of() { # <id> -> liveness word
   [[ -n "$r" ]] || { echo not-started; return; }
   # A parked worker has no process: it rests until steer or attach resumes it (lib/park.sh).
   [[ -z "$(meta "$1" parked)" ]] || { echo parked; return; }
+  # A released worker ended on purpose once its task was finished: stopped, never gone.
+  [[ -z "$(meta "$1" released)" ]] || { echo stopped; return; }
   CR_TASK_COMMAND="$(meta "$1" command)"
   "${r}_live" "$1" 2>/dev/null || echo unknown
 }
@@ -1721,6 +1725,7 @@ cmd_peek() {
   local d r; d="$(tdir "$id")"; r="$(backend_runner "$id")"
   events_path "$id"; echo "== events"; tail -n "$n" "$EVENTS_PATH"
   [[ -z "$(meta "$id" parked)" ]] || echo "== parked since $(meta "$id" parked) (session $(meta "$id" session_id)): steer or attach resumes it; its last screen:"
+  [[ -z "$(meta "$id" released)" ]] || echo "== released at $(meta "$id" released) (its session ended once it had finished; its work is kept): chartroom dispatch $id starts a fresh worker; its last screen:"
   [[ -n "$r" && -n "$(meta "$id" dispatched)" ]] && "${r}_peek" "$id" "$n"
   [[ -f "$d/report.md" ]] && echo "== report: $d/report.md"
   return 0
@@ -1830,6 +1835,8 @@ cmd_steer() {
     second_mate_clear_env
     if park_supported "$id" && is_parked "$id"; then
       steer_parked "$id" "$msg"
+    elif is_released "$id"; then
+      die "$(released_words "$id")"
     elif [[ "$r" == command ]]; then
       command_steer "$id" "$msg" "$inbox"
     else
@@ -1891,6 +1898,7 @@ cmd_attach() {
     fi
     task_unlock "$id"
   fi
+  ! is_released "$id" || die "$(released_words "$id")"
   if [[ $prepare -eq 1 ]]; then
     jq -cn --arg r "$(backend_runner "$id")" --arg t "$(meta "$id" hc_terminal)" --arg ht "$(meta "$id" herdr_tab)" \
       --arg ts "$(meta "$id" tmux_session)" --arg tp "$(meta "$id" tmux_pane)" \
@@ -2043,7 +2051,7 @@ cmd_accept() {
   second_mate_auto_ack_task "$id" || true
   echo "accepted $id: done (chartroom close $id removes its worktree)"
   # Follow-ups after an accept are rare: its worker parks now, not after the grace (lib/park.sh).
-  if park_supported "$id" && ! is_parked "$id"; then
+  if park_supported "$id" && ! is_parked "$id" && ! is_released "$id"; then
     if park_task "$id" now; then echo "parked its worker (session $(meta_file "$id" session_id)): steer or attach resumes it"
     else echo "its worker stays live: $PARK_WHY"; fi
   fi
@@ -2481,7 +2489,7 @@ silent_info() { # <id>
     $2 ~ /^(decision|blocked|done|failed):$/ { t=1 }
     $2=="waiting:" { w=1 }
     $2=="progress:" { w=0; at=""; ann=0 }
-    ($2=="agent:" && $3=="prompt-received") || ($2=="note:" && ($3=="parked" || $3=="revived")) { at=""; ann=0 }
+    ($2=="agent:" && $3=="prompt-received") || ($2=="note:" && ($3=="parked" || $3=="revived" || $3=="released")) { at=""; ann=0 }
     (($2=="agent:" && $3=="turn-ended") || $2=="exited:") && !t && !w { at=$1; ann=0 }
     $2=="note:" && $3=="waiting" && $4=="overdue:" && at != "" { ann=1 }
     END { if (at != "" && !t && !w) print at, ann }' "$EVENTS_PATH"
@@ -2966,8 +2974,9 @@ cmd_watch() {
           fi
         fi
       done
-      # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park (lib/park.sh): never a wake.
-      [[ "$WATCH_PROBES" -eq 1 ]] && { park_due >/dev/null 2>&1 || true; }
+      # Workers at rest for CHARTROOM_PARK_AFTER_MINUTES park, and finished ones that cannot park
+      # are released (lib/park.sh): never a wake.
+      [[ "$WATCH_PROBES" -eq 1 ]] && { park_due >/dev/null 2>&1 || true; release_due >/dev/null 2>&1 || true; }
       MC=()
       if [[ "$WATCH_ROLE" != second-mate ]]; then
         watch_relays
@@ -3353,7 +3362,9 @@ chartroom - run a crew of coding agents from one agent session (the XO)
                                           a parked worker is resumed first)
   chartroom park <id> | --due             end an hc:claude worker at rest, keeping its session
                                           (steer and attach resume it); --due: every one at rest
-                                          for CHARTROOM_PARK_AFTER_MINUTES (the watch does this)
+                                          for CHARTROOM_PARK_AFTER_MINUTES, and every finished hc
+                                          worker that cannot park is released: its session ends,
+                                          its work stays (the watch does this)
   chartroom event <id> <kind> [--breaking] [--detail <details>] <text>
                                           append a status event (workers use this; kinds: progress,
                                           waiting, decision, blocked, done, failed). --breaking

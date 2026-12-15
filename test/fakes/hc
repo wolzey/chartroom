@@ -150,7 +150,8 @@ case "$cmd" in
   interrupt) echo '{"key":"esc","outcome":"stopped"}' ;;
   kill)
     a="$(resolve "${1:-}")"; [[ -n "$a" ]] || err not_found "no terminal \"${1:-}\"" 3
-    [[ -n "${FAKE_HC_EXITED:-}" && "$(jq -r .state "$(tf "$a")")" == live ]] && exited_line "$a" 129
+    # (only a launcher writes that line: a shell keep put in its place has none to write it)
+    [[ -n "${FAKE_HC_EXITED:-}" && "$(jq -r .state "$(tf "$a")")" == live && -n "$(launcher_of "$a")" ]] && exited_line "$a" 129
     upd "$a" '.state = "finished" | .reason = "killed" | .status = null'; jq -c . "$(tf "$a")" ;;
   rm)
     a="$(resolve "${1:-}")"; [[ -n "$a" ]] || err not_found "no terminal \"${1:-}\"" 3
