@@ -426,7 +426,20 @@ program from the `herdr` CLI/server below; workers on `herdr:*` never appear in 
     but hc reports no status or turns for Codex, so its at-rest check would have to come from
     the notify events, and its revive (`codex resume <thread>`) is not built.
 - Untested here: other machines (`hc run --on`).
-  `sweep` and the radar still read herdr only (sweep's parking excepted).
+- **Releasing (hc, any agent).** A finished worker that cannot park (agy, grok, codex; a claude
+  with no session id or transcript) and has been at rest for `CHARTROOM_PARK_AFTER_MINUTES` is
+  released by the watch, `sweep --apply` and `chartroom park --due`: screen to `pane.log`, meta
+  `released` and `note: released (...)` **before** `hc kill` and `hc rm`, then `hc_terminal` is
+  cleared. Liveness reads `stopped`; the watch's word for it is `released`, which wakes nothing.
+  Its guards are parking's, read without the agent's name: any shell below the launcher's child
+  counts as a tool command. Measured on agy 1.5.x in hc: an idle worker is the launcher and one
+  `agy` process (230 MB to 1 GB), with nothing under it. An agent that reports no state to hc is
+  at rest only by its notify's `turn-ended` and a screen with no turn under way. A recorded
+  terminal that is `replaced` (keep's shell) goes the same way once its log is as old.
+- `sweep` reads hc too: `hc ls --json --label chartroom.workspace=<workspace>`, then `hc get` per
+  local terminal (an address with a `/` is another machine's and is skipped unread). It ends a
+  closed task's terminal and a shell under a terminal no task records. It asks hc nothing while
+  no core answers on the socket. The radar still reads herdr only.
 
 ## agy (Antigravity CLI): hc:agy, herdr:agy, node:agy
 
