@@ -529,11 +529,14 @@ cmd_new() {
 }
 
 # What every worker is told about its shell, in every brief: the end of steps 2-3 below. (macOS asks
-# the commander for a keychain each time a Chrome starts without a mock one: test/pages.bats.)
+# the commander for a keychain each time a Chrome starts without a mock one: test/pages.bats.
+# Claude's sandbox lets a call reach GitHub only when the whole call is that one command:
+# claude_sandbox_exclusions.)
 brief_shell_notes() {
   cat <<'NOTES'
    Any real Chrome or Chromium you start (a screenshot, a test) gets a throwaway `--user-data-dir`
    and `--use-mock-keychain --password-store=basic`, or macOS asks the commander for a keychain.
+   Run each `gh` or `git fetch` bare: one command, no chain, loop, pipe or redirect (Claude's sandbox).
 NOTES
 }
 
@@ -581,6 +584,9 @@ brief_report_steps() { # <id>
    Screenshots, recordings or logs that show what you built or tested go on the task's ticket:
      $CR_BIN attachment add $id --caption "<what it shows>" <file>
 $(brief_shell_notes)
+   Pull request work, only when your brief or the XO allows it, is bare commands too, values written out:
+   \`git push --force-with-lease origin <branch>\`, \`gh pr edit <n> --body-file <file>\`, \`gh api\` for
+   a reply. Merge only the exact one the XO named: \`gh pr merge <n> --match-head-commit <sha>\`.
 EOF
 }
 
@@ -601,10 +607,9 @@ brief_scout_steps() { # <id>
 3. Your answer is the \`done\` event itself. Do NOT write report.md, an HTML page or any other
    file, and stop once the answer is in hand: no repro, test run or check the Spec does not ask for.
      $CR_BIN event $id done --detail "<the answer>" "<headline>"
-   The headline is one plain sentence a person would say, at most ~140 characters: what is true,
-   with no task ids, file paths or rule codes. The commander reads it as a card, often on a phone.
-   \`--detail\` is the answer in full, a few short lines: the cause or finding, the evidence
-   (file:line, the command and what it printed), and what you did not check. Say only what you saw.
+   The headline is a card, often read on a phone: one plain sentence, at most ~140 characters, saying
+   what is true, with no task ids, paths or rule codes. \`--detail\` is the answer in a few short lines:
+   the finding, its evidence (file:line, a command and its output), what you did not check. Say only what you saw.
 $(brief_shell_notes)
 EOF
 }

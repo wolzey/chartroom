@@ -69,6 +69,9 @@ The block turns the sandbox on with `autoAllowBashIfSandboxed`, `failIfUnavailab
 - **Excluded commands** run outside the sandbox, under Claude's own permission mode:
   `chartroom event`, `chartroom artifact add`, `chartroom attachment add`, `git push`,
   `git fetch`, `git pull`, `git ls-remote` and `gh`.
+  Claude matches the whole call: one in a chain, a loop, a pipe, a redirect or `git -C` stays inside,
+  where GitHub is out of reach. Every brief tells the worker to run them bare, and a ship task's
+  brief names the ones pull request work needs.
 
 A sandboxed launch unsets `NPM_TOKEN` and `NODE_AUTH_TOKEN`.
 

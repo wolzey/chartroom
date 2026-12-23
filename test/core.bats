@@ -368,6 +368,27 @@ EOF
   [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
 }
 
+@test "the brief names the plain commands for pull request work, each one the sandbox lets out whole" {
+  id="$(new_task)"
+  b="$CHARTROOM_HOME/tasks/$id/brief.md"
+  grep -qF 'Run each `gh` or `git fetch` bare: one command, no chain, loop, pipe or redirect' "$b"
+  grep -qF 'Pull request work, only when your brief or the XO allows it' "$b"
+  local c n=0 pat ok
+  while IFS= read -r c; do
+    n=$((n + 1)); ok=0
+    while IFS= read -r pat; do
+      # shellcheck disable=SC2053 # the pattern is one
+      [[ "$c" == $pat ]] && ok=1
+    done < <(bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; claude_sandbox_exclusions" | jq -r '.[]')
+    [ "$ok" -eq 1 ] || { echo "the sandbox keeps this one in: $c"; false; }
+  done < <(grep -oE '`(git push|gh pr) [^`]*`' "$b" | tr -d '`')
+  [ "$n" -eq 3 ]
+  # a quick scout reads GitHub too, and is told only that much
+  id="$(new_task --kind scout)"
+  grep -qF 'Run each `gh` or `git fetch` bare' "$CHARTROOM_HOME/tasks/$id/brief.md"
+  ! grep -qF 'Pull request work' "$CHARTROOM_HOME/tasks/$id/brief.md"
+}
+
 @test "the broker's commands are gone and say so; --grant is taken and ignored; a worker cannot log a permit line" {
   run cr permit ls
   [ "$status" -ne 0 ]

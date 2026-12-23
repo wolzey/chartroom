@@ -295,6 +295,9 @@ Clean (no actionable findings), or Rework (one or more actionable findings).
 ## Authority
 
 This is a read-only scout review. Do not commit, push, merge, or change project files.
+Read code with your Read, Grep and Glob tools, or with one plain command per call and literal paths
+(\`git grep <text> <sha>\`): no scripts built on shell variables, which an agent's own permission
+mode may stop to ask about.
 
 ## Worker protocol
 
