@@ -435,3 +435,23 @@ setup() {
   [[ "$output" == *"attempt="* ]]
   [[ "$output" != *"attempt=1"* ]]
 }
+
+@test "sandbox: on a node, a worker may write its own task folder under ~/.local, and no other task's" {
+  # where lib/guest.sh keeps a brain's tasks on a device: a home of its own under the state folder
+  export XDG_STATE_HOME="$HOME/.local/state" CHARTROOM_HOME="$HOME/.local/state/chartroom/node/guests/demo"
+  export CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/empty-claude"; mkdir -p "$CLAUDE_CONFIG_DIR"
+  cr init >/dev/null
+  id="$(new_task --backend headless:claude)"; other="$(new_task --backend headless:claude)"
+  cr worktree "$id" >/dev/null
+  CHARTROOM_GUEST=1 CHARTROOM_CLAUDE_SANDBOX=on CHARTROOM_CLAUDE_SANDBOX_CHECKED=1 \
+    bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; CR_BIN='$CHARTROOM'; load_config; claude_settings_file '$id' headless" >/dev/null
+  jq -e --arg td "$CHARTROOM_HOME/tasks/$id" --arg other "$CHARTROOM_HOME/tasks/$other" --arg tasks "$CHARTROOM_HOME/tasks" --arg home "$CHARTROOM_HOME" '
+    def covers($f): any(.[]; . as $p | $f == $p or ($f | startswith($p + "/")));
+    .sandbox.filesystem
+    | (.allowWrite | index($td)) != null
+    and (.denyWrite | covers($td + "/pr-body.md") | not) and (.denyWrite | covers($td + "/report.md") | not)
+    and (.denyRead | covers($td + "/pr-body.md") | not)
+    and (.denyWrite | covers($td + "/meta.json"))
+    and (.allowWrite | index($other)) == null and (.allowWrite | index($tasks)) == null and (.allowWrite | index($home)) == null' \
+    "$CHARTROOM_HOME/tasks/$id/claude-settings.json"
+}
