@@ -528,6 +528,15 @@ cmd_new() {
   printf 'id=%s\nbrief=%s\n' "$id" "$d/brief.md"
 }
 
+# What every worker is told about its shell, in every brief: the end of steps 2-3 below. (macOS asks
+# the commander for a keychain each time a Chrome starts without a mock one: test/pages.bats.)
+brief_shell_notes() {
+  cat <<'NOTES'
+   Any real Chrome or Chromium you start (a screenshot, a test) gets a throwaway `--user-data-dir`
+   and `--use-mock-keychain --password-store=basic`, or macOS asks the commander for a keychain.
+NOTES
+}
+
 # Protocol steps 2-3 (events, report): shared by every brief, launched or joined.
 brief_report_steps() { # <id>
   local id="$1" d spool; d="$(tdir "$1")"; spool="$(events_append_path "$1")"
@@ -571,6 +580,7 @@ brief_report_steps() { # <id>
    page: say where one is kept instead.
    Screenshots, recordings or logs that show what you built or tested go on the task's ticket:
      $CR_BIN attachment add $id --caption "<what it shows>" <file>
+$(brief_shell_notes)
 EOF
 }
 
@@ -586,17 +596,16 @@ brief_scout_steps() { # <id>
    Kinds: \`done\` (the answer), \`failed\` (could not find it, why), \`decision\` (a choice only the
    human can make: the options and your recommendation, then STOP), \`blocked\` (what you need, then
    STOP), \`progress\` (rarely: a milestone on a long look). Do not end a turn to wait: finish, or
-   say what stops you. If you truly must wait on something outside you, post \`waiting\` with what
-   and until when as a UTC time ("the export until 2026-01-05T15:30:00Z"); with no time you are
-   woken after ${CR_WAITING_MAX} minutes.
+   say what stops you. If you must wait on something outside you, post \`waiting\` with what and until
+   when as a UTC time ("the export until 2026-01-05T15:30:00Z"), or you are woken in ${CR_WAITING_MAX} minutes.
 3. Your answer is the \`done\` event itself. Do NOT write report.md, an HTML page or any other
-   file, and stop looking once the answer is in hand: no repro, test run or extra validation that
-   the Spec does not ask for.
+   file, and stop once the answer is in hand: no repro, test run or check the Spec does not ask for.
      $CR_BIN event $id done --detail "<the answer>" "<headline>"
    The headline is one plain sentence a person would say, at most ~140 characters: what is true,
    with no task ids, file paths or rule codes. The commander reads it as a card, often on a phone.
    \`--detail\` is the answer in full, a few short lines: the cause or finding, the evidence
    (file:line, the command and what it printed), and what you did not check. Say only what you saw.
+$(brief_shell_notes)
 EOF
 }
 
