@@ -433,3 +433,25 @@ start_app() {
   run cr artifact open
   [ "$status" -ne 0 ]; [[ "$output" == *"usage: chartroom artifact open <ref>"* ]]
 }
+
+@test "a real Chrome never asks for the keychain: every launch here and every brief passes the mock keychain flags" {
+  # Every line of the repo, a scratch test not yet committed included, that starts a headless
+  # browser. (This file is left out: it matches the flags one by one.)
+  local hits bad
+  hits="$(git -C "$REPO_ROOT" grep --untracked -nE -e '--headless(=[a-z]+)?([^a-z:=-]|$)' -- . ':!test/pages.bats')"
+  [[ "$hits" == *"lib/pages.sh:"* ]]
+  bad="$(grep -vE -e '--use-mock-keychain.*--password-store=basic|--password-store=basic.*--use-mock-keychain' <<<"$hits" || true)"
+  [ -z "$bad" ] || { echo "a headless browser without --use-mock-keychain --password-store=basic: $bad"; false; }
+  # and what the crew is told, in each kind of brief: ship, quick scout, reporting scout, joined, cold review
+  local b joined
+  joined="$(cr join --title 'A joined session' --agent codex | sed -n 's/.*tasks\/\([^/ ]*\)\/brief\.md.*/\1/p' | head -1)"
+  [ -n "$joined" ]
+  id="$(new_task --backend hc:codex --review)"
+  cr worktree "$id" >/dev/null
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'ready for review'
+  cr review-sync "$id" || true
+  for b in "$id" "$(new_task --kind scout)" "$(new_task --kind scout --report)" "$joined" "$(meta_of "$id" review_task)$(meta_of "$id" review_waiting_task)"; do
+    grep -qF -- '--use-mock-keychain --password-store=basic' "$CHARTROOM_HOME/tasks/$b/brief.md" || { echo "the brief of '$b' does not say it"; false; }
+  done
+}

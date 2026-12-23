@@ -368,6 +368,60 @@ EOF
   [ "$(cr status --json | jq -r --arg id "$id" '.[] | select(.id == $id) | .state')" != decision ]
 }
 
+@test "hooks: the routine calls that once raised permission cards get no answer, whatever the agent, and log nothing" {
+  id="$(new_task --backend command --command "$STUB {id}")"
+  local td="$CHARTROOM_HOME/tasks/$id" before c out
+  before="$(events "$id")"
+  local -a calls=(
+    # local work in the worktree and a scratch folder, with variables, heredocs and loopback
+    $'B=origin/feature-x\ngit grep -n "foo" $B -- src\nS=/tmp/scratch-x; mkdir -p $S\ngit archive $B | tar -x -C $S'
+    $'cd /tmp/scratch-x && sed -i.bak "s/a/b/" f.txt && rg -n b . | head'
+    $'cat <<\'X\' > /tmp/scratch-x/a.py\nprint(1)\nX\npython3 /tmp/scratch-x/a.py; nc -z localhost 3000'
+    # a write into the task's own folder
+    "printf 'body' > $td/pr-body.md"
+    # GitHub reads
+    "gh api graphql -f query='query { repository(owner:\"o\", name:\"r\") { pullRequest(number: 5) { id } } }'"
+    'for n in 1 2 3; do gh api --paginate "repos/o/r/pulls/$n/comments"; done'
+    # upkeep of the worker's own pull request
+    "gh pr edit 5 --body-file $td/pr-body.md"
+    'gh pr edit 5 --body-file ~/.gemini/antigravity-cli/brain/x/body.md'
+    'gh api -X PATCH repos/o/r/pulls/5 -f title=x'
+    'gh api repos/o/r/pulls/5/comments/9/replies -f body=done'
+    "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"T\"}) { thread { id } } }'"
+    'git push --force-with-lease origin feature-x'
+    'gh pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567'
+  )
+  for c in "${calls[@]}"; do
+    out="$(jq -n --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}' | cr hook "$id" guard)"           # Claude, Codex
+    out+="$(jq -n --arg c "$c" '{toolCall:{name:"run_command",args:{CommandLine:$c}}}' | cr hook "$id" guard)" # agy
+    out+="$(jq -n --arg c "$c" '{toolName:"run_terminal_command",toolInput:{command:$c}}' | cr hook "$id" guard)" # grok
+    [ -z "$out" ] || { echo "answered: $c: $out"; false; }
+  done
+  [ "$(events "$id")" = "$before" ]
+  [ ! -e "$CHARTROOM_HOME/permits" ]
+}
+
+@test "the brief names the plain commands for pull request work, each one the sandbox lets out whole" {
+  id="$(new_task)"
+  b="$CHARTROOM_HOME/tasks/$id/brief.md"
+  grep -qF 'Run each `gh` or `git fetch` bare: one command, no chain, loop, pipe or redirect' "$b"
+  grep -qF 'Pull request work, only when your brief or the XO allows it' "$b"
+  local c n=0 pat ok
+  while IFS= read -r c; do
+    n=$((n + 1)); ok=0
+    while IFS= read -r pat; do
+      # shellcheck disable=SC2053 # the pattern is one
+      [[ "$c" == $pat ]] && ok=1
+    done < <(bash -c "source '$REPO_ROOT/lib/core.sh'; source '$REPO_ROOT/lib/agents.sh'; claude_sandbox_exclusions" | jq -r '.[]')
+    [ "$ok" -eq 1 ] || { echo "the sandbox keeps this one in: $c"; false; }
+  done < <(grep -oE '`(git push|gh pr) [^`]*`' "$b" | tr -d '`')
+  [ "$n" -eq 3 ]
+  # a quick scout reads GitHub too, and is told only that much
+  id="$(new_task --kind scout)"
+  grep -qF 'Run each `gh` or `git fetch` bare' "$CHARTROOM_HOME/tasks/$id/brief.md"
+  ! grep -qF 'Pull request work' "$CHARTROOM_HOME/tasks/$id/brief.md"
+}
+
 @test "the broker's commands are gone and say so; --grant is taken and ignored; a worker cannot log a permit line" {
   run cr permit ls
   [ "$status" -ne 0 ]

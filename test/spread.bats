@@ -575,3 +575,66 @@ record_finished_auto() { # <agent> <dispatched iso> [node_placed 0|1]
   run cr accept "$id" --skip-review
   [ "$status" -eq 0 ]
 }
+
+@test "CHARTROOM_REVIEW_AGENTS: which agents a home's reviews gate; codex, agy and grok unless it says otherwise" {
+  # the default: all three, never Claude
+  for a in codex agy grok; do
+    id="$(new_task --backend "hc:$a")"
+    set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+    cr event "$id" done "work by $a"
+    [ "$(meta_of "$id" review_pending)" = 1 ] || { echo "$a is not gated by default"; false; }
+  done
+  id="$(new_task --backend hc:claude)"
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'work by claude'
+  [ -z "$(meta_of "$id" review_pending)" ]
+  [ "$(cr doctor --json | jq -c .review)" = '{"setting":"opus","agents":["codex","agy","grok"],"unknown":[]}' ]
+  # agy left out, in the home's own config: agy is accepted at once, codex and grok still wait
+  echo 'CHARTROOM_REVIEW_AGENTS=codex grok' >>"$CHARTROOM_HOME/config"
+  for a in codex grok; do
+    id="$(new_task --backend "hc:$a")"
+    set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+    cr event "$id" done "work by $a"
+    [ "$(meta_of "$id" review_pending)" = 1 ]
+    run cr accept "$id"
+    [ "$status" -ne 0 ]
+  done
+  id="$(new_task --backend hc:agy)"
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'work by agy'
+  [ -z "$(meta_of "$id" review_pending)" ]
+  cr review-sync "$id"
+  [ -z "$(meta_of "$id" review_task)" ]
+  run cr accept "$id"
+  [ "$status" -eq 0 ]
+  # an agy task made with --review is still reviewed: the commander asked for that one
+  id="$(new_task --backend hc:agy --review)"
+  set_meta "$id" '.dispatched="2026-01-01T00:00:00Z"'
+  cr event "$id" done 'work by agy, review asked for'
+  [ "$(meta_of "$id" review_pending)" = 1 ]
+}
+
+@test "CHARTROOM_REVIEW_AGENTS: work moved to another agent keeps its review only when its first agent is listed" {
+  review_runner
+  export CHARTROOM_REVIEW_AGENTS='codex grok'
+  id="$(new_task --backend hc:agy)"
+  cr move "$id" --agent claude --no-dispatch
+  [ -z "$(meta_of "$id" review_required)" ]
+  id="$(new_task --backend hc:codex)"
+  cr move "$id" --agent claude --no-dispatch
+  [ "$(meta_of "$id" review_required)" = 1 ]
+}
+
+@test "doctor says which agents' work a local cold review gates, and names one it does not know" {
+  run cr doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"review:   opus, new ship tasks of (codex, agy, grok; CHARTROOM_REVIEW_AGENTS)"* ]]
+  # commas and capitals read the same as spaces
+  CHARTROOM_REVIEW_AGENTS='Codex, grok' run cr doctor
+  [[ "$output" == *"review:   opus, new ship tasks of (codex, grok; CHARTROOM_REVIEW_AGENTS)"* ]]
+  CHARTROOM_REVIEW_AGENTS='codex gork' run cr doctor
+  [[ "$output" == *"(codex, gork; CHARTROOM_REVIEW_AGENTS); not an agent: gork"* ]]
+  unset CHARTROOM_REVIEW_NON_CLAUDE
+  run cr doctor
+  [[ "$output" == *'review:   off, only `new --review` tasks (when on: codex, agy, grok; CHARTROOM_REVIEW_AGENTS)'* ]]
+}

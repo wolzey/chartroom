@@ -162,11 +162,20 @@ review_owner() { [[ "${CHARTROOM_GUEST:-}" != 1 && ! -f "$CR_HOME/.push/$1.json"
 # Local cold reviews are opt-in: off unless the home sets CHARTROOM_REVIEW_NON_CLAUDE (opus), or
 # the task was made with `new --review` (review_opt_in), which gates it whatever its agent.
 review_setting() { cfg REVIEW_NON_CLAUDE '' off; }
+# The agents whose ship tasks that setting gates (spaces or commas): CHARTROOM_REVIEW_AGENTS. A task
+# made with `new --review` is gated whatever its agent.
+review_agents() { # -> the names, one space between
+  local v IFS=$' \t'; local -a a
+  cfg_set v REVIEW_AGENTS '' 'codex agy grok'
+  read -ra a <<<"${v//,/ }"; v="${a[*]}"
+  printf '%s' "${v,,}"
+}
+review_agent_listed() { [[ -n "$1" && " $(review_agents) " == *" $1 "* ]]; } # <agent>
 review_eligible() {
   review_owner "$1" && [[ "$(meta "$1" review_gate)" == 1 && "$(meta "$1" kind)" == ship && "$(meta "$1" review_skipped)" != 1 ]] || return 1
   [[ "$(meta "$1" review_opt_in)" == 1 || "$(review_setting)" != off ]] || return 1
   if [[ "$(meta "$1" review_required)" == 1 || "$(meta "$1" review_opt_in)" == 1 ]]; then return 0; fi
-  case "$(backend_agent "$1")" in codex|agy|grok) return 0 ;; *) return 1 ;; esac
+  review_agent_listed "$(backend_agent "$1")"
 }
 review_count() { events_path "$1"; awk '$2=="done:" {n++} END {print n+0}' "$EVENTS_PATH"; }
 review_mark() { # Fast event path: no task creation, diff fetch, or dispatch.
@@ -286,6 +295,9 @@ Clean (no actionable findings), or Rework (one or more actionable findings).
 ## Authority
 
 This is a read-only scout review. Do not commit, push, merge, or change project files.
+Read code with your Read, Grep and Glob tools, or with one plain command per call and literal paths
+(\`git grep <text> <sha>\`): no scripts built on shell variables, which an agent's own permission
+mode may stop to ask about.
 
 ## Worker protocol
 
@@ -363,6 +375,17 @@ review_ready() { # Read-only acceptance guard; never creates tasks, fetches a di
   n="$(review_count "$1")"; rid="$(meta "$1" review_task)"
   [[ "$(meta "$1" review_pending)" != 1 && "$(meta "$1" review_checked)" == "$n" && -n "$rid" ]] || return 1
   [[ "$(meta "$rid" review_of)" == "$1" && -n "$(review_verdict "$rid")" ]]
+}
+
+# For `doctor`: which new ship tasks wait on a local cold review, and any listed name that is no agent.
+review_doctor_json() {
+  jq -cn --arg a "$(review_agents)" --arg s "$(review_setting)" '$a | split(" ") | map(select(length > 0))
+    | {setting: $s, agents: ., unknown: (. - ["codex", "agy", "grok", "claude"])}'
+}
+review_doctor_line() {
+  review_doctor_json | jq -r '"review:   " + (if .setting == "off" then "off, only `new --review` tasks (when on: " else "\(.setting), new ship tasks of (" end)
+    + (.agents | join(", ")) + "; CHARTROOM_REVIEW_AGENTS)"
+    + (if .unknown == [] then "" else "; not an agent: \(.unknown | join(", "))" end)'
 }
 
 spread_doctor_json() {
