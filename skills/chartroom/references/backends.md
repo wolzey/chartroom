@@ -10,7 +10,8 @@ Claude for its tools and keeps the task on this machine. Agent selection waits u
 Local cold reviews are opt-in and off by default (`CHARTROOM_REVIEW_NON_CLAUDE=off`): CI and the
 commander's look are the review. When the commander asks for a local one, make the task with
 `chartroom new --review` (any agent), or set `CHARTROOM_REVIEW_NON_CLAUDE=opus` in the home's config
-to gate every new non-Claude ship task. A gated completion waits
+to gate every new non-Claude ship task (`CHARTROOM_REVIEW_AGENTS`, default `codex agy grok`,
+picks whose). A gated completion waits
 on a linked hc:claude Opus 5.5 cold review of the brief and diff, launched by the watch.
 Scouts and ungated tasks are exempt; unchanged diffs reuse their review. See README's Backends
 section for review verdicts, queued reviews and the spread counters.

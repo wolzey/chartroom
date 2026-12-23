@@ -1998,7 +1998,7 @@ cmd_move() {
         cleared+=("$k=$oldv")
       fi
     done
-    if [[ "$(meta "$id" kind)" == ship && "$old_agent" =~ ^(codex|agy|grok)$ ]]; then
+    if [[ "$(meta "$id" kind)" == ship ]] && review_agent_listed "$old_agent"; then
       meta_set "$id" review_required 1
     fi
   fi

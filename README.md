@@ -891,7 +891,7 @@ chartroom move <id> --agent codex    # move to a specific agent (--dry-run previ
 Local cold reviews are opt-in: by default no task is gated, and CI and the commander's own look
 are the review. `chartroom new --review` gates that one ship task, whatever its agent;
 `CHARTROOM_REVIEW_NON_CLAUDE=opus` in a home's config gates every new Codex, agy and grok ship
-task there. Scouts and tasks created without a gate are exempt. A `done` event marks review pending;
+task there (`CHARTROOM_REVIEW_AGENTS` names other agents). Scouts and tasks created without a gate are exempt. A `done` event marks review pending;
 the watch creates and dispatches a linked **hc:claude, claude-opus-5-5** cold review in the
 background. Keep the watch running for reviews and retries. The reviewer receives a copy of the
 brief and `chartroom git <id> diff <base-sha>...`, never the worker's report. It writes findings
@@ -1064,6 +1064,7 @@ machine), then `~/.config/chartroom/config` (`KEY=VALUE`, no shell evaluation;
 | `CHARTROOM_COMMAND` | *(empty)* | default template for the `command` backend |
 | `CHARTROOM_CODEX_SHIP_SANDBOX` / `_SCOUT_SANDBOX` | `danger-full-access` / `workspace-write` | |
 | `CHARTROOM_REVIEW_NON_CLAUDE` | `off` | local cold reviews are opt-in: `opus` gates every new non-Claude ship task of the home; `new --review` gates one task either way |
+| `CHARTROOM_REVIEW_AGENTS` | `codex agy grok` | whose ship tasks `CHARTROOM_REVIEW_NON_CLAUDE=opus` gates (spaces or commas): `codex grok` leaves agy out. `new --review` gates its task whatever the agent. `doctor` prints both |
 | `CHARTROOM_CLAUDE_ADVISOR` | `off` | Claude's advisor tool (the machine's `advisorModel` setting) on a chartroom worker: off unless `on`. The worker's settings file sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` |
 | `CHARTROOM_SCOUT_CHECKOUT` | `main` | a scout runs read-only in the project's main checkout when it is clean and at the task's base; `worktree` gives every scout a worktree of its own (as `new --worktree` does for one) |
 | `CHARTROOM_SCOUT_FF` | `on` | a clean main checkout that is only behind its own upstream, the scout's base, is fast-forwarded to it before the scout starts; `off` never moves it (the scout gets a worktree) |
